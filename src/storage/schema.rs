@@ -1,0 +1,505 @@
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, TransactionBehavior};
+
+use crate::error::AppError;
+
+pub const LIBRARY_SCHEMA_VERSION: i32 = 2;
+pub const CACHE_SCHEMA_VERSION: i32 = 1;
+
+const LIBRARY_V1_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS profiles (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                    TEXT    NOT NULL COLLATE NOCASE UNIQUE,
+    created_at              INTEGER NOT NULL,
+    updated_at              INTEGER NOT NULL,
+    volume                  REAL    NOT NULL DEFAULT 100.0,
+    muted                   INTEGER NOT NULL DEFAULT 0,
+    speed                   REAL    NOT NULL DEFAULT 1.0,
+    quality_mode            TEXT    NOT NULL DEFAULT 'auto',
+    max_auto_height         INTEGER NULL,
+    preferred_codec         TEXT    NULL,
+    hwdec_enabled           INTEGER NOT NULL DEFAULT 1,
+    audio_lang              TEXT    NULL,
+    captions_enabled        INTEGER NOT NULL DEFAULT 0,
+    caption_lang            TEXT    NULL,
+    sponsor_skip            INTEGER NOT NULL DEFAULT 1,
+    buffer_profile          TEXT    NOT NULL DEFAULT 'balanced',
+    power_mode              TEXT    NOT NULL DEFAULT 'balanced',
+    background_playback     INTEGER NOT NULL DEFAULT 1,
+    tone_mapping            TEXT    NOT NULL DEFAULT 'hable',
+    interpolation           INTEGER NOT NULL DEFAULT 0,
+    loudnorm                INTEGER NOT NULL DEFAULT 0,
+    autoplay_next           INTEGER NOT NULL DEFAULT 0,
+    loop_enabled            INTEGER NOT NULL DEFAULT 0,
+    record_watch_history    INTEGER NOT NULL DEFAULT 1,
+    record_search_history   INTEGER NOT NULL DEFAULT 1,
+    auto_resume             INTEGER NOT NULL DEFAULT 1,
+    history_retention_days  INTEGER NULL,
+    search_history_limit    INTEGER NOT NULL DEFAULT 100,
+    private_mode            INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS watch_history (
+    profile_id       INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    video_id         TEXT    NOT NULL,
+    channel_id       TEXT    NOT NULL DEFAULT '',
+    title            TEXT    NOT NULL,
+    channel_name     TEXT    NOT NULL DEFAULT '',
+    thumb_url        TEXT    NOT NULL DEFAULT '',
+    duration_secs    REAL    NOT NULL DEFAULT 0.0,
+    position_secs    REAL    NOT NULL DEFAULT 0.0,
+    progress         REAL    NOT NULL DEFAULT 0.0,
+    completed        INTEGER NOT NULL DEFAULT 0,
+    last_watched_at  INTEGER NOT NULL,
+    watch_count      INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (profile_id, video_id)
+);
+CREATE INDEX IF NOT EXISTS idx_history_profile_recent
+    ON watch_history(profile_id, last_watched_at DESC);
+CREATE INDEX IF NOT EXISTS idx_history_profile_title
+    ON watch_history(profile_id, title COLLATE NOCASE);
+
+CREATE TABLE IF NOT EXISTS playback_resume (
+    profile_id     INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    video_id       TEXT    NOT NULL,
+    position_secs  REAL    NOT NULL,
+    duration_secs  REAL    NOT NULL,
+    completed      INTEGER NOT NULL DEFAULT 0,
+    updated_at     INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, video_id)
+);
+CREATE INDEX IF NOT EXISTS idx_resume_updated
+    ON playback_resume(profile_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+    profile_id       INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    channel_id       TEXT    NOT NULL,
+    channel_name     TEXT    NOT NULL,
+    avatar_url       TEXT    NOT NULL DEFAULT '',
+    handle           TEXT    NOT NULL DEFAULT '',
+    group_name       TEXT    NOT NULL DEFAULT '',
+    subscribed_at    INTEGER NOT NULL,
+    last_checked_at  INTEGER NOT NULL DEFAULT 0,
+    latest_video_id  TEXT    NULL,
+    latest_title     TEXT    NULL,
+    PRIMARY KEY (profile_id, channel_id)
+);
+CREATE INDEX IF NOT EXISTS idx_subs_profile_name
+    ON subscriptions(profile_id, channel_name COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS idx_subs_profile_recent
+    ON subscriptions(profile_id, subscribed_at DESC);
+
+CREATE TABLE IF NOT EXISTS subscription_feed (
+    profile_id     INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    video_id       TEXT    NOT NULL,
+    channel_id     TEXT    NOT NULL,
+    title          TEXT    NOT NULL,
+    channel_name   TEXT    NOT NULL,
+    meta           TEXT    NOT NULL DEFAULT '',
+    duration       TEXT    NOT NULL DEFAULT '',
+    thumb_url      TEXT    NOT NULL DEFAULT '',
+    discovered_at  INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, video_id),
+    FOREIGN KEY (profile_id, channel_id)
+        REFERENCES subscriptions(profile_id, channel_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_subfeed_recent
+    ON subscription_feed(profile_id, discovered_at DESC);
+
+CREATE TABLE IF NOT EXISTS collections (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id  INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    kind        TEXT    NOT NULL CHECK(kind IN ('playlist', 'watch_later', 'favorites')),
+    name        TEXT    NOT NULL COLLATE NOCASE,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    UNIQUE (profile_id, kind, name)
+);
+
+CREATE TABLE IF NOT EXISTS collection_items (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    collection_id  INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+    video_id       TEXT    NOT NULL,
+    position       INTEGER NOT NULL,
+    title          TEXT    NOT NULL DEFAULT '',
+    channel_name   TEXT    NOT NULL DEFAULT '',
+    duration       TEXT    NOT NULL DEFAULT '',
+    thumb_url      TEXT    NOT NULL DEFAULT '',
+    added_at       INTEGER NOT NULL,
+    UNIQUE (collection_id, video_id)
+);
+CREATE INDEX IF NOT EXISTS idx_coll_items_order
+    ON collection_items(collection_id, position ASC);
+
+CREATE TABLE IF NOT EXISTS search_history (
+    profile_id   INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    query        TEXT    NOT NULL,
+    searched_at  INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, query)
+);
+CREATE INDEX IF NOT EXISTS idx_search_recent
+    ON search_history(profile_id, searched_at DESC);
+"#;
+
+const LIBRARY_V2_SQL: &str = r#"
+ALTER TABLE profiles ADD COLUMN persist_queue INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE profiles ADD COLUMN autoplay_policy TEXT NOT NULL DEFAULT 'queue';
+ALTER TABLE profiles ADD COLUMN sub_font_scale REAL NOT NULL DEFAULT 1.0;
+ALTER TABLE profiles ADD COLUMN sub_bottom_margin REAL NOT NULL DEFAULT 20.0;
+ALTER TABLE profiles ADD COLUMN sub_bg_alpha INTEGER NOT NULL DEFAULT 205;
+ALTER TABLE profiles ADD COLUMN ryd_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE profiles ADD COLUMN dearrow_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE profiles ADD COLUMN sb_categories TEXT NOT NULL DEFAULT 'sponsor,selfpromo,intro,outro';
+ALTER TABLE profiles ADD COLUMN sb_excluded_channels TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE profiles ADD COLUMN hide_shorts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE profiles ADD COLUMN hide_watched INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE profiles ADD COLUMN hide_upcoming INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE profiles ADD COLUMN blocked_channels TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE profiles ADD COLUMN blocked_keywords TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE profiles ADD COLUMN queue_active_idx INTEGER NULL;
+ALTER TABLE profiles ADD COLUMN queue_repeat_mode TEXT NOT NULL DEFAULT 'off';
+
+CREATE TABLE IF NOT EXISTS playback_queue (
+    profile_id   INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL,
+    video_id     TEXT    NOT NULL,
+    title        TEXT    NOT NULL DEFAULT '',
+    channel_name TEXT    NOT NULL DEFAULT '',
+    duration     TEXT    NOT NULL DEFAULT '',
+    thumb_url    TEXT    NOT NULL DEFAULT '',
+    manual       INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (profile_id, position)
+);
+"#;
+
+const CACHE_V1_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS thumb_cache_index (
+    key_sha1       TEXT    PRIMARY KEY,
+    url            TEXT    NOT NULL,
+    mime           TEXT    NOT NULL DEFAULT '',
+    byte_len       INTEGER NOT NULL,
+    created_at     INTEGER NOT NULL,
+    last_accessed  INTEGER NOT NULL,
+    expires_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_thumb_lru ON thumb_cache_index(last_accessed ASC);
+
+CREATE TABLE IF NOT EXISTS video_meta_cache (
+    video_id       TEXT    PRIMARY KEY,
+    channel_id     TEXT    NOT NULL DEFAULT '',
+    channel_avatar TEXT    NOT NULL DEFAULT '',
+    payload_json   TEXT    NOT NULL,
+    created_at     INTEGER NOT NULL,
+    last_accessed  INTEGER NOT NULL,
+    expires_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_vmeta_lru ON video_meta_cache(last_accessed ASC);
+
+CREATE TABLE IF NOT EXISTS feed_cache (
+    cache_key      TEXT    PRIMARY KEY,
+    cards_json     TEXT    NOT NULL,
+    created_at     INTEGER NOT NULL,
+    last_accessed  INTEGER NOT NULL,
+    expires_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_feed_lru ON feed_cache(last_accessed ASC);
+"#;
+
+pub fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn configure_connection(conn: &Connection, cache_kib: i64, durable: bool) -> rusqlite::Result<()> {
+    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+    let sync = if durable { "FULL" } else { "OFF" };
+    conn.execute_batch(&format!(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = {sync};
+         PRAGMA foreign_keys = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -{cache_kib};"
+    ))
+}
+
+fn quick_integrity_ok(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0))
+        .map(|result| result.eq_ignore_ascii_case("ok"))
+}
+
+fn open_checked(path: &Path, cache_kib: i64, durable: bool) -> Result<Connection, AppError> {
+    let open = || {
+        let conn = Connection::open(path)?;
+        if !quick_integrity_ok(&conn)? {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                Some("SQLite quick check reported damaged data".into()),
+            ));
+        }
+        configure_connection(&conn, cache_kib, durable)?;
+        Ok(conn)
+    };
+    match open() {
+        Ok(conn) => Ok(conn),
+        Err(e)
+            if matches!(
+                e.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+            ) =>
+        {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |time| time.as_millis());
+            let quarantine = path.with_extension(format!("db.corrupt-{ts}"));
+            std::fs::rename(path, &quarantine)
+                .map_err(|e| AppError::Storage(format!("quarantine damaged database: {e}")))?;
+            for suffix in ["wal", "shm"] {
+                let sidecar = path.with_extension(format!("db-{suffix}"));
+                if sidecar.exists() {
+                    std::fs::rename(
+                        &sidecar,
+                        quarantine.with_extension(format!("corrupt-{ts}-{suffix}")),
+                    )
+                    .map_err(|e| AppError::Storage(format!("quarantine database sidecar: {e}")))?;
+                }
+            }
+            open().map_err(|e| AppError::Storage(format!("rebuild damaged database: {e}")))
+        }
+        Err(e) => Err(AppError::Storage(format!("open database: {e}"))),
+    }
+}
+
+fn ensure_default_profile(conn: &Connection) -> Result<(), AppError> {
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM profiles", [], |r| r.get(0))
+        .map_err(|e| AppError::Storage(format!("count profiles: {e}")))?;
+    let ts = now_unix();
+    let profile_id: i64 = if count == 0 {
+        conn.execute(
+            "INSERT INTO profiles (name, created_at, updated_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["Default", ts, ts],
+        )
+        .map_err(|e| AppError::Storage(format!("seed default profile: {e}")))?;
+        conn.last_insert_rowid()
+    } else {
+        conn.query_row("SELECT id FROM profiles ORDER BY id ASC LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .map_err(|e| AppError::Storage(format!("read first profile: {e}")))?
+    };
+
+    for (kind, name) in [("watch_later", "Watch Later"), ("favorites", "Favorites")] {
+        conn.execute(
+            "INSERT OR IGNORE INTO collections (profile_id, kind, name, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![profile_id, kind, name, ts, ts],
+        )
+        .map_err(|e| AppError::Storage(format!("seed {kind}: {e}")))?;
+    }
+    Ok(())
+}
+
+pub fn migrate_library_to(
+    conn: &mut Connection,
+    target_version: i32,
+    pre_migration_backup_dir: Option<&Path>,
+    steps: &[(i32, &str)],
+) -> Result<(), AppError> {
+    let cur: i32 = conn
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .map_err(|e| AppError::Storage(format!("read user_version: {e}")))?;
+    if cur > target_version {
+        return Err(AppError::Storage(format!(
+            "database schema v{cur} is newer than supported v{target_version}"
+        )));
+    }
+    if cur > 0
+        && cur < target_version
+        && let Some(bdir) = pre_migration_backup_dir
+    {
+        let _ = crate::platform::create_private_dir(bdir);
+        let bak_path = bdir.join(format!("pre-migrate-v{cur}-{}.ytdb", now_unix()));
+        let mut dst = Connection::open(&bak_path)
+            .map_err(|e| AppError::Storage(format!("open pre-migration backup: {e}")))?;
+        let bk = rusqlite::backup::Backup::new(conn, &mut dst)
+            .map_err(|e| AppError::Storage(format!("init pre-migration backup: {e}")))?;
+        bk.run_to_completion(32, std::time::Duration::from_millis(5), None)
+            .map_err(|e| AppError::Storage(format!("run pre-migration backup: {e}")))?;
+    }
+    if cur < target_version {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| AppError::Storage(format!("begin migration tx: {e}")))?;
+        for &(ver, sql) in steps {
+            if ver > cur && ver <= target_version {
+                tx.execute_batch(sql)
+                    .map_err(|e| AppError::Storage(format!("migration v{ver} failed: {e}")))?;
+                tx.pragma_update(None, "user_version", ver)
+                    .map_err(|e| AppError::Storage(format!("bump user_version v{ver}: {e}")))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| AppError::Storage(format!("commit migration tx: {e}")))?;
+    }
+    Ok(())
+}
+
+pub fn open_library_db(path: &Path, backup_dir: Option<&Path>) -> Result<Connection, AppError> {
+    if let Some(parent) = path.parent() {
+        crate::platform::create_private_dir(parent)
+            .map_err(|e| AppError::Storage(format!("create db dir: {e}")))?;
+    }
+    let mut conn = open_checked(path, 8000, true)?;
+    migrate_library_to(
+        &mut conn,
+        LIBRARY_SCHEMA_VERSION,
+        backup_dir,
+        &[(1, LIBRARY_V1_SQL), (2, LIBRARY_V2_SQL)],
+    )?;
+    ensure_default_profile(&conn)?;
+    Ok(conn)
+}
+
+pub fn open_cache_db(path: &Path) -> Result<Connection, AppError> {
+    if let Some(parent) = path.parent() {
+        crate::platform::create_private_dir(parent)
+            .map_err(|e| AppError::Storage(format!("create cache db dir: {e}")))?;
+    }
+    let mut conn = open_checked(path, 4000, false)?;
+    migrate_library_to(&mut conn, CACHE_SCHEMA_VERSION, None, &[(1, CACHE_V1_SQL)])?;
+    Ok(conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("yt-rs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn creates_versioned_library_and_cache_dbs_and_enforces_fks() {
+        let dir = temp_dir("schema");
+        let lib = open_library_db(&dir.join("library.db"), Some(&dir.join("backups"))).unwrap();
+        let ver: i32 = lib
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        let fk: i32 = lib
+            .query_row("PRAGMA foreign_keys;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, LIBRARY_SCHEMA_VERSION);
+        assert_eq!(fk, 1);
+
+        // Foreign keys reject orphaned history insert for nonexistent profile_id=999.
+        let orphan = lib.execute(
+            "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at) VALUES (999, '5C_HPTJg5ek', 'x', 1)",
+            [],
+        );
+        assert!(orphan.is_err());
+
+        let cache = open_cache_db(&dir.join("cache.db")).unwrap();
+        assert!(quick_integrity_ok(&cache).unwrap());
+        drop(lib);
+        drop(cache);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rolls_back_failed_migration_and_recovers_corrupt_db() {
+        let dir = temp_dir("migrate-fail");
+        let db_path = dir.join("library.db");
+        let mut conn = open_library_db(&db_path, Some(&dir.join("backups"))).unwrap();
+
+        let err = migrate_library_to(
+            &mut conn,
+            LIBRARY_SCHEMA_VERSION + 1,
+            Some(&dir.join("backups")),
+            &[(
+                LIBRARY_SCHEMA_VERSION + 1,
+                "CREATE TABLE test_m2 (id INT); INVALID SYNTAX STATEMENT;",
+            )],
+        )
+        .unwrap_err();
+        assert!(matches!(err, AppError::Storage(_)));
+        let ver_after: i32 = conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver_after, LIBRARY_SCHEMA_VERSION);
+        let table_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name='test_m2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(table_exists, 0);
+        assert!(
+            std::fs::read_dir(dir.join("backups"))
+                .unwrap()
+                .next()
+                .is_some()
+        );
+        drop(conn);
+
+        // Corrupt database file is quarantined and cleanly replaced on reopen.
+        std::fs::write(&db_path, b"not a valid sqlite header at all").unwrap();
+        let recovered = open_library_db(&db_path, None).unwrap();
+        assert!(quick_integrity_ok(&recovered).unwrap());
+        assert!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().contains("corrupt-"))
+        );
+        drop(recovered);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_v1_library_to_v2_preserving_data_and_creating_playback_queue() {
+        let dir = temp_dir("migrate-v1-v2");
+        let db_path = dir.join("library.db");
+        let mut conn = open_checked(&db_path, 4000, true).unwrap();
+        migrate_library_to(&mut conn, 1, None, &[(1, LIBRARY_V1_SQL)]).unwrap();
+        ensure_default_profile(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at) VALUES (1, 'aqz-KE-bpKQ', 'V1 Video', 42)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let migrated = open_library_db(&db_path, Some(&dir.join("backups"))).unwrap();
+        let ver: i32 = migrated
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, LIBRARY_SCHEMA_VERSION);
+        let title: String = migrated
+            .query_row(
+                "SELECT title FROM watch_history WHERE video_id='aqz-KE-bpKQ'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, "V1 Video");
+        migrated
+            .execute(
+                "INSERT INTO playback_queue (profile_id, position, video_id, title, channel_name, duration, thumb_url, manual) VALUES (1, 0, 'aqz-KE-bpKQ', 'Saved', 'Ch', '1:00', '', 1)",
+                [],
+            )
+            .unwrap();
+        let queue_count: i64 = migrated
+            .query_row("SELECT COUNT(*) FROM playback_queue", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(queue_count, 1);
+        drop(migrated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

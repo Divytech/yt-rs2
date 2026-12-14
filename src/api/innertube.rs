@@ -1,0 +1,579 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use reqwest::Client;
+use serde_json::{Value, json};
+
+use crate::auth::Session;
+use crate::error::AppError;
+
+use super::browse_parse::{parse_account_handle, parse_cards, parse_comments};
+use super::enrich::{DeArrowInfo, RydVotes};
+use super::media_parse::parse_json3_cues;
+use super::models::{CaptionCue, Comment, VideoCard};
+
+pub(crate) const YOUTUBE: &str = "https://www.youtube.com";
+pub(crate) const CONSENT: &str = "SOCS=CAISAiAD";
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_INNERTUBE_JSON: usize = 16 * 1024 * 1024;
+const MAX_CAPTION_JSON: usize = 8 * 1024 * 1024;
+const MAX_ENRICH_CACHE: usize = 128;
+
+const WEB_VERSION: &str = "2.20251120.01.00";
+pub(crate) const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+#[derive(Default)]
+struct EnrichCache {
+    ryd: HashMap<String, Option<RydVotes>>,
+    ryd_order: VecDeque<String>,
+    dearrow: HashMap<String, Option<DeArrowInfo>>,
+    dearrow_order: VecDeque<String>,
+}
+
+struct AccountState {
+    epoch: u64,
+    vault_epoch: u64,
+    session: Option<Session>,
+    visitor_data: Option<String>,
+    enrich: EnrichCache,
+}
+
+pub struct InnerTubeSession {
+    pub http: Client,
+    pub(crate) player_http: Client,
+    base_url: String,
+    epoch: AtomicU64,
+    state: Mutex<AccountState>,
+}
+
+pub fn build_http_client() -> Client {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .pool_idle_timeout(Duration::from_secs(45))
+        .pool_max_idle_per_host(8)
+        .tcp_keepalive(Duration::from_secs(30))
+        .tcp_nodelay(true)
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .unwrap_or_else(|_| Client::new())
+}
+
+fn is_trusted_youtube_https_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', ':']).next().unwrap_or("");
+    let lower = host.to_ascii_lowercase();
+    lower == "youtube.com"
+        || lower.ends_with(".youtube.com")
+        || lower.ends_with(".googlevideo.com")
+        || lower.ends_with(".googleapis.com")
+        || lower.ends_with(".google.com")
+}
+
+pub(super) async fn read_bounded_json(
+    mut resp: reqwest::Response,
+    label: &str,
+    max_bytes: usize,
+) -> Result<Value, AppError> {
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(AppError::Parse(format!(
+            "{label} response too large ({len} bytes)"
+        )));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| AppError::from_reqwest(label, e))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AppError::Parse(format!(
+                "{label} response exceeded {max_bytes} byte limit"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).map_err(|e| AppError::Parse(format!("{label} JSON: {e}")))
+}
+
+impl InnerTubeSession {
+    pub fn new(account: Option<Session>) -> Self {
+        Self::with_base_url(YOUTUBE.to_owned(), account)
+    }
+
+    pub(crate) fn with_base_url(base_url: String, account: Option<Session>) -> Self {
+        let initial_epoch = 1;
+        let client = build_http_client();
+        Self {
+            http: client.clone(),
+            player_http: client,
+            base_url,
+            epoch: AtomicU64::new(initial_epoch),
+            state: Mutex::new(AccountState {
+                epoch: initial_epoch,
+                vault_epoch: Session::current_epoch(),
+                session: account,
+                visitor_data: None,
+                enrich: EnrichCache::default(),
+            }),
+        }
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub fn set_account(&self, account: Option<Session>) -> u64 {
+        self.set_account_with_vault_epoch(account, Session::current_epoch())
+    }
+
+    pub fn set_account_with_vault_epoch(&self, account: Option<Session>, vault_epoch: u64) -> u64 {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.epoch = guard.epoch.wrapping_add(1);
+        guard.vault_epoch = vault_epoch;
+        guard.session = account;
+        // Never carry signed-in visitorData across account changes or sign-out.
+        guard.visitor_data = None;
+        guard.enrich = EnrichCache::default();
+        let next = guard.epoch;
+        self.epoch.store(next, Ordering::Release);
+        next
+    }
+
+    pub fn clear_enrichment_cache(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.enrich = EnrichCache::default();
+    }
+
+    pub(super) fn cached_ryd(&self, video_id: &str) -> Option<Option<RydVotes>> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .enrich
+            .ryd
+            .get(video_id)
+            .cloned()
+    }
+
+    pub(super) fn store_ryd(&self, video_id: &str, val: Option<RydVotes>) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let c = &mut guard.enrich;
+        if !c.ryd.contains_key(video_id) {
+            if c.ryd_order.len() >= MAX_ENRICH_CACHE
+                && let Some(evict) = c.ryd_order.pop_front()
+            {
+                c.ryd.remove(&evict);
+            }
+            c.ryd_order.push_back(video_id.to_owned());
+        }
+        c.ryd.insert(video_id.to_owned(), val);
+    }
+
+    pub(super) fn cached_dearrow(&self, video_id: &str) -> Option<Option<DeArrowInfo>> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .enrich
+            .dearrow
+            .get(video_id)
+            .cloned()
+    }
+
+    pub(super) fn store_dearrow(&self, video_id: &str, val: Option<DeArrowInfo>) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let c = &mut guard.enrich;
+        if !c.dearrow.contains_key(video_id) {
+            if c.dearrow_order.len() >= MAX_ENRICH_CACHE
+                && let Some(evict) = c.dearrow_order.pop_front()
+            {
+                c.dearrow.remove(&evict);
+            }
+            c.dearrow_order.push_back(video_id.to_owned());
+        }
+        c.dearrow.insert(video_id.to_owned(), val);
+    }
+
+    pub fn account(&self) -> Option<Session> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session
+            .clone()
+    }
+
+    pub fn update_account_name(
+        &self,
+        expected_epoch: u64,
+        expected_login_id: u64,
+        name: String,
+    ) -> Option<(Session, u64)> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.epoch != expected_epoch {
+            return None;
+        }
+        let vault_ep = guard.vault_epoch;
+        let sess = guard.session.as_mut()?;
+        if sess.login_id != expected_login_id {
+            return None;
+        }
+        sess.account_name = Some(name);
+        Some((sess.clone(), vault_ep))
+    }
+
+    pub(crate) fn remember_visitor_for_epoch(&self, expected_epoch: u64, resp: &Value) -> String {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(vis) = resp["responseContext"]["visitorData"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+        {
+            if guard.epoch == expected_epoch {
+                guard.visitor_data = Some(vis.to_owned());
+            }
+            return vis.to_owned();
+        }
+        if guard.epoch == expected_epoch {
+            guard.visitor_data.clone().unwrap_or_default()
+        } else {
+            String::new()
+        }
+    }
+
+    pub(crate) fn remember_visitor(&self, resp: &Value) -> String {
+        self.remember_visitor_for_epoch(self.epoch(), resp)
+    }
+
+    fn snapshot_request_auth(&self) -> (u64, Option<Session>, Option<String>) {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            guard.epoch,
+            guard.session.clone(),
+            guard.visitor_data.clone(),
+        )
+    }
+
+    fn rotate_cookies_if_current(
+        &self,
+        req_epoch: u64,
+        req_login_id: u64,
+        lines: &[String],
+    ) -> Option<(Session, u64)> {
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.epoch != req_epoch {
+            return None;
+        }
+        let vault_epoch = guard.vault_epoch;
+        let sess = guard.session.as_mut()?;
+        if sess.login_id != req_login_id {
+            return None;
+        }
+        if sess.apply_set_cookies(refs) {
+            Some((sess.clone(), vault_epoch))
+        } else {
+            None
+        }
+    }
+
+    pub async fn post_web(&self, endpoint: &str, mut body: Value) -> Result<Value, AppError> {
+        let (req_epoch, signed_in, cached_vis) = self.snapshot_request_auth();
+        let mut client_ctx = json!({
+            "clientName": "WEB",
+            "clientVersion": WEB_VERSION,
+            "hl": "en",
+            "gl": "US",
+        });
+        if let Some(vis) = cached_vis {
+            client_ctx["visitorData"] = Value::String(vis);
+        }
+        body["context"] = json!({"client": client_ctx});
+
+        let mut req = self
+            .http
+            .post(format!(
+                "{}/youtubei/v1/{endpoint}?prettyPrint=false",
+                self.base_url
+            ))
+            .header("User-Agent", WEB_UA)
+            .header("Origin", &self.base_url)
+            .header("Referer", format!("{}/", self.base_url))
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", WEB_VERSION)
+            .timeout(TIMEOUT);
+
+        req = match &signed_in {
+            Some(sess) => sess.sign(req, YOUTUBE).map_err(AppError::Auth)?,
+            None => req.header("Cookie", CONSENT),
+        };
+
+        let resp = req
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| AppError::from_reqwest(endpoint, e))?
+            .error_for_status()
+            .map_err(|e| AppError::from_reqwest(endpoint, e))?;
+
+        if let Some(snap) = signed_in {
+            let lines: Vec<String> = resp
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .filter_map(|v| v.to_str().ok().map(str::to_owned))
+                .collect();
+            if !lines.is_empty()
+                && let Some((updated, vault_epoch)) =
+                    self.rotate_cookies_if_current(req_epoch, snap.login_id, &lines)
+            {
+                drop(tokio::task::spawn_blocking(move || {
+                    let _ = updated.save_for_epoch(vault_epoch);
+                }));
+            }
+        }
+
+        let json = read_bounded_json(resp, endpoint, MAX_INNERTUBE_JSON).await?;
+        if self.epoch() != req_epoch {
+            return Err(AppError::Cancelled);
+        }
+        self.remember_visitor_for_epoch(req_epoch, &json);
+        Ok(json)
+    }
+
+    pub async fn fetch_account_name(&self) -> Result<Option<(u64, String)>, AppError> {
+        let Some(sess) = self.account() else {
+            return Ok(None);
+        };
+        let login_id = sess.login_id;
+        let json = self.post_web("account/account_menu", json!({})).await?;
+        Ok(parse_account_handle(&json).map(|h| (login_id, h)))
+    }
+
+    pub async fn fetch_browse(
+        &self,
+        browse_id: &str,
+        params: Option<&str>,
+    ) -> Result<Vec<VideoCard>, AppError> {
+        let mut body = json!({"browseId": browse_id});
+        if let Some(p) = params {
+            body["params"] = Value::String(p.to_owned());
+        }
+        let json = self.post_web("browse", body).await?;
+        Ok(parse_cards(&json, 48))
+    }
+
+    pub async fn fetch_channel_videos(&self, channel_id: &str) -> Result<Vec<VideoCard>, AppError> {
+        let trimmed = channel_id.trim();
+        let valid = !trimmed.is_empty()
+            && trimmed.len() <= 64
+            && (trimmed.starts_with("UC") || trimmed.starts_with('@'))
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'@' | b'.'));
+        if !valid {
+            return Err(AppError::Parse("invalid channel id".into()));
+        }
+        let cards = self
+            .fetch_browse(trimmed, Some("EgZ2aWRlb3PyBgQKAjoA"))
+            .await?;
+        if !cards.is_empty() {
+            return Ok(cards);
+        }
+        self.fetch_browse(trimmed, None).await
+    }
+
+    pub async fn fetch_suggestions(&self, query: &str) -> Result<Vec<String>, AppError> {
+        let mut url = reqwest::Url::parse("https://suggestqueries.google.com/complete/search")
+            .map_err(|e| AppError::Parse(e.to_string()))?;
+        url.query_pairs_mut()
+            .append_pair("client", "firefox")
+            .append_pair("ds", "yt")
+            .append_pair("q", query);
+        let response = self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| AppError::from_reqwest("search suggestions", e))?;
+        let value = read_bounded_json(response, "search suggestions", 32 * 1024).await?;
+        Ok(value[1]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|text| {
+                !text.is_empty() && text.len() <= 256 && !text.chars().any(char::is_control)
+            })
+            .take(6)
+            .map(str::to_owned)
+            .collect())
+    }
+
+    pub async fn fetch_comments(
+        &self,
+        continuation: &str,
+    ) -> Result<(Vec<Comment>, Option<String>), AppError> {
+        let json = self
+            .post_web("next", json!({"continuation": continuation}))
+            .await?;
+        Ok(parse_comments(&json))
+    }
+
+    #[cfg(test)]
+    pub async fn fetch_captions(&self, base_url: &str) -> Result<Vec<CaptionCue>, AppError> {
+        self.fetch_captions_translated(base_url, None).await
+    }
+
+    pub async fn fetch_captions_translated(
+        &self,
+        base_url: &str,
+        tlang: Option<&str>,
+    ) -> Result<Vec<CaptionCue>, AppError> {
+        if !is_trusted_youtube_https_url(base_url) {
+            return Err(AppError::Playback(
+                "caption URL rejected (untrusted origin)".into(),
+            ));
+        }
+        let mut url = reqwest::Url::parse(base_url)
+            .map_err(|e| AppError::Playback(format!("invalid caption URL: {e}")))?;
+        if !base_url.contains("fmt=") {
+            url.query_pairs_mut().append_pair("fmt", "json3");
+        }
+        if let Some(lang) = tlang.map(str::trim).filter(|l| {
+            (2..=16).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }) {
+            url.query_pairs_mut().append_pair("tlang", lang);
+        }
+        let resp = self
+            .http
+            .get(url)
+            .header("User-Agent", WEB_UA)
+            .timeout(TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| AppError::from_reqwest("caption", e))?
+            .error_for_status()
+            .map_err(|e| AppError::from_reqwest("caption", e))?;
+        let json = read_bounded_json(resp, "caption", MAX_CAPTION_JSON).await?;
+        Ok(parse_json3_cues(&json))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn stale_set_cookie_after_sign_out_cannot_resurrect_account_or_visitor() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (base_url, task) = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    let body = br#"{"responseContext":{"visitorData":"STALE_VISITOR"}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: SIDCC=hijacked_cookie; Path=/; Domain=.youtube.com\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.write_all(body).await;
+                }
+            });
+            (format!("http://{addr}"), task)
+        });
+
+        let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), Some("@alice".into()));
+        let api = Arc::new(InnerTubeSession::with_base_url(base_url, Some(sess)));
+        let api_bg = Arc::clone(&api);
+
+        let res = rt.block_on(async {
+            let h = tokio::spawn(async move { api_bg.post_web("browse", json!({})).await });
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            // Sign out while request is in flight.
+            api.set_account(None);
+            h.await.unwrap()
+        });
+
+        assert_eq!(res, Err(AppError::Cancelled));
+        assert!(api.account().is_none());
+        assert_eq!(api.remember_visitor(&json!({})), "");
+        task.abort();
+    }
+
+    #[test]
+    fn concurrent_set_cookie_rotations_preserve_both_cookies() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (base_url, task) = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                for n in 0..2 {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let _ = sock.read(&mut buf).await;
+                        let cookie_hdr = if n == 0 {
+                            "Set-Cookie: SIDCC=new_sidcc; Path=/; Domain=.youtube.com"
+                        } else {
+                            "Set-Cookie: PREF=new_pref; Path=/; Domain=.youtube.com"
+                        };
+                        let body = br#"{"responseContext":{"visitorData":"VIS_OK"}}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{cookie_hdr}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        let _ = sock.write_all(body).await;
+                    });
+                }
+            });
+            (format!("http://{addr}"), task)
+        });
+
+        let sess = Session::new("SAPISID=s1; SIDCC=old; PREF=oldp".into(), None);
+        // Set explicit stale vault_epoch 0 so test never writes host credential store.
+        let api = Arc::new(InnerTubeSession::with_base_url(base_url, Some(sess)));
+        let _ = api.set_account_with_vault_epoch(api.account(), 0);
+        let a1 = Arc::clone(&api);
+        let a2 = Arc::clone(&api);
+        let (r1, r2) = rt.block_on(async {
+            tokio::join!(
+                a1.post_web("browse", json!({})),
+                a2.post_web("next", json!({}))
+            )
+        });
+        assert!(r1.is_ok());
+        assert!(r2.is_ok());
+        let final_sess = api.account().unwrap();
+        assert_eq!(final_sess.get_cookie("SIDCC"), Some("new_sidcc"));
+        assert_eq!(final_sess.get_cookie("PREF"), Some("new_pref"));
+        task.abort();
+    }
+
+    #[test]
+    fn untrusted_caption_origin_is_rejected() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let api = InnerTubeSession::new(None);
+        let err = rt
+            .block_on(api.fetch_captions("http://127.0.0.1:8080/timedtext"))
+            .unwrap_err();
+        assert!(matches!(err, AppError::Playback(_)));
+    }
+}

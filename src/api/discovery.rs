@@ -1,0 +1,940 @@
+use std::collections::HashSet;
+
+use serde_json::{Value, json};
+
+use crate::error::AppError;
+
+use super::browse_parse::{parse_cards, parse_playlist_cards, text_of};
+use super::links::{is_playlist_id, sanitize_external_https_url, sanitize_image_url};
+use super::{
+    ChannelAbout, ChannelExternalLink, CommunityPost, InnerTubeSession, PollChoice, RemoteTarget,
+    VideoCard, is_channel_id,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchFilter {
+    #[default]
+    All,
+    Videos,
+    Channels,
+    Playlists,
+    Live,
+}
+
+impl SearchFilter {
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Videos,
+        Self::Channels,
+        Self::Playlists,
+        Self::Live,
+    ];
+
+    fn params(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Videos => Some("EgIQAQ=="),
+            Self::Channels => Some("EgIQAg=="),
+            Self::Playlists => Some("EgIQAw=="),
+            Self::Live => Some("EgJAAQ=="),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveryLink {
+    pub title: String,
+    pub target: RemoteTarget,
+}
+
+#[derive(Clone, Debug)]
+pub struct ChannelTab {
+    pub title: String,
+    pub params: Option<String>,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchOption {
+    pub title: String,
+    pub params: Option<String>,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchGroup {
+    pub title: String,
+    pub options: Vec<SearchOption>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaylistAction {
+    Play,
+    Enqueue,
+    Shuffle,
+    SaveLocal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChipOption {
+    pub title: String,
+    pub continuation: Option<String>,
+    pub browse_params: Option<String>,
+    pub search_params: Option<String>,
+    pub selected: bool,
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct BrowsePage {
+    pub videos: Vec<VideoCard>,
+    pub links: Vec<DiscoveryLink>,
+    pub continuation: Option<String>,
+    pub title: String,
+    pub description: String,
+    pub channel_id: Option<String>,
+    pub handle: String,
+    pub verified: bool,
+    pub privacy: String,
+    pub tabs: Vec<ChannelTab>,
+    pub artwork: Option<String>,
+    pub banner: Option<String>,
+    pub byline: String,
+    pub search_groups: Vec<SearchGroup>,
+    pub topic_chips: Vec<ChipOption>,
+    pub channel_search_params: Option<String>,
+    pub posts: Vec<CommunityPost>,
+    pub about: Option<ChannelAbout>,
+}
+
+pub const MAX_BROWSE_ITEMS: usize = 2048;
+
+fn insert_link(page: &mut BrowsePage, id: &str, title: String, is_channel: bool) {
+    let target = if is_channel && is_channel_id(id) {
+        RemoteTarget::Channel(id.to_owned())
+    } else if !is_channel && is_playlist_id(id) {
+        RemoteTarget::Playlist(id.to_owned())
+    } else {
+        return;
+    };
+    if !title.is_empty()
+        && page.links.len() < 100
+        && !page.links.iter().any(|link| link.target == target)
+    {
+        page.links.push(DiscoveryLink { title, target });
+    }
+}
+
+fn collect_links(value: &Value, page: &mut BrowsePage) {
+    match value {
+        Value::Object(map) => {
+            for (key, renderer) in map {
+                match key.as_str() {
+                    "channelRenderer" | "gridChannelRenderer" => {
+                        if let Some(id) = renderer["channelId"].as_str() {
+                            insert_link(page, id, text_of(&renderer["title"]), true);
+                        }
+                    }
+                    "playlistRenderer"
+                    | "gridPlaylistRenderer"
+                    | "compactPlaylistRenderer"
+                    | "compactRadioRenderer" => {
+                        if let Some(id) = renderer["playlistId"].as_str() {
+                            insert_link(page, id, text_of(&renderer["title"]), false);
+                        }
+                    }
+                    "lockupViewModel" => {
+                        if let Some(id) = renderer["contentId"].as_str()
+                            && matches!(
+                                renderer["contentType"].as_str(),
+                                Some("LOCKUP_CONTENT_TYPE_PLAYLIST" | "LOCKUP_CONTENT_TYPE_MIX")
+                            )
+                        {
+                            insert_link(
+                                page,
+                                id,
+                                text_of(&renderer["metadata"]["lockupMetadataViewModel"]["title"]),
+                                false,
+                            );
+                        }
+                    }
+                    _ => collect_links(renderer, page),
+                }
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_links(child, page);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn continuation(value: &Value, depth: usize) -> Option<(usize, &str)> {
+    if let Some(token) = value
+        .pointer("/continuationItemRenderer/continuationEndpoint/continuationCommand/token")
+        .or_else(|| value.pointer("/continuationItemViewModel/continuationCommand/innertubeCommand/continuationCommand/token"))
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty() && t.len() <= 8192)
+    {
+        return Some((depth, token));
+    }
+    match value {
+        Value::Object(map) => map
+            .values()
+            .filter_map(|v| continuation(v, depth + 1))
+            .min_by_key(|p| p.0),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|v| continuation(v, depth + 1))
+            .min_by_key(|p| p.0),
+        _ => None,
+    }
+}
+
+fn search_groups(response: &Value) -> Vec<SearchGroup> {
+    fn find_dialog(value: &Value) -> Option<&Value> {
+        match value {
+            Value::Object(map) => map
+                .get("searchFilterOptionsDialogRenderer")
+                .or_else(|| map.values().find_map(find_dialog)),
+            Value::Array(list) => list.iter().find_map(find_dialog),
+            _ => None,
+        }
+    }
+    find_dialog(response)
+        .and_then(|dialog| dialog["groups"].as_array())
+        .into_iter()
+        .flatten()
+        .take(8)
+        .filter_map(|group| {
+            let group = &group["searchFilterGroupRenderer"];
+            let title = text_of(&group["title"]);
+            let options = group["filters"]
+                .as_array()?
+                .iter()
+                .take(16)
+                .filter_map(|filter| {
+                    let filter = &filter["searchFilterRenderer"];
+                    let title = text_of(&filter["label"]);
+                    let endpoint = filter.pointer("/navigationEndpoint/searchEndpoint")?;
+                    if title.is_empty()
+                        || filter["status"].as_str() == Some("FILTER_STATUS_DISABLED")
+                    {
+                        return None;
+                    }
+                    let params = endpoint["params"]
+                        .as_str()
+                        .filter(|params| params.len() <= 1024)
+                        .map(str::to_owned);
+                    Some(SearchOption {
+                        title,
+                        params,
+                        selected: filter["status"].as_str() == Some("FILTER_STATUS_SELECTED"),
+                    })
+                })
+                .collect::<Vec<_>>();
+            (!options.is_empty()).then_some(SearchGroup { title, options })
+        })
+        .collect()
+}
+
+fn collect_chips(value: &Value, out: &mut Vec<ChipOption>) {
+    if out.len() >= 24 {
+        return;
+    }
+    match value {
+        Value::Object(map) => {
+            if let Some(bar) = map.get("feedFilterChipBarRenderer")
+                && let Some(contents) = bar["contents"].as_array()
+            {
+                for item in contents.iter().take(24) {
+                    let chip = &item["chipCloudChipRenderer"];
+                    let title = text_of(&chip["text"]);
+                    if title.is_empty() {
+                        continue;
+                    }
+                    let ep = &chip["navigationEndpoint"];
+                    let continuation = ep
+                        .pointer("/continuationCommand/token")
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.is_empty() && t.len() <= 8192)
+                        .map(str::to_owned);
+                    let browse_params = ep
+                        .pointer("/browseEndpoint/params")
+                        .and_then(Value::as_str)
+                        .filter(|p| !p.is_empty() && p.len() <= 1024)
+                        .map(str::to_owned);
+                    let search_params = ep
+                        .pointer("/searchEndpoint/params")
+                        .and_then(Value::as_str)
+                        .filter(|p| !p.is_empty() && p.len() <= 1024)
+                        .map(str::to_owned);
+                    if (continuation.is_some()
+                        || browse_params.is_some()
+                        || search_params.is_some())
+                        && !out.iter().any(|c| c.title == title)
+                    {
+                        out.push(ChipOption {
+                            title,
+                            continuation,
+                            browse_params,
+                            search_params,
+                            selected: chip["isSelected"].as_bool().unwrap_or(false),
+                        });
+                    }
+                }
+                return;
+            }
+            for child in map.values() {
+                collect_chips(child, out);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_chips(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_posts(value: &Value, out: &mut Vec<CommunityPost>) {
+    if out.len() >= 100 {
+        return;
+    }
+    match value {
+        Value::Object(map) => {
+            if let Some(bp) = map
+                .get("backstagePostRenderer")
+                .or_else(|| map.get("sharedPostRenderer"))
+            {
+                let id = bp["postId"].as_str().unwrap_or_default().to_owned();
+                let author = text_of(&bp["authorText"]);
+                let published = text_of(&bp["publishedTimeText"]);
+                let text = text_of(&bp["contentText"]);
+                let likes = text_of(&bp["voteCount"]);
+                let reply_count = text_of(
+                    &bp["actionButtons"]["commentActionButtonsRenderer"]["replyButton"]["buttonRenderer"]
+                        ["text"],
+                );
+                let author_avatar = bp["authorThumbnail"]["thumbnails"]
+                    .as_array()
+                    .and_then(|arr| arr.last())
+                    .and_then(|t| t["url"].as_str())
+                    .and_then(sanitize_image_url)
+                    .unwrap_or_default();
+                let image_url = bp
+                    .pointer("/backstageAttachment/backstageImageRenderer/image/thumbnails")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.last())
+                    .and_then(|t| t["url"].as_str())
+                    .and_then(sanitize_image_url);
+                let poll = &bp["backstageAttachment"]["pollRenderer"];
+                let poll_total_votes = text_of(&poll["totalVotes"]);
+                let poll_choices: Vec<PollChoice> = poll["choices"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .take(10)
+                            .filter_map(|c| {
+                                let t = text_of(&c["text"]);
+                                (!t.is_empty()).then(|| PollChoice {
+                                    text: t,
+                                    votes: c["voteRatioIfSelected"]
+                                        .as_f64()
+                                        .map(|r| format!("{:.0}%", r * 100.0))
+                                        .unwrap_or_default(),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let attached_video = parse_cards(&bp["backstageAttachment"], 1)
+                    .into_iter()
+                    .next();
+                if !text.is_empty()
+                    || image_url.is_some()
+                    || !poll_choices.is_empty()
+                    || attached_video.is_some()
+                {
+                    out.push(CommunityPost {
+                        id,
+                        author,
+                        author_avatar,
+                        published,
+                        text,
+                        likes,
+                        reply_count,
+                        image_url,
+                        poll_total_votes,
+                        poll_choices,
+                        attached_video,
+                    });
+                }
+                return;
+            }
+            for child in map.values() {
+                collect_posts(child, out);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_posts(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn find_channel_about(value: &Value) -> Option<ChannelAbout> {
+    fn walk(v: &Value) -> Option<&Value> {
+        match v {
+            Value::Object(map) => map
+                .get("channelAboutFullMetadataRenderer")
+                .or_else(|| map.get("aboutChannelViewModel"))
+                .or_else(|| map.values().find_map(walk)),
+            Value::Array(items) => items.iter().find_map(walk),
+            _ => None,
+        }
+    }
+    let about = walk(value)?;
+    let external_links = about["primaryLinks"]
+        .as_array()
+        .or_else(|| about["links"].as_array())
+        .map(|arr| {
+            arr.iter()
+                .take(16)
+                .filter_map(|item| {
+                    let link = &item["channelExternalLinkViewModel"];
+                    let raw_url = link
+                        .pointer("/link/content")
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            item.pointer("/navigationEndpoint/urlEndpoint/url")
+                                .and_then(Value::as_str)
+                        })
+                        .or_else(|| {
+                            link.pointer(
+                                "/link/commandRuns/0/onTap/innertubeCommand/urlEndpoint/url",
+                            )
+                            .and_then(Value::as_str)
+                        })?;
+                    let clean_url = sanitize_external_https_url(raw_url)?;
+                    let title = text_of(&link["title"]).if_empty_or(|| text_of(&item["title"]));
+                    Some(ChannelExternalLink {
+                        title: if title.is_empty() {
+                            clean_url.clone()
+                        } else {
+                            title
+                        },
+                        url: clean_url,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ChannelAbout {
+        country: text_of(&about["country"]),
+        joined: text_of(&about["joinedDateText"]),
+        total_views: text_of(&about["viewCountText"]),
+        video_count: text_of(&about["videoCountText"]),
+        canonical_url: about["canonicalChannelUrl"]
+            .as_str()
+            .and_then(sanitize_external_https_url)
+            .unwrap_or_default(),
+        external_links,
+    })
+}
+
+trait StrFallback {
+    fn if_empty_or(self, f: impl FnOnce() -> String) -> String;
+}
+
+impl StrFallback for String {
+    fn if_empty_or(self, f: impl FnOnce() -> String) -> String {
+        if self.trim().is_empty() { f() } else { self }
+    }
+}
+
+pub(super) fn continuation_token(value: &Value) -> Option<String> {
+    continuation(value, 0).map(|(_, token)| token.to_owned())
+}
+
+fn parse_page(response: &Value, channel_id: Option<&str>) -> BrowsePage {
+    parse_page_with_mode(response, channel_id, false)
+}
+
+fn parse_page_with_mode(
+    response: &Value,
+    channel_id: Option<&str>,
+    allow_unavailable: bool,
+) -> BrowsePage {
+    let tabs = response
+        .pointer("/contents/twoColumnBrowseResultsRenderer/tabs")
+        .and_then(Value::as_array);
+    let active_content = tabs.and_then(|tabs| {
+        tabs.iter().find_map(|tab| {
+            let tab = &tab["tabRenderer"];
+            (tab["selected"].as_bool() == Some(true))
+                .then(|| tab.get("content"))
+                .flatten()
+        })
+    });
+    let search = response.pointer("/contents/twoColumnSearchResultsRenderer/primaryContents");
+    let content = active_content.or(search).unwrap_or(response);
+    let metadata = &response["metadata"];
+    let channel = &metadata["channelMetadataRenderer"];
+    let playlist = &metadata["playlistMetadataRenderer"];
+    let legacy_header = &response["header"]["c4TabbedHeaderRenderer"];
+    let page_hdr = &response["header"]["pageHeaderRenderer"]["content"]["pageHeaderViewModel"];
+    let playlist_header = &response["header"]["playlistHeaderRenderer"];
+    let header_handle = text_of(&legacy_header["channelHandleText"]);
+    let handle = channel["vanityChannelUrl"]
+        .as_str()
+        .and_then(|u| u.rsplit('/').next())
+        .filter(|h| h.starts_with('@'))
+        .map(str::to_owned)
+        .or_else(|| header_handle.starts_with('@').then_some(header_handle))
+        .unwrap_or_default();
+    let verified = legacy_header["badges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|b| {
+            let r = &b["metadataBadgeRenderer"];
+            r["style"].as_str().is_some_and(|s| s.contains("VERIFIED"))
+                || r["tooltip"]
+                    .as_str()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("Verified"))
+        });
+    let banner = legacy_header["banner"]["thumbnails"]
+        .as_array()
+        .and_then(|arr| arr.last())
+        .and_then(|t| t["url"].as_str())
+        .or_else(|| {
+            page_hdr
+                .pointer("/banner/imageBannerViewModel/image/sources")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.last())
+                .and_then(|t| t["url"].as_str())
+        })
+        .and_then(sanitize_image_url);
+    let artwork = channel
+        .pointer("/avatar/thumbnails/0/url")
+        .or_else(|| {
+            page_hdr.pointer(
+                "/image/decoratedAvatarViewModel/avatar/avatarViewModel/image/sources/0/url",
+            )
+        })
+        .or_else(|| {
+            playlist_header.pointer(
+                "/playlistHeaderBanner/heroPlaylistThumbnailRenderer/thumbnail/thumbnails/0/url",
+            )
+        })
+        .and_then(Value::as_str)
+        .and_then(sanitize_image_url);
+    let videos = if allow_unavailable {
+        parse_playlist_cards(content, MAX_BROWSE_ITEMS)
+    } else {
+        parse_cards(content, MAX_BROWSE_ITEMS)
+    };
+    let mut topic_chips = Vec::new();
+    collect_chips(content, &mut topic_chips);
+    if topic_chips.is_empty() {
+        collect_chips(&response["header"], &mut topic_chips);
+    }
+    let mut posts = Vec::new();
+    collect_posts(content, &mut posts);
+    let about = find_channel_about(content).or_else(|| find_channel_about(response));
+    let mut page = BrowsePage {
+        videos,
+        continuation: continuation_token(content),
+        title: channel["title"]
+            .as_str()
+            .or(playlist["title"].as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| text_of(&page_hdr["title"]["dynamicTextViewModel"]["text"])),
+        description: channel["description"]
+            .as_str()
+            .or(playlist["description"].as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        channel_id: channel_id.map(str::to_owned),
+        handle,
+        verified,
+        privacy: text_of(&playlist_header["privacy"]).if_empty_or(|| {
+            playlist_header["privacyBadge"]["privacyBadgeRenderer"]["tooltip"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        }),
+        artwork,
+        banner,
+        byline: if channel_id.is_some() {
+            text_of(&legacy_header["subscriberCountText"])
+                .if_empty_or(|| text_of(&page_hdr["metadata"]["contentMetadataViewModel"]["metadataRows"][1]["metadataParts"][0]["text"]))
+        } else {
+            text_of(&playlist_header["ownerText"])
+        },
+        search_groups: if search.is_some() {
+            search_groups(response)
+        } else {
+            Vec::new()
+        },
+        topic_chips,
+        posts,
+        about,
+        ..BrowsePage::default()
+    };
+    collect_links(content, &mut page);
+    if let Some(id) = channel_id
+        && let Some(tabs) = tabs
+    {
+        for value in tabs {
+            if let Some(exp) = value.get("expandableTabRenderer")
+                && let Some(params) = exp
+                    .pointer("/endpoint/browseEndpoint/params")
+                    .and_then(Value::as_str)
+                    .filter(|p| !p.is_empty() && p.len() <= 1024)
+            {
+                page.channel_search_params = Some(params.to_owned());
+                continue;
+            }
+            let tab = &value["tabRenderer"];
+            let endpoint = &tab["endpoint"]["browseEndpoint"];
+            let Some(title) = tab["title"].as_str() else {
+                continue;
+            };
+            let selected = tab["selected"].as_bool().unwrap_or(false);
+            if endpoint["browseId"].as_str() != Some(id) && !selected {
+                continue;
+            }
+            page.tabs.push(ChannelTab {
+                title: title.to_owned(),
+                params: endpoint["params"]
+                    .as_str()
+                    .filter(|p| p.len() <= 1024)
+                    .map(str::to_owned),
+                selected,
+            });
+        }
+    }
+    page
+}
+
+impl InnerTubeSession {
+    pub async fn discover_feed(
+        &self,
+        id: &str,
+        params: Option<&str>,
+    ) -> Result<BrowsePage, AppError> {
+        let mut body = json!({"browseId": id});
+        if let Some(params) = params {
+            body["params"] = json!(params);
+        }
+        let response = self.post_web("browse", body).await?;
+        Ok(parse_page_with_mode(
+            &response,
+            is_channel_id(id).then_some(id),
+            id.starts_with("VL"),
+        ))
+    }
+
+    pub async fn discover_channel_search(
+        &self,
+        channel_id: &str,
+        params: Option<&str>,
+        query: &str,
+    ) -> Result<BrowsePage, AppError> {
+        if !is_channel_id(channel_id) {
+            return Err(AppError::Parse("invalid channel ID for search".into()));
+        }
+        let mut body = json!({
+            "browseId": channel_id,
+            "query": query.trim(),
+        });
+        if let Some(p) = params {
+            body["params"] = json!(p);
+        }
+        let response = self.post_web("browse", body).await?;
+        Ok(parse_page(&response, Some(channel_id)))
+    }
+
+    pub async fn discover_search(
+        &self,
+        query: &str,
+        filter: SearchFilter,
+        params: Option<&str>,
+    ) -> Result<BrowsePage, AppError> {
+        let mut body = json!({"query": query});
+        if let Some(params) = params.or_else(|| filter.params()) {
+            body["params"] = json!(params);
+        }
+        let response = self.post_web("search", body).await?;
+        Ok(parse_page(&response, None))
+    }
+
+    pub async fn discover_remote(
+        &self,
+        target: &RemoteTarget,
+        params: Option<&str>,
+    ) -> Result<BrowsePage, AppError> {
+        let id = match target {
+            RemoteTarget::Channel(id)
+                if id.starts_with('@') || id.starts_with("c/") || id.starts_with("user/") =>
+            {
+                let response = self
+                    .post_web("navigation/resolve_url", json!({"url": target.url()}))
+                    .await?;
+                response
+                    .pointer("/endpoint/browseEndpoint/browseId")
+                    .and_then(Value::as_str)
+                    .filter(|id| is_channel_id(id))
+                    .ok_or_else(|| AppError::Unavailable("channel could not be resolved".into()))?
+                    .to_owned()
+            }
+            RemoteTarget::Channel(id) if is_channel_id(id) => id.clone(),
+            RemoteTarget::Playlist(id) if is_playlist_id(id) => format!("VL{id}"),
+            _ => return Err(AppError::Parse("invalid YouTube browse target".into())),
+        };
+        let page = self.discover_feed(&id, params).await?;
+        if page.title.is_empty()
+            && page.videos.is_empty()
+            && page.links.is_empty()
+            && page.posts.is_empty()
+            && page.tabs.is_empty()
+        {
+            return Err(AppError::Unavailable(
+                "this YouTube page could not be read".into(),
+            ));
+        }
+        Ok(page)
+    }
+
+    pub async fn discover_next(&self, search: bool, token: &str) -> Result<BrowsePage, AppError> {
+        let endpoint = if search { "search" } else { "browse" };
+        self.discover_continuation(endpoint, token).await
+    }
+
+    pub async fn discover_related(&self, token: &str) -> Result<BrowsePage, AppError> {
+        self.discover_continuation("next", token).await
+    }
+
+    async fn discover_continuation(
+        &self,
+        endpoint: &'static str,
+        token: &str,
+    ) -> Result<BrowsePage, AppError> {
+        let response = self
+            .post_web(endpoint, json!({"continuation": token}))
+            .await?;
+        let actions = [
+            "onResponseReceivedActions",
+            "onResponseReceivedEndpoints",
+            "onResponseReceivedCommands",
+        ];
+        if let Some(items) = actions.iter().find_map(|key| {
+            response[key].as_array()?.iter().find_map(|value| {
+                value
+                    .pointer("/appendContinuationItemsAction/continuationItems")
+                    .or_else(|| value.pointer("/reloadContinuationItemsCommand/continuationItems"))
+            })
+        }) {
+            return Ok(parse_page_with_mode(items, None, endpoint == "browse"));
+        }
+        let contents = &response["continuationContents"];
+        if contents.is_object() {
+            return Ok(parse_page(contents, None));
+        }
+        Err(AppError::Parse(
+            "YouTube returned an unrecognized continuation".into(),
+        ))
+    }
+
+    pub async fn collect_remote_playlist(&self, id: String) -> Result<BrowsePage, AppError> {
+        let mut playlist = self
+            .discover_remote(&RemoteTarget::Playlist(id), None)
+            .await?;
+        let mut consumed = HashSet::new();
+        while let Some(token) = playlist.continuation.take() {
+            if playlist.videos.len() >= MAX_BROWSE_ITEMS
+                || consumed.len() >= 64
+                || !consumed.insert(token.clone())
+            {
+                return Err(AppError::Unavailable(
+                    "playlist exceeded the page limit or repeated a continuation".into(),
+                ));
+            }
+            let page = self.discover_next(false, &token).await?;
+            if playlist.videos.len() + page.videos.len() > MAX_BROWSE_ITEMS {
+                return Err(AppError::Unavailable(
+                    "playlist exceeded the video limit".into(),
+                ));
+            }
+            playlist.videos.extend(page.videos);
+            playlist.continuation = page.continuation;
+        }
+        Ok(playlist)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_primary_channel_and_playlist_results_with_continuation() {
+        let page = parse_page(
+            &json!({
+                "contents": {"twoColumnSearchResultsRenderer": {"primaryContents": [
+                    {"channelRenderer": {"channelId": "UC0123456789012345678901", "title": {"simpleText": "Channel"}}},
+                    {"playlistRenderer": {"playlistId": "PLtest", "title": {"simpleText": "Playlist"}}},
+                    {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "page-two"}}}}
+                ], "secondaryContents": {"playlistRenderer": {"playlistId": "PLother", "title": {"simpleText": "Other"}}}}}
+            }),
+            None,
+        );
+        assert_eq!(page.links.len(), 2);
+        assert_eq!(
+            page.links[1].target,
+            RemoteTarget::Playlist("PLtest".into())
+        );
+        assert_eq!(page.continuation.as_deref(), Some("page-two"));
+    }
+
+    #[test]
+    fn extracts_continuation_from_modern_playlist_view_model() {
+        let page = parse_page(
+            &json!({"contents": [
+                {"lockupViewModel": {"contentId": "aqz-KE-bpKQ",
+                    "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                    "metadata": {"lockupMetadataViewModel": {"title": {"content": "A video"}}}}},
+                {"continuationItemViewModel": {"continuationCommand": {"innertubeCommand": {
+                    "continuationCommand": {"token": "next-playlist-page"}
+                }}}}
+            ]}),
+            None,
+        );
+        assert_eq!(page.videos.len(), 1);
+        assert_eq!(page.continuation.as_deref(), Some("next-playlist-page"));
+    }
+
+    #[test]
+    fn channel_pages_only_parse_selected_content_and_channel_tabs() {
+        let id = "UC0123456789012345678901";
+        let page = parse_page(
+            &json!({
+                "metadata": {"channelMetadataRenderer": {"title": "Channel", "description": "About"}},
+                "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [
+                    {"tabRenderer": {"title": "Home", "selected": true, "content": [
+                        {"videoRenderer": {"videoId": "aqz-KE-bpKQ", "title": {"simpleText": "Video"}}}
+                    ]}},
+                    {"tabRenderer": {"title": "Videos", "endpoint": {"browseEndpoint": {"browseId": id, "params": "video-tab"}}}},
+                    {"tabRenderer": {"title": "Invalid", "endpoint": {"browseEndpoint": {"browseId": "FEhistory"}}}}
+                ]}}
+            }),
+            Some(id),
+        );
+        assert_eq!(page.title, "Channel");
+        assert_eq!(page.videos[0].id, "aqz-KE-bpKQ");
+        assert_eq!(page.tabs.len(), 2);
+        assert_eq!(page.tabs[1].params.as_deref(), Some("video-tab"));
+    }
+
+    #[test]
+    fn parses_channel_metadata_about_links_community_polls_chips_and_mixes() {
+        let cid = "UC0123456789012345678901";
+        let page = parse_page(
+            &json!({
+                "header": {"c4TabbedHeaderRenderer": {
+                    "title": "Test Creator",
+                    "channelHandleText": {"runs": [{"text": "@testcreator"}]},
+                    "badges": [{"metadataBadgeRenderer": {"tooltip": "Verified"}}],
+                    "banner": {"thumbnails": [{"url": "https://yt3.googleusercontent.com/banner=w1080"}]},
+                    "subscriberCountText": {"simpleText": "1.2M subscribers"}
+                }},
+                "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [
+                    {"tabRenderer": {"title": "Videos", "selected": true, "content": {
+                        "richGridRenderer": {
+                            "header": {"feedFilterChipBarRenderer": {"contents": [
+                                {"chipCloudChipRenderer": {"text": {"simpleText": "Latest"}, "isSelected": true, "navigationEndpoint": {"continuationCommand": {"token": "chip-latest"}}}},
+                                {"chipCloudChipRenderer": {"text": {"simpleText": "Popular"}, "isSelected": false, "navigationEndpoint": {"continuationCommand": {"token": "chip-popular"}}}}
+                            ]}},
+                            "contents": [{"lockupViewModel": {
+                                "contentId": "RDaqz-KE-bpKQ",
+                                "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                                "metadata": {"lockupMetadataViewModel": {"title": {"content": "Mix - Test"}}}
+                            }}]
+                        }
+                    }}},
+                    {"tabRenderer": {"title": "Posts", "endpoint": {"browseEndpoint": {"browseId": cid, "params": "posts-tab"}}}},
+                    {"expandableTabRenderer": {"title": "Search", "endpoint": {"browseEndpoint": {"browseId": cid, "params": "ch-search-params"}}}}
+                ]}},
+                "onResponseReceivedEndpoints": [{"showEngagementPanelEndpoint": {"engagementPanel": {
+                    "engagementPanelSectionListRenderer": {"content": {"sectionListRenderer": {"contents": [{
+                        "itemSectionRenderer": {"contents": [{"aboutChannelRenderer": {"metadata": {"aboutChannelViewModel": {
+                            "country": "United States",
+                            "joinedDateText": {"content": "Joined Jan 1, 2020"},
+                            "viewCountText": "10,000 views",
+                            "videoCountText": "120 videos",
+                            "canonicalChannelUrl": "https://www.youtube.com/@testcreator",
+                            "links": [
+                                {"channelExternalLinkViewModel": {"title": {"content": "Docs"}, "link": {"content": "https://docs.example.org"}}},
+                                {"channelExternalLinkViewModel": {"title": {"content": "Bad"}, "link": {"content": "javascript:alert(1)"}}}
+                            ]
+                        }}}}]}
+                    }]}}}
+                }}}]
+            }),
+            Some(cid),
+        );
+        assert_eq!(page.handle, "@testcreator");
+        assert!(page.verified);
+        assert_eq!(
+            page.banner.as_deref(),
+            Some("https://yt3.googleusercontent.com/banner=w1080")
+        );
+        assert_eq!(page.topic_chips.len(), 2);
+        assert_eq!(
+            page.topic_chips[1].continuation.as_deref(),
+            Some("chip-popular")
+        );
+        assert_eq!(
+            page.channel_search_params.as_deref(),
+            Some("ch-search-params")
+        );
+        let posts_page = parse_page(
+            &json!({
+                "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [
+                    {"tabRenderer": {"title": "Posts", "selected": true, "content": [
+                        {"backstagePostRenderer": {
+                            "postId": "Ugpost123",
+                            "authorText": {"simpleText": "Test Creator"},
+                            "publishedTimeText": {"simpleText": "3 hours ago"},
+                            "contentText": {"simpleText": "Vote below!"},
+                            "voteCount": {"simpleText": "55"},
+                            "backstageAttachment": {"pollRenderer": {"choices": [
+                                {"text": {"simpleText": "Rust"}, "voteRatioIfSelected": 0.8},
+                                {"text": {"simpleText": "C++"}}
+                            ]}}
+                        }}
+                    ]}}
+                ]}}
+            }),
+            Some(cid),
+        );
+        assert_eq!(posts_page.posts.len(), 1);
+        assert_eq!(posts_page.posts[0].poll_choices.len(), 2);
+        assert_eq!(posts_page.posts[0].poll_choices[0].votes, "80%");
+        let about = page.about.expect("about panel parsed");
+        assert_eq!(about.country, "United States");
+        assert_eq!(about.external_links.len(), 1);
+        assert_eq!(about.external_links[0].url, "https://docs.example.org/");
+        assert!(
+            page.links.iter().any(|l| {
+                matches!(&l.target, RemoteTarget::Playlist(id) if id == "RDaqz-KE-bpKQ")
+            })
+        );
+    }
+}

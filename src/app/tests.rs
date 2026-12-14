@@ -1,0 +1,1697 @@
+use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+
+use crate::api::{
+    CaptionCue, CaptionTrack, Chapter, DynamicRange, MediaFormat, PlayerStreams, SkipSegment,
+    VISIONOS_UA, VideoCard, WatchDetails, WatchLoad,
+};
+use crate::auth::Session;
+use crate::backend::{BgMessage, BrowseTab};
+use crate::error::AppError;
+use crate::mpv::state::{EndReason, PlaybackPhase};
+use crate::mpv::{MpvSignal, PendingRestore, ToneMapping};
+use crate::streams::net::{BufferProfile, PowerMode};
+use crate::streams::quality::QualityMode;
+use crate::ui::UiAction;
+
+use super::actions::parse_initial_route;
+use super::state::{Route, YtApp};
+
+fn center_for_label(out: &egui::FullOutput, label: &str) -> Option<Pos2> {
+    out.platform_output.accesskit_update.as_ref().and_then(|u| {
+        u.nodes.iter().find_map(|(_, n)| {
+            (n.label() == Some(label) || n.value() == Some(label))
+                .then_some(n.bounds()?)
+                .map(|b| {
+                    pos2(
+                        (b.x0 as f32 + b.x1 as f32) * 0.5,
+                        (b.y0 as f32 + b.y1 as f32) * 0.5,
+                    )
+                })
+        })
+    })
+}
+
+fn click_pos(ctx: &egui::Context, pos: Pos2, mut draw: impl FnMut(&mut egui::Ui)) {
+    for events in [
+        vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+    ] {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(raw, &mut draw).textures_delta.clear();
+    }
+}
+
+#[test]
+fn parses_initial_routes_from_args() {
+    assert_eq!(parse_initial_route(&[]), Route::Feed(BrowseTab::Home));
+    assert_eq!(
+        parse_initial_route(&["5C_HPTJg5ek".into()]),
+        Route::Watch("5C_HPTJg5ek".into())
+    );
+    assert_eq!(
+        parse_initial_route(&["rust".into(), "lang".into()]),
+        Route::Search("rust lang".into())
+    );
+}
+
+#[test]
+fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = YtApp::new_headless();
+
+    fn run_app(ctx: &egui::Context, raw: RawInput, app: &mut YtApp) -> egui::FullOutput {
+        let mut out = ctx.run_ui(raw, |ui| app.draw_app(ui, None));
+        out.textures_delta.clear();
+        out
+    }
+
+    // 1. Signed-out Home empty falls back to Music Discover with note.
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Home,
+        cards: Ok(crate::api::BrowsePage::default()),
+    });
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240.0, 1200.0))),
+        ..Default::default()
+    };
+    let _ = run_app(&ctx, raw.clone(), &mut app);
+    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Music));
+    assert!(app.feed_note.is_some());
+
+    // 2. Inject cards, open Watch, inject WatchLoad + SponsorBlock + Captions.
+    let sample_card = VideoCard {
+        id: "5C_HPTJg5ek".into(),
+        title: "Rust in 100 Seconds".into(),
+        channel: "Fireship".into(),
+        meta: "2.7M views".into(),
+        duration: "02:29".into(),
+        thumbnail_url: String::new(),
+        ..Default::default()
+    };
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Music,
+        cards: Ok(crate::api::BrowsePage {
+            videos: vec![sample_card.clone()],
+            ..Default::default()
+        }),
+    });
+    let _ = run_app(&ctx, raw.clone(), &mut app);
+    assert_eq!(app.feed_cards.len(), 1);
+
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    let load = WatchLoad {
+        streams: PlayerStreams {
+            video_id: "5C_HPTJg5ek".into(),
+            title: "Rust in 100 Seconds".into(),
+            author: "Fireship".into(),
+            is_live: false,
+            videos: vec![MediaFormat {
+                itag: 401,
+                is_video: true,
+                codec: "av01".into(),
+                width: 3840,
+                height: 2160,
+                fps: 30,
+                bitrate: 10_000_000,
+                content_length: Some(50_000_000),
+                dynamic_range: DynamicRange::Sdr,
+                bit_depth: 8,
+                audio_lang: None,
+                audio_label: None,
+                is_default_audio: false,
+                url: "https://example.invalid/v".into(),
+            }],
+            audios: vec![MediaFormat {
+                itag: 251,
+                is_video: false,
+                codec: "opus".into(),
+                width: 0,
+                height: 0,
+                fps: 0,
+                bitrate: 160_000,
+                content_length: Some(2_000_000),
+                dynamic_range: DynamicRange::Sdr,
+                bit_depth: 0,
+                audio_lang: Some("en".into()),
+                audio_label: Some("English".into()),
+                is_default_audio: true,
+                url: "https://example.invalid/a".into(),
+            }],
+            hls_manifest_url: Some("https://example.invalid/m.m3u8".into()),
+            captions: vec![CaptionTrack {
+                lang: "en".into(),
+                label: "English".into(),
+                base_url: "https://example.invalid/c".into(),
+                is_auto: false,
+            }],
+            translation_languages: Vec::new(),
+            playback_ua: VISIONOS_UA.to_owned(),
+        },
+        details: WatchDetails {
+            title: "Rust in 100 Seconds".into(),
+            channel: "Fireship".into(),
+            channel_id: "UCsBjURrPoezykLs9EqgamOA".into(),
+            channel_avatar: String::new(),
+            subscribers: "4M subscribers".into(),
+            views: "2.7M views".into(),
+            published: "Oct 12, 2021".into(),
+            description: "0:00 Intro\n1:00 Borrow Checker".into(),
+            chapters: vec![Chapter {
+                label: "0:00".into(),
+                title: "Intro".into(),
+                secs: 0.0,
+            }],
+            related: vec![sample_card],
+            related_token: None,
+            comments_token: None,
+            ..Default::default()
+        },
+    };
+    app.backend.send_test(BgMessage::SponsorSegments {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        segs: vec![SkipSegment {
+            category: "outro".into(),
+            start: 144.0,
+            end: 148.0,
+        }],
+    });
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(load)),
+    });
+    let out = run_app(&ctx, raw.clone(), &mut app);
+    assert!(app.watch.is_some());
+    assert_eq!(app.sponsor_segments.len(), 1);
+
+    // 3. Toggle Fullscreen -> Exit Fullscreen -> Back -> Mini-bar Return.
+    let fs_pos = center_for_label(&out, "Fullscreen").expect("Fullscreen button missing");
+    click_pos(&ctx, fs_pos, |ui| app.draw_app(ui, None));
+    assert!(app.fullscreen);
+    let exit_out = run_app(&ctx, raw.clone(), &mut app);
+    let exit_pos = center_for_label(&exit_out, "Exit Full").expect("Exit Full button missing");
+    click_pos(&ctx, exit_pos, |ui| app.draw_app(ui, None));
+    assert!(!app.fullscreen);
+
+    app.go_back(&ctx);
+    let back_out = run_app(&ctx, raw.clone(), &mut app);
+    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Music));
+    let ret_pos = center_for_label(&back_out, "Return to Watch")
+        .expect("Mini-player Return to Watch missing");
+    click_pos(&ctx, ret_pos, |ui| app.draw_app(ui, None));
+    assert_eq!(*app.current_route(), Route::Watch("5C_HPTJg5ek".into()));
+
+    // 4. Signed-out Subscriptions shows Google login button cleanly.
+    app.navigate(Route::Feed(BrowseTab::Subscriptions), &ctx);
+    let sub_out = run_app(&ctx, raw, &mut app);
+    assert!(center_for_label(&sub_out, "Sign in with Google").is_some());
+}
+
+fn mock_watch(video_id: &str, title: &str) -> WatchLoad {
+    WatchLoad {
+        streams: PlayerStreams {
+            video_id: video_id.to_owned(),
+            title: title.to_owned(),
+            author: "Channel".into(),
+            is_live: false,
+            videos: Vec::new(),
+            audios: Vec::new(),
+            hls_manifest_url: None,
+            captions: vec![
+                CaptionTrack {
+                    lang: "en".into(),
+                    label: "English".into(),
+                    base_url: "https://www.youtube.com/api/timedtext?v=a".into(),
+                    is_auto: false,
+                },
+                CaptionTrack {
+                    lang: "es".into(),
+                    label: "Spanish".into(),
+                    base_url: "https://www.youtube.com/api/timedtext?v=b".into(),
+                    is_auto: false,
+                },
+            ],
+            translation_languages: Vec::new(),
+            playback_ua: VISIONOS_UA.to_owned(),
+        },
+        details: WatchDetails {
+            title: title.to_owned(),
+            channel: "Channel".into(),
+            channel_id: "UCmockchannel".into(),
+            channel_avatar: String::new(),
+            subscribers: String::new(),
+            views: String::new(),
+            published: String::new(),
+            description: String::new(),
+            chapters: Vec::new(),
+            related: Vec::new(),
+            related_token: None,
+            comments_token: None,
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn stale_async_generations_a_b_a_and_signout_epoch_are_dropped() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+
+    // Rapid Watch(A) -> Watch(B) -> Watch(A): stale response for first A must be ignored.
+    app.navigate(Route::Watch("AAAAAAAAAAA".into()), &ctx);
+    let first_a_gen = app.watch_gen;
+    app.navigate(Route::Watch("BBBBBBBBBBB".into()), &ctx);
+    let _b_gen = app.watch_gen;
+    app.navigate(Route::Watch("AAAAAAAAAAA".into()), &ctx);
+    let third_a_gen = app.watch_gen;
+    assert!(third_a_gen > first_a_gen);
+
+    // Late error & payload from first_a_gen must NOT overwrite current watch or clear loading_watch.
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: first_a_gen,
+        video_id: "AAAAAAAAAAA".into(),
+        res: Err(AppError::Network(
+            "stale failure for url (https://example.invalid/?sig=SECRET_LEAK)".into(),
+        )),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.loading_watch);
+    assert!(app.error.is_none());
+
+    // Current gen loads cleanly.
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: third_a_gen,
+        video_id: "AAAAAAAAAAA".into(),
+        res: Ok(Box::new(mock_watch("AAAAAAAAAAA", "Fresh A"))),
+    });
+    app.drain_messages(&ctx);
+    assert!(!app.loading_watch);
+    assert_eq!(app.watch.as_ref().unwrap().details.title, "Fresh A");
+
+    // Rapid caption toggle 0 -> 1 -> Off drops late track 0 cues.
+    app.select_caption(Some(0), &ctx);
+    let stale_cap_gen = app.captions_gen;
+    app.select_caption(None, &ctx);
+    app.backend.send_test(BgMessage::Captions {
+        epoch: app.account_epoch,
+        gen_id: stale_cap_gen,
+        video_id: "AAAAAAAAAAA".into(),
+        idx: 0,
+        res: Ok(vec![CaptionCue {
+            start_ms: 0,
+            end_ms: 1000,
+            text: "stale cue".into(),
+        }]),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.caption_cues.is_empty());
+
+    // Cancellation errors never flash a UI error banner.
+    app.backend.send_test(BgMessage::Error(AppError::Cancelled));
+    app.drain_messages(&ctx);
+    assert!(app.error.is_none());
+
+    // Sign-out bumps account_epoch and drops pre-signout Feed / AccountName responses.
+    app.navigate(Route::Feed(BrowseTab::Home), &ctx);
+    let pre_signout_epoch = app.account_epoch;
+    let pre_list_gen = app.list_gen;
+    app.backend.api.set_account(Some(Session::new(
+        "SAPISID=abc".into(),
+        Some("@alice".into()),
+    )));
+    app.apply_actions(vec![UiAction::SignOut], &ctx);
+    assert!(app.account_epoch > pre_signout_epoch);
+    assert!(app.account_name.is_none());
+    assert!(app.backend.api.account().is_none());
+
+    app.backend.send_test(BgMessage::AccountName {
+        epoch: pre_signout_epoch,
+        login_id: 1,
+        name: Some("@stale_alice".into()),
+    });
+    app.backend.send_test(BgMessage::Feed {
+        epoch: pre_signout_epoch,
+        gen_id: pre_list_gen,
+        tab: BrowseTab::Home,
+        cards: Ok(crate::api::BrowsePage {
+            videos: vec![VideoCard {
+                id: "AAAAAAAAAAA".into(),
+                title: "Stale Feed".into(),
+                channel: "Ch".into(),
+                meta: String::new(),
+                duration: String::new(),
+                thumbnail_url: String::new(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.account_name.is_none());
+    assert!(app.feed_cards.is_empty());
+
+    // Stale RecoveredStreams for an old watch_gen never replaces the active video streams.
+    app.navigate(Route::Watch("AAAAAAAAAAA".into()), &ctx);
+    let old_gen = app.watch_gen;
+    app.navigate(Route::Watch("BBBBBBBBBBB".into()), &ctx);
+    let b_gen = app.watch_gen;
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: b_gen,
+        video_id: "BBBBBBBBBBB".into(),
+        res: Ok(Box::new(mock_watch("BBBBBBBBBBB", "Video B"))),
+    });
+    app.drain_messages(&ctx);
+    app.backend.send_test(BgMessage::RecoveredStreams {
+        epoch: app.account_epoch,
+        gen_id: old_gen,
+        video_id: "AAAAAAAAAAA".into(),
+        res: Ok(Box::new(
+            mock_watch("AAAAAAAAAAA", "Stale Recovery").streams,
+        )),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.watch.as_ref().unwrap().streams.video_id, "BBBBBBBBBBB");
+
+    // Selected audio language resets cleanly when navigating to a new video.
+    app.apply_actions(vec![UiAction::SelectAudioLang(Some("es".into()))], &ctx);
+    assert_eq!(app.audio_lang.as_deref(), Some("es"));
+    app.navigate(Route::Watch("CCCCCCCCCCC".into()), &ctx);
+    assert_eq!(app.audio_lang, None);
+}
+
+#[test]
+fn playback_controls_stats_audio_hdr_and_autoplay_advance() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = YtApp::new_headless();
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240.0, 1200.0))),
+        ..Default::default()
+    };
+
+    app.navigate(Route::Watch("AAAAAAAAAAA".into()), &ctx);
+    let mut load = mock_watch("AAAAAAAAAAA", "Current Video");
+    load.details.related.push(VideoCard {
+        id: "NEXTVIDEO01".into(),
+        title: "Next Up".into(),
+        channel: "Channel".into(),
+        meta: String::new(),
+        duration: String::new(),
+        thumbnail_url: String::new(),
+        ..Default::default()
+    });
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "AAAAAAAAAAA".into(),
+        res: Ok(Box::new(load)),
+    });
+    ctx.run_ui(raw.clone(), |ui| app.draw_app(ui, None))
+        .textures_delta
+        .clear();
+
+    // Audio, speed, HDR tone mapping, interpolation, and audio device state clamping & updates.
+    app.apply_actions(
+        vec![
+            UiAction::SetVolume(150.0),
+            UiAction::SetSpeed(3.5),
+            UiAction::ToggleLoudnorm,
+            UiAction::SelectToneMapping(ToneMapping::Bt2390),
+            UiAction::ToggleInterpolation,
+            UiAction::SelectAudioDevice("wasapi/headset".into()),
+        ],
+        &ctx,
+    );
+    assert_eq!(app.volume, 100.0);
+    assert_eq!(app.speed, 2.0);
+    assert!(app.loudnorm);
+    assert_eq!(app.tone_mapping, ToneMapping::Bt2390);
+    assert!(app.interpolation);
+    assert_eq!(app.selected_audio_device, "wasapi/headset");
+
+    app.apply_actions(
+        vec![UiAction::SetVolume(-10.0), UiAction::SetSpeed(0.1)],
+        &ctx,
+    );
+    assert_eq!(app.volume, 0.0);
+    assert_eq!(app.speed, 0.25);
+
+    // ToggleStats renders the Stats for Nerds drawer in UI.
+    app.apply_actions(vec![UiAction::ToggleStats], &ctx);
+    assert!(app.show_stats);
+    let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_app(ui, None));
+    out.textures_delta.clear();
+    assert!(center_for_label(&out, "Stats").is_some());
+    assert!(center_for_label(&out, "Stats for Nerds").is_some());
+
+    // Frame step pauses user intent; Stop clears back to Idle.
+    app.apply_actions(vec![UiAction::FrameStep(true)], &ctx);
+    assert!(app.playback.user_paused);
+    app.apply_actions(vec![UiAction::Stop], &ctx);
+    assert_eq!(app.playback.phase, PlaybackPhase::Idle);
+    assert_eq!(app.status.phase, PlaybackPhase::Idle);
+
+    // Re-enabling HW decode after fallback clears fallback counter.
+    app.hwdec_on = false;
+    app.playback.hwdec_fallbacks = 1;
+    app.apply_actions(vec![UiAction::ToggleHwdec], &ctx);
+    assert!(app.hwdec_on);
+    assert_eq!(app.playback.hwdec_fallbacks, 0);
+
+    // Loop suppresses autoplay; disabling loop allows clean EOF to navigate to related[0].
+    app.playback.begin_load(
+        "mem://a".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.handle_mpv_signals(&[MpvSignal::StartFile {
+        playlist_entry_id: 1,
+        path: "mem://a".into(),
+    }]);
+    app.playback.phase = PlaybackPhase::Playing;
+    app.apply_actions(vec![UiAction::ToggleLoop, UiAction::ToggleAutoplay], &ctx);
+    assert!(app.loop_enabled && app.autoplay_next);
+    app.handle_mpv_signals(&[MpvSignal::EndFile {
+        playlist_entry_id: 1,
+        reason: EndReason::Eof,
+        error_code: 0,
+        error_text: String::new(),
+    }]);
+    assert_eq!(app.pending_autoplay, None);
+
+    app.playback.begin_load(
+        "mem://a".into(),
+        2,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.handle_mpv_signals(&[MpvSignal::StartFile {
+        playlist_entry_id: 2,
+        path: "mem://a".into(),
+    }]);
+    app.playback.phase = PlaybackPhase::Playing;
+    app.apply_actions(vec![UiAction::ToggleLoop], &ctx);
+    app.handle_mpv_signals(&[MpvSignal::EndFile {
+        playlist_entry_id: 2,
+        reason: EndReason::Eof,
+        error_code: 0,
+        error_text: String::new(),
+    }]);
+    assert_eq!(app.pending_autoplay.as_deref(), Some("NEXTVIDEO01"));
+    let mut next_out = ctx.run_ui(raw, |ui| app.draw_app(ui, None));
+    next_out.textures_delta.clear();
+    assert_eq!(*app.current_route(), Route::Watch("NEXTVIDEO01".into()));
+}
+
+#[test]
+fn buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = YtApp::new_headless();
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240.0, 1200.0))),
+        ..Default::default()
+    };
+
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    let mut load = mock_watch("5C_HPTJg5ek", "ABR Test Video");
+    load.streams.videos = vec![
+        MediaFormat {
+            itag: 401,
+            is_video: true,
+            codec: "av01".into(),
+            width: 3840,
+            height: 2160,
+            fps: 60,
+            bitrate: 18_000_000,
+            content_length: Some(50_000_000),
+            dynamic_range: DynamicRange::Sdr,
+            bit_depth: 8,
+            audio_lang: None,
+            audio_label: None,
+            is_default_audio: false,
+            url: "https://rr1.googlevideo.com/videoplayback?sig=SECRET_SIG".into(),
+        },
+        MediaFormat {
+            itag: 399,
+            is_video: true,
+            codec: "av01".into(),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate: 4_500_000,
+            content_length: Some(15_000_000),
+            dynamic_range: DynamicRange::Sdr,
+            bit_depth: 8,
+            audio_lang: None,
+            audio_label: None,
+            is_default_audio: false,
+            url: "https://rr1.googlevideo.com/videoplayback?sig=SECRET_SIG_1080".into(),
+        },
+    ];
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(load)),
+    });
+    app.drain_messages(&ctx);
+
+    // 1. Buffer profile selection updates telemetry budget & profile.
+    app.apply_actions(
+        vec![UiAction::SelectBufferProfile(BufferProfile::LowLatency)],
+        &ctx,
+    );
+    assert_eq!(app.buffer_profile, BufferProfile::LowLatency);
+    assert_eq!(app.net_telemetry.profile, BufferProfile::LowLatency);
+    assert_eq!(
+        app.net_telemetry.http_budget_bytes,
+        BufferProfile::LowLatency.budgets().total_http_bytes
+    );
+
+    // 2. Playing -> Buffering -> Playing records mid-playback rebuffer count and duration.
+    app.playback.begin_load(
+        "mem://a".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "mem://a".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "mem://a".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    app.status.buffering = true;
+    app.handle_mpv_signals(&[]);
+    assert_eq!(app.rebuffer_count, 1);
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    app.status.buffering = false;
+    app.handle_mpv_signals(&[]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    assert!(app.rebuffer_ms >= 5);
+
+    // 3. Sustained low throughput triggers ABR downgrade from 2160p -> 1080p in Auto mode.
+    app.current_video_height = 2160;
+    app.video_bitrate = 18_000_000;
+    app.audio_bitrate = 128_000;
+    app.status.cache_secs = 2.0;
+    app.status.paused = false;
+    app.playback.user_paused = false;
+    app.net_telemetry.est_bps = 7_000_000.0;
+    app.net_telemetry.downloaded_bytes = 2_000_000;
+    let t0 = std::time::Instant::now();
+    app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
+    app.evaluate_abr(t0);
+    app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
+    app.evaluate_abr(t0 + std::time::Duration::from_secs(3));
+    assert_eq!(app.abr_max_height, Some(1080));
+    assert!(
+        app.abr_note
+            .as_deref()
+            .is_some_and(|n| n.contains("2160p -> 1080p"))
+    );
+
+    // 4. Manual quality overrides ABR and prevents auto downgrades.
+    app.apply_actions(
+        vec![UiAction::SelectQuality(QualityMode::Manual {
+            height: 2160,
+            fps: Some(60),
+        })],
+        &ctx,
+    );
+    assert_eq!(app.abr_max_height, None);
+    assert_eq!(app.abr_note, None);
+    app.current_video_height = 2160;
+    app.last_abr_eval = t0;
+    app.evaluate_abr(t0 + std::time::Duration::from_secs(30));
+    assert_eq!(app.abr_max_height, None);
+
+    // 5. Stats for Nerds displays network metrics with zero URL/credential leakage.
+    app.apply_actions(vec![UiAction::ToggleStats], &ctx);
+    ctx.run_ui(raw.clone(), |ui| app.draw_app(ui, None))
+        .textures_delta
+        .clear();
+    let mut out = ctx.run_ui(raw, |ui| app.draw_app(ui, None));
+    out.textures_delta.clear();
+    let labels: Vec<String> = out
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .map(|u| {
+            u.nodes
+                .iter()
+                .flat_map(|(_, n)| [n.label(), n.value()])
+                .flatten()
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        labels.iter().any(|l| l.contains("Stats for Nerds")),
+        "missing Stats header in {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|l| l.contains("Net Est:")),
+        "missing Net Est in {labels:?}"
+    );
+    assert!(labels.iter().any(|l| l.contains("Buffers:")));
+    assert!(labels.iter().any(|l| l.contains("Cache Hit/Miss:")));
+    for l in &labels {
+        assert!(!l.contains("https://"));
+        assert!(!l.contains("SECRET_SIG"));
+        assert!(!l.contains("SAPISID"));
+        assert!(!l.contains("Cookie"));
+    }
+}
+
+#[test]
+fn stops_quick_recovery_loop_after_brief_restarts() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Recovery Cap Test"))),
+    });
+    app.drain_messages(&ctx);
+
+    for attempt in 1..=3 {
+        app.playback.begin_load(
+            format!("ytchunk://{attempt}"),
+            attempt as u64,
+            PendingRestore {
+                seek_pos: None,
+                paused: false,
+            },
+            false,
+            attempt > 1,
+        );
+        app.handle_mpv_signals(&[
+            MpvSignal::StartFile {
+                playlist_entry_id: attempt as i64,
+                path: format!("ytchunk://{attempt}"),
+            },
+            MpvSignal::FileLoaded {
+                path: format!("ytchunk://{attempt}"),
+            },
+            MpvSignal::PlaybackRestart,
+        ]);
+        app.handle_mpv_signals(&[MpvSignal::EndFile {
+            playlist_entry_id: attempt as i64,
+            reason: EndReason::Error,
+            error_code: -1,
+            error_text: "403 mid-stream".into(),
+        }]);
+        assert_eq!(app.playback.phase, PlaybackPhase::Recovering);
+        assert!(app.error.is_none());
+    }
+
+    // 4th quick failure after a brief restart breaks out of recovery loop into Error.
+    app.playback.begin_load(
+        "ytchunk://4".into(),
+        4,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        true,
+    );
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 4,
+            path: "ytchunk://4".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://4".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    app.handle_mpv_signals(&[MpvSignal::EndFile {
+        playlist_entry_id: 4,
+        reason: EndReason::Error,
+        error_code: -1,
+        error_text: "403 mid-stream".into(),
+    }]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Error);
+    assert!(app.error.is_some());
+}
+
+#[test]
+fn power_mode_switches_budgets_and_respects_pinned_quality() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.apply_actions(
+        vec![UiAction::SelectPowerMode(PowerMode::BatterySaver)],
+        &ctx,
+    );
+    assert_eq!(app.power_mode, PowerMode::BatterySaver);
+    assert_eq!(app.buffer_profile, BufferProfile::MemorySaver);
+    assert_eq!(app.quality, QualityMode::BatterySaver);
+
+    // Explicit user quality selection must not be overridden by subsequent PowerMode changes.
+    app.apply_actions(
+        vec![UiAction::SelectQuality(QualityMode::Manual {
+            height: 1080,
+            fps: Some(60),
+        })],
+        &ctx,
+    );
+    app.apply_actions(
+        vec![UiAction::SelectPowerMode(PowerMode::MaxPerformance)],
+        &ctx,
+    );
+    assert_eq!(app.power_mode, PowerMode::MaxPerformance);
+    assert_eq!(app.buffer_profile, BufferProfile::Unstable);
+    assert_eq!(
+        app.quality,
+        QualityMode::Manual {
+            height: 1080,
+            fps: Some(60)
+        }
+    );
+}
+
+#[test]
+fn virtualized_large_feed_and_comments_cull_offscreen_items() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.feed_cards = (0..250)
+        .map(|i| VideoCard {
+            id: format!("VID{:08}", i),
+            title: format!("Video Item #{i}"),
+            channel: "PerfChannel".into(),
+            meta: "100K views".into(),
+            duration: "10:00".into(),
+            thumbnail_url: String::new(),
+            ..Default::default()
+        })
+        .collect();
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 650.0))),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_app(ui, None));
+    out.textures_delta.clear();
+
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Large Comments"))),
+    });
+    app.drain_messages(&ctx);
+    app.comments = (0..120)
+        .map(|i| crate::api::Comment {
+            author: format!("User{i}"),
+            published: "1 day ago".into(),
+            text: format!("Comment line {i} testing offscreen culling height cache"),
+            likes: "5".into(),
+            ..Default::default()
+        })
+        .collect();
+    let mut c1 = ctx.run_ui(raw.clone(), |ui| app.draw_app(ui, None));
+    c1.textures_delta.clear();
+    assert_eq!(app.comment_heights.len(), 120);
+    assert!(app.comment_heights.iter().all(|&(_, h)| h > 0.0));
+    let mut c2 = ctx.run_ui(raw, |ui| app.draw_app(ui, None));
+    c2.textures_delta.clear();
+}
+
+struct TestStorageDir(std::path::PathBuf);
+impl TestStorageDir {
+    fn new(tag: &str) -> Self {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("yt_rs_app_st_{tag}_{}_{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+impl Drop for TestStorageDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn wait_snapshot_ready(app: &mut YtApp) {
+    for _ in 0..80 {
+        app.drain_storage_for_test();
+        if app.lib.snapshot_ready {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("storage snapshot did not arrive");
+}
+
+#[test]
+fn persists_settings_history_and_resume_across_headless_restart() {
+    let dir = TestStorageDir::new("restart");
+    {
+        let mut app = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app);
+
+        let ctx = egui::Context::default();
+        app.apply_actions(
+            vec![
+                UiAction::SetVolume(65.0),
+                UiAction::SetSpeed(1.5),
+                UiAction::ToggleSponsorBlock,
+            ],
+            &ctx,
+        );
+        app.flush_dirty_settings(true);
+
+        app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: "5C_HPTJg5ek".into(),
+            res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Persistent Video"))),
+        });
+        app.drain_messages(&ctx);
+        app.playback.phase = crate::mpv::state::PlaybackPhase::Playing;
+        app.status.duration = 200.0;
+        app.status.seekable = true;
+        app.status.time_pos = 45.0;
+        app.flush_playback_progress(true);
+        app.flush_and_shutdown_storage();
+    }
+
+    let mut app2 = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app2);
+    assert!((app2.volume - 65.0).abs() < 0.01);
+    assert!((app2.speed - 1.5).abs() < 0.01);
+    assert!(!app2.sponsor_skip);
+    assert!(
+        app2.lib
+            .history_items
+            .iter()
+            .any(|h| h.video_id == "5C_HPTJg5ek" && (h.position_secs - 45.0).abs() < 0.1)
+    );
+
+    let ctx = egui::Context::default();
+    app2.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    for _ in 0..50 {
+        app2.drain_storage_for_test();
+        if app2.lib.pending_resume_seek.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        app2.lib
+            .pending_resume_seek
+            .as_ref()
+            .is_some_and(|(id, pos, _)| id == "5C_HPTJg5ek" && (*pos - 45.0).abs() < 0.1)
+    );
+    app2.flush_and_shutdown_storage();
+}
+
+#[test]
+fn isolates_profiles_and_private_session_writes_nothing() {
+    let dir = TestStorageDir::new("privacy");
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+    let ctx = egui::Context::default();
+
+    app.record_search_term("public rust query");
+    app.navigate(Route::Watch("AAAAAAAAAAA".into()), &ctx);
+    app.watch = Some(mock_watch("AAAAAAAAAAA", "Public Video"));
+    app.playback.phase = crate::mpv::state::PlaybackPhase::Playing;
+    app.status.duration = 120.0;
+    app.status.seekable = true;
+    app.status.time_pos = 30.0;
+    app.flush_playback_progress(true);
+
+    app.storage
+        .as_ref()
+        .unwrap()
+        .send(crate::storage::StorageCmd::CreateProfile {
+            name: "Private Guest".into(),
+        });
+    for _ in 0..50 {
+        app.drain_storage_for_test();
+        if app.lib.profiles.len() >= 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let p2_id = app
+        .lib
+        .profiles
+        .iter()
+        .find(|p| p.name == "Private Guest")
+        .unwrap()
+        .id;
+    app.switch_profile(p2_id);
+    wait_snapshot_ready(&mut app);
+
+    assert!(app.lib.history_items.is_empty());
+    assert!(app.lib.search_history.is_empty());
+
+    app.lib.private_mode = true;
+    app.sync_privacy_and_global();
+    app.record_search_term("secret private search");
+    app.navigate(Route::Watch("BBBBBBBBBBB".into()), &ctx);
+    app.watch = Some(mock_watch("BBBBBBBBBBB", "Secret Video"));
+    app.playback.phase = crate::mpv::state::PlaybackPhase::Playing;
+    app.status.duration = 120.0;
+    app.status.seekable = true;
+    app.status.time_pos = 50.0;
+    app.flush_playback_progress(true);
+    app.flush_dirty_settings(true);
+    app.flush_and_shutdown_storage();
+
+    let mut app2 = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app2);
+    assert_eq!(app2.lib.active_profile_id, p2_id);
+    assert!(app2.lib.history_items.is_empty());
+    assert!(app2.lib.search_history.is_empty());
+    app2.flush_and_shutdown_storage();
+}
+
+#[test]
+fn playlist_queue_advances_and_offline_watch_uses_cached_meta() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.lib.active_collection_id = Some(99);
+    app.lib.collection_items = vec![
+        crate::storage::CollectionItem {
+            id: 1,
+            collection_id: 99,
+            video_id: "VID00000001".into(),
+            position: 0,
+            title: "Track One".into(),
+            channel_name: "Ch".into(),
+            duration: "2:00".into(),
+            thumb_url: String::new(),
+            added_at: 1,
+        },
+        crate::storage::CollectionItem {
+            id: 2,
+            collection_id: 99,
+            video_id: "VID00000002".into(),
+            position: 1,
+            title: "Track Two".into(),
+            channel_name: "Ch".into(),
+            duration: "3:00".into(),
+            thumb_url: String::new(),
+            added_at: 2,
+        },
+    ];
+    let ids = app
+        .lib
+        .collection_items
+        .iter()
+        .map(|item| crate::storage::QueueEntry {
+            video_id: item.video_id.clone(),
+            title: item.title.clone(),
+            channel_name: item.channel_name.clone(),
+            duration: item.duration.clone(),
+            thumb_url: item.thumb_url.clone(),
+            manual: false,
+            unavailable: false,
+        })
+        .collect();
+    app.start_collection_queue(ids, &ctx);
+    assert_eq!(*app.current_route(), Route::Watch("VID00000001".into()));
+
+    app.backend.send_test(BgMessage::WatchCachedMeta {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "VID00000001".into(),
+        details: Box::new(mock_watch("VID00000001", "Offline Cached Title").details),
+        reason: "network offline".into(),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(
+        app.watch.as_ref().unwrap().details.title,
+        "Offline Cached Title"
+    );
+    assert!(app.lib.offline_notice.as_deref().is_some_and(
+        |s| s.contains("Offline") && s.contains("does not make video playback available")
+    ));
+
+    assert_eq!(app.next_queue_video().as_deref(), Some("VID00000002"));
+    assert_eq!(app.next_queue_video(), None);
+}
+
+#[test]
+fn discovery_preserves_order_on_append_and_rejects_stale_pages() {
+    use crate::api::BrowsePage;
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let make = |id: &str| VideoCard {
+        id: id.into(),
+        title: id.into(),
+        channel: String::new(),
+        meta: String::new(),
+        duration: String::new(),
+        thumbnail_url: String::new(),
+        ..Default::default()
+    };
+    app.navigate(Route::Search("test results".into()), &ctx);
+    app.backend.send_test(BgMessage::Search {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        query: "test results".into(),
+        cards: Ok(BrowsePage {
+            videos: vec![make("aaaaaaaaaaa")],
+            continuation: Some("more".into()),
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    app.load_next_browse_page(&ctx);
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: true,
+        result: Ok(BrowsePage {
+            videos: vec![make("aaaaaaaaaaa"), make("bbbbbbbbbbb")],
+            continuation: Some("more".into()),
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(
+        app.search_cards
+            .iter()
+            .map(|card| card.id.as_str())
+            .collect::<Vec<_>>(),
+        ["aaaaaaaaaaa", "bbbbbbbbbbb"]
+    );
+    assert!(app.discovery.page.continuation.is_none());
+    let old_generation = app.list_gen;
+    app.navigate(Route::Watch("aaaaaaaaaaa".into()), &ctx);
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: old_generation,
+        append: true,
+        result: Ok(BrowsePage {
+            videos: vec![make("ccccccccccc")],
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    app.go_back(&ctx);
+    assert_eq!(app.search_cards.len(), 2);
+    assert!(!app.loading_list);
+}
+
+#[test]
+fn queue_edits_preserve_the_current_slot_and_repeat() {
+    use crate::storage::{QueueEntry, RepeatMode};
+    let q = |id: &str| QueueEntry {
+        video_id: id.into(),
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.start_collection_queue(vec![q("aaaaaaaaaaa"), q("bbbbbbbbbbb")], &ctx);
+    app.enqueue("ccccccccccc".into(), true);
+    let ids: Vec<&str> = app.lib.queue.iter().map(|e| e.video_id.as_str()).collect();
+    assert_eq!(ids, ["aaaaaaaaaaa", "ccccccccccc", "bbbbbbbbbbb"]);
+    app.move_queued(0, false);
+    assert_eq!(app.lib.queue_idx, Some(1));
+    assert_eq!(app.current_route().watch_id(), Some("aaaaaaaaaaa"));
+    app.remove_queued(0);
+    assert_eq!(app.lib.queue_idx, Some(0));
+    assert_eq!(app.next_queue_video().as_deref(), Some("bbbbbbbbbbb"));
+    app.lib.repeat_mode = RepeatMode::All;
+    assert_eq!(app.next_queue_video().as_deref(), Some("aaaaaaaaaaa"));
+}
+
+#[test]
+fn remote_playlist_import_preserves_first_occurrence_order_and_profile() {
+    use crate::storage::{StoragePaths, portability, repo_library, schema};
+    let dir = TestStorageDir::new("phase6-playlist-import");
+    let paths = StoragePaths::for_root(&dir.0);
+    paths.ensure_dirs().unwrap();
+    let mut db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    let second_profile = repo_library::create_profile(&mut db, "Second").unwrap();
+    let videos = ["bbbbbbbbbbb", "aaaaaaaaaaa", "bbbbbbbbbbb"]
+        .into_iter()
+        .map(|id| VideoCard {
+            id: id.into(),
+            title: id.into(),
+            channel: "Channel".into(),
+            meta: String::new(),
+            duration: "1:00".into(),
+            thumbnail_url: String::new(),
+            ..Default::default()
+        })
+        .collect();
+    portability::import_remote_playlist(&mut db, 1, "Remote selection", videos).unwrap();
+    let collections = repo_library::list_collections(&db, 1).unwrap();
+    let collection = collections
+        .iter()
+        .find(|collection| collection.name == "Remote selection")
+        .unwrap();
+    let items = repo_library::query_collection_items(&db, collection.id, "", 10, 0).unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.video_id.as_str())
+            .collect::<Vec<_>>(),
+        ["bbbbbbbbbbb", "aaaaaaaaaaa"]
+    );
+    assert!(
+        !repo_library::list_collections(&db, second_profile.id)
+            .unwrap()
+            .iter()
+            .any(|collection| collection.name == "Remote selection")
+    );
+}
+
+#[test]
+fn large_local_library_pages_and_survives_cache_clear_and_restart() {
+    use crate::storage::{COLLECTION_PAGE_SIZE, StoragePaths, repo_library, schema};
+    use crate::ui::{LibrarySection, UiAction};
+
+    fn measure(label: &str, mut query: impl FnMut()) {
+        let mut samples: Vec<_> = (0..31)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                query();
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        samples.sort_unstable_by(f64::total_cmp);
+        println!(
+            "{label} p50={:.3} ms p95={:.3} ms",
+            samples[15], samples[29]
+        );
+    }
+
+    let dir = TestStorageDir::new("large-library");
+    let paths = StoragePaths::for_root(&dir.0);
+    paths.ensure_dirs().unwrap();
+    let mut db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    let playlist = repo_library::create_playlist(&db, 1, "Large local playlist").unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute_batch(
+        "CREATE TEMP TABLE fixture(n INTEGER PRIMARY KEY);
+         INSERT INTO fixture WITH RECURSIVE seq(n) AS (
+             VALUES(1) UNION ALL SELECT n + 1 FROM seq WHERE n < 12000
+         ) SELECT n FROM seq;
+         INSERT INTO watch_history(profile_id, video_id, title, last_watched_at)
+             SELECT 1, printf('vid%08d', n), printf('Fixture video %d', n), n FROM fixture;
+         INSERT INTO subscriptions(profile_id, channel_id, channel_name, subscribed_at)
+             SELECT 1, printf('UC%022d', n), printf('Fixture channel %d', n), n
+             FROM fixture WHERE n <= 3000;",
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO collection_items(collection_id, video_id, position, title, added_at)
+         SELECT ?1, printf('vid%08d', n), n-1, printf('Fixture video %d', n), n FROM fixture",
+        [playlist],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+
+    measure("History 50", || {
+        assert_eq!(
+            repo_library::query_history(&db, 1, "", 50, 0)
+                .unwrap()
+                .len(),
+            50
+        );
+    });
+    measure("Playlist page at offset 11000", || {
+        assert_eq!(
+            repo_library::query_collection_items(&db, playlist, "", COLLECTION_PAGE_SIZE, 11000)
+                .unwrap()
+                .len(),
+            COLLECTION_PAGE_SIZE
+        );
+    });
+    measure("Playlist queue", || {
+        assert_eq!(
+            repo_library::collection_queue(&db, playlist, None)
+                .unwrap()
+                .len(),
+            12000
+        );
+    });
+    measure("Subscriptions 3000", || {
+        assert_eq!(
+            repo_library::list_subscriptions(&db, 1, "", crate::storage::SubscriptionSort::Name)
+                .unwrap()
+                .len(),
+            3000
+        );
+    });
+    let export = crate::storage::portability::build_portable_export(&db, 1).unwrap();
+    assert_eq!(export.history.len(), 12000);
+    assert_eq!(export.playlists[0].items.len(), 12000);
+    drop(db);
+    println!(
+        "Library database bytes: {}",
+        std::fs::metadata(paths.library_db_path()).unwrap().len()
+    );
+
+    let cache = schema::open_cache_db(&paths.cache_db_path()).unwrap();
+    crate::storage::disk_cache::store_video_meta(
+        &cache,
+        "vid00000001",
+        &mock_watch("vid00000001", "Cached title").details,
+        schema::now_unix(),
+    )
+    .unwrap();
+    drop(cache);
+
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+    assert_eq!(app.lib.stats.meta_entry_count, 1);
+    app.apply_actions(vec![UiAction::OpenLibrary(LibrarySection::Playlists)], &ctx);
+    app.apply_actions(
+        vec![UiAction::QueryCollectionItems {
+            collection_id: playlist,
+            query: String::new(),
+            offset: 11000,
+        }],
+        &ctx,
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while app.lib.collection_items.is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "playlist page never arrived"
+        );
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(app.lib.collection_items.len(), COLLECTION_PAGE_SIZE);
+    assert_eq!(app.lib.collection_items[0].position, 11000);
+    assert!(app.lib.collection_has_next);
+    let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| app.draw_app(ui, None));
+    assert!(!frame.shapes.is_empty());
+    frame.textures_delta.clear();
+
+    app.apply_actions(vec![UiAction::ClearCachesOnly], &ctx);
+    app.flush_and_shutdown_storage();
+    let mut reopened = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut reopened);
+    assert_eq!(reopened.lib.stats.meta_entry_count, 0);
+    assert_eq!(reopened.lib.stats.history_count, 12000);
+    assert_eq!(reopened.lib.stats.subscription_count, 3000);
+    assert_eq!(
+        reopened
+            .lib
+            .collections
+            .iter()
+            .find(|c| c.id == playlist)
+            .unwrap()
+            .item_count,
+        12000
+    );
+    reopened.flush_and_shutdown_storage();
+}
+
+#[test]
+fn queue_persistence_restore_repeat_modes_and_unavailable_skip_loop_guard() {
+    use crate::mpv::state::{EndReason, MpvSignal, PendingRestore};
+    use crate::storage::{AutoplayPolicy, QueueEntry, RepeatMode};
+    let dir = TestStorageDir::new("phase6-queue-persist");
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+
+    let q = |id: &str| QueueEntry {
+        video_id: id.into(),
+        title: format!("Title {id}"),
+        channel_name: "Channel".into(),
+        duration: "2:00".into(),
+        thumb_url: String::new(),
+        manual: true,
+        unavailable: false,
+    };
+    app.apply_actions(
+        vec![
+            UiAction::SetPersistQueue(true),
+            UiAction::SetAutoplayPolicy(AutoplayPolicy::QueueThenRelated),
+        ],
+        &ctx,
+    );
+    app.start_collection_queue(
+        vec![q("aaaaaaaaaaa"), q("bbbbbbbbbbb"), q("ccccccccccc")],
+        &ctx,
+    );
+    app.apply_actions(vec![UiAction::CycleRepeatMode], &ctx);
+    assert_eq!(app.lib.repeat_mode, RepeatMode::All);
+    app.apply_actions(vec![UiAction::CycleRepeatMode], &ctx);
+    assert_eq!(app.lib.repeat_mode, RepeatMode::One);
+    app.apply_actions(vec![UiAction::CycleRepeatMode], &ctx);
+    assert_eq!(app.lib.repeat_mode, RepeatMode::Off);
+    app.apply_actions(vec![UiAction::CycleRepeatMode], &ctx);
+    assert_eq!(app.lib.repeat_mode, RepeatMode::All);
+    app.flush_and_shutdown_storage();
+
+    // Restart restores saved_queue when persist_queue is enabled.
+    let mut reopened = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut reopened);
+    assert!(reopened.lib.persist_queue);
+    assert_eq!(reopened.lib.repeat_mode, RepeatMode::All);
+    assert_eq!(reopened.lib.saved_queue.len(), 3);
+    reopened.apply_actions(vec![UiAction::OpenQueue], &ctx);
+    assert_eq!(*reopened.current_route(), Route::Queue);
+
+    // Restoring saved queue into active playback and testing single-EOF guard + skip guard.
+    reopened.start_collection_queue(
+        vec![
+            QueueEntry {
+                video_id: "aaaaaaaaaaa".into(),
+                ..Default::default()
+            },
+            QueueEntry {
+                video_id: "bbbbbbbbbbb".into(),
+                unavailable: true,
+                ..Default::default()
+            },
+            QueueEntry {
+                video_id: "ccccccccccc".into(),
+                ..Default::default()
+            },
+        ],
+        &ctx,
+    );
+    reopened.playback.begin_load(
+        "mem://a".into(),
+        10,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    reopened.handle_mpv_signals(&[MpvSignal::StartFile {
+        playlist_entry_id: 10,
+        path: "mem://a".into(),
+    }]);
+    reopened.playback.phase = PlaybackPhase::Playing;
+    // Duplicate EOF signals on the same stream epoch must only advance once.
+    reopened.handle_mpv_signals(&[
+        MpvSignal::EndFile {
+            playlist_entry_id: 10,
+            reason: EndReason::Eof,
+            error_code: 0,
+            error_text: String::new(),
+        },
+        MpvSignal::EndFile {
+            playlist_entry_id: 10,
+            reason: EndReason::Eof,
+            error_code: 0,
+            error_text: String::new(),
+        },
+    ]);
+    assert_eq!(reopened.pending_autoplay.as_deref(), Some("ccccccccccc"));
+
+    // User Stop / Error / Redirect must never trigger autoplay.
+    reopened.pending_autoplay = None;
+    reopened.playback.begin_load(
+        "mem://c".into(),
+        11,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    reopened.handle_mpv_signals(&[MpvSignal::StartFile {
+        playlist_entry_id: 11,
+        path: "mem://c".into(),
+    }]);
+    reopened.playback.phase = PlaybackPhase::Playing;
+    reopened.handle_mpv_signals(&[MpvSignal::EndFile {
+        playlist_entry_id: 11,
+        reason: EndReason::Stop,
+        error_code: 0,
+        error_text: String::new(),
+    }]);
+    assert_eq!(reopened.pending_autoplay, None);
+
+    // If remaining items are unavailable, handle_unavailable_video stops cleanly without looping.
+    reopened.lib.queue_idx = Some(0);
+    reopened.handle_unavailable_video("aaaaaaaaaaa");
+    assert_eq!(reopened.pending_autoplay.as_deref(), Some("ccccccccccc"));
+    reopened.pending_autoplay = None;
+    reopened.handle_unavailable_video("ccccccccccc");
+    assert_eq!(reopened.pending_autoplay, None);
+    reopened.flush_and_shutdown_storage();
+}
+
+#[test]
+fn discovery_snapshot_scroll_refresh_error_and_offline_search_fallback() {
+    use crate::api::{BrowsePage, SearchFilter};
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let make = |id: &str| VideoCard {
+        id: id.into(),
+        title: format!("Card {id}"),
+        ..Default::default()
+    };
+    app.navigate(Route::Search("rustlang".into()), &ctx);
+    app.backend.send_test(BgMessage::Search {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        query: "rustlang".into(),
+        cards: Ok(BrowsePage {
+            videos: vec![make("aaaaaaaaaaa")],
+            continuation: Some("p2".into()),
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    app.discovery.filter = SearchFilter::Videos;
+    app.discovery.scroll_y = 412.5;
+
+    // Refresh error preserves existing cards instead of blanking the screen.
+    app.apply_actions(vec![UiAction::RefreshBrowse], &ctx);
+    app.backend.send_test(BgMessage::Search {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        query: "rustlang".into(),
+        cards: Err(crate::error::AppError::Network("timeout".into())),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.search_cards.len(), 1);
+    assert!(app.error.is_some());
+
+    // Navigating to another discovery route swaps out search_cards; Back restores cards, filter, and scroll.
+    app.navigate(Route::Feed(crate::backend::BrowseTab::Home), &ctx);
+    assert!(app.search_cards.is_empty());
+    app.go_back(&ctx);
+    assert_eq!(app.search_cards.len(), 1);
+    assert_eq!(app.discovery.filter, SearchFilter::Videos);
+    assert_eq!(app.discovery.pending_scroll_y, Some(412.5));
+
+    // Offline public search fallback displays cached hits with explicit offline banner.
+    app.navigate(Route::Search("cached query".into()), &ctx);
+    app.backend.send_test(BgMessage::SearchCached {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        query: "cached query".into(),
+        cards: vec![make("bbbbbbbbbbb")],
+        is_stale: true,
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.search_cards[0].id, "bbbbbbbbbbb");
+    assert!(
+        app.lib
+            .offline_notice
+            .as_deref()
+            .is_some_and(|s| s.contains("Offline"))
+    );
+}
+
+#[test]
+fn private_session_account_actions_content_filters_and_remote_playlist_play() {
+    use crate::api::{AccountActionKind, BrowsePage, RemoteTarget};
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+
+    // Confirmed account action updates Watch engagement; failed backend action does not.
+    app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+    app.backend.send_test(BgMessage::AccountActionDone {
+        epoch: app.account_epoch,
+        video_id: Some("aqz-KE-bpKQ".into()),
+        action: AccountActionKind::Like,
+        res: Err(crate::error::AppError::Auth("rejected".into())),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.account_liked_state, None);
+    app.backend.send_test(BgMessage::AccountActionDone {
+        epoch: app.account_epoch,
+        video_id: Some("aqz-KE-bpKQ".into()),
+        action: AccountActionKind::Like,
+        res: Ok(()),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.account_liked_state, Some(true));
+
+    // Stale external enrichment for previous video or during PrivateSession is ignored.
+    app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+    app.backend.send_test(BgMessage::RydVotes {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "aqz-KE-bpKQ".into(),
+        votes: Some(crate::api::RydVotes {
+            likes: 10,
+            dislikes: 2,
+            rating: 4.2,
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.ryd_votes.is_none());
+
+    // Local content filters + UndoHideFilter + watched badges + sub feed filters.
+    app.apply_actions(
+        vec![
+            UiAction::SetHideShorts(true),
+            UiAction::SetHideWatched(true),
+            UiAction::BlockChannel("BadChan".into()),
+            UiAction::AddBlockedKeyword("clickbait".into()),
+            UiAction::HideVideoLocally("vidhide0001".into()),
+        ],
+        &ctx,
+    );
+    app.lib.watched_ids.insert("vidwatched1".into());
+    let short = VideoCard {
+        id: "vidshort001".into(),
+        is_short: true,
+        ..Default::default()
+    };
+    let watched = VideoCard {
+        id: "vidwatched1".into(),
+        ..Default::default()
+    };
+    let blocked_kw = VideoCard {
+        id: "vidkw000001".into(),
+        title: "SHOCKING ClickBait".into(),
+        ..Default::default()
+    };
+    let hidden = VideoCard {
+        id: "vidhide0001".into(),
+        ..Default::default()
+    };
+    assert!(!app.lib.card_visible(&short));
+    assert!(!app.lib.card_visible(&watched));
+    assert!(!app.lib.card_visible(&blocked_kw));
+    assert!(!app.lib.card_visible(&hidden));
+    app.apply_actions(vec![UiAction::UndoHideFilter], &ctx);
+    assert!(app.lib.card_visible(&hidden));
+
+    app.apply_actions(
+        vec![
+            UiAction::FilterSubChannel(Some("UC123".into())),
+            UiAction::ToggleSubUnwatchedOnly,
+            UiAction::ToggleSubHideShorts,
+        ],
+        &ctx,
+    );
+    assert_eq!(app.lib.form.sub_channel_filter.as_deref(), Some("UC123"));
+    assert!(app.lib.form.sub_unwatched_only);
+    assert!(app.lib.form.sub_hide_shorts);
+
+    // PlayRemotePlaylistFrom starts on the chosen playable video and skips unavailable entries.
+    app.navigate(
+        Route::Remote(RemoteTarget::Playlist("PL123".into()), None),
+        &ctx,
+    );
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: false,
+        result: Ok(BrowsePage {
+            videos: vec![
+                VideoCard {
+                    id: "bad00000000".into(),
+                    title: "[Deleted video]".into(),
+                    unavailable: true,
+                    ..Default::default()
+                },
+                VideoCard {
+                    id: "aaaaaaaaaaa".into(),
+                    title: "First".into(),
+                    ..Default::default()
+                },
+                VideoCard {
+                    id: "bbbbbbbbbbb".into(),
+                    title: "Second".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    app.apply_actions(
+        vec![UiAction::PlayRemotePlaylistFrom {
+            playlist_id: "PL123".into(),
+            start_video_id: "bbbbbbbbbbb".into(),
+        }],
+        &ctx,
+    );
+    assert_eq!(*app.current_route(), Route::Watch("bbbbbbbbbbb".into()));
+    assert_eq!(app.lib.queue.len(), 2);
+    assert_eq!(app.lib.queue_idx, Some(1));
+}

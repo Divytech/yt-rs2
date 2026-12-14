@@ -1,0 +1,453 @@
+use std::collections::HashSet;
+
+use eframe::egui;
+
+use crate::api::{
+    BrowsePage, ChipOption, MAX_BROWSE_ITEMS, PlaylistAction, RemoteTarget, SearchFilter,
+    VideoCard, is_video_id,
+};
+use crate::storage::{QueueEntry, RepeatMode};
+
+use super::state::{Route, YtApp};
+
+const MAX_DISCOVERY_SNAPSHOTS: usize = 12;
+
+#[derive(Default)]
+pub(super) struct DiscoveryState {
+    pub page: BrowsePage,
+    pub filter: SearchFilter,
+    pub search_params: Option<String>,
+    pub scroll_y: f32,
+    pub pending_scroll_y: Option<f32>,
+    owner: Option<Route>,
+    loaded: bool,
+    consumed: HashSet<String>,
+    in_flight: Option<String>,
+    snapshots: Vec<DiscoverySnapshot>,
+}
+
+struct DiscoverySnapshot {
+    route: Route,
+    filter: SearchFilter,
+    search_params: Option<String>,
+    page: BrowsePage,
+    videos: Vec<VideoCard>,
+    consumed: HashSet<String>,
+    scroll_y: f32,
+}
+
+impl YtApp {
+    fn save_current_discovery_snapshot(&mut self) {
+        let Some(old) = self.discovery.owner.take() else {
+            return;
+        };
+        if !self.discovery.loaded {
+            return;
+        }
+        let videos = match &old {
+            Route::Feed(_) => std::mem::take(&mut self.feed_cards),
+            Route::Search(_) => std::mem::take(&mut self.search_cards),
+            Route::Remote(_, _) => std::mem::take(&mut self.discovery.page.videos),
+            _ => Vec::new(),
+        };
+        self.discovery.snapshots.retain(|s| s.route != old);
+        if self.discovery.snapshots.len() >= MAX_DISCOVERY_SNAPSHOTS {
+            self.discovery.snapshots.remove(0);
+        }
+        self.discovery.snapshots.push(DiscoverySnapshot {
+            route: old,
+            filter: self.discovery.filter,
+            search_params: self.discovery.search_params.take(),
+            page: std::mem::take(&mut self.discovery.page),
+            videos,
+            consumed: std::mem::take(&mut self.discovery.consumed),
+            scroll_y: self.discovery.scroll_y,
+        });
+    }
+
+    pub(super) fn open_discovery(&mut self, route: Route, ctx: &egui::Context) {
+        self.discovery.in_flight = None;
+        if self.discovery.owner.as_ref() == Some(&route) && self.discovery.loaded {
+            if let Route::Search(query) = route {
+                self.search_input = query;
+            }
+            return;
+        }
+        self.save_current_discovery_snapshot();
+        let restore = self
+            .discovery
+            .snapshots
+            .iter()
+            .position(|s| s.route == route)
+            .map(|idx| self.discovery.snapshots.remove(idx));
+
+        self.discovery.owner = Some(route.clone());
+        self.discovery.loaded = false;
+        self.discovery.page = BrowsePage::default();
+        self.discovery.filter = SearchFilter::All;
+        self.discovery.search_params = None;
+        self.discovery.scroll_y = 0.0;
+        self.discovery.pending_scroll_y = None;
+        self.discovery.consumed.clear();
+        self.feed_cards.clear();
+        self.search_cards.clear();
+        self.feed_note = None;
+        self.lib.offline_notice = None;
+        if let Route::Search(query) = &route {
+            self.search_input.clone_from(query);
+            self.record_search_term(query);
+        }
+        if let Some(saved) = restore {
+            self.discovery.page = saved.page;
+            self.discovery.filter = saved.filter;
+            self.discovery.search_params = saved.search_params;
+            self.discovery.consumed = saved.consumed;
+            self.discovery.scroll_y = saved.scroll_y;
+            self.discovery.pending_scroll_y = Some(saved.scroll_y);
+            match &route {
+                Route::Feed(_) => self.feed_cards = saved.videos,
+                Route::Search(_) => self.search_cards = saved.videos,
+                _ => self.discovery.page.videos = saved.videos,
+            }
+            self.discovery.loaded = true;
+            return;
+        }
+        self.refresh_discovery(ctx);
+    }
+
+    pub(super) fn refresh_discovery(&mut self, ctx: &egui::Context) {
+        self.discovery.in_flight = None;
+        self.list_gen = self.list_gen.wrapping_add(1);
+        self.error = None;
+        self.loading_list = true;
+        match self.current_route().clone() {
+            Route::Feed(tab) if !tab.requires_auth() || self.backend.api.account().is_some() => {
+                self.backend.fetch_feed(self.list_gen, tab, ctx);
+            }
+            Route::Search(query) => self.backend.fetch_search(
+                self.list_gen,
+                query,
+                self.discovery.filter,
+                self.discovery.search_params.clone(),
+                ctx,
+            ),
+            Route::Remote(target, params) => {
+                self.backend
+                    .fetch_remote(self.list_gen, target, params, ctx)
+            }
+            _ => self.loading_list = false,
+        }
+    }
+
+    pub(super) fn reset_discovery(&mut self) {
+        self.backend.abort_list();
+        self.list_gen = self.list_gen.wrapping_add(1);
+        self.loading_list = false;
+        self.discovery = DiscoveryState::default();
+        self.feed_cards.clear();
+        self.search_cards.clear();
+    }
+
+    pub(super) fn change_search_filter(
+        &mut self,
+        filter: SearchFilter,
+        params: Option<String>,
+        ctx: &egui::Context,
+    ) {
+        if matches!(self.current_route(), Route::Search(_))
+            && (self.discovery.filter != filter || self.discovery.search_params != params)
+        {
+            self.discovery.filter = filter;
+            self.discovery.search_params = params;
+            self.discovery.loaded = false;
+            self.discovery.page.links.clear();
+            self.discovery.page.continuation = None;
+            self.discovery.consumed.clear();
+            self.discovery.scroll_y = 0.0;
+            self.discovery.pending_scroll_y = Some(0.0);
+            self.search_cards.clear();
+            self.refresh_discovery(ctx);
+        }
+    }
+
+    pub(super) fn apply_discovery_chip(&mut self, chip: ChipOption, ctx: &egui::Context) {
+        if let Some(tok) = chip.continuation {
+            let is_search = matches!(self.current_route(), Route::Search(_));
+            self.discovery.in_flight = None;
+            self.list_gen = self.list_gen.wrapping_add(1);
+            self.loading_list = true;
+            self.error = None;
+            self.backend
+                .fetch_browse_replace(self.list_gen, is_search, tok, ctx);
+        } else if let Some(params) = chip.browse_params {
+            if let Route::Remote(target, _) = self.current_route().clone() {
+                self.navigate(Route::Remote(target, Some(params)), ctx);
+            }
+        } else if let Some(params) = chip.search_params {
+            self.change_search_filter(SearchFilter::All, Some(params), ctx);
+        }
+    }
+
+    pub(super) fn search_channel_videos(
+        &mut self,
+        channel_id: String,
+        params: Option<String>,
+        query: String,
+        ctx: &egui::Context,
+    ) {
+        if query.trim().is_empty() {
+            return;
+        }
+        self.discovery.in_flight = None;
+        self.list_gen = self.list_gen.wrapping_add(1);
+        self.loading_list = true;
+        self.error = None;
+        self.backend
+            .fetch_channel_search(self.list_gen, channel_id, params, query, ctx);
+    }
+
+    pub(super) fn clear_profile_search(&mut self) {
+        self.clear_suggestions();
+        self.search_input.clear();
+        self.discovery
+            .snapshots
+            .retain(|s| !matches!(s.route, Route::Search(_)));
+        if matches!(self.discovery.owner, Some(Route::Search(_))) {
+            self.reset_discovery();
+        }
+        for route in &mut self.history {
+            if matches!(route, Route::Search(_)) {
+                *route = Route::Feed(crate::backend::BrowseTab::Home);
+            }
+        }
+    }
+
+    pub(super) fn load_next_browse_page(&mut self, ctx: &egui::Context) {
+        if self.loading_list || self.discovery.owner.as_ref() != Some(self.current_route()) {
+            return;
+        }
+        if let Some(token) = self.discovery.page.continuation.clone() {
+            self.loading_list = true;
+            self.error = None;
+            self.discovery.in_flight = Some(token.clone());
+            self.backend.fetch_next(
+                self.list_gen,
+                matches!(self.current_route(), Route::Search(_)),
+                token,
+                ctx,
+            );
+        }
+    }
+
+    pub(super) fn apply_remote_playlist(
+        &mut self,
+        page: BrowsePage,
+        action: PlaylistAction,
+        ctx: &egui::Context,
+    ) {
+        let entries: Vec<QueueEntry> = page
+            .videos
+            .iter()
+            .filter(|c| !c.unavailable && is_video_id(&c.id))
+            .map(QueueEntry::from_card)
+            .collect();
+        if entries.is_empty() && action != PlaylistAction::SaveLocal {
+            self.record_error(crate::error::AppError::Unavailable(
+                tr!(phase6_empty_page).into(),
+            ));
+            return;
+        }
+        match action {
+            PlaylistAction::Play => self.start_collection_queue(entries, ctx),
+            PlaylistAction::Enqueue => {
+                for entry in entries {
+                    self.enqueue_entry(entry, false);
+                }
+            }
+            PlaylistAction::Shuffle => {
+                self.lib.queue = entries;
+                self.lib.queue_idx = None;
+                self.shuffle_queue();
+                self.mark_queue_dirty();
+                self.play_queued(0, ctx);
+            }
+            PlaylistAction::SaveLocal => {
+                let playable: Vec<VideoCard> = page
+                    .videos
+                    .into_iter()
+                    .filter(|c| !c.unavailable && is_video_id(&c.id))
+                    .collect();
+                if playable.is_empty() {
+                    self.record_error(crate::error::AppError::Unavailable(
+                        tr!(phase6_empty_page).into(),
+                    ));
+                    return;
+                }
+                if self.lib.snapshot_ready
+                    && let Some(storage) = &self.storage
+                {
+                    storage.send(crate::storage::StorageCmd::ImportRemotePlaylist {
+                        epoch: self.lib.profile_epoch,
+                        profile_id: self.lib.active_profile_id,
+                        title: page.title,
+                        videos: playable,
+                    });
+                } else {
+                    self.record_error(crate::error::AppError::Storage(
+                        tr!(library_local_storage_is_unavailable).into(),
+                    ));
+                }
+            }
+        }
+    }
+
+    pub(super) fn play_remote_playlist_from(
+        &mut self,
+        playlist_id: &str,
+        start_video_id: &str,
+        ctx: &egui::Context,
+    ) {
+        if let Route::Remote(RemoteTarget::Playlist(cur), _) = self.current_route()
+            && cur == playlist_id
+        {
+            let mut entries: Vec<QueueEntry> = self
+                .discovery
+                .page
+                .videos
+                .iter()
+                .filter(|c| !c.unavailable && is_video_id(&c.id))
+                .map(QueueEntry::from_card)
+                .collect();
+            if let Some(pos) = entries.iter().position(|e| e.video_id == start_video_id) {
+                if self.lib.repeat_mode == RepeatMode::One {
+                    self.lib.repeat_mode = RepeatMode::Off;
+                }
+                self.lib.queue = std::mem::take(&mut entries);
+                self.lib.queue_idx = Some(pos);
+                self.mark_queue_dirty();
+                self.play_queued(pos, ctx);
+                return;
+            }
+        }
+        self.navigate(Route::Watch(start_video_id.to_owned()), ctx);
+    }
+
+    pub(super) fn apply_discovery_page(&mut self, mut page: BrowsePage, append: bool) {
+        let playlist = matches!(
+            self.current_route(),
+            Route::Remote(RemoteTarget::Playlist(_), _)
+        );
+        let mut videos = match self.current_route() {
+            Route::Feed(_) if append => std::mem::take(&mut self.feed_cards),
+            Route::Search(_) if append => std::mem::take(&mut self.search_cards),
+            Route::Remote(_, _) if append => std::mem::take(&mut self.discovery.page.videos),
+            _ => Vec::new(),
+        };
+        let mut seen: HashSet<String> = if playlist {
+            HashSet::new()
+        } else {
+            videos.iter().map(|card| card.id.clone()).collect()
+        };
+        let remaining = MAX_BROWSE_ITEMS.saturating_sub(videos.len());
+        videos.extend(
+            page.videos
+                .drain(..)
+                .filter(|card| playlist || seen.insert(card.id.clone()))
+                .take(remaining),
+        );
+        if !append {
+            self.discovery.consumed.clear();
+            let prev_title = std::mem::take(&mut self.discovery.page.title);
+            let prev_desc = std::mem::take(&mut self.discovery.page.description);
+            let prev_cid = self.discovery.page.channel_id.take();
+            let prev_handle = std::mem::take(&mut self.discovery.page.handle);
+            let prev_verified = self.discovery.page.verified;
+            let prev_tabs = std::mem::take(&mut self.discovery.page.tabs);
+            let prev_art = self.discovery.page.artwork.take();
+            let prev_banner = self.discovery.page.banner.take();
+            let prev_byline = std::mem::take(&mut self.discovery.page.byline);
+            let prev_cs = self.discovery.page.channel_search_params.take();
+            self.discovery.page = page;
+            // Continuation-based sort chips return fragment responses without header metadata; keep existing channel header!
+            if self.discovery.page.title.is_empty() && !prev_title.is_empty() {
+                self.discovery.page.title = prev_title;
+                self.discovery.page.description = prev_desc;
+                self.discovery.page.channel_id = prev_cid;
+                self.discovery.page.handle = prev_handle;
+                self.discovery.page.verified = prev_verified;
+                self.discovery.page.tabs = prev_tabs;
+                self.discovery.page.artwork = prev_art;
+                self.discovery.page.banner = prev_banner;
+                self.discovery.page.byline = prev_byline;
+                self.discovery.page.channel_search_params = prev_cs;
+            }
+        } else {
+            if let Some(token) = self.discovery.in_flight.take() {
+                self.discovery.consumed.insert(token);
+            }
+            for link in page.links {
+                if self.discovery.page.links.len() < 100
+                    && !self
+                        .discovery
+                        .page
+                        .links
+                        .iter()
+                        .any(|existing| existing.target == link.target)
+                {
+                    self.discovery.page.links.push(link);
+                }
+            }
+            for post in page.posts {
+                if self.discovery.page.posts.len() < 100 {
+                    self.discovery.page.posts.push(post);
+                }
+            }
+            self.discovery.page.continuation = page.continuation;
+        }
+        self.discovery.loaded = true;
+        if videos.len() >= MAX_BROWSE_ITEMS
+            || self.discovery.consumed.len() >= 64
+            || self
+                .discovery
+                .page
+                .continuation
+                .as_ref()
+                .is_some_and(|token| self.discovery.consumed.contains(token))
+        {
+            self.discovery.page.continuation = None;
+        }
+        if crate::diagnostics::trace_enabled() {
+            println!(
+                "TRACE_DISCOVERY appended={append} videos={} links={} tabs={} posts={} more={}",
+                videos.len(),
+                self.discovery.page.links.len(),
+                self.discovery.page.tabs.len(),
+                self.discovery.page.posts.len(),
+                self.discovery.page.continuation.is_some()
+            );
+        }
+        match self.current_route() {
+            Route::Feed(_) => self.feed_cards = videos,
+            Route::Search(_) => self.search_cards = videos,
+            _ => self.discovery.page.videos = videos,
+        }
+    }
+}
+
+trait QueueCardExt {
+    fn from_card(card: &VideoCard) -> Self;
+}
+
+impl QueueCardExt for QueueEntry {
+    fn from_card(card: &VideoCard) -> Self {
+        Self {
+            video_id: card.id.clone(),
+            title: card.title.clone(),
+            channel_name: card.channel.clone(),
+            duration: card.duration.clone(),
+            thumb_url: card.thumbnail_url.clone(),
+            manual: false,
+            unavailable: false,
+        }
+    }
+}

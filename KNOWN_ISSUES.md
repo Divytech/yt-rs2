@@ -1,0 +1,43 @@
+# Known Issues & Technical Debt (`yt-rs`)
+
+Verification and resolved issues are logged in [PROGRESS.md](PROGRESS.md). Upcoming work is listed in [ROADMAP.md](ROADMAP.md).
+
+## 1. Security & Residual Risks
+- **Un-encrypted plaintext fallback absent by design (`keyring` dependency):** Auth relies on OS credential stores (`Windows Credential Manager` / `macOS Keychain` / `libsecret`); headless/minimal Linux setups without a Secret Service daemon fail sign-in persistence. Single-profile OS keyring slot (no multi-account profile switcher UI).
+- **In-memory `ytchunk://` `StreamRegistry` accepts `http://` when caller passes HTTP URLs:** Permitted explicitly for local loopback HTTP mock testing in debug/test runs while resolver/YouTube streams are HTTPS; future hardening can gate plain `http://` behind `cfg!(test)`.
+- **External `yt-dlp` binary trust:** When `--login` fallback cookies are passed to `yt-dlp` in `PATH`, execution still trusts the user's installed `yt-dlp` binary (mitigated locally by strict `video_id` validation, `TempCookieJar` `0o600` + Drop scrub, bounded stdout/stderr, and 45s timeout).
+- **WebView2 `DeviceBoundSessions` flag:** Embedded sign-in disables `DeviceBoundSessions,EnableBoundSessionCredentials` on Windows so exported session cookies can authenticate API calls outside Edge (`SmartScreen` and HTTPS/origin navigation restrictions remain enabled).
+
+## 2. Playback & Video Output Limitations (Confirmed in Phases 2–3)
+- **HDR output constrained by 8-bit `RGBA8` Glow FBO (`src/render/gl_video.rs`):** HDR10/HLG streams (`10-bit` `p010`, `bt.2020`, `pq`) decode cleanly and tone-map to SDR (`hable` default, configurable to `bt.2390`/`mobius`/`reinhard`/`clip`/`auto`), but native OS HDR compositor output (`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020` / `RGBA16F` scRGB swapchain) is not supported on the current `eframe` Glow FBO integration.
+- **Zero-copy `d3d11va` WGL interop unsupported (`hwdec=auto-safe` -> `d3d11va-copy`):** Measured runtime behavior confirms direct `hwdec=d3d11va` throws `gl_tex_create: GL_INVALID_OPERATION` on `eframe` WGL OpenGL (`AMD Radeon 680M`) and drops back to CPU software decode (`9.2%` CPU at 4K30 AV1). Keeping `auto-safe` (`d3d11va-copy`) maintains low CPU (`1.7%–3.7%` SDR) at the cost of D3D11->RAM->GL staging copy-back (`300–721 MiB` local/shared VRAM).
+- **Progressive byte-range quality switching requires reload (not seamless DASH segment swap):** Because `yt-rs` plays separate progressive MP4/WebM ranges through `libmpv`, `AbrController` tier changes and manual quality switches reload `libmpv` at the current timestamp (`~1–3s` interruption) rather than seamlessly swapping DASH media segments inside a single decoder instance; conservative hysteresis (`8s`/`18s`) limits switches.
+- **Intermittent CDN `403` / slow `hls_variant` DVR load on anonymous edges:** Anonymous edge requests (e.g., `5C_HPTJg5ek` around offset `~12 MiB` under rapid repeat runs, or `hls_variant` manifests over IPv6 `manifest.googlevideo.com`) can return HTTP `403` across `second_host` failover and bounded `3` quick recoveries (`quick_recoveries -> phase=Error`), or stall in `Loading` on HLS manifests when YouTube requires PO tokens or blocks anonymous client ranges.
+- **Cold-start audio underrun & startup drops:** `libmpv` WASAPI output reports occasional `1–6` startup dropped frames (`11–13` on `1080p60` / `4K60` initial clock lock) and an isolated initial audio underrun, with `0` steady-state drops afterward once clock lock stabilizes.
+
+## 3. Resource Optimization & Caching Debt (Remaining after Phase 4 -> Phase 5/6)
+- **HTTP/2 dependency intentionally omitted (`h2` absent from `Cargo.lock`):** Keeping `--locked` avoids adding `h2`; concurrent multi-socket HTTP/1.1 keep-alive (`pool_max_idle_per_host=8`) also avoids single-TCP HTTP/2 head-of-line blocking across concurrent 4K chunks, though HLS/API multiplexing isn't HTTP/2-pipelined.
+- **Sequential `PlayerClient` fallback latency (`src/streams/resolver.rs`):** Client fallback probes (`8s` timeout per client) still run sequentially rather than staggered/hedged when a client fails.
+- **Mid-session `MpvPlayer` teardown assumption (`src/render/gl_video.rs`):** `eframe` owns the registered `TextureHandle`; clean on exit (`on_exit`), though re-initializing `MpvPlayer` mid-session would require explicit texture handle release.
+- **No-VSync `ui_fps` bursts during active visible video decode:** With `YT_NO_VSYNC=1`, `on_mpv_render_update` + `request_repaint()` still drives unthrottled repaints while visible Watch playback runs (`59.9 Hz` under default VSync, `0 Hz` when idle/paused/minimized).
+
+## 4. Platform & Verification Gaps
+- Non-Windows targets (`macOS`, `Linux`) compile targets exist in `platform.rs` / `Cargo.toml` but remain **unbuilt and untested**.
+- Live Phase 4 `/player` runtime re-benchmarking (`play_1080p60`, `2160p60 HDR10`, `minimized_1080p60`, `hidden_1080p60`, `hwdec` variants, `PowerMode` watts, `60s` playback stability) is blocked on this host IP by YouTube's anonymous anti-bot gate (`playabilityStatus LOGIN_REQUIRED: Sign in to confirm you're not a bot`).
+- Non-privileged Windows ETW tracing (`wpr -start GeneralProfile`) fails with `0xc5585011`; system profiling uses unprivileged PDH counters (`GPU Engine`, `GPU Process Memory`, `Energy Meter`) and `Win32_Process`.
+- Live interactive GUI authentication (`--login` WebView2 flow), signed-in `Subscriptions`/`History`/`WatchLater`, live `yt-dlp` fallback, multi-device WASAPI hotplug audition, and hardware loudspeaker audio audition remain manually verified rather than automated.
+## 5. Phase 5 storage limits
+
+- Subscription refresh is manual. It processes at most 50 channels in the current filter, with a maximum of three concurrent requests. The local upload list displays cached results.
+- Subscription lists and playlist summaries load as profile-wide arrays. History and playlist items are paged, and a playback queue holds up to 50,000 IDs.
+- Resume and completion use fixed thresholds. Window geometry is validated against broad coordinate bounds. Actual multi-monitor and DPI-change behavior still needs desktop testing.
+- Text exports have size and record limits. SQLite backups cover the library database only. Portable JSON carries history positions and omits the independent resume table and account state.
+- Crash recovery and disk-full behavior need dedicated process-level fault injection. Database migration rollback, corruption recovery, interrupted thumbnail writes, and clean restart persistence are covered in the suite.
+- Phase 5 native runtime results are recorded in [BENCHMARKS.md](BENCHMARKS.md). Live playback performance depends on usable YouTube streams for the test host.
+
+## 6. Phase 6 feature & upstream limits
+
+- **Google account comment mutations disabled by design:** Comment posting, replying, editing, deleting, and liking are not exposed because YouTube web writes require OAuth2 / Data API credentials or interactive anti-bot/PO-token challenges that should not be spoofed or faked. Supported `SAPISIDHASH` account operations (`Like`, `RemoveLike`, `Dislike`, `SubscribeChannel`, `UnsubscribeChannel`, `AddToPlaylist` to `WL`) verify HTTP/JSON confirmation before updating UI state.
+- **Trailing continuation on finite short playlists (`PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab`):** Short playlists that have loaded all playlist items can carry a trailing recommendation-shelf continuation token from InnerTube (`more=true`); clicking Load More on that token returns `"YouTube returned an unrecognized continuation"` cleanly as a recoverable UI error while keeping all 16 playlist entries intact.
+- **Offline public search fallback constraints:** Anonymized SHA-1 `"search:<hex>"` caching applies only to signed-out, non-private browsing so private or account-personalized queries never hit disk caches.
+- **External APIs remain opt-in & rate-limited:** Return YouTube Dislike, DeArrow, and SponsorBlock are cached in memory per account epoch (max `128` entries) and suppressed automatically under `PrivateSession`, rather than persisted across sessions unless explicitly saved via settings.

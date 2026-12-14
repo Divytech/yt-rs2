@@ -1,0 +1,466 @@
+use std::path::PathBuf;
+
+use eframe::egui::{Vec2, vec2};
+
+use crate::api::{
+    AccountActionKind, CaptionTrack, CaptionTranslationLang, ChipOption, PlaylistAction,
+    RemoteTarget, SearchFilter,
+};
+use crate::backend::BrowseTab;
+use crate::mpv::{AudioDeviceEntry, PlaybackStatus, ToneMapping};
+use crate::storage::{AutoplayPolicy, CollectionKind, RepeatMode, SubscriptionSort};
+use crate::streams::net::{BufferProfile, PowerMode};
+use crate::streams::quality::{AudioTrackChoice, QualityMode};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySection {
+    History,
+    Subscriptions,
+    Playlists,
+    WatchLater,
+    Favorites,
+    Storage,
+}
+
+impl LibrarySection {
+    pub fn collection_kind(self) -> Option<CollectionKind> {
+        match self {
+            Self::Playlists => Some(CollectionKind::Playlist),
+            Self::WatchLater => Some(CollectionKind::WatchLater),
+            Self::Favorites => Some(CollectionKind::Favorites),
+            _ => None,
+        }
+    }
+
+    pub const ALL: [Self; 6] = [
+        Self::History,
+        Self::Subscriptions,
+        Self::Playlists,
+        Self::WatchLater,
+        Self::Favorites,
+        Self::Storage,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::History => tr!(library_local_history),
+            Self::Subscriptions => tr!(library_local_subs),
+            Self::Playlists => tr!(library_playlists),
+            Self::WatchLater => tr!(library_watch_later_2),
+            Self::Favorites => tr!(library_favorites_2),
+            Self::Storage => tr!(library_storage_data),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LibraryFormState {
+    pub history_query: String,
+    pub history_offset: usize,
+    pub history_limit: usize,
+    pub sub_filter: String,
+    pub sub_group_filter: String,
+    pub sub_sort: SubscriptionSort,
+    pub manual_sub_id: String,
+    pub manual_sub_name: String,
+    pub sub_group_input: String,
+    pub collection_search: String,
+    pub collection_offset: usize,
+    pub channel_search_query: String,
+    pub blocked_kw_input: String,
+    pub blocked_ch_input: String,
+    pub sub_channel_filter: Option<String>,
+    pub sub_unwatched_only: bool,
+    pub sub_hide_shorts: bool,
+    pub new_playlist_name: String,
+    pub rename_playlist_name: String,
+    pub new_profile_name: String,
+    pub rename_profile_name: String,
+    pub confirm_delete_profile: Option<i64>,
+    pub confirm_restore_backup: Option<PathBuf>,
+    pub import_path_input: String,
+    pub clear_days_input: u32,
+    pub confirm_clear_activity: bool,
+}
+
+impl Default for LibraryFormState {
+    fn default() -> Self {
+        Self {
+            history_query: String::new(),
+            history_offset: 0,
+            history_limit: 50,
+            sub_filter: String::new(),
+            sub_group_filter: String::new(),
+            sub_sort: SubscriptionSort::Recent,
+            manual_sub_id: String::new(),
+            manual_sub_name: String::new(),
+            sub_group_input: String::new(),
+            collection_search: String::new(),
+            collection_offset: 0,
+            channel_search_query: String::new(),
+            blocked_kw_input: String::new(),
+            blocked_ch_input: String::new(),
+            sub_channel_filter: None,
+            sub_unwatched_only: false,
+            sub_hide_shorts: false,
+            new_playlist_name: String::new(),
+            rename_playlist_name: String::new(),
+            new_profile_name: String::new(),
+            rename_profile_name: String::new(),
+            confirm_delete_profile: None,
+            confirm_restore_backup: None,
+            import_path_input: String::new(),
+            clear_days_input: 7,
+            confirm_clear_activity: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiAction {
+    Back,
+    Forward,
+    SelectTab(BrowseTab),
+    OpenLibrary(LibrarySection),
+    TogglePrivateSession,
+    SwitchProfile(i64),
+    SubmitSearch(String),
+    EditSearch,
+    RefreshBrowse,
+    LoadMoreBrowse,
+    ApplyChip(ChipOption),
+    SearchChannel {
+        channel_id: String,
+        params: Option<String>,
+        query: String,
+    },
+    FilterSearch(SearchFilter),
+    FilterSearchParams(Option<String>),
+    OpenRemote(RemoteTarget),
+    OpenChannelTab(RemoteTarget, Option<String>),
+    OpenExternalUrl(String),
+    OpenYouTubeInput(String),
+    CopyText(String),
+    OpenQueue,
+    Enqueue {
+        video_id: String,
+        next: bool,
+    },
+    EnqueueCard {
+        card: crate::api::VideoCard,
+        next: bool,
+    },
+    PlayRemotePlaylistFrom {
+        playlist_id: String,
+        start_video_id: String,
+    },
+    RemotePlaylist(PlaylistAction),
+    PlayQueued(usize),
+    PrevQueue,
+    NextQueue,
+    MoveQueued {
+        index: usize,
+        up: bool,
+    },
+    RemoveQueued(usize),
+    ClearQueue,
+    ShuffleQueue,
+    CycleRepeatMode,
+    AutoplayQueue,
+    SetAutoplayPolicy(AutoplayPolicy),
+    SetPersistQueue(bool),
+    CopyVideoLink {
+        video_id: String,
+        start: Option<u64>,
+    },
+    OpenVideoInBrowser(String),
+    SaveVideo {
+        card: crate::api::VideoCard,
+        kind: CollectionKind,
+    },
+    AddCardToPlaylist {
+        collection_id: i64,
+        card: crate::api::VideoCard,
+    },
+    MarkWatched {
+        card: crate::api::VideoCard,
+        watched: bool,
+    },
+    HideVideoLocally(String),
+    UndoHideFilter,
+    BlockChannel(String),
+    UnblockChannel(String),
+    AddBlockedKeyword(String),
+    RemoveBlockedKeyword(String),
+    SetHideShorts(bool),
+    SetHideWatched(bool),
+    SetHideUpcoming(bool),
+    ToggleBypassFilters,
+    FilterSubChannel(Option<String>),
+    ToggleSubUnwatchedOnly,
+    ToggleSubHideShorts,
+
+    ToggleHwdec,
+    OpenWatch(String),
+    TogglePause,
+    Stop,
+    ToggleMute,
+    SetVolume(f64),
+    SetSpeed(f64),
+    ToggleLoudnorm,
+    #[cfg_attr(not(test), allow(dead_code))]
+    ToggleLoop,
+    ToggleAutoplay,
+    SelectToneMapping(ToneMapping),
+    ToggleInterpolation,
+    SelectAudioDevice(String),
+    RefreshAudioDevices,
+    FrameStep(bool),
+    TakeScreenshot,
+    ToggleStats,
+    SelectBufferProfile(BufferProfile),
+    SelectPowerMode(PowerMode),
+    Seek(f64),
+    ScrubSeek(f64),
+    SeekRelative(f64),
+    ToggleFullscreen,
+    SelectQuality(QualityMode),
+    SelectAudioLang(Option<String>),
+    SaveAudioPreference,
+    UndoSponsorSkip,
+    GoLive,
+    LoadMoreRelated,
+    SelectCaption(Option<usize>),
+    SelectCaptionTranslated {
+        track: usize,
+        tlang: Option<String>,
+    },
+    SetSubFontScale(f32),
+    SetSubBottomMargin(f32),
+    SetSubBgAlpha(u8),
+    CopyTranscript {
+        with_timestamps: bool,
+    },
+    ChapterStep(bool),
+    ToggleSponsorBlock,
+    ToggleSbCategory(String),
+    ToggleSbExcludeCurrentChannel,
+    SetRydEnabled(bool),
+    SetDeArrowEnabled(bool),
+    ToggleDeArrowOriginal,
+    ToggleLiveChat,
+    SortComments(String),
+    ToggleExpandComment(String),
+    LoadMoreComments,
+    LoadReplies {
+        parent: String,
+        token: String,
+    },
+    HideReplies,
+    AccountPerform(AccountActionKind),
+    SignIn,
+    SignOut,
+
+    // Watch local actions
+    ToggleSubscribeCurrent,
+    ToggleWatchLaterCurrent,
+    ToggleFavoriteCurrent,
+    AddCurrentToPlaylist(i64),
+    RestartVideo,
+
+    // Local history & search history
+    QueryHistory {
+        query: String,
+        offset: usize,
+    },
+    DeleteHistoryEntry(String),
+    DeleteHistoryRangeDays(u32),
+    ClearAllHistory,
+    DeleteSearchEntry(String),
+    ClearSearchHistory,
+
+    // Local subscriptions
+    AddManualSubscription {
+        channel_id: String,
+        channel_name: String,
+        group_name: String,
+    },
+    UnsubscribeChannel(String),
+    QuerySubscriptions {
+        query: String,
+        sort: SubscriptionSort,
+    },
+    RefreshSubscriptions,
+
+    // Collections (Playlists / Watch Later / Favorites)
+    SelectCollection(i64),
+    CreatePlaylist(String),
+    RenamePlaylist {
+        id: i64,
+        name: String,
+    },
+    DeletePlaylist(i64),
+    PlayCollection {
+        collection_id: i64,
+        start_video_id: Option<String>,
+    },
+    QueueCollection(i64),
+    RemoveCollectionItem {
+        collection_id: i64,
+        video_id: String,
+    },
+    MoveCollectionItem {
+        collection_id: i64,
+        video_id: String,
+        up: bool,
+    },
+    TransferCollectionItem {
+        from_collection_id: i64,
+        to_collection_id: i64,
+        video_id: String,
+        move_item: bool,
+    },
+    QueryCollectionItems {
+        collection_id: i64,
+        query: String,
+        offset: usize,
+    },
+
+    // Profiles, privacy, cache, backup, import/export
+    CreateProfile(String),
+    RenameProfile {
+        id: i64,
+        name: String,
+    },
+    DeleteProfile(i64),
+    SetRecordWatchHistory(bool),
+    SetRecordSearchHistory(bool),
+    SetAutoResume(bool),
+    SetHistoryRetention(Option<u32>),
+    SetSearchHistoryLimit(usize),
+    SetBackgroundPlayback(bool),
+    SetDiskThumbBudgetMb(u64),
+    SetMetaCacheEnabled(bool),
+    SetAutoOfflineFallback(bool),
+    SetBackupRetention(usize),
+    ClearCachesOnly,
+    ClearProfileActivityData,
+    RefreshStorageStats,
+    ExportLibraryJson,
+    ExportSubscriptionsCsv,
+    ExportPlaylistCsv(i64),
+    ImportLibraryFile(String),
+    CreateBackupNow,
+    RestoreBackupFile(PathBuf),
+    DeleteBackupFile(String),
+}
+
+impl UiAction {
+    pub fn changes_persisted_setting(&self) -> bool {
+        matches!(
+            self,
+            Self::ToggleHwdec
+                | Self::ToggleMute
+                | Self::SetVolume(_)
+                | Self::SetSpeed(_)
+                | Self::ToggleLoudnorm
+                | Self::ToggleLoop
+                | Self::ToggleAutoplay
+                | Self::SelectToneMapping(_)
+                | Self::ToggleInterpolation
+                | Self::SelectBufferProfile(_)
+                | Self::SelectPowerMode(_)
+                | Self::SelectQuality(_)
+                | Self::SaveAudioPreference
+                | Self::SelectCaption(_)
+                | Self::SelectCaptionTranslated { .. }
+                | Self::SetSubFontScale(_)
+                | Self::SetSubBottomMargin(_)
+                | Self::SetSubBgAlpha(_)
+                | Self::ToggleSponsorBlock
+                | Self::ToggleSbCategory(_)
+                | Self::ToggleSbExcludeCurrentChannel
+                | Self::SetRydEnabled(_)
+                | Self::SetDeArrowEnabled(_)
+                | Self::SetAutoplayPolicy(_)
+                | Self::SetPersistQueue(_)
+                | Self::CycleRepeatMode
+                | Self::SetHideShorts(_)
+                | Self::SetHideWatched(_)
+                | Self::SetHideUpcoming(_)
+                | Self::BlockChannel(_)
+                | Self::UnblockChannel(_)
+                | Self::AddBlockedKeyword(_)
+                | Self::RemoveBlockedKeyword(_)
+                | Self::TogglePrivateSession
+                | Self::SetRecordWatchHistory(_)
+                | Self::SetRecordSearchHistory(_)
+                | Self::SetAutoResume(_)
+                | Self::SetHistoryRetention(_)
+                | Self::SetSearchHistoryLimit(_)
+                | Self::SetBackgroundPlayback(_)
+        )
+    }
+}
+
+pub struct WatchControls<'a> {
+    pub status: &'a PlaybackStatus,
+    pub is_live: bool,
+    pub quality: QualityMode,
+    pub variants: &'a [(u64, Vec<u64>)],
+    pub has_hls: bool,
+    pub audio_tracks: &'a [AudioTrackChoice],
+    pub selected_audio_lang: Option<&'a str>,
+    pub captions: &'a [CaptionTrack],
+    pub translation_languages: &'a [CaptionTranslationLang],
+    pub selected_caption: Option<usize>,
+    pub selected_tlang: Option<&'a str>,
+    pub sub_font_scale: f32,
+    pub sub_bottom_margin: f32,
+    pub sub_bg_alpha: u8,
+    pub chapters: &'a [crate::api::Chapter],
+    pub sponsor_segments: &'a [crate::api::SkipSegment],
+    pub sponsor_skip: bool,
+    pub sb_categories: &'a str,
+    pub ryd_enabled: bool,
+    pub dearrow_enabled: bool,
+    pub repeat_mode: RepeatMode,
+    pub autoplay_policy: AutoplayPolicy,
+    pub fullscreen: bool,
+    pub volume: f64,
+    pub speed: f64,
+    pub loudnorm: bool,
+    pub tone_mapping: ToneMapping,
+    pub interpolation: bool,
+    pub audio_devices: &'a [AudioDeviceEntry],
+    pub selected_audio_device: &'a str,
+    pub show_stats: bool,
+    pub buffer_profile: BufferProfile,
+    pub power_mode: PowerMode,
+}
+
+pub fn fmt_time(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    let h = s / 3600;
+    if h > 0 {
+        format!("{h}:{:02}:{:02}", (s % 3600) / 60, s % 60)
+    } else {
+        format!("{:02}:{:02}", s / 60, s % 60)
+    }
+}
+
+pub fn fit_aspect(avail: Vec2, vw: i64, vh: i64) -> Vec2 {
+    if avail.x <= 0.0 || avail.y <= 0.0 {
+        return Vec2::ZERO;
+    }
+    let ratio = if vw > 0 && vh > 0 {
+        vw as f32 / vh as f32
+    } else {
+        16.0 / 9.0
+    };
+    if avail.x / avail.y > ratio {
+        vec2(avail.y * ratio, avail.y)
+    } else {
+        vec2(avail.x, avail.x / ratio)
+    }
+}

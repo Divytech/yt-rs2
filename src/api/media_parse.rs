@@ -1,0 +1,543 @@
+use serde_json::Value;
+
+use super::browse_parse::text_of;
+use super::models::{
+    CaptionCue, CaptionTrack, CaptionTranslationLang, DynamicRange, MediaFormat, PlayerStreams,
+    SkipSegment,
+};
+
+// Mirrors the visionOS InnerTube profile: returns direct adaptive stream URLs and
+// HLS manifests without needing JS signature deciphering.
+pub const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+
+fn short_codec(mime: &str) -> String {
+    let codecs = mime
+        .split("codecs=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .unwrap_or(mime);
+    codecs.split('.').next().unwrap_or(codecs).to_owned()
+}
+
+fn full_codec_tag(mime: &str) -> &str {
+    mime.split("codecs=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .unwrap_or(mime)
+}
+
+fn parse_dynamic_range(f: &Value) -> DynamicRange {
+    let tc = f["colorInfo"]["transferCharacteristics"]
+        .as_str()
+        .or_else(|| f["dynamic_range"].as_str())
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    if tc.contains("2084") || tc.contains("HDR10") || tc == "PQ" {
+        DynamicRange::Hdr10
+    } else if tc.contains("B67") || tc.contains("HLG") {
+        DynamicRange::Hlg
+    } else {
+        DynamicRange::Sdr
+    }
+}
+
+fn infer_bit_depth(codec_tag: &str, dr: DynamicRange) -> u8 {
+    if dr.is_hdr()
+        || codec_tag.contains(".10.")
+        || codec_tag.ends_with(".10")
+        || codec_tag.starts_with("vp09.02")
+        || codec_tag.starts_with("vp9.2")
+    {
+        10
+    } else {
+        8
+    }
+}
+
+fn codec_rank(codec: &str) -> u8 {
+    match codec {
+        "av01" => 3,
+        "vp9" => 2,
+        "avc1" => 1,
+        _ => 0,
+    }
+}
+
+pub fn parse_captions(resp: &Value) -> Vec<CaptionTrack> {
+    resp["captions"]["playerCaptionsTracklistRenderer"]["captionTracks"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    let base_url = t["baseUrl"].as_str()?.trim();
+                    let lang = t["languageCode"].as_str().unwrap_or("und").to_owned();
+                    let is_auto = t["kind"].as_str() == Some("asr");
+                    let mut label = text_of(&t["name"]);
+                    if label.is_empty() {
+                        label = lang.clone();
+                    }
+                    (!base_url.is_empty()).then(|| CaptionTrack {
+                        lang,
+                        label,
+                        base_url: base_url.to_owned(),
+                        is_auto,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn parse_translation_languages(resp: &Value) -> Vec<CaptionTranslationLang> {
+    resp["captions"]["playerCaptionsTracklistRenderer"]["translationLanguages"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    let code = t["languageCode"].as_str()?.trim();
+                    let name = text_of(&t["languageName"]);
+                    (!code.is_empty() && !name.is_empty()).then(|| CaptionTranslationLang {
+                        code: code.to_owned(),
+                        name,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn parse_json3_cues(resp: &Value) -> Vec<CaptionCue> {
+    let mut cues = Vec::new();
+    let Some(events) = resp["events"].as_array() else {
+        return cues;
+    };
+    for ev in events {
+        let Some(start_ms) = ev["tStartMs"].as_u64() else {
+            continue;
+        };
+        let dur_ms = ev["dDurationMs"].as_u64().unwrap_or(2000).max(500);
+        let raw = ev["segs"]
+            .as_array()
+            .map(|segs| {
+                segs.iter()
+                    .filter_map(|s| s["utf8"].as_str())
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !text.is_empty() {
+            cues.push(CaptionCue {
+                start_ms,
+                end_ms: start_ms.saturating_add(dur_ms),
+                text,
+            });
+        }
+    }
+    cues.sort_by_key(|c| c.start_ms);
+    cues
+}
+
+pub fn active_caption(cues: &[CaptionCue], pos_ms: u64) -> Option<String> {
+    if cues.is_empty() {
+        return None;
+    }
+    let idx = cues.partition_point(|c| c.start_ms <= pos_ms);
+    let scan_from = if cues.len() <= 32 {
+        0
+    } else {
+        idx.saturating_sub(16)
+    };
+    let mut slots = [""; 2];
+    let mut count = 0usize;
+    for c in &cues[scan_from..idx] {
+        if pos_ms < c.end_ms {
+            if count < 2 {
+                slots[count] = c.text.as_str();
+                count += 1;
+            } else {
+                slots[0] = slots[1];
+                slots[1] = c.text.as_str();
+            }
+        }
+    }
+    match count {
+        0 => None,
+        1 => Some(slots[0].to_owned()),
+        _ => {
+            let mut out = String::with_capacity(slots[0].len() + slots[1].len() + 1);
+            out.push_str(slots[0]);
+            out.push('\n');
+            out.push_str(slots[1]);
+            Some(out)
+        }
+    }
+}
+
+pub fn parse_sponsor_segments(resp: &Value) -> Vec<SkipSegment> {
+    resp.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let seg = item["segment"].as_array()?;
+                    let start = seg.first()?.as_f64()?;
+                    let end = seg.get(1)?.as_f64()?;
+                    (end > start + 0.5).then(|| SkipSegment {
+                        category: item["category"].as_str().unwrap_or("sponsor").to_owned(),
+                        start,
+                        end,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn parse_player(video_id: &str, resp: &Value) -> Result<PlayerStreams, String> {
+    let status = resp["playabilityStatus"]["status"]
+        .as_str()
+        .unwrap_or("UNKNOWN");
+    if status != "OK" {
+        let reason = resp["playabilityStatus"]["reason"]
+            .as_str()
+            .unwrap_or("no reason given");
+        return Err(format!("playabilityStatus {status}: {reason}"));
+    }
+
+    let formats = resp["streamingData"]["adaptiveFormats"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut videos = Vec::new();
+    let mut audios: Vec<(u8, MediaFormat)> = Vec::new();
+
+    for f in formats {
+        let Some(url) = f["url"].as_str().filter(|u| !u.is_empty()) else {
+            continue;
+        };
+        let mime = f["mimeType"].as_str().unwrap_or_default();
+        let Some(itag) = f["itag"].as_u64() else {
+            continue;
+        };
+        let dr = parse_dynamic_range(f);
+        let bit_depth = infer_bit_depth(full_codec_tag(mime), dr);
+        let is_video = mime.starts_with("video/");
+        let audio_track = &f["audioTrack"];
+        let is_default_audio = audio_track["audioIsDefault"].as_bool().unwrap_or(true);
+        let audio_lang = if !is_video {
+            audio_track["id"]
+                .as_str()
+                .and_then(|id| id.split('.').next())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let audio_label = if !is_video {
+            audio_track["displayName"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let item = MediaFormat {
+            itag,
+            is_video,
+            codec: short_codec(mime),
+            width: f["width"].as_u64().unwrap_or(0),
+            height: f["height"].as_u64().unwrap_or(0),
+            fps: f["fps"].as_u64().unwrap_or(0),
+            bitrate: f["bitrate"]
+                .as_u64()
+                .or_else(|| f["averageBitrate"].as_u64())
+                .unwrap_or(0),
+            content_length: f["contentLength"].as_str().and_then(|s| s.parse().ok()),
+            dynamic_range: dr,
+            bit_depth,
+            audio_lang,
+            audio_label,
+            is_default_audio,
+            url: url.to_owned(),
+        };
+        if item.is_video {
+            videos.push(item);
+        } else if mime.starts_with("audio/") {
+            // Prefer non-DRC original/default track over AI dubs or DRC variants.
+            let xtags = f["xtags"].as_str().unwrap_or_default();
+            let is_dub = xtags.contains("dubbed") || !is_default_audio;
+            let pref = if xtags.is_empty() && !is_dub {
+                2
+            } else if !is_dub {
+                1
+            } else {
+                0
+            };
+            audios.push((pref, item));
+        }
+    }
+
+    videos.sort_by_key(|a| std::cmp::Reverse((a.height, a.fps, codec_rank(&a.codec), a.bitrate)));
+    audios.sort_by_key(|(pref, a)| {
+        std::cmp::Reverse((*pref, u8::from(a.codec == "opus"), a.bitrate))
+    });
+    let audios: Vec<MediaFormat> = audios.into_iter().map(|(_, a)| a).collect();
+
+    let hls_manifest_url = resp["streamingData"]["hlsManifestUrl"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .map(str::to_owned);
+    if videos.is_empty() && audios.is_empty() && hls_manifest_url.is_none() {
+        return Err("no direct adaptive stream URLs or HLS manifest found".to_owned());
+    }
+
+    Ok(PlayerStreams {
+        video_id: video_id.to_owned(),
+        title: resp["videoDetails"]["title"]
+            .as_str()
+            .unwrap_or("(untitled)")
+            .to_owned(),
+        author: resp["videoDetails"]["author"]
+            .as_str()
+            .unwrap_or("(unknown)")
+            .to_owned(),
+        is_live: resp["videoDetails"]["isLive"]
+            .as_bool()
+            .or_else(|| resp["videoDetails"]["isLiveContent"].as_bool())
+            .unwrap_or(false),
+        videos,
+        audios,
+        hls_manifest_url,
+        captions: parse_captions(resp),
+        translation_languages: parse_translation_languages(resp),
+        playback_ua: VISIONOS_UA.to_owned(),
+    })
+}
+
+pub fn parse_yt_dlp_json(
+    video_id: &str,
+    json: &Value,
+    fallback_ua: &str,
+) -> Result<PlayerStreams, String> {
+    let mut videos = Vec::new();
+    let mut audios = Vec::new();
+    let mut hls_manifest_url = None;
+    for f in json["formats"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        let Some(url) = f["url"].as_str().filter(|u| !u.is_empty()) else {
+            continue;
+        };
+        if f["protocol"].as_str().is_some_and(|p| p.contains("m3u8")) {
+            if hls_manifest_url.is_none() {
+                hls_manifest_url = f["manifest_url"].as_str().or(Some(url)).map(str::to_owned);
+            }
+            continue;
+        }
+        let vcodec = f["vcodec"].as_str().unwrap_or("none");
+        let acodec = f["acodec"].as_str().unwrap_or("none");
+        let itag = f["format_id"]
+            .as_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let size = f["filesize"]
+            .as_u64()
+            .or_else(|| f["filesize_approx"].as_u64());
+        let bitrate = f["tbr"].as_f64().map_or(0, |k| (k * 1000.0) as u64);
+        if vcodec != "none" && acodec == "none" {
+            let short = vcodec.split('.').next().unwrap_or(vcodec).to_owned();
+            let dr = parse_dynamic_range(f);
+            let bit_depth = infer_bit_depth(vcodec, dr);
+            videos.push(MediaFormat {
+                itag,
+                is_video: true,
+                codec: short,
+                width: f["width"].as_u64().unwrap_or(0),
+                height: f["height"].as_u64().unwrap_or(0),
+                fps: f["fps"].as_f64().unwrap_or(0.0).round() as u64,
+                bitrate,
+                content_length: size,
+                dynamic_range: dr,
+                bit_depth,
+                audio_lang: None,
+                audio_label: None,
+                is_default_audio: false,
+                url: url.to_owned(),
+            });
+        } else if acodec != "none" && vcodec == "none" {
+            let short = acodec.split('.').next().unwrap_or(acodec).to_owned();
+            let lang = f["language"].as_str().map(str::to_owned);
+            let label = f["format_note"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| lang.clone());
+            audios.push(MediaFormat {
+                itag,
+                is_video: false,
+                codec: short,
+                width: 0,
+                height: 0,
+                fps: 0,
+                bitrate,
+                content_length: size,
+                dynamic_range: DynamicRange::Sdr,
+                bit_depth: 0,
+                audio_lang: lang,
+                audio_label: label,
+                is_default_audio: f["audio_track"].as_bool().unwrap_or(true),
+                url: url.to_owned(),
+            });
+        }
+    }
+    videos.sort_by_key(|a| std::cmp::Reverse((a.height, a.fps, codec_rank(&a.codec), a.bitrate)));
+    audios.sort_by_key(|a| std::cmp::Reverse((u8::from(a.codec == "opus"), a.bitrate)));
+    if videos.is_empty() && audios.is_empty() && hls_manifest_url.is_none() {
+        return Err("yt-dlp returned no playable streams".to_owned());
+    }
+    Ok(PlayerStreams {
+        video_id: video_id.to_owned(),
+        title: json["title"].as_str().unwrap_or("(untitled)").to_owned(),
+        author: json["uploader"].as_str().unwrap_or("(unknown)").to_owned(),
+        is_live: json["is_live"].as_bool().unwrap_or(false),
+        videos,
+        audios,
+        hls_manifest_url,
+        captions: Vec::new(),
+        translation_languages: Vec::new(),
+        playback_ua: fallback_ua.to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::api::browse_parse::parse_cards;
+    use crate::streams::resolver::{available_heights, pick_audio, pick_video};
+
+    #[test]
+    fn parses_and_picks_player_video_audio_and_hls() {
+        let fixture = json!({
+            "playabilityStatus": {"status": "OK"},
+            "videoDetails": {"title": "Test Video", "author": "Test Author"},
+            "streamingData": {
+                "hlsManifestUrl": "https://example.invalid/master.m3u8",
+                "adaptiveFormats": [
+                    {"itag": 137, "mimeType": "video/mp4; codecs=\"avc1.640028\"", "width": 1920, "height": 1080, "fps": 60, "bitrate": 3_500_000, "url": "https://example.invalid/137"},
+                    {"itag": 399, "mimeType": "video/mp4; codecs=\"av01.0.08M.08\"", "width": 1920, "height": 1080, "fps": 60, "bitrate": 2_200_000, "url": "https://example.invalid/399"},
+                    {"itag": 401, "mimeType": "video/mp4; codecs=\"av01.0.12M.08\"", "width": 3840, "height": 2160, "fps": 60, "bitrate": 12_000_000, "contentLength": "30630728", "url": "https://example.invalid/401"},
+                    {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128_000, "url": "https://example.invalid/140"},
+                    {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 140_000, "url": "https://example.invalid/251"}
+                ]
+            }
+        });
+        let parsed = parse_player("vid12345678", &fixture).unwrap();
+        assert_eq!(available_heights(&parsed), vec![2160, 1080]);
+        assert_eq!(pick_video(&parsed, 2160).unwrap().itag, 401);
+        assert_eq!(
+            pick_video(&parsed, 2160).unwrap().content_length,
+            Some(30_630_728)
+        );
+        assert_eq!(pick_video(&parsed, 1080).unwrap().itag, 399);
+        assert_eq!(pick_audio(&parsed).unwrap().itag, 251);
+        assert!(parsed.hls_manifest_url.is_some());
+    }
+
+    #[test]
+    fn rejects_unplayable_player_status() {
+        let refused = json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm"}});
+        let err = parse_player("vid12345678", &refused).unwrap_err();
+        assert!(err.contains("LOGIN_REQUIRED"));
+
+        let empty = json!({"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": []}});
+        assert!(parse_player("vid12345678", &empty).is_err());
+    }
+
+    #[test]
+    fn parses_gaming_video_card_captions_sponsorblock_and_yt_dlp() {
+        let gaming = json!({
+            "videoCardRenderer": {
+                "videoId": "rz1B4B2yBZY",
+                "title": {"runs": [{"text": "GTA VI Trailer"}]},
+                "bylineText": {"runs": [{"text": "Rockstar Games"}]},
+                "metadataText": {"simpleText": "200M views"},
+                "lengthText": {"simpleText": "1:31"}
+            }
+        });
+        let cards = parse_cards(&gaming, 5);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].channel, "Rockstar Games");
+        assert_eq!(cards[0].meta, "200M views");
+        assert_eq!(cards[0].duration, "1:31");
+
+        let player = json!({
+            "playabilityStatus": {"status": "OK"},
+            "streamingData": {"adaptiveFormats": [{"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "https://ex/a"}]},
+            "captions": {"playerCaptionsTracklistRenderer": {"captionTracks": [
+                {"languageCode": "en", "name": {"simpleText": "English"}, "baseUrl": "https://ex/cap?v=1"}
+            ]}}
+        });
+        let parsed = parse_player("vid12345678", &player).unwrap();
+        assert_eq!(parsed.captions.len(), 1);
+        assert_eq!(parsed.captions[0].label, "English");
+
+        let json3 = json!({"events": [
+            {"tStartMs": 1000, "dDurationMs": 2500, "segs": [{"utf8": "Hello "}, {"utf8": "Rust"}]},
+            {"tStartMs": 4000, "dDurationMs": 1500, "segs": [{"utf8": "world"}]}
+        ]});
+        let cues = parse_json3_cues(&json3);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(active_caption(&cues, 2000).as_deref(), Some("Hello Rust"));
+        assert_eq!(active_caption(&cues, 3600), None);
+
+        // Large caption timeline (>32 cues) uses binary search & keeps up to 2 overlapping lines.
+        let mut many_events = Vec::new();
+        for i in 0..50u64 {
+            many_events.push(json!({"tStartMs": i * 2000, "dDurationMs": 1500, "segs": [{"utf8": format!("cue-{i}")}]}));
+        }
+        many_events
+            .push(json!({"tStartMs": 80000, "dDurationMs": 3000, "segs": [{"utf8": "overlap-2"}]}));
+        let many_cues = parse_json3_cues(&json!({"events": many_events}));
+        assert_eq!(
+            active_caption(&many_cues, 80500).as_deref(),
+            Some("cue-40\noverlap-2")
+        );
+        assert_eq!(
+            active_caption(&many_cues, 81800).as_deref(),
+            Some("overlap-2")
+        );
+
+        let sb = parse_sponsor_segments(&json!([{"category": "outro", "segment": [10.0, 20.5]}]));
+        assert_eq!(sb.len(), 1);
+        assert_eq!(sb[0].category, "outro");
+
+        let ytdlp = parse_yt_dlp_json(
+            "abc12345678",
+            &json!({
+                "title": "Fallback Title",
+                "uploader": "Channel",
+                "formats": [
+                    {"format_id": "399", "vcodec": "av01.0", "acodec": "none", "width": 1920, "height": 1080, "fps": 30.0, "tbr": 1200.0, "filesize": 12345, "url": "https://ex/v"},
+                    {"format_id": "251", "vcodec": "none", "acodec": "opus", "tbr": 140.0, "url": "https://ex/a"}
+                ]
+            }),
+            "Mozilla/5.0",
+        )
+        .unwrap();
+        assert_eq!(ytdlp.videos[0].itag, 399);
+        assert_eq!(ytdlp.audios[0].itag, 251);
+
+        let dubbed = json!({
+            "playabilityStatus": {"status": "OK"},
+            "streamingData": {"adaptiveFormats": [
+                {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 160_000, "xtags": "acont=dubbed", "audioTrack": {"audioIsDefault": false}, "url": "https://ex/dub"},
+                {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 140_000, "xtags": "drc=1", "url": "https://ex/drc"},
+                {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 135_000, "url": "https://ex/orig"}
+            ]}
+        });
+        let p_orig = parse_player("vid12345678", &dubbed).unwrap();
+        assert_eq!(pick_audio(&p_orig).unwrap().url, "https://ex/orig");
+    }
+}

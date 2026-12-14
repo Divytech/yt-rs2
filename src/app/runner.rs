@@ -1,0 +1,879 @@
+use std::borrow::Cow;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Color32};
+use eframe::glow;
+
+use crate::api::VideoCard;
+use crate::diagnostics;
+use crate::ui::{
+    CardViewCtx, LibraryPageProps, NavBarProps, QueuePageProps, SearchPageProps, UiAction,
+    WatchPageProps, feed_page, fullscreen_watch_page, library_page, mini_player_bar, nav_bar,
+    search_page, watch_page,
+};
+
+use super::library::CardFilter;
+use super::state::{Route, YtApp};
+
+fn filter_cards<'a>(
+    filter: &CardFilter<'_>,
+    filters_active: bool,
+    src: &'a [VideoCard],
+) -> (Cow<'a, [VideoCard]>, usize) {
+    if !filters_active {
+        return (Cow::Borrowed(src), 0);
+    }
+    let kept: Vec<VideoCard> = src.iter().filter(|c| filter.allows(c)).cloned().collect();
+    let hidden = src.len().saturating_sub(kept.len());
+    (Cow::Owned(kept), hidden)
+}
+
+impl YtApp {
+    pub(super) fn draw_app(&mut self, ui: &mut egui::Ui, tex_id: Option<egui::TextureId>) {
+        let ctx = ui.ctx().clone();
+        self.drain_messages(&ctx);
+        if let Some(next_id) = self.pending_autoplay.take() {
+            self.play_queue_video(next_id, &ctx);
+        }
+        let mut acts = Vec::new();
+        self.handle_shortcuts(&ctx, &mut acts);
+        while self.bench_idx < self.bench_steps.len() {
+            let step = &self.bench_steps[self.bench_idx];
+            if self.started_at.elapsed().as_secs_f64() < step.at_secs {
+                break;
+            }
+            let op = step.op.clone();
+            let arg = step.arg.clone();
+            self.bench_idx += 1;
+            println!(
+                "BENCH_EXEC op={} arg={:?} t_launch_ms={} time_pos={:.2}",
+                op,
+                arg,
+                self.started_at.elapsed().as_millis(),
+                self.status.time_pos
+            );
+            match op.as_str() {
+                "seek" => {
+                    if let Some(pos) = arg.as_deref().and_then(|s| s.parse::<f64>().ok()) {
+                        self.bench_pending = Some(("seek".to_owned(), Instant::now()));
+                        acts.push(UiAction::Seek(pos));
+                    }
+                }
+                "pause" => {
+                    if !self.playback.user_paused {
+                        acts.push(UiAction::TogglePause);
+                    }
+                }
+                "resume" => {
+                    if self.playback.user_paused {
+                        self.bench_pending = Some(("resume".to_owned(), Instant::now()));
+                        acts.push(UiAction::TogglePause);
+                    }
+                }
+                "switch" => {
+                    if let Some(q) = arg.as_deref().and_then(diagnostics::parse_quality_str) {
+                        self.bench_pending =
+                            Some((format!("switch_{}", q.label()), Instant::now()));
+                        acts.push(UiAction::SelectQuality(q));
+                    }
+                }
+                "lang" => {
+                    self.bench_pending = Some((
+                        format!("lang_{}", arg.as_deref().unwrap_or("default")),
+                        Instant::now(),
+                    ));
+                    acts.push(UiAction::SelectAudioLang(arg));
+                }
+                "openvid" => {
+                    if let Some(id) = arg {
+                        self.bench_pending = Some((format!("openvid_{id}"), Instant::now()));
+                        acts.push(UiAction::OpenWatch(id));
+                    }
+                }
+                "fullscreen" => acts.push(UiAction::ToggleFullscreen),
+                "shot" => acts.push(UiAction::TakeScreenshot),
+                "speed" => {
+                    if let Some(sp) = arg.as_deref().and_then(|s| s.parse::<f64>().ok()) {
+                        acts.push(UiAction::SetSpeed(sp));
+                    }
+                }
+                "tab" => {
+                    if let Some(name) = arg.as_deref() {
+                        let tab = match name {
+                            "music" => Some(crate::backend::BrowseTab::Music),
+                            "gaming" => Some(crate::backend::BrowseTab::Gaming),
+                            _ => Some(crate::backend::BrowseTab::Home),
+                        };
+                        if let Some(t) = tab {
+                            acts.push(UiAction::SelectTab(t));
+                        }
+                    }
+                }
+                "more" => acts.push(UiAction::LoadMoreBrowse),
+                "filter" => {
+                    let filter = match arg.as_deref() {
+                        Some("videos") => crate::api::SearchFilter::Videos,
+                        Some("channels") => crate::api::SearchFilter::Channels,
+                        Some("playlists") => crate::api::SearchFilter::Playlists,
+                        Some("live") => crate::api::SearchFilter::Live,
+                        _ => crate::api::SearchFilter::All,
+                    };
+                    acts.push(UiAction::FilterSearch(filter));
+                }
+                "suggest" => {
+                    if let Some(query) = arg {
+                        self.search_input = query;
+                        acts.push(UiAction::EditSearch);
+                    }
+                }
+                "enqueue" => {
+                    if let Some(id) = arg {
+                        acts.push(UiAction::Enqueue {
+                            video_id: id,
+                            next: false,
+                        });
+                        acts.push(UiAction::OpenQueue);
+                    }
+                }
+                "close" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                _ => {}
+            }
+        }
+        if let Some(next_step) = self.bench_steps.get(self.bench_idx) {
+            let rem = (next_step.at_secs - self.started_at.elapsed().as_secs_f64()).max(0.05);
+            ctx.request_repaint_after(Duration::from_secs_f64(rem));
+        }
+
+        let signed_in = self.backend.api.account().is_some();
+        let active_tab = match self.current_route() {
+            Route::Feed(tab) => Some(*tab),
+            _ => None,
+        };
+        let active_library = match self.current_route() {
+            Route::Library(sec) => Some(*sec),
+            _ => None,
+        };
+        if !self.fullscreen {
+            let nav = NavBarProps {
+                can_back: self.hist_idx > 0,
+                can_forward: self.hist_idx + 1 < self.history.len(),
+                active_tab,
+                active_library,
+                active_profile_id: self.lib.active_profile_id,
+                profiles: &self.lib.profiles,
+                private_mode: self.lib.private_mode,
+                hwdec_on: self.hwdec_on,
+                signed_in,
+                signing_in: self.signing_in,
+                account_name: self.account_name.as_deref(),
+                suggestions: &self.suggestions,
+            };
+            nav_bar(ui, &nav, &mut self.search_input, &mut acts);
+        }
+
+        // Bottom mini-player bar when browsing Feed/Search while a video is loaded.
+        if !self.fullscreen
+            && self.current_route().watch_id().is_none()
+            && let Some(w) = &self.watch
+        {
+            mini_player_bar(
+                ui,
+                w.streams.video_id.clone(),
+                &w.details.title,
+                &self.status,
+                &mut acts,
+            );
+        }
+
+        let route = self.current_route().clone();
+        let cpu_gl_ms = self.mpv.as_ref().map_or(0.0, |m| m.last_render_ms);
+        let gpu_gl_ms = self.mpv.as_ref().and_then(|m| m.last_gpu_ms());
+        let watch_props = WatchPageProps {
+            tex_id,
+            watch: self.watch.as_ref(),
+            loading_watch: self.loading_watch,
+            loading_related: self.loading_related,
+            can_undo_sponsor: self.last_sponsor_skip.is_some(),
+            library_flags: self.lib.current_flags.clone(),
+            playlists: &self.lib.collections,
+            watched_ids: &self.lib.watched_ids,
+            signed_in,
+            account_liked: self.account_liked_state,
+            offline_notice: self.lib.offline_notice.as_deref(),
+            queue_pos: self.lib.queue_idx,
+            queue_len: self.lib.queue.len(),
+            comments: &self.comments,
+            expanded_comments: &self.expanded_comments,
+            replies: self.replies.as_ref().map(|thread| crate::ui::RepliesView {
+                parent: &thread.parent,
+                items: &thread.items,
+                continuation: thread.continuation.as_deref(),
+                loading: thread.loading,
+            }),
+            loading_comments: self.loading_comments,
+            has_more_comments: self.comments_token.is_some(),
+            caption_cues: &self.caption_cues,
+            caption_track: self.caption_track,
+            caption_tlang: self.caption_tlang.as_deref(),
+            sub_font_scale: self.lib.sub_font_scale,
+            sub_bottom_margin: self.lib.sub_bottom_margin,
+            sub_bg_alpha: self.lib.sub_bg_alpha,
+            sponsor_skip: self.sponsor_skip,
+            sponsor_segments: &self.sponsor_segments,
+            sb_categories: &self.lib.sb_categories,
+            sb_channel_excluded: self.watch.as_ref().is_some_and(|w| {
+                self.lib
+                    .sb_excluded_channels
+                    .iter()
+                    .any(|c| c == &w.details.channel_id)
+            }),
+            sponsor_note: self.sponsor_note.as_deref(),
+            ryd_enabled: self.lib.ryd_enabled,
+            ryd_votes: self.ryd_votes.as_ref(),
+            dearrow_enabled: self.lib.dearrow_enabled,
+            dearrow_info: self.dearrow_info.as_ref(),
+            dearrow_show_original: self.dearrow_show_original,
+            live_chat_open: self.live_chat_open,
+            live_chat_messages: &self.live_chat_messages,
+            has_live_chat: self.live_chat_token.is_some() || !self.live_chat_messages.is_empty(),
+            quality: self.quality,
+            audio_lang: self.audio_lang.as_deref(),
+            status: &self.status,
+            render_fps: self.render_fps,
+            ui_fps: self.ui_fps,
+            cpu_gl_ms,
+            gpu_gl_ms,
+            stream_summary: &self.stream_summary,
+            video_bitrate: self.video_bitrate,
+            audio_bitrate: self.audio_bitrate,
+            dynamic_range: self.dynamic_range,
+            bit_depth: self.bit_depth,
+            volume: self.volume,
+            speed: self.speed,
+            loudnorm: self.loudnorm,
+            autoplay_policy: self.lib.autoplay_policy,
+            repeat_mode: self.lib.repeat_mode,
+            tone_mapping: self.tone_mapping,
+            interpolation: self.interpolation,
+            audio_devices: &self.audio_devices,
+            selected_audio_device: &self.selected_audio_device,
+            show_stats: self.show_stats,
+            buffer_profile: self.buffer_profile,
+            power_mode: self.power_mode,
+            video_variants: &self.cached_variants,
+            audio_tracks: &self.cached_audio_tracks,
+            net: &self.net_telemetry,
+            abr_note: self.abr_note.as_deref(),
+            recovery_attempts: self.playback.recovery_attempts,
+            status_note: self.status_note.as_deref(),
+        };
+
+        if self.fullscreen && route.watch_id().is_some() {
+            fullscreen_watch_page(ui, &watch_props, &mut self.video_size_px, &mut acts);
+        } else {
+            let filters_active = !self.lib.bypass_filters
+                && (self.lib.hide_shorts
+                    || self.lib.hide_watched
+                    || self.lib.hide_upcoming
+                    || !self.lib.blocked_channels.is_empty()
+                    || !self.lib.blocked_keywords_lower.is_empty()
+                    || !self.lib.hidden_videos.is_empty());
+            let card_filter = CardFilter {
+                bypass: self.lib.bypass_filters,
+                hide_shorts: self.lib.hide_shorts,
+                hide_upcoming: self.lib.hide_upcoming,
+                hide_watched: self.lib.hide_watched,
+                hidden_videos: &self.lib.hidden_videos,
+                watched_ids: &self.lib.watched_ids,
+                blocked_channels: &self.lib.blocked_channels,
+                blocked_keywords_lower: &self.lib.blocked_keywords_lower,
+            };
+            let card_ctx = CardViewCtx {
+                playlists: &self.lib.collections,
+                watched_ids: &self.lib.watched_ids,
+                signed_in,
+                remote_playlist_id: match &route {
+                    Route::Remote(crate::api::RemoteTarget::Playlist(id), _) => Some(id.as_str()),
+                    _ => None,
+                },
+            };
+            egui::CentralPanel::default().show(ui, |ui| {
+                if let Some(err) = &self.error {
+                    let msg = err.user_message();
+                    if !msg.is_empty() {
+                        ui.colored_label(Color32::LIGHT_RED, msg);
+                    }
+                }
+                if self.lib.last_hidden_video.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.label("Hidden one video locally.");
+                        if ui.small_button("Undo").clicked() {
+                            acts.push(UiAction::UndoHideFilter);
+                        }
+                    });
+                }
+                match &route {
+                    Route::Feed(tab) => {
+                        let tab = *tab;
+                        if !tab.requires_auth() || signed_in {
+                            crate::ui::browse_controls(
+                                ui,
+                                &self.discovery.page,
+                                self.loading_list,
+                                &mut acts,
+                            );
+                        }
+                        if tab == crate::backend::BrowseTab::Home && !self.lib.private_mode {
+                            if self.lib.auto_resume
+                                && self
+                                    .lib
+                                    .history_items
+                                    .iter()
+                                    .any(|row| !row.completed && row.position_secs >= 5.0)
+                            {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(tr!(phase6_continue_watching));
+                                    for entry in self
+                                        .lib
+                                        .history_items
+                                        .iter()
+                                        .filter(|row| !row.completed && row.position_secs >= 5.0)
+                                        .take(4)
+                                    {
+                                        if ui.link(&entry.title).clicked() {
+                                            acts.push(UiAction::OpenWatch(entry.video_id.clone()));
+                                        }
+                                    }
+                                });
+                            }
+                            if !self.lib.sub_feed.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("Local Subscriptions (Device):");
+                                    for item in self.lib.sub_feed.iter().take(4) {
+                                        if ui
+                                            .link(format!("{} — {}", item.channel_name, item.title))
+                                            .clicked()
+                                        {
+                                            acts.push(UiAction::OpenWatch(item.video_id.clone()));
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        let (visible_cards, hidden_count) =
+                            filter_cards(&card_filter, filters_active, &self.feed_cards);
+                        if hidden_count > 0 {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("{hidden_count} hidden by local filters"));
+                                if ui.small_button("Show all").clicked() {
+                                    acts.push(UiAction::ToggleBypassFilters);
+                                }
+                            });
+                        } else if self.lib.bypass_filters {
+                            ui.horizontal(|ui| {
+                                ui.label("Local filters bypassed");
+                                if ui.small_button("Re-enable filters").clicked() {
+                                    acts.push(UiAction::ToggleBypassFilters);
+                                }
+                            });
+                        }
+                        feed_page(
+                            ui,
+                            tab,
+                            signed_in,
+                            self.signing_in,
+                            self.lib
+                                .offline_notice
+                                .as_deref()
+                                .or(self.feed_note.as_deref()),
+                            self.loading_list,
+                            &visible_cards,
+                            &card_ctx,
+                            &mut self.discovery.scroll_y,
+                            self.discovery.pending_scroll_y.take(),
+                            &mut self.thumbs,
+                            &mut acts,
+                        );
+                    }
+                    Route::Search(q) => {
+                        crate::ui::browse_controls(
+                            ui,
+                            &self.discovery.page,
+                            self.loading_list,
+                            &mut acts,
+                        );
+                        crate::ui::search_filter(
+                            ui,
+                            self.discovery.filter,
+                            self.discovery.search_params.is_some(),
+                            &self.discovery.page.search_groups,
+                            &self.discovery.page.topic_chips,
+                            &mut acts,
+                        );
+                        let (visible_cards, hidden_count) =
+                            filter_cards(&card_filter, filters_active, &self.search_cards);
+                        if hidden_count > 0 {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("{hidden_count} hidden by local filters"));
+                                if ui.small_button("Show all").clicked() {
+                                    acts.push(UiAction::ToggleBypassFilters);
+                                }
+                            });
+                        }
+                        search_page(
+                            ui,
+                            &SearchPageProps {
+                                query: q,
+                                loading: self.loading_list,
+                                offline_note: self.lib.offline_notice.as_deref(),
+                                recent_searches: if self.lib.private_mode {
+                                    &[]
+                                } else {
+                                    &self.lib.search_history
+                                },
+                                cards: &visible_cards,
+                                card_ctx: &card_ctx,
+                            },
+                            &mut self.discovery.scroll_y,
+                            self.discovery.pending_scroll_y.take(),
+                            &mut self.thumbs,
+                            &mut acts,
+                        );
+                    }
+                    Route::Remote(target, _) => crate::ui::remote_page(
+                        ui,
+                        target,
+                        &self.discovery.page,
+                        self.loading_list,
+                        &self.lib.subscriptions,
+                        &mut self.lib.form.channel_search_query,
+                        &card_ctx,
+                        &mut self.discovery.scroll_y,
+                        self.discovery.pending_scroll_y.take(),
+                        &mut self.thumbs,
+                        &mut acts,
+                    ),
+                    Route::Queue => crate::ui::queue_page(
+                        ui,
+                        &QueuePageProps {
+                            queue: &self.lib.queue,
+                            active: self.lib.queue_idx,
+                            repeat_mode: self.lib.repeat_mode,
+                            autoplay_policy: self.lib.autoplay_policy,
+                            autoplay_queue: self.lib.autoplay_queue,
+                            persist_queue: self.lib.persist_queue,
+                            has_saved_queue: !self.lib.saved_queue.is_empty(),
+                        },
+                        &mut self.thumbs,
+                        &mut acts,
+                    ),
+                    Route::Watch(_) | Route::WatchLink(_) => {
+                        if let Some(Route::WatchLink(link)) = self.history.get(self.hist_idx)
+                            && let Some(id) = &link.playlist
+                        {
+                            ui.horizontal(|ui| {
+                                if ui.button(tr!(phase6_open_playlist)).clicked() {
+                                    acts.push(UiAction::OpenRemote(
+                                        crate::api::RemoteTarget::Playlist(id.clone()),
+                                    ));
+                                }
+                                if link.is_short {
+                                    ui.label("[Short]");
+                                }
+                            });
+                        }
+                        let (visible_related, _) = self
+                            .watch
+                            .as_ref()
+                            .map(|w| filter_cards(&card_filter, filters_active, &w.details.related))
+                            .unwrap_or((Cow::Borrowed(&[]), 0));
+                        watch_page(
+                            ui,
+                            &watch_props,
+                            &visible_related,
+                            &card_ctx,
+                            &mut self.show_full_desc,
+                            &mut self.comment_heights,
+                            &mut self.video_size_px,
+                            &mut self.thumbs,
+                            &mut acts,
+                        );
+                    }
+                    Route::Library(sec) => {
+                        let lib_props = LibraryPageProps {
+                            section: *sec,
+                            ready: self.lib.snapshot_ready,
+                            storage_failed: self.error.is_some(),
+                            active_profile_id: self.lib.active_profile_id,
+                            profiles: &self.lib.profiles,
+                            private_mode: self.lib.private_mode,
+                            record_watch_history: self.lib.record_watch_history,
+                            record_search_history: self.lib.record_search_history,
+                            auto_resume: self.lib.auto_resume,
+                            history_retention_days: self.lib.history_retention_days,
+                            search_history_limit: self.lib.search_history_limit,
+                            background_playback: self.lib.background_playback,
+                            ryd_enabled: self.lib.ryd_enabled,
+                            dearrow_enabled: self.lib.dearrow_enabled,
+                            persist_queue: self.lib.persist_queue,
+                            autoplay_policy: self.lib.autoplay_policy,
+                            hide_shorts: self.lib.hide_shorts,
+                            hide_watched: self.lib.hide_watched,
+                            hide_upcoming: self.lib.hide_upcoming,
+                            blocked_channels: &self.lib.blocked_channels,
+                            blocked_keywords: &self.lib.blocked_keywords,
+                            watched_ids: &self.lib.watched_ids,
+                            global_cfg: &self.global_cfg,
+                            history_items: &self.lib.history_items,
+                            history_has_next: self.lib.history_has_next,
+                            search_history: &self.lib.search_history,
+                            subscriptions: &self.lib.subscriptions,
+                            sub_feed: &self.lib.sub_feed,
+                            sub_refreshing: self.lib.sub_refreshing,
+                            collections: &self.lib.collections,
+                            active_collection_id: self.lib.active_collection_id,
+                            collection_items: &self.lib.collection_items,
+                            collection_has_next: self.lib.collection_has_next,
+                            stats: &self.lib.stats,
+                            thumb_hit_stats: self.thumbs.cache_hit_stats(),
+                            backups: &self.lib.backups,
+                            exports_dir: self.storage.as_ref().map(|s| &s.paths().exports_dir),
+                            storage_notice: self.lib.storage_notice.as_deref(),
+                        };
+                        library_page(
+                            ui,
+                            &lib_props,
+                            &mut self.lib.form,
+                            &card_ctx,
+                            &mut self.thumbs,
+                            &mut acts,
+                        );
+                    }
+                }
+            });
+        }
+
+        self.apply_actions(acts, &ctx);
+    }
+}
+
+impl eframe::App for YtApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let frame_t0 = Instant::now();
+        let ctx = ui.ctx().clone();
+        self.thumbs.begin_frame();
+        self.thumbs.poll(&ctx);
+
+        let minimized = ctx.input(|i| {
+            let v = i.viewport();
+            let min = v.minimized.unwrap_or(false);
+            if !min {
+                self.global_cfg.window.maximized = v.maximized.unwrap_or(false);
+                if !self.global_cfg.window.maximized {
+                    if let Some(r) = v.inner_rect {
+                        self.global_cfg.window.width = r.width();
+                        self.global_cfg.window.height = r.height();
+                    }
+                    if let Some(o) = v.outer_rect {
+                        self.global_cfg.window.x = Some(o.min.x);
+                        self.global_cfg.window.y = Some(o.min.y);
+                    }
+                }
+            }
+            min
+        });
+        if minimized {
+            if !self.lib.background_playback
+                && !self.playback.user_paused
+                && !self.lib.bg_paused_by_minimize
+                && self.playback.phase == crate::mpv::state::PlaybackPhase::Playing
+                && let Some(mpv) = &self.mpv
+            {
+                mpv.set_paused(true);
+                self.lib.bg_paused_by_minimize = true;
+            }
+            let since = *self.minimized_since.get_or_insert_with(Instant::now);
+            if !self.thumbs_trimmed && since.elapsed() >= Duration::from_secs(30) {
+                self.thumbs
+                    .trim_to_bytes(crate::thumbs::MINIMIZED_TRIM_BYTES);
+                self.thumbs_trimmed = true;
+            }
+        } else {
+            if self.lib.bg_paused_by_minimize
+                && !self.playback.user_paused
+                && let Some(mpv) = &self.mpv
+            {
+                mpv.set_paused(false);
+            }
+            self.lib.bg_paused_by_minimize = false;
+            self.minimized_since = None;
+            self.thumbs_trimmed = false;
+        }
+        self.flush_dirty_settings(false);
+        self.flush_dirty_queue(false);
+        self.flush_playback_progress(false);
+        let video_visible = !minimized && self.current_route().watch_id().is_some();
+
+        if self.live_chat_open
+            && !minimized
+            && video_visible
+            && let Some(due) = self.live_chat_due
+        {
+            let now = Instant::now();
+            if now >= due {
+                self.live_chat_due = None;
+                if let (Some(tok), Some(vid)) = (
+                    self.live_chat_token.clone(),
+                    self.watch.as_ref().map(|w| w.streams.video_id.clone()),
+                ) {
+                    self.backend.fetch_live_chat(self.watch_gen, vid, tok, &ctx);
+                }
+            } else {
+                ctx.request_repaint_after(due - now);
+            }
+        }
+
+        // Defer libmpv initialization until Watch is active and the first interactive frame has painted.
+        if self.first_ui_logged && self.loading_watch && self.mpv.is_none() {
+            self.ensure_mpv();
+        }
+
+        let mut signals = Vec::new();
+        let mut timings = None;
+        if let Some(mpv) = &mut self.mpv {
+            mpv.set_visibility(!minimized, video_visible);
+            signals = mpv.drain_events();
+            mpv.sync_status_into(&mut self.status);
+            self.ui_window_frames += 1;
+            if video_visible && let Some(gl) = frame.gl() {
+                let gl = gl.clone();
+                if mpv.render_if_needed(&gl, self.video_size_px, true) {
+                    self.fps_window_frames += 1;
+                    if !self.first_frame_logged && self.status.width > 0 {
+                        self.first_frame_logged = true;
+                        if diagnostics::trace_enabled() {
+                            let st = &self.status;
+                            println!(
+                                "TRACE_FIRST_FRAME elapsed_ms={} size={}x{} hw={} codec={} summary={}",
+                                self.started_at.elapsed().as_millis(),
+                                st.width,
+                                st.height,
+                                st.hwdec_current,
+                                st.video_codec,
+                                self.stream_summary
+                            );
+                        }
+                    }
+                }
+            }
+            if video_visible
+                && self.playback.phase.is_active()
+                && self.last_poll.elapsed() >= Duration::from_millis(250)
+            {
+                mpv.refresh_buffered_ranges();
+                mpv.sync_status_into(&mut self.status);
+                self.last_poll = Instant::now();
+            }
+            timings = Some((mpv.last_render_ms, mpv.last_gpu_ms()));
+        }
+        if self.watch.is_some() && self.cached_variants.is_empty() {
+            self.sync_watch_caches();
+        }
+
+        if !signals.is_empty() || self.playback.phase.is_active() {
+            self.handle_mpv_signals(&signals);
+            self.refresh_net_telemetry();
+            self.evaluate_abr(Instant::now());
+        } else if self.current_route().watch_id().is_some() && self.show_stats {
+            self.refresh_net_telemetry();
+        }
+
+        let mut cpu_gl_sample = None;
+        let mut gpu_gl_sample = None;
+        if let Some((cpu_gl_ms, gpu_gl_ms)) = timings {
+            cpu_gl_sample = Some(cpu_gl_ms);
+            gpu_gl_sample = gpu_gl_ms;
+            let elapsed = self.fps_window_start.elapsed().as_secs_f32();
+            if elapsed >= 1.0 {
+                self.render_fps = self.fps_window_frames as f32 / elapsed;
+                self.ui_fps = self.ui_window_frames as f32 / elapsed;
+                self.fps_window_frames = 0;
+                self.ui_window_frames = 0;
+                self.fps_window_start = Instant::now();
+                if diagnostics::trace_enabled() {
+                    diagnostics::print_trace_sample(
+                        &self.status,
+                        self.render_fps,
+                        self.ui_fps,
+                        cpu_gl_ms,
+                        gpu_gl_ms,
+                        self.playback.recovery_attempts,
+                        &self.net_telemetry,
+                        self.abr_note.as_deref(),
+                    );
+                }
+            }
+        }
+
+        if let Some(due) = self.playback.recovery_due
+            && !self.playback.recovery_in_flight
+        {
+            let now = Instant::now();
+            if now >= due {
+                self.playback.recovery_due = None;
+                if let Some(w) = &self.watch {
+                    self.playback.recovery_in_flight = true;
+                    self.url_refresh_count = self.url_refresh_count.saturating_add(1);
+                    self.backend
+                        .recover_streams(self.watch_gen, w.streams.video_id.clone(), &ctx);
+                }
+            } else {
+                ctx.request_repaint_after(due - now);
+            }
+        }
+
+        if let Some(mpv) = &self.mpv
+            && self.sponsor_skip
+            && self.playback.phase == crate::mpv::state::PlaybackPhase::Playing
+            && !self.status.paused
+            && self.status.duration > 0.0
+        {
+            let pos = self.status.time_pos;
+            if let Some((u0, u1)) = self.sb_undo_span
+                && (pos < u0 - 0.5 || pos > u1 + 0.5)
+            {
+                self.sb_undo_span = None;
+            }
+            let in_undo = self
+                .sb_undo_span
+                .is_some_and(|(u0, u1)| pos >= u0 && pos <= u1);
+            if !in_undo
+                && let Some((idx, seg)) = self.sponsor_segments.iter().enumerate().find(|(i, s)| {
+                    !self.skipped_segments.contains(i) && pos >= s.start && pos < s.end - 0.3
+                })
+            {
+                self.skipped_segments.push(idx);
+                self.last_sponsor_skip = Some(pos);
+                mpv.seek_absolute(seg.end);
+                self.sponsor_note = Some(format!(
+                    "Skipped {} ({:.0}s -> {:.0}s)",
+                    seg.category, seg.start, seg.end
+                ));
+            }
+        }
+
+        if minimized {
+            self.drain_messages(&ctx);
+            while self.bench_idx < self.bench_steps.len() {
+                let step = &self.bench_steps[self.bench_idx];
+                if self.started_at.elapsed().as_secs_f64() < step.at_secs {
+                    break;
+                }
+                let op = step.op.clone();
+                self.bench_idx += 1;
+                if op == "close" {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            if let Some(next_step) = self.bench_steps.get(self.bench_idx) {
+                let rem = (next_step.at_secs - self.started_at.elapsed().as_secs_f64()).max(0.05);
+                ctx.request_repaint_after(Duration::from_secs_f64(rem));
+            }
+        } else {
+            let tex_id = if video_visible {
+                self.mpv.as_mut().and_then(|m| m.ensure_texture_id(frame))
+            } else {
+                None
+            };
+            self.draw_app(ui, tex_id);
+        }
+
+        let err_msg = self.error.as_ref().map(|e| e.user_message());
+        let shot_ctx = diagnostics::ShotContext {
+            route_debug: format!("{:?}", self.current_route()),
+            feed_cards: self.feed_cards.len(),
+            search_cards: self.search_cards.len(),
+            comments: self.comments.len(),
+            caption_cues: self.caption_cues.len(),
+            sponsor_segments: self.sponsor_segments.len(),
+            status: &self.status,
+            render_fps: self.render_fps,
+            last_render_ms: self.mpv.as_ref().map_or(0.0, |m| m.last_render_ms),
+            gpu_gl_ms: self.mpv.as_ref().and_then(|m| m.last_gpu_ms()),
+            recovery_attempts: self.playback.recovery_attempts,
+            net: &self.net_telemetry,
+            error: err_msg.as_deref(),
+            started_at: self.started_at,
+            is_watch: self.current_route().watch_id().is_some(),
+            is_feed: matches!(self.current_route(), Route::Feed(_)),
+            is_search: matches!(self.current_route(), Route::Search(_)),
+            library_ready: (matches!(self.current_route(), Route::Library(_))
+                && self.lib.snapshot_ready)
+                || (matches!(self.current_route(), Route::Remote(_, _) | Route::Queue)
+                    && !self.loading_list),
+        };
+        if !self.lib.private_mode && !self.lib.private_route {
+            diagnostics::maybe_capture_shot(&ctx, &mut self.shot_requested, shot_ctx);
+        }
+
+        if self.playback.phase.is_active() {
+            let interval = if minimized || !video_visible {
+                Duration::from_millis(1000)
+            } else if matches!(
+                self.playback.phase,
+                crate::mpv::state::PlaybackPhase::Resolving
+                    | crate::mpv::state::PlaybackPhase::Loading
+                    | crate::mpv::state::PlaybackPhase::Recovering
+            ) {
+                Duration::from_millis(500)
+            } else {
+                Duration::from_millis(250)
+            };
+            ctx.request_repaint_after(interval);
+        } else if diagnostics::shot_path().is_some() && !self.shot_requested {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+
+        if !self.first_ui_logged {
+            self.first_ui_logged = true;
+            if diagnostics::trace_enabled() {
+                println!(
+                    "TRACE_FIRST_UI elapsed_ms={} route={}",
+                    self.started_at.elapsed().as_millis(),
+                    match self.current_route() {
+                        Route::Feed(_) => "feed",
+                        Route::Search(_) => "search",
+                        Route::Watch(_) | Route::WatchLink(_) => "watch",
+                        Route::Remote(_, _) => "remote",
+                        Route::Queue => "queue",
+                        Route::Library(_) => "library",
+                    }
+                );
+            }
+            if self.loading_watch && self.mpv.is_none() {
+                ctx.request_repaint();
+            }
+        }
+        self.frame_stats.record(
+            frame_t0.elapsed().as_secs_f32() * 1000.0,
+            cpu_gl_sample,
+            gpu_gl_sample,
+        );
+    }
+
+    fn on_exit(&mut self, gl: Option<&glow::Context>) {
+        self.frame_stats.print_summary();
+        self.global_cfg = self.global_cfg.clone().sanitized();
+        let config_path = self
+            .storage
+            .as_ref()
+            .map(|st| st.paths().global_config_path());
+        self.flush_and_shutdown_storage();
+        if let Some(path) = config_path {
+            let _ = self.global_cfg.save(&path);
+        }
+        if let Some(mpv) = &mut self.mpv {
+            mpv.shutdown(gl);
+        }
+    }
+}

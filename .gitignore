@@ -1,0 +1,20 @@
+# Exclude build artifacts
+target/
+dist/
+*.pdb
+
+# Exclude executables and native binaries
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Exclude caches, local databases, and runtime logs/captures
+.cache
+yt-rs-data/
+*.db
+*.db-wal
+*.db-shm
+*.ytdb
+bench/results/*.png
+bench/results/*.log

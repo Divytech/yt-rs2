@@ -1,0 +1,520 @@
+use std::time::Duration;
+
+use reqwest::Url;
+use serde_json::{Value, json};
+
+use crate::error::AppError;
+
+use super::browse_parse::text_of;
+use super::innertube::read_bounded_json;
+use super::links::{is_channel_id, is_playlist_id};
+use super::media_parse::parse_sponsor_segments;
+use super::models::{LiveChatMessage, SkipSegment, is_video_id};
+use super::{InnerTubeSession, TIMEOUT};
+
+pub const SPONSOR_CATEGORIES: &[&str] = &[
+    "sponsor",
+    "selfpromo",
+    "interaction",
+    "intro",
+    "outro",
+    "preview",
+    "music_offtopic",
+    "filler",
+];
+
+const MAX_RYD_JSON: usize = 32 * 1024;
+const MAX_DEARROW_JSON: usize = 64 * 1024;
+const MAX_SPONSOR_JSON: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RydVotes {
+    pub likes: u64,
+    pub dislikes: u64,
+    pub rating: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeArrowInfo {
+    pub title: Option<String>,
+    pub votes: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountActionKind {
+    Like,
+    RemoveLike,
+    Dislike,
+    SubscribeChannel(String),
+    UnsubscribeChannel(String),
+    AddToPlaylist {
+        playlist_id: String,
+        video_id: String,
+    },
+}
+
+pub fn parse_sb_categories(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for tok in raw.split(',') {
+        let clean = tok.trim().to_ascii_lowercase();
+        if SPONSOR_CATEGORIES.contains(&clean.as_str()) && !out.contains(&clean) {
+            out.push(clean);
+        }
+    }
+    if out.is_empty() {
+        for c in ["sponsor", "selfpromo", "intro", "outro"] {
+            out.push(c.to_owned());
+        }
+    }
+    out
+}
+
+impl InnerTubeSession {
+    pub async fn fetch_sponsor_segments_with(
+        &self,
+        video_id: &str,
+        categories: &[String],
+    ) -> Vec<SkipSegment> {
+        self.fetch_sponsor_segments_from(
+            "https://sponsor.ajay.app/api/skipSegments",
+            video_id,
+            categories,
+        )
+        .await
+    }
+
+    async fn fetch_sponsor_segments_from(
+        &self,
+        endpoint: &str,
+        video_id: &str,
+        categories: &[String],
+    ) -> Vec<SkipSegment> {
+        if !is_video_id(video_id) {
+            return Vec::new();
+        }
+        let Ok(mut url) = Url::parse(endpoint) else {
+            return Vec::new();
+        };
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("videoID", video_id);
+            let mut added = 0;
+            for cat in categories {
+                let clean = cat.trim().to_ascii_lowercase();
+                if SPONSOR_CATEGORIES.contains(&clean.as_str()) {
+                    pairs.append_pair("category", &clean);
+                    added += 1;
+                }
+            }
+            if added == 0 {
+                for fallback in ["sponsor", "selfpromo", "intro", "outro"] {
+                    pairs.append_pair("category", fallback);
+                }
+            }
+        }
+        let Ok(resp) = self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+        else {
+            return Vec::new();
+        };
+        if !resp.status().is_success() {
+            return Vec::new();
+        }
+        read_bounded_json(resp, "sponsorblock", MAX_SPONSOR_JSON)
+            .await
+            .map_or_else(|_| Vec::new(), |v| parse_sponsor_segments(&v))
+    }
+
+    pub async fn fetch_ryd_votes(&self, video_id: &str) -> Result<Option<RydVotes>, AppError> {
+        self.fetch_ryd_votes_from("https://returnyoutubedislikeapi.com/votes", video_id)
+            .await
+    }
+
+    async fn fetch_ryd_votes_from(
+        &self,
+        endpoint: &str,
+        video_id: &str,
+    ) -> Result<Option<RydVotes>, AppError> {
+        if !is_video_id(video_id) {
+            return Ok(None);
+        }
+        if let Some(cached) = self.cached_ryd(video_id) {
+            return Ok(cached);
+        }
+        let mut url = Url::parse(endpoint).map_err(|e| AppError::Parse(e.to_string()))?;
+        url.query_pairs_mut().append_pair("videoId", video_id);
+        let resp = self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+            .map_err(|e| AppError::from_reqwest("Return YouTube Dislike", e))?;
+        if resp.status().as_u16() == 404 {
+            self.store_ryd(video_id, None);
+            return Ok(None);
+        }
+        let resp = resp
+            .error_for_status()
+            .map_err(|e| AppError::from_reqwest("Return YouTube Dislike", e))?;
+        let v = read_bounded_json(resp, "Return YouTube Dislike", MAX_RYD_JSON).await?;
+        let parsed = v["dislikes"].as_u64().map(|dislikes| RydVotes {
+            likes: v["likes"].as_u64().unwrap_or(0),
+            dislikes,
+            rating: v["rating"].as_f64().unwrap_or(0.0),
+        });
+        self.store_ryd(video_id, parsed.clone());
+        Ok(parsed)
+    }
+
+    pub async fn fetch_dearrow(&self, video_id: &str) -> Result<Option<DeArrowInfo>, AppError> {
+        self.fetch_dearrow_from("https://sponsor.ajay.app/api/branding", video_id)
+            .await
+    }
+
+    async fn fetch_dearrow_from(
+        &self,
+        endpoint: &str,
+        video_id: &str,
+    ) -> Result<Option<DeArrowInfo>, AppError> {
+        if !is_video_id(video_id) {
+            return Ok(None);
+        }
+        if let Some(cached) = self.cached_dearrow(video_id) {
+            return Ok(cached);
+        }
+        let mut url = Url::parse(endpoint).map_err(|e| AppError::Parse(e.to_string()))?;
+        url.query_pairs_mut().append_pair("videoID", video_id);
+        let resp = self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+            .map_err(|e| AppError::from_reqwest("DeArrow", e))?;
+        if resp.status().as_u16() == 404 {
+            self.store_dearrow(video_id, None);
+            return Ok(None);
+        }
+        let resp = resp
+            .error_for_status()
+            .map_err(|e| AppError::from_reqwest("DeArrow", e))?;
+        let v = read_bounded_json(resp, "DeArrow", MAX_DEARROW_JSON).await?;
+        let picked = v["titles"]
+            .as_array()
+            .and_then(|arr| {
+                arr.iter()
+                    .filter(|t| {
+                        let raw = t["title"].as_str().unwrap_or_default().trim();
+                        !raw.is_empty()
+                            && raw.len() <= 200
+                            && !raw.chars().any(char::is_control)
+                            && !t["original"].as_bool().unwrap_or(false)
+                    })
+                    .max_by_key(|t| {
+                        let locked = i64::from(t["locked"].as_bool().unwrap_or(false)) * 10_000;
+                        locked.saturating_add(t["votes"].as_i64().unwrap_or(0))
+                    })
+            })
+            .map(|t| DeArrowInfo {
+                title: t["title"].as_str().map(|s| s.trim().to_owned()),
+                votes: t["votes"].as_i64().unwrap_or(0),
+            });
+        self.store_dearrow(video_id, picked.clone());
+        Ok(picked)
+    }
+
+    pub async fn fetch_live_chat(
+        &self,
+        continuation: &str,
+    ) -> Result<(Vec<LiveChatMessage>, Option<String>, u64), AppError> {
+        if continuation.is_empty() || continuation.len() > 8192 {
+            return Err(AppError::Parse("invalid live chat token".into()));
+        }
+        let resp = self
+            .post_web(
+                "live_chat/get_live_chat",
+                json!({"continuation": continuation}),
+            )
+            .await?;
+        let chat = &resp["continuationContents"]["liveChatContinuation"];
+        let mut msgs = Vec::new();
+        for action in chat["actions"].as_array().into_iter().flatten().take(120) {
+            let item = &action["addChatItemAction"]["item"];
+            let msg = &item["liveChatTextMessageRenderer"];
+            let paid = &item["liveChatPaidMessageRenderer"];
+            let r = if !msg.is_null() {
+                msg
+            } else if !paid.is_null() {
+                paid
+            } else {
+                continue;
+            };
+            let id = r["id"].as_str().unwrap_or_default().to_owned();
+            let author = text_of(&r["authorName"]);
+            let text = text_of(&r["message"]);
+            let timestamp = text_of(&r["timestampText"]);
+            let amount = text_of(&r["purchaseAmountText"]);
+            let badges = if amount.is_empty() {
+                String::new()
+            } else {
+                format!("[{amount}]")
+            };
+            if !text.is_empty() {
+                msgs.push(LiveChatMessage {
+                    id,
+                    author,
+                    badges,
+                    text,
+                    timestamp,
+                });
+            }
+        }
+        let mut next_tok = None;
+        let mut wait_ms: u64 = 4000;
+        for cont in chat["continuations"].as_array().into_iter().flatten() {
+            let d = cont["timedContinuationData"]
+                .as_object()
+                .or_else(|| cont["invalidationContinuationData"].as_object())
+                .or_else(|| cont["reloadContinuationData"].as_object());
+            if let Some(obj) = d
+                && let Some(tok) = obj.get("continuation").and_then(Value::as_str)
+                && !tok.is_empty()
+                && tok.len() <= 8192
+            {
+                next_tok = Some(tok.to_owned());
+                if let Some(ms) = obj.get("timeoutMs").and_then(Value::as_u64) {
+                    wait_ms = ms.clamp(2000, 15_000);
+                }
+                break;
+            }
+        }
+        let _ = TIMEOUT;
+        Ok((msgs, next_tok, wait_ms))
+    }
+
+    pub async fn perform_account_action(
+        &self,
+        video_id: Option<&str>,
+        kind: &AccountActionKind,
+    ) -> Result<(), AppError> {
+        if self.account().is_none() {
+            return Err(AppError::Auth(
+                "Sign in with a Google account first for account actions.".into(),
+            ));
+        }
+        let (endpoint, body) = match kind {
+            AccountActionKind::Like => {
+                let vid = video_id
+                    .filter(|id| is_video_id(id))
+                    .ok_or_else(|| AppError::Parse("invalid video ID for like".into()))?;
+                ("like/like", json!({"target": {"videoId": vid}}))
+            }
+            AccountActionKind::RemoveLike => {
+                let vid = video_id
+                    .filter(|id| is_video_id(id))
+                    .ok_or_else(|| AppError::Parse("invalid video ID for remove-like".into()))?;
+                ("like/removelike", json!({"target": {"videoId": vid}}))
+            }
+            AccountActionKind::Dislike => {
+                let vid = video_id
+                    .filter(|id| is_video_id(id))
+                    .ok_or_else(|| AppError::Parse("invalid video ID for dislike".into()))?;
+                ("like/dislike", json!({"target": {"videoId": vid}}))
+            }
+            AccountActionKind::SubscribeChannel(cid) => {
+                if !is_channel_id(cid) {
+                    return Err(AppError::Parse("invalid channel ID for subscribe".into()));
+                }
+                ("subscription/subscribe", json!({"channelIds": [cid]}))
+            }
+            AccountActionKind::UnsubscribeChannel(cid) => {
+                if !is_channel_id(cid) {
+                    return Err(AppError::Parse("invalid channel ID for unsubscribe".into()));
+                }
+                ("subscription/unsubscribe", json!({"channelIds": [cid]}))
+            }
+            AccountActionKind::AddToPlaylist {
+                playlist_id,
+                video_id: vid,
+            } => {
+                if !is_playlist_id(playlist_id) || !is_video_id(vid) {
+                    return Err(AppError::Parse("invalid playlist or video ID".into()));
+                }
+                (
+                    "browse/edit_playlist",
+                    json!({
+                        "playlistId": playlist_id,
+                        "actions": [{
+                            "action": "ACTION_ADD_VIDEO",
+                            "addedVideoId": vid,
+                        }]
+                    }),
+                )
+            }
+        };
+        let resp = self.post_web(endpoint, body).await?;
+        if let Some(err) = resp.get("error") {
+            let msg = err["message"]
+                .as_str()
+                .unwrap_or("YouTube rejected this account action");
+            return Err(AppError::Auth(msg.to_owned()));
+        }
+        if endpoint == "browse/edit_playlist"
+            && let Some(status) = resp["status"].as_str()
+            && status != "STATUS_SUCCEEDED"
+        {
+            return Err(AppError::Unavailable(format!(
+                "YouTube playlist update failed ({status})"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::auth::Session;
+
+    async fn serve_sequence(
+        responses: Vec<(&'static str, &'static str)>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            for (status, body) in responses {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn mock_ryd_dearrow_sponsorblock_and_cache_clearing() {
+        assert_eq!(
+            parse_sb_categories("sponsor, invalid, filler, SPONSOR"),
+            vec!["sponsor".to_owned(), "filler".to_owned()]
+        );
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let api = InnerTubeSession::new(None);
+        let (ryd_url, t1) = rt.block_on(serve_sequence(vec![(
+            "200 OK",
+            r#"{"likes":100,"dislikes":42,"rating":3.9}"#,
+        )]));
+        let votes = rt
+            .block_on(api.fetch_ryd_votes_from(&format!("{ryd_url}/votes"), "aqz-KE-bpKQ"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(votes.dislikes, 42);
+        // Cached hit still serves without another request even after mock server closes.
+        let cached = rt
+            .block_on(api.fetch_ryd_votes_from(&format!("{ryd_url}/votes"), "aqz-KE-bpKQ"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached.dislikes, 42);
+        api.clear_enrichment_cache();
+        t1.abort();
+
+        let (da_url, t2) = rt.block_on(serve_sequence(vec![(
+            "200 OK",
+            r#"{"titles":[{"title":"Clickbait","original":true,"votes":999},{"title":"Clean Title","locked":true,"votes":2},{"title":"Bad\u0007Control","votes":500}]}"#,
+        )]));
+        let info = rt
+            .block_on(api.fetch_dearrow_from(&format!("{da_url}/branding"), "aqz-KE-bpKQ"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(info.title.as_deref(), Some("Clean Title"));
+        t2.abort();
+
+        let (sb_url, t3) = rt.block_on(serve_sequence(vec![(
+            "200 OK",
+            r#"[{"category":"sponsor","segment":[10.0,22.5],"UUID":"abc"}]"#,
+        )]));
+        let segs = rt.block_on(api.fetch_sponsor_segments_from(
+            &format!("{sb_url}/skip"),
+            "aqz-KE-bpKQ",
+            &["sponsor".into()],
+        ));
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].category, "sponsor");
+        t3.abort();
+    }
+
+    #[test]
+    fn mock_live_chat_and_account_actions_verify_backend_confirmation() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // Signed-out account operations are refused locally without mutating anything.
+        let anon = InnerTubeSession::new(None);
+        assert!(matches!(
+            rt.block_on(anon.perform_account_action(Some("aqz-KE-bpKQ"), &AccountActionKind::Like)),
+            Err(AppError::Auth(_))
+        ));
+
+        let (base_url, task) = rt.block_on(serve_sequence(vec![
+            (
+                "200 OK",
+                r#"{"continuationContents":{"liveChatContinuation":{
+                    "actions":[
+                        {"addChatItemAction":{"item":{"liveChatTextMessageRenderer":{
+                            "id":"m1","authorName":{"simpleText":"Bob"},"message":{"simpleText":"Hello"},"timestampText":{"simpleText":"1:02"}
+                        }}}},
+                        {"addChatItemAction":{"item":{"liveChatPaidMessageRenderer":{
+                            "id":"m2","authorName":{"simpleText":"Sup"},"message":{"simpleText":"Nice!"},"purchaseAmountText":{"simpleText":"$5"}
+                        }}}}
+                    ],
+                    "continuations":[{"timedContinuationData":{"continuation":"next-lc","timeoutMs":500}}]
+                }}}"#,
+            ),
+            ("200 OK", r#"{"error":{"message":"backend rejected"}}"#),
+            ("200 OK", r#"{"status":"STATUS_FAILED"}"#),
+            ("200 OK", r#"{"status":"STATUS_SUCCEEDED"}"#),
+        ]));
+        let sess = Session::new("SAPISID=s1; SIDCC=c1".into(), None);
+        let api = InnerTubeSession::with_base_url(base_url, Some(sess));
+        let (msgs, next_tok, wait_ms) = rt.block_on(api.fetch_live_chat("chat-init")).unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1].badges, "[$5]");
+        assert_eq!(next_tok.as_deref(), Some("next-lc"));
+        assert_eq!(wait_ms, 2000); // clamped >= 2000ms
+
+        let rejected =
+            rt.block_on(api.perform_account_action(Some("aqz-KE-bpKQ"), &AccountActionKind::Like));
+        assert!(matches!(rejected, Err(AppError::Auth(_))));
+
+        let pl_failed = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::AddToPlaylist {
+                playlist_id: "WL".into(),
+                video_id: "aqz-KE-bpKQ".into(),
+            },
+        ));
+        assert!(matches!(pl_failed, Err(AppError::Unavailable(_))));
+
+        let pl_ok = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::AddToPlaylist {
+                playlist_id: "WL".into(),
+                video_id: "aqz-KE-bpKQ".into(),
+            },
+        ));
+        assert!(pl_ok.is_ok());
+        task.abort();
+    }
+}

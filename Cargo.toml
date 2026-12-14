@@ -1,0 +1,40 @@
+[package]
+name = "yt-rs"
+version = "0.1.0"
+edition = "2024"
+
+# Keep yt-rs independent of the parent ytm-rs package.
+[workspace]
+
+[dependencies]
+directories = "6.0.0"
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "system_fonts", "accesskit"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+libloading = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["default-tls", "gzip", "json", "cookies"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10.7"
+tao = "0.37.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+wry = "0.57.0"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 2

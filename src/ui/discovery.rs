@@ -1,0 +1,654 @@
+use eframe::egui::{self, Color32, RichText};
+
+use crate::api::{
+    AccountActionKind, BrowsePage, CaptionCue, ChipOption, PlaylistAction, RemoteTarget,
+    SearchFilter, SearchGroup,
+};
+use crate::storage::{AutoplayPolicy, LocalSubscription, QueueEntry, RepeatMode};
+use crate::thumbs::ThumbCache;
+
+use super::components::{CardViewCtx, paint_rich_text_interactive, video_grid_scrolled};
+use super::helpers::UiAction;
+
+#[derive(Clone, Default)]
+struct TranscriptView {
+    filter: String,
+    matches: std::sync::Arc<[usize]>,
+    cue_count: usize,
+    follow: bool,
+    last_active: Option<usize>,
+}
+
+pub fn transcript(
+    ui: &mut egui::Ui,
+    video_id: &str,
+    track: Option<usize>,
+    cues: &[CaptionCue],
+    position: f64,
+    acts: &mut Vec<UiAction>,
+) {
+    let id = ui.make_persistent_id(("caption-transcript", video_id, track));
+    egui::CollapsingHeader::new(tr!(phase6_transcript))
+        .id_salt(id)
+        .show(ui, |ui| {
+            let mut state = ui
+                .data_mut(|data| data.get_temp::<TranscriptView>(id))
+                .unwrap_or_default();
+            let active = cues
+                .partition_point(|cue| cue.start_ms <= (position * 1000.0) as u64)
+                .checked_sub(1)
+                .filter(|&idx| cues[idx].end_ms > (position * 1000.0) as u64);
+            ui.horizontal_wrapped(|ui| {
+                let changed = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut state.filter)
+                            .hint_text(tr!(phase6_search_transcript)),
+                    )
+                    .changed();
+                if changed || state.cue_count != cues.len() {
+                    state.cue_count = cues.len();
+                    let filter = state.filter.trim().to_lowercase();
+                    state.matches = if filter.is_empty() {
+                        Default::default()
+                    } else {
+                        cues.iter()
+                            .enumerate()
+                            .filter_map(|(index, cue)| {
+                                cue.text.to_lowercase().contains(&filter).then_some(index)
+                            })
+                            .collect()
+                    };
+                }
+                if ui
+                    .checkbox(&mut state.follow, tr!(phase6_follow_transcript))
+                    .changed()
+                {
+                    state.last_active = None;
+                }
+                if ui.small_button("Copy Text").clicked() {
+                    acts.push(UiAction::CopyTranscript {
+                        with_timestamps: false,
+                    });
+                }
+                if ui.small_button("Copy w/ Time").clicked() {
+                    acts.push(UiAction::CopyTranscript {
+                        with_timestamps: true,
+                    });
+                }
+            });
+            let filtered = !state.filter.trim().is_empty();
+            let count = if filtered {
+                state.matches.len()
+            } else {
+                cues.len()
+            };
+            if filtered {
+                ui.label(
+                    RichText::new(format!("{count} matches"))
+                        .size(11.0)
+                        .color(Color32::from_gray(150)),
+                );
+            }
+            let row_height = ui.spacing().interact_size.y;
+            let mut scroll = egui::ScrollArea::vertical().id_salt(id).max_height(220.0);
+            if state.follow
+                && !filtered
+                && state.last_active != active
+                && let Some(index) = active
+            {
+                scroll = scroll.vertical_scroll_offset(
+                    (index.saturating_sub(3) as f32) * (row_height + ui.spacing().item_spacing.y),
+                );
+            }
+            state.last_active = active;
+            scroll.show_rows(ui, row_height, count, |ui, range| {
+                for row in range {
+                    let index = if filtered { state.matches[row] } else { row };
+                    let cue = &cues[index];
+                    let seconds = cue.start_ms as f64 / 1000.0;
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(
+                                active == Some(index),
+                                super::helpers::fmt_time(seconds),
+                            )
+                            .clicked()
+                        {
+                            acts.push(UiAction::Seek(seconds));
+                        }
+                        ui.add(egui::Label::new(cue.text.replace('\n', " ")).truncate())
+                            .on_hover_text(&cue.text);
+                    });
+                }
+            });
+            ui.data_mut(|data| data.insert_temp(id, state));
+        });
+}
+
+pub fn browse_controls(
+    ui: &mut egui::Ui,
+    page: &BrowsePage,
+    loading: bool,
+    acts: &mut Vec<UiAction>,
+) {
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(!loading, egui::Button::new(tr!(phase6_refresh)))
+            .clicked()
+        {
+            acts.push(UiAction::RefreshBrowse);
+        }
+        if page.continuation.is_some()
+            && ui
+                .add_enabled(!loading, egui::Button::new(tr!(phase6_more)))
+                .clicked()
+        {
+            acts.push(UiAction::LoadMoreBrowse);
+        }
+        if loading {
+            ui.spinner();
+        }
+    });
+    if !page.topic_chips.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for chip in &page.topic_chips {
+                if ui
+                    .add_enabled(
+                        !loading,
+                        egui::Button::selectable(chip.selected, &chip.title),
+                    )
+                    .clicked()
+                    && !chip.selected
+                {
+                    acts.push(UiAction::ApplyChip(chip.clone()));
+                }
+            }
+        });
+    }
+    if !page.links.is_empty() {
+        egui::CollapsingHeader::new(tr!(phase6_channels_playlists))
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("discovery_links")
+                    .max_height(165.0)
+                    .show(ui, |ui| {
+                        for link in &page.links {
+                            ui.horizontal(|ui| {
+                                let kind = match link.target {
+                                    RemoteTarget::Channel(_) => tr!(phase6_channel),
+                                    RemoteTarget::Playlist(_) => tr!(phase6_playlist),
+                                };
+                                if ui.link(&link.title).clicked() {
+                                    acts.push(UiAction::OpenRemote(link.target.clone()));
+                                }
+                                ui.weak(kind);
+                            });
+                        }
+                    });
+            });
+    }
+}
+
+pub fn search_filter(
+    ui: &mut egui::Ui,
+    selected: SearchFilter,
+    advanced: bool,
+    groups: &[SearchGroup],
+    chips: &[ChipOption],
+    acts: &mut Vec<UiAction>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        for filter in SearchFilter::ALL {
+            let label = match filter {
+                SearchFilter::All => tr!(phase6_all),
+                SearchFilter::Videos => tr!(phase6_videos),
+                SearchFilter::Channels => tr!(phase6_channels),
+                SearchFilter::Playlists => tr!(library_playlists),
+                SearchFilter::Live => tr!(phase6_live),
+            };
+            if ui
+                .selectable_label(filter == selected && !advanced, label)
+                .clicked()
+                && (filter != selected || advanced)
+            {
+                acts.push(UiAction::FilterSearch(filter));
+            }
+        }
+        for chip in chips {
+            if chip.search_params.is_some()
+                && ui.selectable_label(chip.selected, &chip.title).clicked()
+            {
+                acts.push(UiAction::ApplyChip(chip.clone()));
+            }
+        }
+        if !groups.is_empty() {
+            ui.menu_button(tr!(phase6_search_filters), |ui| {
+                for group in groups {
+                    if !group.title.is_empty() {
+                        ui.strong(&group.title);
+                    }
+                    for option in &group.options {
+                        if ui
+                            .selectable_label(option.selected, &option.title)
+                            .clicked()
+                        {
+                            acts.push(UiAction::FilterSearchParams(option.params.clone()));
+                            ui.close();
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn remote_page(
+    ui: &mut egui::Ui,
+    target: &RemoteTarget,
+    page: &BrowsePage,
+    loading: bool,
+    subscriptions: &[LocalSubscription],
+    channel_search_query: &mut String,
+    card_ctx: &CardViewCtx<'_>,
+    scroll_y: &mut f32,
+    pending_scroll_y: Option<f32>,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    if let Some(banner) = &page.banner {
+        let w = ui.available_width().clamp(240.0, 960.0);
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(w, (w * 0.16).min(140.0)), egui::Sense::hover());
+        thumbs.paint(ui, rect, banner, 6.0);
+    }
+    ui.horizontal(|ui| {
+        if let Some(artwork) = &page.artwork {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), egui::Sense::hover());
+            thumbs.paint(ui, rect, artwork, 6.0);
+        }
+        ui.vertical(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                if !page.title.is_empty() {
+                    ui.heading(&page.title);
+                }
+                if page.verified {
+                    ui.label(
+                        RichText::new("[Verified]")
+                            .size(11.5)
+                            .strong()
+                            .color(Color32::from_rgb(125, 195, 250)),
+                    );
+                }
+                if !page.privacy.is_empty() {
+                    ui.label(
+                        RichText::new(format!("[{}]", page.privacy))
+                            .size(11.5)
+                            .color(Color32::from_gray(165)),
+                    );
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if !page.handle.is_empty() {
+                    ui.weak(&page.handle);
+                }
+                if !page.byline.is_empty() {
+                    ui.label(&page.byline);
+                }
+            });
+        });
+    });
+    if !page.description.is_empty() || page.about.is_some() {
+        egui::CollapsingHeader::new(tr!(phase6_description)).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("remote_description")
+                .max_height(150.0)
+                .show(ui, |ui| {
+                    if !page.description.is_empty() {
+                        paint_rich_text_interactive(ui, &page.description, acts);
+                    }
+                    if let Some(about) = &page.about {
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            for field in [
+                                &about.joined,
+                                &about.country,
+                                &about.total_views,
+                                &about.video_count,
+                            ] {
+                                if !field.is_empty() {
+                                    ui.label(
+                                        RichText::new(field)
+                                            .size(11.5)
+                                            .color(Color32::from_gray(170)),
+                                    );
+                                }
+                            }
+                        });
+                        if !about.external_links.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.weak("Links:");
+                                for link in &about.external_links {
+                                    if ui.link(&link.title).on_hover_text(&link.url).clicked() {
+                                        acts.push(UiAction::OpenExternalUrl(link.url.clone()));
+                                    }
+                                }
+                            });
+                        }
+                    }
+                });
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tr!(phase6_open_browser)).clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(target.url()));
+        }
+        if let Some(id) = &page.channel_id
+            && !page.title.is_empty()
+        {
+            let subscribed = subscriptions.iter().any(|sub| sub.channel_id == *id);
+            if ui
+                .selectable_label(
+                    subscribed,
+                    if subscribed {
+                        tr!(library_subscribed_local)
+                    } else {
+                        tr!(library_subscribe_local)
+                    },
+                )
+                .clicked()
+            {
+                if subscribed {
+                    acts.push(UiAction::UnsubscribeChannel(id.clone()));
+                } else {
+                    acts.push(UiAction::AddManualSubscription {
+                        channel_id: id.clone(),
+                        channel_name: page.title.clone(),
+                        group_name: String::new(),
+                    });
+                }
+            }
+            if card_ctx.signed_in {
+                if ui.button("Subscribe (Account)").clicked() {
+                    acts.push(UiAction::AccountPerform(
+                        AccountActionKind::SubscribeChannel(id.clone()),
+                    ));
+                }
+                if ui.button("Unsubscribe (Account)").clicked() {
+                    acts.push(UiAction::AccountPerform(
+                        AccountActionKind::UnsubscribeChannel(id.clone()),
+                    ));
+                }
+            }
+        }
+        if matches!(target, RemoteTarget::Playlist(_)) && !page.videos.is_empty() {
+            for (action, label) in [
+                (PlaylistAction::Play, tr!(phase6_play_playlist)),
+                (PlaylistAction::Enqueue, tr!(library_add_to_queue)),
+                (PlaylistAction::Shuffle, tr!(phase6_shuffle_playlist)),
+                (PlaylistAction::SaveLocal, tr!(phase6_save_local)),
+            ] {
+                if ui.add_enabled(!loading, egui::Button::new(label)).clicked() {
+                    acts.push(UiAction::RemotePlaylist(action));
+                }
+            }
+        }
+        for tab in &page.tabs {
+            if ui
+                .add_enabled(!loading, egui::Button::selectable(tab.selected, &tab.title))
+                .clicked()
+                && !tab.selected
+            {
+                acts.push(UiAction::OpenChannelTab(target.clone(), tab.params.clone()));
+            }
+        }
+        if let (Some(cid), Some(params)) = (&page.channel_id, &page.channel_search_params) {
+            let edit = ui.add(
+                egui::TextEdit::singleline(channel_search_query)
+                    .desired_width(140.0)
+                    .hint_text("Search channel..."),
+            );
+            let go = ui.button("Go").clicked()
+                || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            if go && !channel_search_query.trim().is_empty() {
+                acts.push(UiAction::SearchChannel {
+                    channel_id: cid.clone(),
+                    params: Some(params.clone()),
+                    query: channel_search_query.trim().to_owned(),
+                });
+            }
+        }
+    });
+    browse_controls(ui, page, loading, acts);
+    if !loading
+        && page.videos.is_empty()
+        && page.links.is_empty()
+        && page.posts.is_empty()
+        && !page.title.is_empty()
+    {
+        ui.label(tr!(phase6_empty_page));
+    }
+    if !page.posts.is_empty() && page.videos.is_empty() {
+        egui::ScrollArea::vertical()
+            .id_salt("channel-posts-scroll")
+            .show(ui, |ui| {
+                for post in &page.posts {
+                    egui::Frame::NONE
+                        .fill(Color32::from_gray(24))
+                        .stroke(egui::Stroke::new(1.0, Color32::from_gray(42)))
+                        .corner_radius(egui::CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if !post.author_avatar.is_empty() {
+                                    let (r, _) = ui.allocate_exact_size(
+                                        egui::vec2(24.0, 24.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    thumbs.paint(ui, r, &post.author_avatar, 12.0);
+                                }
+                                ui.strong(&post.author);
+                                ui.weak(&post.published);
+                                if !post.likes.is_empty() {
+                                    ui.label(format!("👍 {}", post.likes));
+                                }
+                            });
+                            if !post.text.is_empty() {
+                                paint_rich_text_interactive(ui, &post.text, acts);
+                            }
+                            if let Some(img) = &post.image_url {
+                                let (r, _) = ui.allocate_exact_size(
+                                    egui::vec2(280.0, 160.0),
+                                    egui::Sense::hover(),
+                                );
+                                thumbs.paint(ui, r, img, 6.0);
+                            }
+                            if !post.poll_choices.is_empty() {
+                                ui.add_space(4.0);
+                                for choice in &post.poll_choices {
+                                    ui.horizontal(|ui| {
+                                        ui.weak("•");
+                                        ui.label(&choice.text);
+                                        if !choice.votes.is_empty() {
+                                            ui.strong(&choice.votes);
+                                        }
+                                    });
+                                }
+                                if !post.poll_total_votes.is_empty() {
+                                    ui.weak(&post.poll_total_votes);
+                                }
+                            }
+                            if let Some(vid) = &post.attached_video
+                                && ui
+                                    .link(format!("Video: {} ({})", vid.title, vid.duration))
+                                    .clicked()
+                            {
+                                acts.push(UiAction::OpenWatch(vid.id.clone()));
+                            }
+                        });
+                    ui.add_space(6.0);
+                }
+            });
+    } else {
+        video_grid_scrolled(
+            ui,
+            "remote-grid",
+            &page.videos,
+            card_ctx,
+            scroll_y,
+            pending_scroll_y,
+            Some(thumbs),
+            acts,
+        );
+    }
+}
+
+pub struct QueuePageProps<'a> {
+    pub queue: &'a [QueueEntry],
+    pub active: Option<usize>,
+    pub repeat_mode: RepeatMode,
+    pub autoplay_policy: AutoplayPolicy,
+    pub autoplay_queue: bool,
+    pub persist_queue: bool,
+    pub has_saved_queue: bool,
+}
+
+pub fn queue_page(
+    ui: &mut egui::Ui,
+    props: &QueuePageProps<'_>,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                !props.queue.is_empty(),
+                egui::Button::new(tr!(phase6_shuffle)),
+            )
+            .clicked()
+        {
+            acts.push(UiAction::ShuffleQueue);
+        }
+        if ui
+            .selectable_label(props.autoplay_queue, tr!(phase6_autoplay_queue))
+            .clicked()
+        {
+            acts.push(UiAction::AutoplayQueue);
+        }
+        if ui.button(props.repeat_mode.label()).clicked() {
+            acts.push(UiAction::CycleRepeatMode);
+        }
+        egui::ComboBox::from_id_salt("queue-autoplay-policy")
+            .selected_text(format!("Autoplay: {}", props.autoplay_policy.label()))
+            .show_ui(ui, |ui| {
+                for pol in [
+                    AutoplayPolicy::Off,
+                    AutoplayPolicy::QueueOrPlaylist,
+                    AutoplayPolicy::Related,
+                    AutoplayPolicy::QueueThenRelated,
+                ] {
+                    if ui
+                        .selectable_label(props.autoplay_policy == pol, pol.label())
+                        .clicked()
+                    {
+                        acts.push(UiAction::SetAutoplayPolicy(pol));
+                    }
+                }
+            });
+        let mut persist = props.persist_queue;
+        if ui.checkbox(&mut persist, "Persist Queue").changed() {
+            acts.push(UiAction::SetPersistQueue(persist));
+        }
+        if props.queue.is_empty() && props.has_saved_queue && ui.button("Restore Queue").clicked() {
+            acts.push(UiAction::PlayQueued(0));
+        }
+        if !props.queue.is_empty() && ui.button(tr!(phase6_clear)).clicked() {
+            acts.push(UiAction::ClearQueue);
+        }
+        if ui
+            .add_enabled(
+                props
+                    .active
+                    .is_some_and(|i| i > 0 || props.repeat_mode == RepeatMode::All),
+                egui::Button::new(tr!(library_previous)),
+            )
+            .clicked()
+        {
+            acts.push(UiAction::PrevQueue);
+        }
+        if ui
+            .add_enabled(
+                !props.queue.is_empty(),
+                egui::Button::new(tr!(library_next_2)),
+            )
+            .clicked()
+        {
+            acts.push(UiAction::NextQueue);
+        }
+    });
+    if props.queue.is_empty() {
+        ui.add_space(6.0);
+        ui.label(tr!(phase6_empty_queue));
+        return;
+    }
+    ui.separator();
+    egui::ScrollArea::vertical()
+        .id_salt("playback-queue")
+        .show_rows(ui, 46.0, props.queue.len(), |ui, range| {
+            for index in range {
+                let entry = &props.queue[index];
+                let active = props.active == Some(index);
+                let label = if entry.title.is_empty() {
+                    entry.video_id.as_str()
+                } else {
+                    entry.title.as_str()
+                };
+                ui.horizontal(|ui| {
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(64.0, 36.0), egui::Sense::hover());
+                    if !entry.thumb_url.is_empty() {
+                        thumbs.paint(ui, r, &entry.thumb_url, 4.0);
+                    } else {
+                        ui.painter().rect_filled(r, 4.0, Color32::from_gray(28));
+                    }
+                    if ui
+                        .add_enabled(!entry.unavailable, egui::Button::selectable(active, label))
+                        .clicked()
+                    {
+                        acts.push(UiAction::PlayQueued(index));
+                    }
+                    if entry.manual {
+                        ui.weak("[Manual]");
+                    }
+                    if entry.unavailable {
+                        ui.colored_label(Color32::LIGHT_RED, "[Unavailable]");
+                    }
+                    if !entry.channel_name.is_empty() {
+                        ui.weak(&entry.channel_name);
+                    }
+                    if !entry.duration.is_empty() {
+                        ui.weak(&entry.duration);
+                    }
+                    if ui
+                        .add_enabled(index > 0, egui::Button::new(tr!(library_up)).small())
+                        .clicked()
+                    {
+                        acts.push(UiAction::MoveQueued { index, up: true });
+                    }
+                    if ui
+                        .add_enabled(
+                            index + 1 < props.queue.len(),
+                            egui::Button::new(tr!(library_down)).small(),
+                        )
+                        .clicked()
+                    {
+                        acts.push(UiAction::MoveQueued { index, up: false });
+                    }
+                    if ui.small_button(tr!(library_remove)).clicked() {
+                        acts.push(UiAction::RemoveQueued(index));
+                    }
+                });
+            }
+        });
+}

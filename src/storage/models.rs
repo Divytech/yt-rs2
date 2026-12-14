@@ -1,0 +1,671 @@
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::is_channel_id;
+use crate::mpv::ToneMapping;
+use crate::streams::net::{BufferProfile, PowerMode};
+use crate::streams::quality::QualityMode;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoplayPolicy {
+    Off,
+    #[default]
+    QueueOrPlaylist,
+    Related,
+    QueueThenRelated,
+}
+
+impl AutoplayPolicy {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::QueueOrPlaylist => "queue",
+            Self::Related => "related",
+            Self::QueueThenRelated => "both",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s.trim() {
+            "off" => Self::Off,
+            "related" => Self::Related,
+            "both" => Self::QueueThenRelated,
+            _ => Self::QueueOrPlaylist,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::QueueOrPlaylist => "Queue / Playlist Only",
+            Self::Related => "Related Videos Only",
+            Self::QueueThenRelated => "Queue Then Related",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    One,
+    All,
+}
+
+impl RepeatMode {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::One => "one",
+            Self::All => "all",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s.trim() {
+            "one" => Self::One,
+            "all" => Self::All,
+            _ => Self::Off,
+        }
+    }
+
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::Off => Self::All,
+            Self::All => Self::One,
+            Self::One => Self::Off,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Repeat: Off",
+            Self::One => "Repeat: One",
+            Self::All => "Repeat: Queue",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QueueEntry {
+    pub video_id: String,
+    pub title: String,
+    pub channel_name: String,
+    pub duration: String,
+    pub thumb_url: String,
+    pub manual: bool,
+    #[serde(skip)]
+    pub unavailable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileSummary {
+    pub id: i64,
+    pub name: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileSettings {
+    pub volume: f64,
+    pub muted: bool,
+    pub speed: f64,
+    pub quality_mode: QualityModeSetting,
+    pub max_auto_height: Option<u64>,
+    pub preferred_codec: Option<String>,
+    pub hwdec_enabled: bool,
+    pub audio_lang: Option<String>,
+    pub captions_enabled: bool,
+    pub caption_lang: Option<String>,
+    pub sub_font_scale: f32,
+    pub sub_bottom_margin: f32,
+    pub sub_bg_alpha: u8,
+    pub sponsor_skip: bool,
+    pub sb_categories: String,
+    pub sb_excluded_channels: Vec<String>,
+    pub ryd_enabled: bool,
+    pub dearrow_enabled: bool,
+    pub buffer_profile: BufferProfileSetting,
+    pub power_mode: PowerModeSetting,
+    pub background_playback: bool,
+    pub tone_mapping: ToneMappingSetting,
+    pub interpolation: bool,
+    pub loudnorm: bool,
+    pub autoplay_next: bool,
+    pub autoplay_policy: AutoplayPolicy,
+    pub persist_queue: bool,
+    pub loop_enabled: bool,
+    pub record_watch_history: bool,
+    pub record_search_history: bool,
+    pub auto_resume: bool,
+    pub history_retention_days: Option<u32>,
+    pub search_history_limit: usize,
+    pub private_mode: bool,
+    pub hide_shorts: bool,
+    pub hide_watched: bool,
+    pub hide_upcoming: bool,
+    pub blocked_channels: Vec<String>,
+    pub blocked_keywords: Vec<String>,
+}
+
+impl Default for ProfileSettings {
+    fn default() -> Self {
+        Self {
+            volume: 100.0,
+            muted: false,
+            speed: 1.0,
+            quality_mode: QualityModeSetting::Auto,
+            max_auto_height: None,
+            preferred_codec: None,
+            hwdec_enabled: true,
+            audio_lang: None,
+            captions_enabled: false,
+            caption_lang: None,
+            sub_font_scale: 1.0,
+            sub_bottom_margin: 20.0,
+            sub_bg_alpha: 205,
+            sponsor_skip: true,
+            sb_categories: "sponsor,selfpromo,intro,outro".to_owned(),
+            sb_excluded_channels: Vec::new(),
+            ryd_enabled: false,
+            dearrow_enabled: false,
+            buffer_profile: BufferProfileSetting::Balanced,
+            power_mode: PowerModeSetting::Balanced,
+            background_playback: true,
+            tone_mapping: ToneMappingSetting::Hable,
+            interpolation: false,
+            loudnorm: false,
+            autoplay_next: false,
+            autoplay_policy: AutoplayPolicy::QueueOrPlaylist,
+            persist_queue: true,
+            loop_enabled: false,
+            record_watch_history: true,
+            record_search_history: true,
+            auto_resume: true,
+            history_retention_days: None,
+            search_history_limit: 100,
+            private_mode: false,
+            hide_shorts: false,
+            hide_watched: false,
+            hide_upcoming: false,
+            blocked_channels: Vec::new(),
+            blocked_keywords: Vec::new(),
+        }
+    }
+}
+
+impl ProfileSettings {
+    pub fn sanitized(mut self) -> Self {
+        if !self.volume.is_finite() {
+            self.volume = 100.0;
+        }
+        self.volume = self.volume.clamp(0.0, 100.0);
+        if !self.speed.is_finite() {
+            self.speed = 1.0;
+        }
+        self.speed = self.speed.clamp(0.25, 2.0);
+        self.max_auto_height = self.max_auto_height.filter(|&h| (144..=4320).contains(&h));
+        self.preferred_codec = self.preferred_codec.and_then(|c| {
+            let clean = c.trim().to_ascii_lowercase();
+            matches!(clean.as_str(), "av01" | "vp9" | "avc1").then_some(clean)
+        });
+        self.audio_lang = self
+            .audio_lang
+            .map(|s| s.trim().chars().take(16).collect::<String>())
+            .filter(|s| !s.is_empty());
+        self.caption_lang = self
+            .caption_lang
+            .map(|s| s.trim().chars().take(16).collect::<String>())
+            .filter(|s| !s.is_empty());
+        if !self.sub_font_scale.is_finite() {
+            self.sub_font_scale = 1.0;
+        }
+        self.sub_font_scale = self.sub_font_scale.clamp(0.6, 2.0);
+        if !self.sub_bottom_margin.is_finite() {
+            self.sub_bottom_margin = 20.0;
+        }
+        self.sub_bottom_margin = self.sub_bottom_margin.clamp(4.0, 160.0);
+        self.sb_categories = crate::api::parse_sb_categories(&self.sb_categories).join(",");
+        self.sb_excluded_channels.retain(|c| is_channel_id(c));
+        self.sb_excluded_channels.truncate(256);
+        self.blocked_channels
+            .retain(|c| !c.trim().is_empty() && c.len() <= 128 && !c.chars().any(char::is_control));
+        self.blocked_channels.truncate(256);
+        self.blocked_keywords = self
+            .blocked_keywords
+            .into_iter()
+            .map(|k| k.trim().chars().take(64).collect::<String>())
+            .filter(|k| !k.is_empty() && !k.chars().any(char::is_control))
+            .take(128)
+            .collect();
+        self.history_retention_days = self.history_retention_days.map(|d| d.clamp(1, 3650));
+        self.search_history_limit = self.search_history_limit.clamp(10, 1000);
+        self
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QualityModeSetting {
+    #[default]
+    Auto,
+    BestAvailable,
+    DataSaver,
+    BatterySaver,
+    Manual {
+        height: u64,
+        fps: Option<u64>,
+    },
+    Hls,
+}
+
+impl From<QualityMode> for QualityModeSetting {
+    fn from(m: QualityMode) -> Self {
+        match m {
+            QualityMode::Auto => Self::Auto,
+            QualityMode::BestAvailable => Self::BestAvailable,
+            QualityMode::DataSaver => Self::DataSaver,
+            QualityMode::BatterySaver => Self::BatterySaver,
+            QualityMode::Manual { height, fps } => Self::Manual { height, fps },
+            QualityMode::Hls => Self::Hls,
+        }
+    }
+}
+
+impl From<QualityModeSetting> for QualityMode {
+    fn from(s: QualityModeSetting) -> Self {
+        match s {
+            QualityModeSetting::Auto => Self::Auto,
+            QualityModeSetting::BestAvailable => Self::BestAvailable,
+            QualityModeSetting::DataSaver => Self::DataSaver,
+            QualityModeSetting::BatterySaver => Self::BatterySaver,
+            QualityModeSetting::Manual { height, fps } => Self::Manual { height, fps },
+            QualityModeSetting::Hls => Self::Hls,
+        }
+    }
+}
+
+impl QualityModeSetting {
+    pub fn as_db_str(self) -> String {
+        match self {
+            Self::Auto => "auto".into(),
+            Self::BestAvailable => "best".into(),
+            Self::DataSaver => "datasaver".into(),
+            Self::BatterySaver => "batterysaver".into(),
+            Self::Hls => "hls".into(),
+            Self::Manual {
+                height,
+                fps: Some(f),
+            } => format!("manual:{height}p{f}"),
+            Self::Manual { height, fps: None } => format!("manual:{height}p"),
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s.trim() {
+            "best" => Self::BestAvailable,
+            "datasaver" => Self::DataSaver,
+            "batterysaver" => Self::BatterySaver,
+            "hls" => Self::Hls,
+            other => {
+                if let Some(rest) = other.strip_prefix("manual:")
+                    && let Some((h, f)) = rest.split_once('p')
+                    && let Ok(height) = h.parse::<u64>()
+                    && (144..=4320).contains(&height)
+                {
+                    let fps = f.parse::<u64>().ok().filter(|&v| (1..=240).contains(&v));
+                    return Self::Manual { height, fps };
+                }
+                Self::Auto
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BufferProfileSetting {
+    LowLatency,
+    #[default]
+    Balanced,
+    Unstable,
+    MemorySaver,
+}
+
+impl From<BufferProfile> for BufferProfileSetting {
+    fn from(b: BufferProfile) -> Self {
+        match b {
+            BufferProfile::LowLatency => Self::LowLatency,
+            BufferProfile::Balanced => Self::Balanced,
+            BufferProfile::Unstable => Self::Unstable,
+            BufferProfile::MemorySaver => Self::MemorySaver,
+        }
+    }
+}
+
+impl From<BufferProfileSetting> for BufferProfile {
+    fn from(s: BufferProfileSetting) -> Self {
+        match s {
+            BufferProfileSetting::LowLatency => Self::LowLatency,
+            BufferProfileSetting::Balanced => Self::Balanced,
+            BufferProfileSetting::Unstable => Self::Unstable,
+            BufferProfileSetting::MemorySaver => Self::MemorySaver,
+        }
+    }
+}
+
+impl BufferProfileSetting {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::LowLatency => "low",
+            Self::Balanced => "balanced",
+            Self::Unstable => "unstable",
+            Self::MemorySaver => "memory",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s.trim() {
+            "low" => Self::LowLatency,
+            "unstable" => Self::Unstable,
+            "memory" => Self::MemorySaver,
+            _ => Self::Balanced,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PowerModeSetting {
+    #[default]
+    Balanced,
+    BatterySaver,
+    MaxPerformance,
+}
+
+impl From<PowerMode> for PowerModeSetting {
+    fn from(p: PowerMode) -> Self {
+        match p {
+            PowerMode::Balanced => Self::Balanced,
+            PowerMode::BatterySaver => Self::BatterySaver,
+            PowerMode::MaxPerformance => Self::MaxPerformance,
+        }
+    }
+}
+
+impl From<PowerModeSetting> for PowerMode {
+    fn from(s: PowerModeSetting) -> Self {
+        match s {
+            PowerModeSetting::Balanced => Self::Balanced,
+            PowerModeSetting::BatterySaver => Self::BatterySaver,
+            PowerModeSetting::MaxPerformance => Self::MaxPerformance,
+        }
+    }
+}
+
+impl PowerModeSetting {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Balanced => "balanced",
+            Self::BatterySaver => "battery",
+            Self::MaxPerformance => "max",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s.trim() {
+            "battery" => Self::BatterySaver,
+            "max" => Self::MaxPerformance,
+            _ => Self::Balanced,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToneMappingSetting {
+    #[default]
+    Hable,
+    Bt2390,
+    Mobius,
+    Reinhard,
+    Clip,
+    Auto,
+}
+
+impl From<ToneMapping> for ToneMappingSetting {
+    fn from(t: ToneMapping) -> Self {
+        match t {
+            ToneMapping::Hable => Self::Hable,
+            ToneMapping::Bt2390 => Self::Bt2390,
+            ToneMapping::Mobius => Self::Mobius,
+            ToneMapping::Reinhard => Self::Reinhard,
+            ToneMapping::Clip => Self::Clip,
+            ToneMapping::Auto => Self::Auto,
+        }
+    }
+}
+
+impl From<ToneMappingSetting> for ToneMapping {
+    fn from(s: ToneMappingSetting) -> Self {
+        match s {
+            ToneMappingSetting::Hable => Self::Hable,
+            ToneMappingSetting::Bt2390 => Self::Bt2390,
+            ToneMappingSetting::Mobius => Self::Mobius,
+            ToneMappingSetting::Reinhard => Self::Reinhard,
+            ToneMappingSetting::Clip => Self::Clip,
+            ToneMappingSetting::Auto => Self::Auto,
+        }
+    }
+}
+
+impl ToneMappingSetting {
+    pub fn as_db_str(self) -> &'static str {
+        ToneMapping::from(self).as_mpv()
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s.trim() {
+            "bt.2390" => Self::Bt2390,
+            "mobius" => Self::Mobius,
+            "reinhard" => Self::Reinhard,
+            "clip" => Self::Clip,
+            "auto" => Self::Auto,
+            _ => Self::Hable,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub video_id: String,
+    pub channel_id: String,
+    pub title: String,
+    pub channel_name: String,
+    pub thumb_url: String,
+    pub duration_secs: f64,
+    pub position_secs: f64,
+    pub progress: f64,
+    pub completed: bool,
+    pub last_watched_at: i64,
+    pub watch_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WatchRecordInput {
+    pub video_id: String,
+    pub channel_id: String,
+    pub title: String,
+    pub channel_name: String,
+    pub thumb_url: String,
+    pub duration_secs: f64,
+    pub position_secs: f64,
+    pub last_watched_at: Option<i64>,
+    pub retention_days: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResumeEntry {
+    pub video_id: String,
+    pub position_secs: f64,
+    pub duration_secs: f64,
+    pub completed: bool,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubscriptionSort {
+    Recent,
+    Name,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalSubscription {
+    pub channel_id: String,
+    pub channel_name: String,
+    pub avatar_url: String,
+    pub handle: String,
+    pub group_name: String,
+    pub subscribed_at: i64,
+    pub last_checked_at: i64,
+    pub latest_video_id: Option<String>,
+    pub latest_title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubFeedItem {
+    pub video_id: String,
+    pub channel_id: String,
+    pub title: String,
+    pub channel_name: String,
+    pub meta: String,
+    pub duration: String,
+    pub thumb_url: String,
+    pub discovered_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionKind {
+    Playlist,
+    WatchLater,
+    Favorites,
+}
+
+impl CollectionKind {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Playlist => "playlist",
+            Self::WatchLater => "watch_later",
+            Self::Favorites => "favorites",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "watch_later" => Self::WatchLater,
+            "favorites" => Self::Favorites,
+            _ => Self::Playlist,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionSummary {
+    pub id: i64,
+    pub kind: CollectionKind,
+    pub name: String,
+    pub item_count: usize,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionItem {
+    pub id: i64,
+    pub collection_id: i64,
+    pub video_id: String,
+    pub position: i64,
+    pub title: String,
+    pub channel_name: String,
+    pub duration: String,
+    pub thumb_url: String,
+    pub added_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHistoryItem {
+    pub query: String,
+    pub searched_at: i64,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct VideoLibraryFlags {
+    pub in_watch_later: bool,
+    pub in_favorites: bool,
+    pub subscribed_channel: bool,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct StorageStats {
+    pub library_db_bytes: u64,
+    pub cache_db_bytes: u64,
+    pub thumb_disk_bytes: u64,
+    pub thumb_disk_count: u64,
+    pub meta_entry_count: u64,
+    pub history_count: u64,
+    pub subscription_count: u64,
+    pub playlist_count: u64,
+    pub backup_count: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProfileSnapshot {
+    pub profile_id: i64,
+    pub profiles: Vec<ProfileSummary>,
+    pub settings: ProfileSettings,
+    pub collections: Vec<CollectionSummary>,
+    pub history: Vec<HistoryEntry>,
+    pub watched_ids: HashSet<String>,
+    pub subscriptions: Vec<LocalSubscription>,
+    pub sub_feed: Vec<SubFeedItem>,
+    pub search_history: Vec<SearchHistoryItem>,
+    pub queue: Vec<QueueEntry>,
+    pub queue_idx: Option<usize>,
+    pub queue_repeat: RepeatMode,
+    pub stats: StorageStats,
+}
+
+/// Computes `(progress, completed)` using completion margins (`>= 90%`, or within final `15s`
+/// on videos `>= 30s`) while clamping invalid/zero durations cleanly.
+pub fn compute_progress(position_secs: f64, duration_secs: f64) -> (f64, bool) {
+    if !position_secs.is_finite() || !duration_secs.is_finite() || duration_secs <= 1.0 {
+        return (0.0, false);
+    }
+    let pos = position_secs.clamp(0.0, duration_secs);
+    let ratio = (pos / duration_secs).clamp(0.0, 1.0);
+    let finish_floor = if duration_secs >= 30.0 {
+        (duration_secs - 15.0).max(duration_secs * 0.90)
+    } else {
+        duration_secs * 0.90
+    };
+    (ratio, pos >= finish_floor)
+}
+
+/// Validates a persisted resume position against the currently loaded duration.
+pub fn valid_resume_position(
+    saved_pos: f64,
+    completed: bool,
+    current_duration: f64,
+) -> Option<f64> {
+    if completed || !saved_pos.is_finite() || saved_pos < 5.0 {
+        return None;
+    }
+    if current_duration.is_finite() && current_duration > 10.0 {
+        let (_, now_done) = compute_progress(saved_pos, current_duration);
+        if now_done || saved_pos >= current_duration - 5.0 {
+            return None;
+        }
+    }
+    Some(saved_pos)
+}

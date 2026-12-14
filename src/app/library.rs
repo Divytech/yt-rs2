@@ -1,0 +1,2013 @@
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+
+use crate::api::{PlayerStreams, VideoCard, WatchDetails, WatchLoad, is_video_id};
+use crate::mpv::state::PlaybackPhase;
+use crate::storage::models::{
+    AutoplayPolicy, CollectionItem, CollectionKind, CollectionSummary, HistoryEntry,
+    LocalSubscription, ProfileSettings, ProfileSummary, QueueEntry, RepeatMode, SearchHistoryItem,
+    StorageStats, SubFeedItem, VideoLibraryFlags, WatchRecordInput, valid_resume_position,
+};
+use crate::storage::{
+    BackupSummary, COLLECTION_PAGE_SIZE, DiskThumbBacking, StorageCmd, StorageEvent, StoragePaths,
+    StorageWorker,
+};
+use crate::ui::{LibraryFormState, LibrarySection, UiAction};
+
+use super::state::{Route, YtApp};
+
+pub(super) struct LibraryState {
+    pub active_profile_id: i64,
+    pub profile_epoch: u64,
+    pub snapshot_ready: bool,
+
+    pub profiles: Vec<ProfileSummary>,
+    pub collections: Vec<CollectionSummary>,
+    pub active_collection_id: Option<i64>,
+    pub collection_items: Vec<CollectionItem>,
+    pub collection_has_next: bool,
+
+    pub history_items: Vec<HistoryEntry>,
+    pub history_has_next: bool,
+    pub watched_ids: HashSet<String>,
+
+    pub subscriptions: Vec<LocalSubscription>,
+    pub sub_feed: Vec<SubFeedItem>,
+    pub sub_refreshing: bool,
+
+    pub search_history: Vec<SearchHistoryItem>,
+    pub current_flags: VideoLibraryFlags,
+    pub stats: StorageStats,
+    pub backups: Vec<BackupSummary>,
+    pub disk_backing: Option<DiskThumbBacking>,
+
+    pub offline_notice: Option<String>,
+    pub storage_notice: Option<String>,
+
+    pub queue: Vec<QueueEntry>,
+    pub saved_queue: Vec<QueueEntry>,
+    pub saved_queue_idx: Option<usize>,
+    pub queue_request: u64,
+    append_queue: bool,
+    discard_watch_progress: bool,
+    pub(super) private_route: bool,
+    pub queue_idx: Option<usize>,
+    pub repeat_mode: RepeatMode,
+    pub autoplay_queue: bool,
+    pub autoplay_policy: AutoplayPolicy,
+    pub persist_queue: bool,
+    pub queue_dirty: bool,
+    pub last_queue_save: Instant,
+    pub unavailable_skipped: HashSet<String>,
+
+    pub settings_dirty: bool,
+    pub last_settings_edit: Instant,
+    pub last_resume_flush: Instant,
+    pub last_flushed_pos: f64,
+    pub last_flushed_video: Option<String>,
+    pub pending_resume_seek: Option<(String, f64, bool)>,
+
+    // Profile-scoped settings mirrored on YtApp runtime:
+    pub muted_pref: bool,
+    pub captions_enabled_pref: bool,
+    pub caption_lang_pref: Option<String>,
+    pub sub_font_scale: f32,
+    pub sub_bottom_margin: f32,
+    pub sub_bg_alpha: u8,
+    pub audio_lang_pref: Option<String>,
+    pub background_playback: bool,
+    pub max_auto_height_pref: Option<u64>,
+    pub preferred_codec_pref: Option<String>,
+    pub sb_categories: String,
+    pub sb_excluded_channels: Vec<String>,
+    pub ryd_enabled: bool,
+    pub dearrow_enabled: bool,
+    pub record_watch_history: bool,
+    pub record_search_history: bool,
+    pub auto_resume: bool,
+    pub history_retention_days: Option<u32>,
+    pub search_history_limit: usize,
+    pub private_mode: bool,
+    pub bg_paused_by_minimize: bool,
+
+    // Content filters & local temporary hides
+    pub hide_shorts: bool,
+    pub hide_watched: bool,
+    pub hide_upcoming: bool,
+    pub blocked_channels: Vec<String>,
+    pub blocked_keywords: Vec<String>,
+    pub blocked_keywords_lower: Vec<String>,
+    pub hidden_videos: HashSet<String>,
+    pub last_hidden_video: Option<String>,
+    pub bypass_filters: bool,
+
+    pub form: LibraryFormState,
+}
+
+impl LibraryState {
+    pub(super) fn new(initial_profile_id: i64) -> Self {
+        let now = Instant::now();
+        let def = ProfileSettings::default();
+        Self {
+            active_profile_id: initial_profile_id.max(1),
+            profile_epoch: 1,
+            snapshot_ready: false,
+            profiles: Vec::new(),
+            collections: Vec::new(),
+            active_collection_id: None,
+            collection_items: Vec::new(),
+            collection_has_next: false,
+            history_items: Vec::new(),
+            history_has_next: false,
+            watched_ids: HashSet::new(),
+            subscriptions: Vec::new(),
+            sub_feed: Vec::new(),
+            sub_refreshing: false,
+            search_history: Vec::new(),
+            current_flags: VideoLibraryFlags::default(),
+            stats: StorageStats::default(),
+            backups: Vec::new(),
+            disk_backing: None,
+            offline_notice: None,
+            storage_notice: None,
+            queue: Vec::new(),
+            saved_queue: Vec::new(),
+            saved_queue_idx: None,
+            queue_request: 0,
+            append_queue: false,
+            discard_watch_progress: false,
+            private_route: false,
+            queue_idx: None,
+            repeat_mode: RepeatMode::Off,
+            autoplay_queue: true,
+            autoplay_policy: def.autoplay_policy,
+            persist_queue: def.persist_queue,
+            queue_dirty: false,
+            last_queue_save: now,
+            unavailable_skipped: HashSet::new(),
+            settings_dirty: false,
+            last_settings_edit: now,
+            last_resume_flush: now,
+            last_flushed_pos: -1.0,
+            last_flushed_video: None,
+            pending_resume_seek: None,
+            muted_pref: def.muted,
+            captions_enabled_pref: def.captions_enabled,
+            caption_lang_pref: def.caption_lang,
+            sub_font_scale: def.sub_font_scale,
+            sub_bottom_margin: def.sub_bottom_margin,
+            sub_bg_alpha: def.sub_bg_alpha,
+            audio_lang_pref: def.audio_lang,
+            background_playback: def.background_playback,
+            max_auto_height_pref: def.max_auto_height,
+            preferred_codec_pref: def.preferred_codec,
+            sb_categories: def.sb_categories,
+            sb_excluded_channels: def.sb_excluded_channels,
+            ryd_enabled: def.ryd_enabled,
+            dearrow_enabled: def.dearrow_enabled,
+            record_watch_history: def.record_watch_history,
+            record_search_history: def.record_search_history,
+            auto_resume: def.auto_resume,
+            history_retention_days: def.history_retention_days,
+            search_history_limit: def.search_history_limit,
+            private_mode: def.private_mode,
+            bg_paused_by_minimize: false,
+            hide_shorts: def.hide_shorts,
+            hide_watched: def.hide_watched,
+            hide_upcoming: def.hide_upcoming,
+            blocked_channels: def.blocked_channels,
+            blocked_keywords: def.blocked_keywords,
+            blocked_keywords_lower: Vec::new(),
+            hidden_videos: HashSet::new(),
+            last_hidden_video: None,
+            bypass_filters: false,
+            form: LibraryFormState::default(),
+        }
+    }
+
+    pub fn sync_filter_cache(&mut self) {
+        self.blocked_keywords_lower = self
+            .blocked_keywords
+            .iter()
+            .map(|k| k.to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect();
+    }
+
+    pub fn card_visible(&self, card: &VideoCard) -> bool {
+        CardFilter {
+            bypass: self.bypass_filters,
+            hide_shorts: self.hide_shorts,
+            hide_upcoming: self.hide_upcoming,
+            hide_watched: self.hide_watched,
+            hidden_videos: &self.hidden_videos,
+            watched_ids: &self.watched_ids,
+            blocked_channels: &self.blocked_channels,
+            blocked_keywords_lower: &self.blocked_keywords_lower,
+        }
+        .allows(card)
+    }
+}
+
+pub(super) struct CardFilter<'a> {
+    pub bypass: bool,
+    pub hide_shorts: bool,
+    pub hide_upcoming: bool,
+    pub hide_watched: bool,
+    pub hidden_videos: &'a HashSet<String>,
+    pub watched_ids: &'a HashSet<String>,
+    pub blocked_channels: &'a [String],
+    pub blocked_keywords_lower: &'a [String],
+}
+
+impl CardFilter<'_> {
+    pub fn allows(&self, card: &VideoCard) -> bool {
+        if self.bypass || card.unavailable {
+            return true;
+        }
+        if self.hidden_videos.contains(&card.id) {
+            return false;
+        }
+        if self.hide_shorts && card.is_short {
+            return false;
+        }
+        if self.hide_upcoming && card.is_upcoming {
+            return false;
+        }
+        if self.hide_watched && self.watched_ids.contains(&card.id) {
+            return false;
+        }
+        if !self.blocked_channels.is_empty()
+            && self.blocked_channels.iter().any(|b| {
+                (!card.channel_id.is_empty() && b == &card.channel_id)
+                    || (!card.channel.is_empty() && b.eq_ignore_ascii_case(card.channel.trim()))
+            })
+        {
+            return false;
+        }
+        if !self.blocked_keywords_lower.is_empty()
+            && self
+                .blocked_keywords_lower
+                .iter()
+                .any(|kw| contains_ascii_ci(&card.title, kw))
+        {
+            return false;
+        }
+        true
+    }
+}
+
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return false;
+    }
+    let h = haystack.as_bytes();
+    if h.len() < n.len() {
+        return false;
+    }
+    h.windows(n.len())
+        .any(|w| w.iter().zip(n).all(|(a, b)| a.to_ascii_lowercase() == *b))
+}
+
+impl YtApp {
+    pub(super) fn attach_storage(&mut self, paths: StoragePaths, ctx: Option<egui::Context>) {
+        match StorageWorker::spawn(paths, self.global_cfg.active_profile_id, ctx) {
+            Ok(worker) => {
+                let budget_bytes = self
+                    .global_cfg
+                    .disk_thumb_budget_mb
+                    .saturating_mul(1024 * 1024);
+                self.private_mode_flag.store(true, Ordering::Relaxed);
+                let backing = worker.disk_thumb_backing(
+                    budget_bytes,
+                    std::sync::Arc::clone(&self.private_mode_flag),
+                );
+                self.lib.disk_backing = Some(backing.clone());
+                self.thumbs.set_disk_backing(Some(backing));
+                self.backend.set_storage_hook(
+                    Some(worker.cmd_tx()),
+                    std::sync::Arc::clone(&self.private_mode_flag),
+                );
+                worker.send(StorageCmd::ListBackups);
+                self.storage = Some(worker);
+                self.backend.set_cache_preferences(
+                    self.global_cfg.meta_cache_enabled,
+                    self.global_cfg.auto_offline_fallback,
+                );
+            }
+            Err(e) => {
+                self.record_error(e);
+            }
+        }
+    }
+
+    pub(super) fn sync_route_privacy(&self) {
+        let private = self.lib.private_mode || self.lib.private_route;
+        self.private_mode_flag.store(
+            private || self.backend.api.account().is_some(),
+            Ordering::Relaxed,
+        );
+        self.backend.set_private_mode(private);
+    }
+
+    pub(super) fn sync_privacy_and_global(&mut self) {
+        self.global_cfg = self.global_cfg.clone().sanitized();
+        self.backend.set_cache_preferences(
+            self.global_cfg.meta_cache_enabled,
+            self.global_cfg.auto_offline_fallback,
+        );
+        self.sync_route_privacy();
+        let budget_bytes = self
+            .global_cfg
+            .disk_thumb_budget_mb
+            .saturating_mul(1024 * 1024);
+        if let Some(d) = &self.lib.disk_backing {
+            d.set_max_bytes(budget_bytes);
+        }
+        if let Some(st) = &self.storage {
+            st.send(StorageCmd::SaveGlobalConfig(self.global_cfg.clone()));
+            st.send(StorageCmd::PruneDiskThumbs {
+                max_bytes: budget_bytes,
+            });
+        }
+    }
+
+    pub(super) fn current_profile_settings(&self) -> ProfileSettings {
+        ProfileSettings {
+            volume: self.volume,
+            muted: self.lib.muted_pref,
+            speed: self.speed,
+            quality_mode: self.quality.into(),
+            max_auto_height: self.lib.max_auto_height_pref.or(self.abr_max_height),
+            preferred_codec: self.lib.preferred_codec_pref.clone(),
+            hwdec_enabled: self.hwdec_on,
+            audio_lang: self.lib.audio_lang_pref.clone(),
+            captions_enabled: self.lib.captions_enabled_pref,
+            caption_lang: self.lib.caption_lang_pref.clone(),
+            sub_font_scale: self.lib.sub_font_scale,
+            sub_bottom_margin: self.lib.sub_bottom_margin,
+            sub_bg_alpha: self.lib.sub_bg_alpha,
+            sponsor_skip: self.sponsor_skip,
+            sb_categories: self.lib.sb_categories.clone(),
+            sb_excluded_channels: self.lib.sb_excluded_channels.clone(),
+            ryd_enabled: self.lib.ryd_enabled,
+            dearrow_enabled: self.lib.dearrow_enabled,
+            buffer_profile: self.buffer_profile.into(),
+            power_mode: self.power_mode.into(),
+            background_playback: self.lib.background_playback,
+            tone_mapping: self.tone_mapping.into(),
+            interpolation: self.interpolation,
+            loudnorm: self.loudnorm,
+            autoplay_next: self.autoplay_next,
+            autoplay_policy: self.lib.autoplay_policy,
+            persist_queue: self.lib.persist_queue,
+            loop_enabled: self.loop_enabled,
+            record_watch_history: self.lib.record_watch_history,
+            record_search_history: self.lib.record_search_history,
+            auto_resume: self.lib.auto_resume,
+            history_retention_days: self.lib.history_retention_days,
+            search_history_limit: self.lib.search_history_limit,
+            private_mode: self.lib.private_mode,
+            hide_shorts: self.lib.hide_shorts,
+            hide_watched: self.lib.hide_watched,
+            hide_upcoming: self.lib.hide_upcoming,
+            blocked_channels: self.lib.blocked_channels.clone(),
+            blocked_keywords: self.lib.blocked_keywords.clone(),
+        }
+        .sanitized()
+    }
+
+    pub(super) fn apply_loaded_profile_settings(&mut self, raw: &ProfileSettings) {
+        let s = raw.clone().sanitized();
+        self.volume = s.volume;
+        self.speed = s.speed;
+        self.quality = s.quality_mode.into();
+        self.quality_user_pinned = self.quality != crate::streams::quality::QualityMode::Auto;
+        self.hwdec_on = s.hwdec_enabled;
+        self.audio_lang = s.audio_lang.clone();
+        self.lib.audio_lang_pref = s.audio_lang.clone();
+        self.sponsor_skip = s.sponsor_skip;
+        self.lib.sb_categories = s.sb_categories.clone();
+        self.lib.sb_excluded_channels = s.sb_excluded_channels.clone();
+        self.lib.ryd_enabled = s.ryd_enabled;
+        self.lib.dearrow_enabled = s.dearrow_enabled;
+        self.buffer_profile = s.buffer_profile.into();
+        self.power_mode = s.power_mode.into();
+        self.tone_mapping = s.tone_mapping.into();
+        self.interpolation = s.interpolation;
+        self.loudnorm = s.loudnorm;
+        self.autoplay_next = s.autoplay_next;
+        self.lib.autoplay_policy = s.autoplay_policy;
+        self.lib.persist_queue = s.persist_queue;
+        self.loop_enabled = s.loop_enabled;
+
+        self.lib.muted_pref = s.muted;
+        self.lib.captions_enabled_pref = s.captions_enabled;
+        self.lib.caption_lang_pref = s.caption_lang.clone();
+        self.lib.sub_font_scale = s.sub_font_scale;
+        self.lib.sub_bottom_margin = s.sub_bottom_margin;
+        self.lib.sub_bg_alpha = s.sub_bg_alpha;
+        self.lib.background_playback = s.background_playback;
+        self.lib.max_auto_height_pref = s.max_auto_height;
+        self.lib.preferred_codec_pref = s.preferred_codec.clone();
+        self.lib.record_watch_history = s.record_watch_history;
+        self.lib.record_search_history = s.record_search_history;
+        self.lib.auto_resume = s.auto_resume;
+        self.lib.history_retention_days = s.history_retention_days;
+        self.lib.search_history_limit = s.search_history_limit;
+        self.lib.private_mode = s.private_mode;
+        self.lib.hide_shorts = s.hide_shorts;
+        self.lib.hide_watched = s.hide_watched;
+        self.lib.hide_upcoming = s.hide_upcoming;
+        self.lib.blocked_channels = s.blocked_channels.clone();
+        self.lib.blocked_keywords = s.blocked_keywords.clone();
+        self.lib.sync_filter_cache();
+        self.lib.discard_watch_progress |= s.private_mode;
+        self.lib.private_route |= s.private_mode;
+
+        if s.max_auto_height.is_some() {
+            self.abr_max_height = s.max_auto_height;
+        }
+        self.sync_route_privacy();
+
+        if let Some(mpv) = &self.mpv {
+            mpv.set_volume(self.volume);
+            mpv.set_muted(self.lib.muted_pref);
+            mpv.set_speed(self.speed);
+            mpv.set_loudnorm(self.loudnorm);
+            mpv.set_loop_file(self.loop_enabled);
+            mpv.set_buffer_profile(self.buffer_profile);
+            mpv.set_tone_mapping(self.tone_mapping);
+            mpv.set_interpolation(self.interpolation);
+            mpv.set_hwdec(if self.hwdec_on { "auto-safe" } else { "no" });
+        }
+        self.lib.settings_dirty = false;
+    }
+
+    pub(super) fn mark_settings_dirty(&mut self) {
+        self.lib.settings_dirty = true;
+        self.lib.last_settings_edit = Instant::now();
+    }
+
+    pub(super) fn flush_dirty_settings(&mut self, force: bool) {
+        if !self.lib.settings_dirty || !self.lib.snapshot_ready {
+            return;
+        }
+        if !force && self.lib.last_settings_edit.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        let settings = self.current_profile_settings();
+        self.lib.settings_dirty = self.storage.as_ref().is_some_and(|st| {
+            !st.try_send(StorageCmd::SaveSettings {
+                profile_id: self.lib.active_profile_id,
+                settings,
+            })
+        });
+    }
+
+    pub(super) fn flush_playback_progress(&mut self, force: bool) {
+        if self.lib.private_mode
+            || self.lib.discard_watch_progress
+            || (self.storage.is_some() && !self.lib.snapshot_ready)
+        {
+            return;
+        }
+        let save_history = self.lib.record_watch_history;
+        let save_resume = self.lib.auto_resume;
+        if !save_history && !save_resume {
+            return;
+        }
+        let Some(w) = &self.watch else {
+            return;
+        };
+        let vid = w.streams.video_id.clone();
+        if !is_video_id(&vid) || w.details.title.trim().is_empty() {
+            return;
+        }
+        if matches!(
+            self.playback.phase,
+            PlaybackPhase::Resolving
+                | PlaybackPhase::Loading
+                | PlaybackPhase::Seeking
+                | PlaybackPhase::SwitchingQuality
+                | PlaybackPhase::Recovering
+        ) {
+            return;
+        }
+        if self
+            .lib
+            .pending_resume_seek
+            .as_ref()
+            .is_some_and(|(id, _, _)| id == &vid)
+        {
+            return;
+        }
+
+        let pos = if self.status.time_pos.is_finite() && self.status.time_pos >= 0.0 {
+            self.status.time_pos
+        } else {
+            return;
+        };
+        let dur = if self.status.duration.is_finite() && self.status.duration > 0.0 {
+            self.status.duration
+        } else {
+            0.0
+        };
+
+        let watched_enough_for_history =
+            pos >= 3.0 || (dur > 0.0 && dur < 5.0 && pos >= (dur - 0.5).max(0.5));
+        let write_history = save_history && watched_enough_for_history;
+        let write_resume =
+            save_resume && self.status.seekable && !w.streams.is_live && dur > 15.0 && pos >= 5.0;
+        if !write_history && !write_resume {
+            return;
+        }
+
+        if !force
+            && self.lib.last_flushed_video.as_deref() == Some(vid.as_str())
+            && ((pos - self.lib.last_flushed_pos).abs() < 2.0
+                || self.lib.last_resume_flush.elapsed() < Duration::from_secs(5))
+        {
+            return;
+        }
+
+        let thumb_url = format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg");
+        let input = WatchRecordInput {
+            video_id: vid.clone(),
+            channel_id: w.details.channel_id.clone(),
+            title: w.details.title.clone(),
+            channel_name: w.details.channel.clone(),
+            thumb_url,
+            duration_secs: dur,
+            position_secs: pos,
+            last_watched_at: None,
+            retention_days: self.lib.history_retention_days,
+        };
+        self.lib.last_resume_flush = Instant::now();
+        self.lib.last_flushed_pos = pos;
+        self.lib.last_flushed_video = Some(vid);
+
+        if let Some(st) = &self.storage {
+            st.send(StorageCmd::RecordWatch {
+                profile_id: self.lib.active_profile_id,
+                save_history: write_history,
+                save_resume: write_resume,
+                input,
+            });
+        }
+    }
+
+    pub(super) fn on_video_switching(&mut self) {
+        self.flush_playback_progress(true);
+        self.lib.discard_watch_progress = self.lib.private_mode;
+        self.lib.pending_resume_seek = None;
+        self.lib.current_flags = VideoLibraryFlags::default();
+        self.lib.offline_notice = None;
+    }
+
+    pub(super) fn request_watch_metadata_sync(&self, video_id: &str, channel_id: &str) {
+        if let Some(st) = &self.storage {
+            st.send(StorageCmd::LookupResume {
+                epoch: self.lib.profile_epoch,
+                profile_id: self.lib.active_profile_id,
+                video_id: video_id.to_owned(),
+                channel_id: channel_id.to_owned(),
+                req_gen: self.watch_gen,
+            });
+        }
+    }
+
+    pub(super) fn maybe_apply_pending_resume(&mut self) {
+        let Some((vid, target_pos, completed)) = self.lib.pending_resume_seek.clone() else {
+            return;
+        };
+        let Some(w) = &self.watch else {
+            return;
+        };
+        if w.streams.video_id != vid || w.streams.is_live {
+            self.lib.pending_resume_seek = None;
+            return;
+        }
+        if self.status.duration.is_finite() && self.status.duration > 15.0 {
+            self.lib.pending_resume_seek = None;
+            if let Some(seek_to) =
+                valid_resume_position(target_pos, completed, self.status.duration)
+                && self.status.time_pos < 4.0
+                && let Some(mpv) = &self.mpv
+            {
+                mpv.seek_absolute(seek_to);
+                self.lib.storage_notice =
+                    Some(format!("Resumed from {}", crate::ui::fmt_time(seek_to)));
+            }
+        }
+    }
+
+    pub(super) fn restart_current_video(&mut self) {
+        if let Some(mpv) = &self.mpv {
+            mpv.seek_absolute(0.0);
+        }
+        self.lib.pending_resume_seek = None;
+        if let Some(w) = &self.watch
+            && let Some(st) = &self.storage
+        {
+            st.send(StorageCmd::ClearResume {
+                profile_id: self.lib.active_profile_id,
+                video_id: w.streams.video_id.clone(),
+            });
+        }
+    }
+
+    pub(super) fn record_search_term(&self, query: &str) {
+        if !self.lib.snapshot_ready || self.lib.private_mode || !self.lib.record_search_history {
+            return;
+        }
+        if let Some(st) = &self.storage {
+            st.send(StorageCmd::RecordSearch {
+                epoch: self.lib.profile_epoch,
+                profile_id: self.lib.active_profile_id,
+                query: query.to_owned(),
+                limit: self.lib.search_history_limit,
+            });
+        }
+    }
+
+    pub(super) fn switch_profile(&mut self, target_profile_id: i64) {
+        if target_profile_id == self.lib.active_profile_id {
+            return;
+        }
+        self.flush_playback_progress(true);
+        self.flush_dirty_settings(true);
+        self.flush_dirty_queue(true);
+
+        self.lib.profile_epoch = self.lib.profile_epoch.wrapping_add(1);
+        self.lib.snapshot_ready = false;
+        self.private_mode_flag.store(true, Ordering::Relaxed);
+        self.backend.set_private_mode(true);
+        self.thumbs.clear();
+        self.lib.active_profile_id = target_profile_id;
+        self.global_cfg.active_profile_id = target_profile_id;
+
+        self.clear_profile_search();
+        self.clear_profile_view();
+        self.list_gen = self.list_gen.wrapping_add(1);
+        self.backend.abort_list();
+        self.loading_list = false;
+
+        if let Some(st) = &self.storage {
+            st.send(StorageCmd::SaveGlobalConfig(self.global_cfg.clone()));
+            st.send(StorageCmd::LoadSnapshot {
+                epoch: self.lib.profile_epoch,
+                profile_id: target_profile_id,
+            });
+        }
+    }
+
+    fn clear_profile_view(&mut self) {
+        // Clear previous profile's private UI slices synchronously on switch.
+        self.lib.form = LibraryFormState::default();
+        self.lib.history_has_next = false;
+        self.lib.collection_has_next = false;
+        self.lib.sub_refreshing = false;
+        self.lib.pending_resume_seek = None;
+        self.lib.discard_watch_progress = true;
+        self.lib.last_flushed_video = None;
+        self.lib.last_flushed_pos = -1.0;
+        self.lib.storage_notice = None;
+        self.lib.history_items.clear();
+        self.lib.watched_ids.clear();
+        self.lib.hidden_videos.clear();
+        self.lib.last_hidden_video = None;
+        self.lib.unavailable_skipped.clear();
+        self.lib.subscriptions.clear();
+        self.lib.sub_feed.clear();
+        self.lib.collections.clear();
+        self.lib.collection_items.clear();
+        self.lib.active_collection_id = None;
+        self.lib.search_history.clear();
+        self.lib.queue.clear();
+        self.lib.saved_queue.clear();
+        self.lib.saved_queue_idx = None;
+        self.lib.queue_idx = None;
+        self.lib.repeat_mode = RepeatMode::Off;
+        self.lib.queue_dirty = false;
+        self.lib.autoplay_queue = true;
+        self.lib.current_flags = VideoLibraryFlags::default();
+    }
+
+    pub(super) fn handle_offline_watch_fallback(
+        &mut self,
+        video_id: String,
+        details: WatchDetails,
+        reason: String,
+    ) {
+        self.loading_watch = false;
+        self.playback.mark_error();
+        let ch_id = details.channel_id.clone();
+        self.watch = Some(WatchLoad {
+            streams: PlayerStreams {
+                video_id: video_id.clone(),
+                title: details.title.clone(),
+                author: details.channel.clone(),
+                is_live: false,
+                videos: Vec::new(),
+                audios: Vec::new(),
+                hls_manifest_url: None,
+                captions: Vec::new(),
+                translation_languages: Vec::new(),
+                playback_ua: crate::api::VISIONOS_UA.to_owned(),
+            },
+            details,
+        });
+        self.sync_watch_caches();
+        self.lib.offline_notice = Some(format!(
+            "Offline — showing cached metadata ({reason}). Cached metadata does not make video playback available offline."
+        ));
+        self.request_watch_metadata_sync(&video_id, &ch_id);
+    }
+
+    fn request_collection_queue(
+        &mut self,
+        collection_id: i64,
+        start_video_id: Option<String>,
+        append: bool,
+    ) {
+        if let Some(st) = &self.storage {
+            self.lib.queue_request = self.lib.queue_request.wrapping_add(1);
+            self.lib.append_queue = append;
+            st.send(StorageCmd::LoadCollectionQueue {
+                epoch: self.lib.profile_epoch,
+                request: self.lib.queue_request,
+                collection_id,
+                start_video_id,
+            });
+        }
+    }
+
+    pub(super) fn mark_queue_dirty(&mut self) {
+        self.lib.queue_dirty = true;
+        self.lib.last_queue_save = Instant::now();
+    }
+
+    pub(super) fn flush_dirty_queue(&mut self, force: bool) {
+        if !self.lib.queue_dirty || !self.lib.snapshot_ready || self.lib.private_mode {
+            return;
+        }
+        if !force && self.lib.last_queue_save.elapsed() < Duration::from_millis(400) {
+            return;
+        }
+        if !self.lib.persist_queue {
+            self.lib.queue_dirty = false;
+            return;
+        }
+        if let Some(st) = &self.storage {
+            let sent = st.try_send(StorageCmd::SaveQueue {
+                profile_id: self.lib.active_profile_id,
+                queue: self.lib.queue.clone(),
+                active_idx: self.lib.queue_idx,
+                repeat: self.lib.repeat_mode,
+            });
+            if sent {
+                self.lib.queue_dirty = false;
+            }
+        } else {
+            self.lib.queue_dirty = false;
+        }
+    }
+
+    pub(super) fn start_collection_queue(&mut self, items: Vec<QueueEntry>, ctx: &egui::Context) {
+        if let Some(first) = items.first().cloned() {
+            let first_id = first.video_id;
+            self.lib.queue = items;
+            self.lib.queue_idx = Some(0);
+            self.mark_queue_dirty();
+            self.navigate(Route::Watch(first_id), ctx);
+        }
+    }
+
+    pub(super) fn lookup_card_meta(&self, video_id: &str) -> QueueEntry {
+        if let Some(w) = &self.watch
+            && w.streams.video_id == video_id
+        {
+            return QueueEntry {
+                video_id: video_id.to_owned(),
+                title: w.details.title.clone(),
+                channel_name: w.details.channel.clone(),
+                duration: w.details.duration_text.clone(),
+                thumb_url: format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"),
+                manual: true,
+                unavailable: false,
+            };
+        }
+        for c in self
+            .feed_cards
+            .iter()
+            .chain(self.search_cards.iter())
+            .chain(self.discovery.page.videos.iter())
+            .chain(self.watch.iter().flat_map(|w| w.details.related.iter()))
+        {
+            if c.id == video_id {
+                return QueueEntry {
+                    video_id: video_id.to_owned(),
+                    title: c.title.clone(),
+                    channel_name: c.channel.clone(),
+                    duration: c.duration.clone(),
+                    thumb_url: c.thumbnail_url.clone(),
+                    manual: true,
+                    unavailable: false,
+                };
+            }
+        }
+        if let Some(h) = self
+            .lib
+            .history_items
+            .iter()
+            .find(|h| h.video_id == video_id)
+        {
+            return QueueEntry {
+                video_id: video_id.to_owned(),
+                title: h.title.clone(),
+                channel_name: h.channel_name.clone(),
+                duration: String::new(),
+                thumb_url: h.thumb_url.clone(),
+                manual: true,
+                unavailable: false,
+            };
+        }
+        QueueEntry {
+            video_id: video_id.to_owned(),
+            manual: true,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn enqueue(&mut self, id: String, next: bool) {
+        if !is_video_id(&id) || self.lib.queue.len() >= 50_000 {
+            return;
+        }
+        let entry = self.lookup_card_meta(&id);
+        self.enqueue_entry(entry, next);
+    }
+
+    pub(super) fn enqueue_entry(&mut self, mut entry: QueueEntry, next: bool) {
+        if !is_video_id(&entry.video_id) || entry.unavailable || self.lib.queue.len() >= 50_000 {
+            return;
+        }
+        entry.unavailable = false;
+        if next {
+            let at = self.lib.queue_idx.map_or(0, |index| index + 1);
+            self.lib.queue.insert(at.min(self.lib.queue.len()), entry);
+        } else {
+            self.lib.queue.push(entry);
+        }
+        self.mark_queue_dirty();
+    }
+
+    pub(super) fn play_queued(&mut self, index: usize, ctx: &egui::Context) {
+        if let Some(entry) = self.lib.queue.get(index).cloned() {
+            if entry.unavailable {
+                if let Some(next_id) = self.advance_from_idx(index + 1) {
+                    self.play_queue_video(next_id, ctx);
+                }
+                return;
+            }
+            self.lib.queue_idx = Some(index);
+            self.mark_queue_dirty();
+            self.play_queue_video(entry.video_id, ctx);
+        }
+    }
+
+    pub(super) fn prev_queue_video(&mut self, ctx: &egui::Context) {
+        let Some(cur) = self.lib.queue_idx else {
+            return;
+        };
+        if let Some(prev) = cur.checked_sub(1) {
+            self.play_queued(prev, ctx);
+        } else if self.lib.repeat_mode == RepeatMode::All && !self.lib.queue.is_empty() {
+            self.play_queued(self.lib.queue.len() - 1, ctx);
+        }
+    }
+
+    pub(super) fn play_queue_video(&mut self, id: String, ctx: &egui::Context) {
+        if self.current_route().watch_id() == Some(id.as_str()) {
+            if self.playback.phase == PlaybackPhase::Ended {
+                self.load_stream_quality(self.quality, Some(0.0), false, false);
+            } else {
+                self.restart_current_video();
+            }
+        } else {
+            self.navigate(Route::Watch(id), ctx);
+        }
+    }
+
+    pub(super) fn move_queued(&mut self, index: usize, up: bool) {
+        let target = if up {
+            index.saturating_sub(1)
+        } else {
+            index.saturating_add(1)
+        };
+        if index >= self.lib.queue.len() || target >= self.lib.queue.len() {
+            return;
+        }
+        self.lib.queue.swap(index, target);
+        self.lib.queue_idx = self.lib.queue_idx.map(|current| {
+            if current == index {
+                target
+            } else if current == target {
+                index
+            } else {
+                current
+            }
+        });
+        self.mark_queue_dirty();
+    }
+
+    pub(super) fn remove_queued(&mut self, index: usize) {
+        if index < self.lib.queue.len() {
+            self.lib.queue.remove(index);
+            self.lib.queue_idx = self.lib.queue_idx.and_then(|current| {
+                if current >= index {
+                    current.checked_sub(1)
+                } else {
+                    Some(current)
+                }
+            });
+            self.mark_queue_dirty();
+        }
+    }
+
+    pub(super) fn shuffle_queue(&mut self) {
+        let first = self.lib.queue_idx.map_or(0, |index| index + 1);
+        if first >= self.lib.queue.len() {
+            return;
+        }
+        let upcoming = &mut self.lib.queue[first..];
+        // ponytail: local playback shuffle has no cryptographic requirements.
+        let mut random = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |elapsed| elapsed.as_nanos() as u64 | 1);
+        for i in (1..upcoming.len()).rev() {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            upcoming.swap(i, (random % (i + 1) as u64) as usize);
+        }
+        self.mark_queue_dirty();
+    }
+
+    fn advance_from_idx(&mut self, start: usize) -> Option<String> {
+        let len = self.lib.queue.len();
+        if len == 0 {
+            self.lib.queue_idx = None;
+            return None;
+        }
+        for offset in 0..len {
+            let candidate = start + offset;
+            let idx = if candidate < len {
+                candidate
+            } else if self.lib.repeat_mode == RepeatMode::All {
+                candidate % len
+            } else {
+                self.lib.queue_idx = None;
+                return None;
+            };
+            if let Some(id) = self.lib.queue.get(idx).and_then(|entry| {
+                (!entry.unavailable && !self.lib.unavailable_skipped.contains(&entry.video_id))
+                    .then(|| entry.video_id.clone())
+            }) {
+                self.lib.queue_idx = Some(idx);
+                self.mark_queue_dirty();
+                return Some(id);
+            }
+        }
+        self.lib.queue_idx = None;
+        None
+    }
+
+    pub(super) fn next_queue_video(&mut self) -> Option<String> {
+        let start = self.lib.queue_idx.map_or(0, |idx| idx + 1);
+        let next = self.advance_from_idx(start);
+        if next.is_none() && self.lib.repeat_mode != RepeatMode::All {
+            self.lib.queue_idx = None;
+        }
+        next
+    }
+
+    pub(super) fn handle_unavailable_video(&mut self, video_id: &str) {
+        self.lib.unavailable_skipped.insert(video_id.to_owned());
+        let mut was_current_queue = false;
+        for (idx, item) in self.lib.queue.iter_mut().enumerate() {
+            if item.video_id == video_id {
+                item.unavailable = true;
+                if self.lib.queue_idx == Some(idx) {
+                    was_current_queue = true;
+                }
+            }
+        }
+        if was_current_queue
+            && self.lib.autoplay_queue
+            && self.lib.autoplay_policy != AutoplayPolicy::Off
+            && let Some(next_id) = self.next_queue_video()
+        {
+            self.status_note = Some(format!(
+                "Skipped unavailable video {video_id}; advancing to next playable queued video."
+            ));
+            self.pending_autoplay = Some(next_id);
+        }
+    }
+
+    pub(super) fn toggle_builtin_for_video(
+        &mut self,
+        kind: CollectionKind,
+        video_id: &str,
+        title: &str,
+        channel: &str,
+        duration: &str,
+        thumb: &str,
+    ) {
+        let channel_id = self
+            .watch
+            .as_ref()
+            .filter(|w| w.streams.video_id == video_id)
+            .map(|w| w.details.channel_id.clone())
+            .unwrap_or_default();
+        if let Some(st) = &self.storage {
+            st.send(StorageCmd::ToggleBuiltinCollection {
+                epoch: self.lib.profile_epoch,
+                profile_id: self.lib.active_profile_id,
+                kind,
+                video_id: video_id.to_owned(),
+                channel_id,
+                title: title.to_owned(),
+                channel_name: channel.to_owned(),
+                duration: duration.to_owned(),
+                thumb_url: thumb.to_owned(),
+            });
+        }
+    }
+
+    pub(super) fn toggle_subscribe_current(&mut self) {
+        let Some(w) = &self.watch else {
+            return;
+        };
+        let cid = w.details.channel_id.clone();
+        if cid.is_empty() {
+            return;
+        }
+        let epoch = self.lib.profile_epoch;
+        let profile_id = self.lib.active_profile_id;
+        if let Some(st) = &self.storage {
+            if self.lib.current_flags.subscribed_channel {
+                st.send(StorageCmd::Unsubscribe {
+                    epoch,
+                    profile_id,
+                    channel_id: cid,
+                });
+                self.lib.current_flags.subscribed_channel = false;
+            } else {
+                st.send(StorageCmd::Subscribe {
+                    epoch,
+                    profile_id,
+                    sub: LocalSubscription {
+                        channel_id: cid,
+                        channel_name: w.details.channel.clone(),
+                        avatar_url: w.details.channel_avatar.clone(),
+                        handle: String::new(),
+                        group_name: self.lib.form.sub_group_input.trim().to_owned(),
+                        subscribed_at: crate::storage::schema::now_unix(),
+                        last_checked_at: 0,
+                        latest_video_id: Some(w.streams.video_id.clone()),
+                        latest_title: Some(w.details.title.clone()),
+                    },
+                });
+                self.lib.current_flags.subscribed_channel = true;
+            }
+        }
+    }
+
+    pub(super) fn drain_storage_events(&mut self, ctx: &egui::Context) {
+        let mut events = Vec::new();
+        if let Some(st) = &self.storage {
+            if st.take_send_failure() {
+                events.push(StorageEvent::Error(crate::error::AppError::Storage(
+                    "local storage is busy or unavailable; try the operation again".into(),
+                )));
+            }
+            while let Some(ev) = st.try_recv() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            match ev {
+                StorageEvent::Snapshot { epoch, res } => {
+                    if epoch != self.lib.profile_epoch {
+                        continue;
+                    }
+                    match res {
+                        Ok(snap) => {
+                            if self.lib.active_profile_id != snap.profile_id {
+                                self.lib.profile_epoch = self.lib.profile_epoch.wrapping_add(1);
+                                self.clear_profile_view();
+                            }
+                            self.lib.active_profile_id = snap.profile_id;
+                            self.lib.profiles = snap.profiles;
+                            self.lib.collections = snap.collections;
+                            self.lib.history_items = snap.history;
+                            self.lib.watched_ids = snap.watched_ids;
+                            self.lib.subscriptions = snap.subscriptions;
+                            self.lib.sub_feed = snap.sub_feed;
+                            self.lib.search_history = snap.search_history;
+                            self.lib.saved_queue = snap.queue;
+                            self.lib.saved_queue_idx = snap.queue_idx;
+                            if self.lib.queue.is_empty() && !self.lib.saved_queue.is_empty() {
+                                self.lib.queue = self.lib.saved_queue.clone();
+                                self.lib.queue_idx = self.lib.saved_queue_idx;
+                                self.lib.repeat_mode = snap.queue_repeat;
+                                self.loop_enabled = self.lib.repeat_mode == RepeatMode::One;
+                            }
+                            self.lib.stats = snap.stats;
+                            self.lib.snapshot_ready = true;
+                            self.apply_loaded_profile_settings(&snap.settings);
+                            self.fetch_sponsor_for_current(ctx);
+
+                            if self.global_cfg.active_profile_id != snap.profile_id {
+                                self.global_cfg.active_profile_id = snap.profile_id;
+                                self.sync_privacy_and_global();
+                            }
+                            if let Route::Library(section) = *self.current_route() {
+                                self.on_enter_library_section(section);
+                            } else if matches!(
+                                self.current_route(),
+                                Route::Feed(_) | Route::Remote(_, _)
+                            ) && self.feed_cards.is_empty()
+                                && self.discovery.page.videos.is_empty()
+                            {
+                                self.open_discovery(self.current_route().clone(), ctx);
+                            }
+                            if self.lib.captions_enabled_pref
+                                && self.caption_track.is_none()
+                                && let Some(w) = &self.watch
+                                && !w.streams.captions.is_empty()
+                            {
+                                self.select_caption(Some(0), ctx);
+                            }
+                        }
+                        Err(e) => self.record_error(e),
+                    }
+                }
+                StorageEvent::HistoryLoaded {
+                    epoch,
+                    query,
+                    offset,
+                    mut items,
+                } => {
+                    if epoch == self.lib.profile_epoch
+                        && self.lib.form.history_query == query
+                        && self.lib.form.history_offset == offset
+                    {
+                        let limit = self.lib.form.history_limit;
+                        if items.is_empty() && offset > 0 {
+                            self.lib.form.history_offset = offset.saturating_sub(limit);
+                            self.refresh_history();
+                        } else {
+                            self.lib.history_has_next = items.len() > limit;
+                            items.truncate(limit);
+                            self.lib.history_items = items;
+                        }
+                    }
+                }
+                StorageEvent::HistoryChanged(epoch) if epoch == self.lib.profile_epoch => {
+                    self.refresh_history()
+                }
+                StorageEvent::HistoryChanged(_) => {}
+                StorageEvent::ProfilesListed(profiles) => self.lib.profiles = profiles,
+                StorageEvent::ResumeLoaded {
+                    epoch,
+                    req_gen,
+                    video_id,
+                    resume,
+                    flags,
+                } => {
+                    if epoch == self.lib.profile_epoch
+                        && req_gen == self.watch_gen
+                        && self.current_route().watch_id() == Some(video_id.as_str())
+                    {
+                        self.lib.current_flags = flags;
+                        if self.lib.auto_resume
+                            && self.current_route().start_time().is_none()
+                            && !self.lib.private_mode
+                            && let Some(r) = resume
+                        {
+                            self.lib.pending_resume_seek =
+                                Some((video_id, r.position_secs, r.completed));
+                            self.maybe_apply_pending_resume();
+                        }
+                    }
+                }
+                StorageEvent::SubscriptionsLoaded {
+                    epoch,
+                    query,
+                    sort,
+                    subs,
+                    feed,
+                } => {
+                    if epoch == self.lib.profile_epoch
+                        && self.lib.form.sub_filter == query
+                        && self.lib.form.sub_sort == sort
+                    {
+                        self.lib.subscriptions = subs;
+                        self.lib.sub_feed = feed;
+                    }
+                }
+                StorageEvent::SubscriptionsChanged(epoch) if epoch == self.lib.profile_epoch => {
+                    self.refresh_subscriptions()
+                }
+                StorageEvent::SubscriptionsChanged(_) => {}
+                StorageEvent::CollectionItemsLoaded {
+                    epoch,
+                    collection_id,
+                    query,
+                    offset,
+                    mut items,
+                } => {
+                    if epoch == self.lib.profile_epoch
+                        && self.lib.active_collection_id == Some(collection_id)
+                        && self.lib.form.collection_search == query
+                        && self.lib.form.collection_offset == offset
+                    {
+                        if items.is_empty() && offset > 0 {
+                            self.lib.form.collection_offset =
+                                offset.saturating_sub(COLLECTION_PAGE_SIZE);
+                            self.refresh_collection_items();
+                        } else {
+                            self.lib.collection_has_next = items.len() > COLLECTION_PAGE_SIZE;
+                            items.truncate(COLLECTION_PAGE_SIZE);
+                            self.lib.collection_items = items;
+                        }
+                    }
+                }
+                StorageEvent::CollectionsChanged { epoch, collections } => {
+                    if epoch == self.lib.profile_epoch {
+                        self.lib.collections = collections;
+                        if let Route::Library(section) = *self.current_route()
+                            && section.collection_kind().is_some()
+                        {
+                            self.on_enter_library_section(section);
+                        }
+                    }
+                }
+                StorageEvent::CollectionQueueLoaded {
+                    epoch,
+                    request,
+                    result,
+                } => {
+                    if epoch == self.lib.profile_epoch && request == self.lib.queue_request {
+                        match result {
+                            Ok(items) if self.lib.append_queue => {
+                                if self.lib.queue.len() + items.len() > 50_000 {
+                                    self.record_error(crate::error::AppError::Storage(
+                                        "playlist queue exceeds 50,000 videos".into(),
+                                    ));
+                                } else {
+                                    self.lib.storage_notice =
+                                        Some(format!(tr!(library_queued_videos), items.len()));
+                                    self.lib.queue.extend(items);
+                                }
+                            }
+                            Ok(items) => self.start_collection_queue(items, ctx),
+                            Err(e) => self.record_error(e),
+                        }
+                    }
+                }
+                StorageEvent::SearchHistoryLoaded { epoch, items } => {
+                    if epoch == self.lib.profile_epoch {
+                        self.lib.search_history = items;
+                    }
+                }
+                StorageEvent::VideoFlagsUpdated {
+                    epoch,
+                    video_id,
+                    flags,
+                } => {
+                    if epoch == self.lib.profile_epoch
+                        && self
+                            .watch
+                            .as_ref()
+                            .is_some_and(|w| w.streams.video_id == video_id)
+                    {
+                        self.lib.current_flags = flags;
+                    }
+                }
+                StorageEvent::StatsUpdated { epoch, stats } => {
+                    if epoch == 0 || epoch == self.lib.profile_epoch {
+                        self.lib.stats = stats;
+                    }
+                }
+                StorageEvent::WatchedIdsUpdated { epoch, watched_ids } => {
+                    if epoch == self.lib.profile_epoch {
+                        self.lib.watched_ids = watched_ids;
+                    }
+                }
+                StorageEvent::BackupsListed(list) => {
+                    self.lib.backups = list;
+                }
+                StorageEvent::Notice(epoch, msg) => {
+                    if epoch == self.lib.profile_epoch {
+                        self.lib.storage_notice = Some(msg);
+                    }
+                }
+                StorageEvent::Error(e) => {
+                    self.record_error(e);
+                }
+            }
+        }
+    }
+
+    pub(super) fn save_sub_channel_feed(
+        &mut self,
+        channel_id: &str,
+        cards: &[crate::api::VideoCard],
+    ) {
+        if self.lib.private_mode {
+            return;
+        }
+        let now = crate::storage::schema::now_unix();
+        let items: Vec<SubFeedItem> = cards
+            .iter()
+            .take(15)
+            .map(|c| SubFeedItem {
+                video_id: c.id.clone(),
+                channel_id: channel_id.to_owned(),
+                title: c.title.clone(),
+                channel_name: c.channel.clone(),
+                meta: c.meta.clone(),
+                duration: c.duration.clone(),
+                thumb_url: c.thumbnail_url.clone(),
+                discovered_at: now,
+            })
+            .collect();
+        if let Some(st) = &self.storage {
+            st.send(StorageCmd::SaveSubscriptionFeed {
+                epoch: self.lib.profile_epoch,
+                profile_id: self.lib.active_profile_id,
+                channel_id: channel_id.to_owned(),
+                items,
+            });
+        }
+    }
+
+    fn refresh_history(&self) {
+        if let Some(st) = &self.storage {
+            st.send(StorageCmd::QueryHistory {
+                epoch: self.lib.profile_epoch,
+                profile_id: self.lib.active_profile_id,
+                query: self.lib.form.history_query.clone(),
+                limit: self.lib.form.history_limit,
+                offset: self.lib.form.history_offset,
+            });
+        }
+    }
+
+    fn refresh_subscriptions(&self) {
+        if let Some(st) = &self.storage {
+            st.send(StorageCmd::QuerySubscriptions {
+                epoch: self.lib.profile_epoch,
+                profile_id: self.lib.active_profile_id,
+                query: self.lib.form.sub_filter.clone(),
+                sort: self.lib.form.sub_sort,
+            });
+        }
+    }
+
+    fn refresh_collection_items(&self) {
+        if let Some(st) = &self.storage
+            && let Some(collection_id) = self.lib.active_collection_id
+        {
+            st.send(StorageCmd::QueryCollectionItems {
+                epoch: self.lib.profile_epoch,
+                collection_id,
+                query: self.lib.form.collection_search.clone(),
+                offset: self.lib.form.collection_offset,
+            });
+        }
+    }
+
+    fn select_collection(&mut self, collection_id: Option<i64>) {
+        if self.lib.active_collection_id != collection_id {
+            self.lib.active_collection_id = collection_id;
+            self.lib.collection_items.clear();
+            self.lib.collection_has_next = false;
+            self.lib.form.collection_search.clear();
+            self.lib.form.collection_offset = 0;
+        }
+        self.refresh_collection_items();
+    }
+
+    pub(super) fn on_enter_library_section(&mut self, sec: LibrarySection) {
+        match sec {
+            LibrarySection::History => self.refresh_history(),
+            LibrarySection::Subscriptions => self.refresh_subscriptions(),
+            LibrarySection::Playlists | LibrarySection::WatchLater | LibrarySection::Favorites => {
+                let target_kind = sec.collection_kind().expect("collection section");
+                let mut candidates = self
+                    .lib
+                    .collections
+                    .iter()
+                    .filter(|c| c.kind == target_kind);
+                let first = candidates.next();
+                let target = first
+                    .into_iter()
+                    .chain(candidates)
+                    .find(|c| Some(c.id) == self.lib.active_collection_id)
+                    .or(first)
+                    .map(|c| c.id);
+                self.select_collection(target);
+            }
+            LibrarySection::Storage => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::ListBackups);
+                    st.send(StorageCmd::RefreshStorageStats {
+                        epoch: self.lib.profile_epoch,
+                        profile_id: self.lib.active_profile_id,
+                    });
+                }
+            }
+        }
+    }
+
+    pub(super) fn handle_library_action(&mut self, act: UiAction, ctx: &egui::Context) {
+        let ep = self.lib.profile_epoch;
+        let pid = self.lib.active_profile_id;
+        match act {
+            UiAction::OpenLibrary(sec) => self.navigate(Route::Library(sec), ctx),
+            UiAction::TogglePrivateSession => {
+                self.lib.private_mode = !self.lib.private_mode;
+                self.lib.discard_watch_progress |= self.lib.private_mode;
+                self.lib.private_route |= self.lib.private_mode;
+                self.lib.pending_resume_seek = None;
+                self.thumbs.clear();
+                self.backend.api.clear_enrichment_cache();
+                self.clear_suggestions();
+                if self.lib.private_mode {
+                    self.backend.cancel_sponsor_segments();
+                }
+                self.sync_privacy_and_global();
+                self.lib.storage_notice = Some(if self.lib.private_mode {
+                    tr!(library_private_session_enabled_history_resume_search_disk_cache).into()
+                } else {
+                    tr!(library_private_session_disabled).into()
+                });
+            }
+            UiAction::SwitchProfile(target) => self.switch_profile(target),
+            UiAction::ToggleSubscribeCurrent => self.toggle_subscribe_current(),
+            UiAction::ToggleWatchLaterCurrent => {
+                if let Some(w) = self.watch.clone() {
+                    let thumb = format!(
+                        "https://i.ytimg.com/vi/{}/hqdefault.jpg",
+                        w.streams.video_id
+                    );
+                    self.toggle_builtin_for_video(
+                        CollectionKind::WatchLater,
+                        &w.streams.video_id,
+                        &w.details.title,
+                        &w.details.channel,
+                        "",
+                        &thumb,
+                    );
+                }
+            }
+            UiAction::ToggleFavoriteCurrent => {
+                if let Some(w) = self.watch.clone() {
+                    let thumb = format!(
+                        "https://i.ytimg.com/vi/{}/hqdefault.jpg",
+                        w.streams.video_id
+                    );
+                    self.toggle_builtin_for_video(
+                        CollectionKind::Favorites,
+                        &w.streams.video_id,
+                        &w.details.title,
+                        &w.details.channel,
+                        "",
+                        &thumb,
+                    );
+                }
+            }
+            UiAction::AddCurrentToPlaylist(cid) => {
+                if let Some(w) = &self.watch
+                    && let Some(st) = &self.storage
+                {
+                    let thumb = format!(
+                        "https://i.ytimg.com/vi/{}/hqdefault.jpg",
+                        w.streams.video_id
+                    );
+                    st.send(StorageCmd::AddToCollection {
+                        epoch: ep,
+                        collection_id: cid,
+                        video_id: w.streams.video_id.clone(),
+                        title: w.details.title.clone(),
+                        channel_name: w.details.channel.clone(),
+                        duration: String::new(),
+                        thumb_url: thumb,
+                    });
+                }
+            }
+            UiAction::RestartVideo => self.restart_current_video(),
+            UiAction::QueryHistory { query, offset } => {
+                self.lib.form.history_query = query;
+                self.lib.form.history_offset = offset;
+                self.lib.history_items.clear();
+                self.lib.history_has_next = false;
+                self.refresh_history();
+            }
+            UiAction::DeleteHistoryEntry(video_id) => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::DeleteHistoryEntry {
+                        epoch: ep,
+                        profile_id: pid,
+                        video_id,
+                    });
+                }
+            }
+            UiAction::DeleteHistoryRangeDays(days) => {
+                let now = crate::storage::schema::now_unix();
+                let from_unix = now.saturating_sub(i64::from(days.max(1)) * 86_400);
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::DeleteHistoryRange {
+                        epoch: ep,
+                        profile_id: pid,
+                        from_unix,
+                        to_unix: now,
+                    });
+                }
+            }
+            UiAction::ClearAllHistory => {
+                self.lib.form.history_offset = 0;
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::ClearHistory {
+                        epoch: ep,
+                        profile_id: pid,
+                    });
+                }
+            }
+            UiAction::DeleteSearchEntry(query) => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::DeleteSearch {
+                        epoch: ep,
+                        profile_id: pid,
+                        query,
+                    });
+                }
+            }
+            UiAction::ClearSearchHistory => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::ClearSearchHistory {
+                        epoch: ep,
+                        profile_id: pid,
+                    });
+                }
+            }
+            UiAction::AddManualSubscription {
+                channel_id,
+                channel_name,
+                group_name,
+            } => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::Subscribe {
+                        epoch: ep,
+                        profile_id: pid,
+                        sub: LocalSubscription {
+                            channel_id,
+                            channel_name,
+                            avatar_url: String::new(),
+                            handle: String::new(),
+                            group_name,
+                            subscribed_at: crate::storage::schema::now_unix(),
+                            last_checked_at: 0,
+                            latest_video_id: None,
+                            latest_title: None,
+                        },
+                    });
+                }
+            }
+            UiAction::UnsubscribeChannel(channel_id) => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::Unsubscribe {
+                        epoch: ep,
+                        profile_id: pid,
+                        channel_id,
+                    });
+                }
+            }
+            UiAction::QuerySubscriptions { query, sort } => {
+                self.lib.form.sub_filter = query;
+                self.lib.form.sub_sort = sort;
+                self.refresh_subscriptions();
+            }
+            UiAction::RefreshSubscriptions => {
+                if !self.lib.private_mode
+                    && !self.lib.subscriptions.is_empty()
+                    && !self.lib.sub_refreshing
+                {
+                    let mut channels: Vec<_> = self.lib.subscriptions.iter().collect();
+                    channels.sort_unstable_by_key(|s| (s.last_checked_at, &s.channel_id));
+                    let ids = channels
+                        .into_iter()
+                        .take(50)
+                        .map(|s| s.channel_id.clone())
+                        .collect();
+                    self.lib.sub_refreshing = true;
+                    self.backend.refresh_local_subscriptions(ep, ids, ctx);
+                }
+            }
+            UiAction::SelectCollection(cid) => self.select_collection(Some(cid)),
+            UiAction::CreatePlaylist(name) => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::CreatePlaylist {
+                        epoch: ep,
+                        profile_id: pid,
+                        name,
+                    });
+                }
+            }
+            UiAction::RenamePlaylist { id, name } => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::RenamePlaylist {
+                        epoch: ep,
+                        profile_id: pid,
+                        collection_id: id,
+                        name,
+                    });
+                }
+            }
+            UiAction::DeletePlaylist(id) => {
+                if self.lib.active_collection_id == Some(id) {
+                    self.lib.active_collection_id = None;
+                }
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::DeletePlaylist {
+                        epoch: ep,
+                        profile_id: pid,
+                        collection_id: id,
+                    });
+                }
+            }
+            UiAction::PlayCollection {
+                collection_id,
+                start_video_id,
+            } => {
+                self.request_collection_queue(collection_id, start_video_id, false);
+            }
+            UiAction::QueueCollection(collection_id) => {
+                self.request_collection_queue(collection_id, None, true)
+            }
+            UiAction::RemoveCollectionItem {
+                collection_id,
+                video_id,
+            } => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::RemoveFromCollection {
+                        epoch: ep,
+                        collection_id,
+                        video_id,
+                    });
+                }
+            }
+            UiAction::MoveCollectionItem {
+                collection_id,
+                video_id,
+                up,
+            } => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::MoveCollectionItem {
+                        epoch: ep,
+                        collection_id,
+                        video_id,
+                        up,
+                    });
+                }
+            }
+            UiAction::TransferCollectionItem {
+                from_collection_id,
+                to_collection_id,
+                video_id,
+                move_item,
+            } => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::TransferCollectionItem {
+                        epoch: ep,
+                        src_collection_id: from_collection_id,
+                        dst_collection_id: to_collection_id,
+                        video_id,
+                        remove_from_src: move_item,
+                    });
+                }
+            }
+            UiAction::QueryCollectionItems {
+                collection_id,
+                query,
+                offset,
+            } => {
+                if self.lib.active_collection_id == Some(collection_id) {
+                    self.lib.form.collection_search = query;
+                    self.lib.form.collection_offset = offset;
+                    self.lib.collection_items.clear();
+                    self.lib.collection_has_next = false;
+                    self.refresh_collection_items();
+                }
+            }
+            UiAction::CreateProfile(name) => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::CreateProfile { name });
+                }
+            }
+            UiAction::RenameProfile { id, name } => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::RenameProfile {
+                        profile_id: id,
+                        name,
+                    });
+                }
+            }
+            UiAction::DeleteProfile(id) => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::DeleteProfile {
+                        epoch: ep,
+                        profile_id: id,
+                    });
+                }
+            }
+            UiAction::SetRecordWatchHistory(on) => self.lib.record_watch_history = on,
+            UiAction::SetRecordSearchHistory(on) => self.lib.record_search_history = on,
+            UiAction::SetAutoResume(on) => {
+                self.lib.auto_resume = on;
+                if !on {
+                    self.lib.pending_resume_seek = None;
+                }
+            }
+            UiAction::SetHistoryRetention(days) => self.lib.history_retention_days = days,
+            UiAction::SetSearchHistoryLimit(lim) => self.lib.search_history_limit = lim,
+            UiAction::SetBackgroundPlayback(on) => self.lib.background_playback = on,
+            UiAction::SetDiskThumbBudgetMb(mb) => {
+                self.global_cfg.disk_thumb_budget_mb = mb;
+                self.sync_privacy_and_global();
+            }
+            UiAction::SetMetaCacheEnabled(on) => {
+                self.global_cfg.meta_cache_enabled = on;
+                self.sync_privacy_and_global();
+            }
+            UiAction::SetAutoOfflineFallback(on) => {
+                self.global_cfg.auto_offline_fallback = on;
+                self.sync_privacy_and_global();
+            }
+            UiAction::SetBackupRetention(r) => {
+                self.global_cfg.backup_retention = r;
+                self.sync_privacy_and_global();
+            }
+            UiAction::ClearCachesOnly => {
+                self.thumbs.clear();
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::ClearAllCaches {
+                        epoch: ep,
+                        profile_id: pid,
+                    });
+                }
+            }
+            UiAction::ClearProfileActivityData => {
+                self.lib.queue.clear();
+                self.lib.queue_idx = None;
+                self.lib.queue_dirty = false;
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::ClearProfileActivity {
+                        epoch: ep,
+                        profile_id: pid,
+                    });
+                }
+            }
+            UiAction::RefreshStorageStats => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::RefreshStorageStats {
+                        epoch: ep,
+                        profile_id: pid,
+                    });
+                }
+            }
+            UiAction::ExportLibraryJson => {
+                if let Some(st) = &self.storage {
+                    let ts = crate::storage::schema::now_unix();
+                    let dest = st
+                        .paths()
+                        .exports_dir
+                        .join(format!("yt_rs_library_p{pid}_{ts}.json"));
+                    st.send(StorageCmd::ExportLibraryJson {
+                        epoch: ep,
+                        profile_id: pid,
+                        dest,
+                    });
+                }
+            }
+            UiAction::ExportSubscriptionsCsv => {
+                if let Some(st) = &self.storage {
+                    let ts = crate::storage::schema::now_unix();
+                    let dest = st
+                        .paths()
+                        .exports_dir
+                        .join(format!("yt_rs_subscriptions_p{pid}_{ts}.csv"));
+                    st.send(StorageCmd::ExportSubscriptionsCsv {
+                        epoch: ep,
+                        profile_id: pid,
+                        dest,
+                    });
+                }
+            }
+            UiAction::ExportPlaylistCsv(cid) => {
+                if let Some(st) = &self.storage {
+                    let ts = crate::storage::schema::now_unix();
+                    let dest = st
+                        .paths()
+                        .exports_dir
+                        .join(format!("yt_rs_playlist_{cid}_{ts}.csv"));
+                    st.send(StorageCmd::ExportPlaylistCsv {
+                        epoch: ep,
+                        collection_id: cid,
+                        dest,
+                    });
+                }
+            }
+            UiAction::ImportLibraryFile(path_str) => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::ImportFile {
+                        epoch: ep,
+                        profile_id: pid,
+                        path: std::path::PathBuf::from(path_str),
+                    });
+                }
+            }
+            UiAction::CreateBackupNow => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::CreateBackup {
+                        epoch: ep,
+                        profile_id: pid,
+                        tag: "manual".into(),
+                        retention: self.global_cfg.backup_retention,
+                    });
+                }
+            }
+            UiAction::RestoreBackupFile(path) => {
+                self.flush_dirty_settings(true);
+                let epoch = ep.wrapping_add(1);
+                if let Some(st) = &self.storage
+                    && st.try_send(StorageCmd::RestoreBackup {
+                        epoch,
+                        profile_id: pid,
+                        path,
+                        retention: self.global_cfg.backup_retention,
+                    })
+                {
+                    self.lib.profile_epoch = epoch;
+                    self.lib.snapshot_ready = false;
+                    self.clear_profile_view();
+                }
+            }
+            UiAction::AddCardToPlaylist {
+                collection_id,
+                card,
+            } => {
+                if is_video_id(&card.id)
+                    && let Some(st) = &self.storage
+                {
+                    st.send(StorageCmd::AddToCollection {
+                        epoch: ep,
+                        collection_id,
+                        video_id: card.id,
+                        title: card.title,
+                        channel_name: card.channel,
+                        duration: card.duration,
+                        thumb_url: card.thumbnail_url,
+                    });
+                }
+            }
+            UiAction::MarkWatched { card, watched } => {
+                if is_video_id(&card.id)
+                    && let Some(st) = &self.storage
+                {
+                    if watched {
+                        self.lib.watched_ids.insert(card.id.clone());
+                    } else {
+                        self.lib.watched_ids.remove(&card.id);
+                    }
+                    st.send(StorageCmd::MarkWatched {
+                        epoch: ep,
+                        profile_id: pid,
+                        input: WatchRecordInput {
+                            video_id: card.id,
+                            channel_id: card.channel_id,
+                            title: card.title,
+                            channel_name: card.channel,
+                            thumb_url: card.thumbnail_url,
+                            duration_secs: 60.0,
+                            position_secs: if watched { 60.0 } else { 0.0 },
+                            last_watched_at: None,
+                            retention_days: self.lib.history_retention_days,
+                        },
+                        watched,
+                    });
+                }
+            }
+            UiAction::HideVideoLocally(id) => {
+                if is_video_id(&id) {
+                    self.lib.hidden_videos.insert(id.clone());
+                    self.lib.last_hidden_video = Some(id);
+                }
+            }
+            UiAction::UndoHideFilter => {
+                if let Some(id) = self.lib.last_hidden_video.take() {
+                    self.lib.hidden_videos.remove(&id);
+                }
+            }
+            UiAction::BlockChannel(ch) => {
+                let clean = ch.trim().to_owned();
+                if !clean.is_empty()
+                    && !self.lib.blocked_channels.contains(&clean)
+                    && self.lib.blocked_channels.len() < 256
+                {
+                    self.lib.blocked_channels.push(clean);
+                }
+            }
+            UiAction::UnblockChannel(ch) => {
+                self.lib.blocked_channels.retain(|c| c != &ch);
+            }
+            UiAction::AddBlockedKeyword(kw) => {
+                let clean = kw.trim().to_owned();
+                if !clean.is_empty()
+                    && !self
+                        .lib
+                        .blocked_keywords
+                        .iter()
+                        .any(|k| k.eq_ignore_ascii_case(&clean))
+                    && self.lib.blocked_keywords.len() < 128
+                {
+                    self.lib.blocked_keywords.push(clean);
+                    self.lib.sync_filter_cache();
+                }
+            }
+            UiAction::RemoveBlockedKeyword(kw) => {
+                self.lib
+                    .blocked_keywords
+                    .retain(|k| !k.eq_ignore_ascii_case(&kw));
+                self.lib.sync_filter_cache();
+            }
+            UiAction::SetHideShorts(on) => self.lib.hide_shorts = on,
+            UiAction::SetHideWatched(on) => self.lib.hide_watched = on,
+            UiAction::SetHideUpcoming(on) => self.lib.hide_upcoming = on,
+            UiAction::ToggleBypassFilters => {
+                self.lib.bypass_filters = !self.lib.bypass_filters;
+            }
+            UiAction::FilterSubChannel(ch) => {
+                self.lib.form.sub_channel_filter = ch;
+            }
+            UiAction::ToggleSubUnwatchedOnly => {
+                self.lib.form.sub_unwatched_only = !self.lib.form.sub_unwatched_only;
+            }
+            UiAction::ToggleSubHideShorts => {
+                self.lib.form.sub_hide_shorts = !self.lib.form.sub_hide_shorts;
+            }
+            UiAction::DeleteBackupFile(file_name) => {
+                if let Some(st) = &self.storage {
+                    st.send(StorageCmd::DeleteBackup {
+                        epoch: ep,
+                        profile_id: pid,
+                        file_name,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn flush_and_shutdown_storage(&mut self) {
+        self.flush_playback_progress(true);
+        self.flush_dirty_settings(true);
+        self.flush_dirty_queue(true);
+        if let Some(mut st) = self.storage.take() {
+            st.shutdown_and_flush();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_headless_with_storage(root: &std::path::Path) -> Self {
+        let paths = StoragePaths::for_root(root);
+        let cfg = crate::storage::GlobalConfig::load(&paths.global_config_path());
+        let mut app = Self::new_headless_with_cfg(cfg);
+        app.attach_storage(paths, None);
+        app
+    }
+
+    #[cfg(test)]
+    pub(super) fn drain_storage_for_test(&mut self) {
+        let ctx = egui::Context::default();
+        self.drain_storage_events(&ctx);
+    }
+}

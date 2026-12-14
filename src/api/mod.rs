@@ -1,0 +1,25 @@
+mod browse_parse;
+mod discovery;
+mod enrich;
+mod innertube;
+mod links;
+mod media_parse;
+mod models;
+
+pub use browse_parse::{parse_cards, parse_watch, sanitize_chapters};
+pub use discovery::{
+    BrowsePage, ChipOption, MAX_BROWSE_ITEMS, PlaylistAction, SearchFilter, SearchGroup,
+};
+pub use enrich::{
+    AccountActionKind, DeArrowInfo, RydVotes, SPONSOR_CATEGORIES, parse_sb_categories,
+};
+pub use innertube::InnerTubeSession;
+#[cfg(test)]
+pub use innertube::build_http_client;
+pub(crate) use innertube::{CONSENT, TIMEOUT, WEB_UA, YOUTUBE};
+pub use links::{
+    RemoteTarget, VideoLink, YouTubeLink, is_channel_id, parse_youtube_link,
+    sanitize_external_https_url,
+};
+pub use media_parse::{VISIONOS_UA, active_caption, parse_player, parse_yt_dlp_json};
+pub use models::*;

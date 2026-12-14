@@ -1,0 +1,1125 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use eframe::egui;
+use tokio::sync::Semaphore;
+use tokio::task::{AbortHandle, JoinHandle};
+
+use crate::api::{
+    AccountActionKind, BrowsePage, CaptionCue, Comment, DeArrowInfo, InnerTubeSession,
+    LiveChatMessage, PlayerStreams, PlaylistAction, RemoteTarget, RydVotes, SearchFilter,
+    SkipSegment, VideoCard, WatchDetails, WatchLoad,
+};
+use crate::auth::{self, Session};
+use crate::error::AppError;
+use crate::storage::{CachedFeed, CachedWatchMeta, StorageCmd, disk_cache::search_cache_key};
+use crate::streams::resolver;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowseTab {
+    Home,
+    Subscriptions,
+    Music,
+    Gaming,
+    Live,
+    Podcasts,
+    History,
+    WatchLater,
+}
+
+impl BrowseTab {
+    pub const ALL: [Self; 8] = [
+        Self::Home,
+        Self::Subscriptions,
+        Self::Music,
+        Self::Gaming,
+        Self::Live,
+        Self::Podcasts,
+        Self::History,
+        Self::WatchLater,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Subscriptions => "Subs",
+            Self::Music => "Music",
+            Self::Gaming => "Gaming",
+            Self::Live => "Live",
+            Self::Podcasts => "Podcasts",
+            Self::History => "History",
+            Self::WatchLater => "Watch Later",
+        }
+    }
+
+    pub fn requires_auth(self) -> bool {
+        matches!(self, Self::Subscriptions | Self::History | Self::WatchLater)
+    }
+
+    pub fn browse_target(self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Self::Home => ("FEwhat_to_watch", None),
+            Self::Subscriptions => ("FEsubscriptions", None),
+            Self::Music => ("UC-9-kyTW8ZkZNDHQJ6FgpwQ", None),
+            Self::Gaming => ("UCOpNcN46UbXVtpKMrmU4Abg", None),
+            Self::Live => ("UC4R8DWoMoI7CAwX8_LjQHig", None),
+            Self::Podcasts => ("FEpodcasts_destination", Some("qgcCCAE%3D")),
+            Self::History => ("FEhistory", None),
+            Self::WatchLater => ("VLWL", None),
+        }
+    }
+}
+
+pub enum BgMessage {
+    Feed {
+        epoch: u64,
+        gen_id: u64,
+        tab: BrowseTab,
+        cards: Result<BrowsePage, AppError>,
+    },
+    FeedCached {
+        epoch: u64,
+        gen_id: u64,
+        tab: BrowseTab,
+        cards: Vec<VideoCard>,
+        is_stale: bool,
+    },
+    Search {
+        epoch: u64,
+        gen_id: u64,
+        query: String,
+        cards: Result<BrowsePage, AppError>,
+    },
+    SearchCached {
+        epoch: u64,
+        gen_id: u64,
+        query: String,
+        cards: Vec<VideoCard>,
+        is_stale: bool,
+    },
+    Suggestions {
+        epoch: u64,
+        request: u64,
+        query: String,
+        result: Vec<String>,
+    },
+    RemotePlaylist {
+        epoch: u64,
+        gen_id: u64,
+        action: PlaylistAction,
+        result: Result<BrowsePage, AppError>,
+    },
+    Discovery {
+        epoch: u64,
+        gen_id: u64,
+        append: bool,
+        result: Result<BrowsePage, AppError>,
+    },
+    Watch {
+        epoch: u64,
+        gen_id: u64,
+        video_id: String,
+        res: Result<Box<WatchLoad>, AppError>,
+    },
+    WatchCachedMeta {
+        epoch: u64,
+        gen_id: u64,
+        video_id: String,
+        details: Box<WatchDetails>,
+        reason: String,
+    },
+    SubChannelRefreshed {
+        epoch: u64,
+        profile_epoch: u64,
+        channel_id: String,
+        items: Result<Vec<VideoCard>, AppError>,
+    },
+    SubscriptionRefreshFinished(u64),
+    Related {
+        epoch: u64,
+        gen_id: u64,
+        token: String,
+        result: Result<BrowsePage, AppError>,
+    },
+    RecoveredStreams {
+        epoch: u64,
+        gen_id: u64,
+        video_id: String,
+        res: Result<Box<PlayerStreams>, AppError>,
+    },
+    Comments {
+        epoch: u64,
+        reply_to: Option<String>,
+        token: String,
+        gen_id: u64,
+        video_id: String,
+        res: Result<(Vec<Comment>, Option<String>), AppError>,
+    },
+    Captions {
+        epoch: u64,
+        gen_id: u64,
+        video_id: String,
+        idx: usize,
+        res: Result<Vec<CaptionCue>, AppError>,
+    },
+    SponsorSegments {
+        epoch: u64,
+        gen_id: u64,
+        video_id: String,
+        segs: Vec<SkipSegment>,
+    },
+    RydVotes {
+        epoch: u64,
+        gen_id: u64,
+        video_id: String,
+        votes: Option<RydVotes>,
+    },
+    DeArrow {
+        epoch: u64,
+        gen_id: u64,
+        video_id: String,
+        info: Option<DeArrowInfo>,
+    },
+    LiveChat {
+        epoch: u64,
+        gen_id: u64,
+        video_id: String,
+        res: Result<(Vec<LiveChatMessage>, Option<String>, u64), AppError>,
+    },
+    AccountActionDone {
+        epoch: u64,
+        video_id: Option<String>,
+        action: AccountActionKind,
+        res: Result<(), AppError>,
+    },
+    LoginResult(Result<Session, AppError>),
+    AccountName {
+        epoch: u64,
+        login_id: u64,
+        name: Option<String>,
+    },
+    Error(AppError),
+}
+
+#[derive(Default)]
+struct TaskSlots {
+    list: Option<AbortHandle>,
+    suggestions: Option<AbortHandle>,
+    watch: Option<AbortHandle>,
+    related: Option<AbortHandle>,
+    sponsor: Option<AbortHandle>,
+    comments: Option<AbortHandle>,
+    replies: Option<AbortHandle>,
+    captions: Option<AbortHandle>,
+    ryd: Option<AbortHandle>,
+    dearrow: Option<AbortHandle>,
+    live_chat: Option<AbortHandle>,
+    account_action: Option<AbortHandle>,
+    account: Option<AbortHandle>,
+    subs: Option<AbortHandle>,
+}
+
+fn replace_slot(slot: &mut Option<AbortHandle>, handle: JoinHandle<()>) {
+    if let Some(prev) = slot.replace(handle.abort_handle()) {
+        prev.abort();
+    }
+}
+
+fn abort_slot(slot: &mut Option<AbortHandle>) {
+    if let Some(prev) = slot.take() {
+        prev.abort();
+    }
+}
+
+pub struct Backend {
+    rt: tokio::runtime::Runtime,
+    pub api: Arc<InnerTubeSession>,
+    tx: Sender<BgMessage>,
+    rx: Receiver<BgMessage>,
+    tasks: Mutex<TaskSlots>,
+    cache_tx: Mutex<Option<SyncSender<StorageCmd>>>,
+    private_mode: Arc<AtomicBool>,
+    meta_cache_enabled: Arc<AtomicBool>,
+    offline_fallback: Arc<AtomicBool>,
+}
+
+impl Backend {
+    pub fn new(saved_session: Option<Session>) -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(4)
+            .thread_name("yt-net")
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let api = Arc::new(InnerTubeSession::new(saved_session));
+        let (tx, rx) = mpsc::channel();
+        Self {
+            rt,
+            api,
+            tx,
+            rx,
+            tasks: Mutex::new(TaskSlots::default()),
+            cache_tx: Mutex::new(None),
+            private_mode: Arc::new(AtomicBool::new(false)),
+            meta_cache_enabled: Arc::new(AtomicBool::new(true)),
+            offline_fallback: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    pub fn set_storage_hook(
+        &self,
+        cmd_tx: Option<SyncSender<StorageCmd>>,
+        private_mode: Arc<AtomicBool>,
+    ) {
+        *self.cache_tx.lock().unwrap_or_else(|e| e.into_inner()) = cmd_tx;
+        self.private_mode
+            .store(private_mode.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    pub fn set_private_mode(&self, enabled: bool) {
+        self.private_mode.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn set_cache_preferences(&self, enabled: bool, offline_fallback: bool) {
+        self.meta_cache_enabled.store(enabled, Ordering::Relaxed);
+        self.offline_fallback
+            .store(offline_fallback, Ordering::Relaxed);
+    }
+
+    fn cache_sender(&self) -> Option<SyncSender<StorageCmd>> {
+        self.cache_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.rt.handle().clone()
+    }
+
+    pub fn try_recv(&self) -> Option<BgMessage> {
+        self.rx.try_recv().ok()
+    }
+
+    #[cfg(test)]
+    pub fn send_test(&self, msg: BgMessage) {
+        let _ = self.tx.send(msg);
+    }
+
+    pub fn abort_list(&self) {
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        abort_slot(&mut slots.list);
+    }
+
+    pub fn abort_suggestions(&self) {
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        abort_slot(&mut slots.suggestions);
+    }
+
+    pub fn fetch_suggestions(&self, request: u64, query: String, ctx: &egui::Context) {
+        let api = Arc::clone(&self.api);
+        let privacy = Arc::clone(&self.private_mode);
+        let epoch = api.epoch();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let handle = self.rt.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if privacy.load(Ordering::Relaxed) || api.epoch() != epoch {
+                return;
+            }
+            if let Ok(result) = api.fetch_suggestions(&query).await
+                && !privacy.load(Ordering::Relaxed)
+                && api.epoch() == epoch
+            {
+                let _ = tx.send(BgMessage::Suggestions {
+                    epoch,
+                    request,
+                    query,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.suggestions, handle);
+    }
+
+    pub fn abort_captions(&self) {
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        abort_slot(&mut slots.captions);
+    }
+
+    pub fn abort_live_chat(&self) {
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        abort_slot(&mut slots.live_chat);
+    }
+
+    pub fn abort_watch_group(&self) {
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        abort_slot(&mut slots.watch);
+        abort_slot(&mut slots.related);
+        abort_slot(&mut slots.sponsor);
+        abort_slot(&mut slots.comments);
+        abort_slot(&mut slots.replies);
+        abort_slot(&mut slots.captions);
+        abort_slot(&mut slots.ryd);
+        abort_slot(&mut slots.dearrow);
+        abort_slot(&mut slots.live_chat);
+    }
+
+    pub fn abort_all(&self) {
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        abort_slot(&mut slots.list);
+        abort_slot(&mut slots.suggestions);
+        abort_slot(&mut slots.watch);
+        abort_slot(&mut slots.related);
+        abort_slot(&mut slots.sponsor);
+        abort_slot(&mut slots.comments);
+        abort_slot(&mut slots.replies);
+        abort_slot(&mut slots.captions);
+        abort_slot(&mut slots.ryd);
+        abort_slot(&mut slots.dearrow);
+        abort_slot(&mut slots.live_chat);
+        abort_slot(&mut slots.account_action);
+        abort_slot(&mut slots.account);
+        abort_slot(&mut slots.subs);
+    }
+
+    pub fn refresh_account_name(&self, ctx: &egui::Context) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            if let Ok(Some((login_id, name))) = api.fetch_account_name().await
+                && api.epoch() == epoch
+            {
+                let _ = tx.send(BgMessage::AccountName {
+                    epoch,
+                    login_id,
+                    name: Some(name),
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.account, h);
+    }
+
+    pub fn fetch_feed(&self, gen_id: u64, tab: BrowseTab, ctx: &egui::Context) {
+        let epoch = self.api.epoch();
+        let (browse_id, params) = tab.browse_target();
+        let cache_key = feed_cache_key(tab, self.api.account().is_some());
+        let cache_tx = self.cache_sender();
+        let private = Arc::clone(&self.private_mode);
+        let cache_enabled = Arc::clone(&self.meta_cache_enabled);
+        let fallback = Arc::clone(&self.offline_fallback);
+        let cache_allowed =
+            !private.load(Ordering::Relaxed) && cache_enabled.load(Ordering::Relaxed);
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let cached = if cache_allowed
+                && fallback.load(Ordering::Relaxed)
+                && let (Some(key), Some(ct)) = (cache_key, &cache_tx)
+            {
+                lookup_feed_async(ct, key).await
+            } else {
+                None
+            };
+            if let Some(CachedFeed {
+                cards, is_stale, ..
+            }) = cached
+                && api.epoch() == epoch
+                && !private.load(Ordering::Relaxed)
+            {
+                let _ = tx.send(BgMessage::FeedCached {
+                    epoch,
+                    gen_id,
+                    tab,
+                    cards,
+                    is_stale,
+                });
+                ctx.request_repaint();
+            }
+
+            let cards = api.discover_feed(browse_id, params).await;
+            match &cards {
+                Ok(list)
+                    if !list.videos.is_empty()
+                        && cache_allowed
+                        && cache_enabled.load(Ordering::Relaxed)
+                        && api.epoch() == epoch
+                        && !private.load(Ordering::Relaxed)
+                        && let (Some(key), Some(ct)) = (cache_key, &cache_tx) =>
+                {
+                    let _ = ct.try_send(StorageCmd::StoreFeedCache {
+                        cache_key: key.to_owned(),
+                        cards: list.videos.clone(),
+                    });
+                }
+                _ => {}
+            }
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::Feed {
+                    epoch,
+                    gen_id,
+                    tab,
+                    cards,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.list, h);
+    }
+
+    pub fn fetch_search(
+        &self,
+        gen_id: u64,
+        query: String,
+        filter: SearchFilter,
+        params: Option<String>,
+        ctx: &egui::Context,
+    ) {
+        let epoch = self.api.epoch();
+        let cache_key = if self.api.account().is_none() {
+            Some(search_cache_key(
+                &query,
+                &format!("{filter:?}"),
+                params.as_deref(),
+            ))
+        } else {
+            None
+        };
+        let cache_tx = self.cache_sender();
+        let private = Arc::clone(&self.private_mode);
+        let cache_enabled = Arc::clone(&self.meta_cache_enabled);
+        let fallback = Arc::clone(&self.offline_fallback);
+        let cache_allowed =
+            !private.load(Ordering::Relaxed) && cache_enabled.load(Ordering::Relaxed);
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        // Search terms belong only to the current profile's opt-in search history; cache keys use hashed digests.
+        let h = self.rt.spawn(async move {
+            let cards = api.discover_search(&query, filter, params.as_deref()).await;
+            match &cards {
+                Ok(page)
+                    if !page.videos.is_empty()
+                        && cache_allowed
+                        && cache_enabled.load(Ordering::Relaxed)
+                        && api.epoch() == epoch
+                        && !private.load(Ordering::Relaxed)
+                        && let (Some(key), Some(ct)) = (&cache_key, &cache_tx) =>
+                {
+                    let _ = ct.try_send(StorageCmd::StoreFeedCache {
+                        cache_key: key.clone(),
+                        cards: page.videos.clone(),
+                    });
+                }
+                Err(e)
+                    if cache_allowed
+                        && fallback.load(Ordering::Relaxed)
+                        && !matches!(e, AppError::Auth(_) | AppError::Unavailable(_))
+                        && api.epoch() == epoch
+                        && let (Some(key), Some(ct)) = (&cache_key, &cache_tx) =>
+                {
+                    if let Some(CachedFeed {
+                        cards: cached,
+                        is_stale,
+                    }) = lookup_feed_async(ct, key).await
+                        && api.epoch() == epoch
+                        && !private.load(Ordering::Relaxed)
+                    {
+                        let _ = tx.send(BgMessage::SearchCached {
+                            epoch,
+                            gen_id,
+                            query,
+                            cards: cached,
+                            is_stale,
+                        });
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::Search {
+                    epoch,
+                    gen_id,
+                    query,
+                    cards,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.list, h);
+    }
+
+    pub fn fetch_channel_search(
+        &self,
+        gen_id: u64,
+        channel_id: String,
+        params: Option<String>,
+        query: String,
+        ctx: &egui::Context,
+    ) {
+        self.fetch_discovery(gen_id, false, ctx, move |api| async move {
+            api.discover_channel_search(&channel_id, params.as_deref(), &query)
+                .await
+        });
+    }
+
+    pub fn fetch_browse_replace(
+        &self,
+        gen_id: u64,
+        search: bool,
+        token: String,
+        ctx: &egui::Context,
+    ) {
+        self.fetch_discovery(gen_id, false, ctx, move |api| async move {
+            api.discover_next(search, &token).await
+        });
+    }
+
+    pub fn fetch_remote(
+        &self,
+        gen_id: u64,
+        target: RemoteTarget,
+        params: Option<String>,
+        ctx: &egui::Context,
+    ) {
+        self.fetch_discovery(gen_id, false, ctx, move |api| async move {
+            api.discover_remote(&target, params.as_deref()).await
+        });
+    }
+
+    pub fn collect_playlist(
+        &self,
+        gen_id: u64,
+        id: String,
+        action: PlaylistAction,
+        ctx: &egui::Context,
+    ) {
+        let api = Arc::clone(&self.api);
+        let epoch = api.epoch();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let handle = self.rt.spawn(async move {
+            let result = api.collect_remote_playlist(id).await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::RemotePlaylist {
+                    epoch,
+                    gen_id,
+                    action,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.list, handle);
+    }
+
+    pub fn fetch_next(&self, gen_id: u64, search: bool, token: String, ctx: &egui::Context) {
+        self.fetch_discovery(gen_id, true, ctx, move |api| async move {
+            api.discover_next(search, &token).await
+        });
+    }
+
+    fn fetch_discovery<Fut>(
+        &self,
+        gen_id: u64,
+        append: bool,
+        ctx: &egui::Context,
+        request: impl FnOnce(Arc<InnerTubeSession>) -> Fut + Send + 'static,
+    ) where
+        Fut: std::future::Future<Output = Result<BrowsePage, AppError>> + Send,
+    {
+        let api = Arc::clone(&self.api);
+        let epoch = api.epoch();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let handle = self.rt.spawn(async move {
+            let result = request(Arc::clone(&api)).await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::Discovery {
+                    epoch,
+                    gen_id,
+                    append,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.list, handle);
+    }
+
+    pub fn fetch_watch(&self, gen_id: u64, video_id: String, ctx: &egui::Context) {
+        let epoch = self.api.epoch();
+        let cache_tx = self.cache_sender();
+        let private = Arc::clone(&self.private_mode);
+        let cache_enabled = Arc::clone(&self.meta_cache_enabled);
+        let fallback = Arc::clone(&self.offline_fallback);
+        let cache_allowed = self.api.account().is_none()
+            && !private.load(Ordering::Relaxed)
+            && cache_enabled.load(Ordering::Relaxed);
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx_w = ctx.clone();
+        let h_watch = self.rt.spawn(async move {
+            let res = resolver::fetch_watch(&api, &video_id).await.map(Box::new);
+            let use_cache = cache_allowed
+                && api.epoch() == epoch
+                && !private.load(Ordering::Relaxed)
+                && cache_enabled.load(Ordering::Relaxed);
+            match &res {
+                Ok(load) if use_cache => {
+                    if let Some(ct) = &cache_tx {
+                        let _ = ct.try_send(StorageCmd::StoreVideoMeta {
+                            video_id: video_id.clone(),
+                            details: Box::new(load.details.clone()),
+                        });
+                    }
+                }
+                Err(e)
+                    if use_cache
+                        && fallback.load(Ordering::Relaxed)
+                        && !matches!(e, AppError::Auth(_) | AppError::Unavailable(_))
+                        && let Some(ct) = &cache_tx =>
+                {
+                    if let Some(meta) = lookup_video_meta_async(ct, &video_id).await
+                        && api.epoch() == epoch
+                    {
+                        let reason = if meta.is_stale {
+                            format!("{} (stale cached data)", e.user_message())
+                        } else {
+                            e.user_message()
+                        };
+                        let _ = tx.send(BgMessage::WatchCachedMeta {
+                            epoch,
+                            gen_id,
+                            video_id,
+                            details: Box::new(meta.details),
+                            reason,
+                        });
+                        ctx_w.request_repaint();
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::Watch {
+                    epoch,
+                    gen_id,
+                    video_id,
+                    res,
+                });
+                ctx_w.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.watch, h_watch);
+    }
+
+    pub fn cancel_sponsor_segments(&self) {
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        abort_slot(&mut slots.sponsor);
+    }
+
+    pub fn fetch_sponsor_segments_cfg(
+        &self,
+        gen_id: u64,
+        video_id: String,
+        categories: Vec<String>,
+        ctx: &egui::Context,
+    ) {
+        let api = Arc::clone(&self.api);
+        let private = Arc::clone(&self.private_mode);
+        let epoch = api.epoch();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let handle = self.rt.spawn(async move {
+            if private.load(Ordering::Relaxed) || api.epoch() != epoch {
+                return;
+            }
+            let segs = api
+                .fetch_sponsor_segments_with(&video_id, &categories)
+                .await;
+            if api.epoch() == epoch && !private.load(Ordering::Relaxed) {
+                let _ = tx.send(BgMessage::SponsorSegments {
+                    epoch,
+                    gen_id,
+                    video_id,
+                    segs,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.sponsor, handle);
+    }
+
+    pub fn fetch_ryd_votes(&self, gen_id: u64, video_id: String, ctx: &egui::Context) {
+        let api = Arc::clone(&self.api);
+        let private = Arc::clone(&self.private_mode);
+        let epoch = api.epoch();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let handle = self.rt.spawn(async move {
+            if private.load(Ordering::Relaxed) || api.epoch() != epoch {
+                return;
+            }
+            let votes = api.fetch_ryd_votes(&video_id).await.ok().flatten();
+            if api.epoch() == epoch && !private.load(Ordering::Relaxed) {
+                let _ = tx.send(BgMessage::RydVotes {
+                    epoch,
+                    gen_id,
+                    video_id,
+                    votes,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.ryd, handle);
+    }
+
+    pub fn fetch_dearrow(&self, gen_id: u64, video_id: String, ctx: &egui::Context) {
+        let api = Arc::clone(&self.api);
+        let private = Arc::clone(&self.private_mode);
+        let epoch = api.epoch();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let handle = self.rt.spawn(async move {
+            if private.load(Ordering::Relaxed) || api.epoch() != epoch {
+                return;
+            }
+            let info = api.fetch_dearrow(&video_id).await.ok().flatten();
+            if api.epoch() == epoch && !private.load(Ordering::Relaxed) {
+                let _ = tx.send(BgMessage::DeArrow {
+                    epoch,
+                    gen_id,
+                    video_id,
+                    info,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.dearrow, handle);
+    }
+
+    pub fn fetch_live_chat(
+        &self,
+        gen_id: u64,
+        video_id: String,
+        continuation: String,
+        ctx: &egui::Context,
+    ) {
+        let api = Arc::clone(&self.api);
+        let epoch = api.epoch();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let handle = self.rt.spawn(async move {
+            let res = api.fetch_live_chat(&continuation).await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::LiveChat {
+                    epoch,
+                    gen_id,
+                    video_id,
+                    res,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.live_chat, handle);
+    }
+
+    pub fn perform_account_action(
+        &self,
+        video_id: Option<String>,
+        action: AccountActionKind,
+        ctx: &egui::Context,
+    ) {
+        let api = Arc::clone(&self.api);
+        let epoch = api.epoch();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let handle = self.rt.spawn(async move {
+            let res = api
+                .perform_account_action(video_id.as_deref(), &action)
+                .await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::AccountActionDone {
+                    epoch,
+                    video_id,
+                    action,
+                    res,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.account_action, handle);
+    }
+
+    pub fn refresh_local_subscriptions(
+        &self,
+        profile_epoch: u64,
+        channels: Vec<String>,
+        ctx: &egui::Context,
+    ) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let sem = Arc::new(Semaphore::new(3));
+            let mut set = tokio::task::JoinSet::new();
+            for cid in channels.into_iter().take(50) {
+                let sem_c = Arc::clone(&sem);
+                let api_c = Arc::clone(&api);
+                set.spawn(async move {
+                    let _permit = sem_c.acquire_owned().await.ok()?;
+                    let items = api_c.fetch_channel_videos(&cid).await;
+                    Some((cid, items))
+                });
+            }
+            while let Some(joined) = set.join_next().await {
+                if let Ok(Some((channel_id, items))) = joined
+                    && api.epoch() == epoch
+                {
+                    let _ = tx.send(BgMessage::SubChannelRefreshed {
+                        epoch,
+                        profile_epoch,
+                        channel_id,
+                        items,
+                    });
+                    ctx.request_repaint();
+                }
+            }
+            let _ = tx.send(BgMessage::SubscriptionRefreshFinished(profile_epoch));
+            ctx.request_repaint();
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.subs, h);
+    }
+
+    pub fn recover_streams(&self, gen_id: u64, video_id: String, ctx: &egui::Context) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let res = resolver::refresh_player_streams(&api, &video_id)
+                .await
+                .map(Box::new);
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::RecoveredStreams {
+                    epoch,
+                    gen_id,
+                    video_id,
+                    res,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.watch, h);
+    }
+
+    pub fn fetch_related(&self, gen_id: u64, token: String, ctx: &egui::Context) {
+        let api = Arc::clone(&self.api);
+        let epoch = api.epoch();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let result = api.discover_related(&token).await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::Related {
+                    epoch,
+                    gen_id,
+                    token,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.related, h);
+    }
+
+    pub fn fetch_comments(
+        &self,
+        gen_id: u64,
+        video_id: String,
+        token: String,
+        reply_to: Option<String>,
+        ctx: &egui::Context,
+    ) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let is_reply = reply_to.is_some();
+        let h = self.rt.spawn(async move {
+            let res = api.fetch_comments(&token).await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::Comments {
+                    epoch,
+                    reply_to,
+                    token,
+                    gen_id,
+                    video_id,
+                    res,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = if is_reply {
+            &mut slots.replies
+        } else {
+            &mut slots.comments
+        };
+        replace_slot(slot, h);
+    }
+
+    pub fn fetch_captions_translated(
+        &self,
+        gen_id: u64,
+        video_id: String,
+        idx: usize,
+        url: String,
+        tlang: Option<String>,
+        ctx: &egui::Context,
+    ) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let res = api.fetch_captions_translated(&url, tlang.as_deref()).await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::Captions {
+                    epoch,
+                    gen_id,
+                    video_id,
+                    idx,
+                    res,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.captions, h);
+    }
+
+    pub fn save_session_for_epoch(&self, sess: Session, vault_epoch: u64, ctx: &egui::Context) {
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        self.rt.spawn(async move {
+            if let Ok(Err(e)) =
+                tokio::task::spawn_blocking(move || sess.save_for_epoch(vault_epoch)).await
+            {
+                let _ = tx.send(BgMessage::Error(AppError::Auth(e)));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    pub fn sign_out(&self) -> u64 {
+        let vault_ep = Session::bump_epoch();
+        let next_epoch = self.api.set_account_with_vault_epoch(None, vault_ep);
+        self.abort_all();
+        self.rt.spawn_blocking(move || {
+            let _ = Session::remove_for_epoch(vault_ep);
+        });
+        next_epoch
+    }
+
+    pub fn spawn_login(&self, ctx: &egui::Context) {
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        auth::spawn_login(move |res| {
+            let _ = tx.send(BgMessage::LoginResult(res.map_err(AppError::Auth)));
+            ctx.request_repaint();
+        });
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        self.abort_all();
+    }
+}
+
+fn feed_cache_key(tab: BrowseTab, has_auth: bool) -> Option<&'static str> {
+    if has_auth {
+        return None;
+    }
+    match tab {
+        BrowseTab::Home => Some("feed:home_public"),
+        BrowseTab::Music => Some("feed:music"),
+        BrowseTab::Gaming => Some("feed:gaming"),
+        BrowseTab::Live => Some("feed:live"),
+        BrowseTab::Podcasts => Some("feed:podcasts"),
+        _ => None,
+    }
+}
+
+async fn lookup_feed_async(ct: &SyncSender<StorageCmd>, cache_key: &str) -> Option<CachedFeed> {
+    let ct = ct.clone();
+    let key = cache_key.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let (rtx, rrx) = std::sync::mpsc::sync_channel(1);
+        if ct
+            .try_send(StorageCmd::LookupFeedCache {
+                cache_key: key,
+                reply: rtx,
+            })
+            .is_err()
+        {
+            return None;
+        }
+        rrx.recv_timeout(Duration::from_millis(120)).ok().flatten()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn lookup_video_meta_async(
+    ct: &SyncSender<StorageCmd>,
+    video_id: &str,
+) -> Option<CachedWatchMeta> {
+    let ct = ct.clone();
+    let vid = video_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let (rtx, rrx) = std::sync::mpsc::sync_channel(1);
+        if ct
+            .try_send(StorageCmd::LookupVideoMeta {
+                video_id: vid,
+                reply: rtx,
+            })
+            .is_err()
+        {
+            return None;
+        }
+        rrx.recv_timeout(Duration::from_millis(120)).ok().flatten()
+    })
+    .await
+    .ok()
+    .flatten()
+}
