@@ -374,7 +374,7 @@ mod imp {
             class: *const u16,
             options: u32,
             sam: u32,
-            sec: *mut c_void,
+            sec: *const c_void,
             result: *mut HKEY,
             disposition: *mut u32,
         ) -> i32;
@@ -408,7 +408,7 @@ mod imp {
                 null(),
                 0,
                 KEY_SET_VALUE,
-                null_mut(),
+                null(),
                 &raw mut hkey,
                 null_mut(),
             );
