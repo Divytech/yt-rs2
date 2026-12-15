@@ -30,9 +30,7 @@ impl IpcCommand {
         match self {
             Self::Activate | Self::TogglePip => true,
             Self::OpenTarget { target, .. } => {
-                !target.is_empty()
-                    && target.len() <= 1024
-                    && !target.chars().any(char::is_control)
+                !target.is_empty() && target.len() <= 1024 && !target.chars().any(char::is_control)
             }
             Self::EnqueueVideo { video_id } => crate::api::is_video_id(video_id),
         }
@@ -102,10 +100,7 @@ pub struct InstanceServer {
 impl InstanceServer {
     /// Starts the single-instance local IPC listener. Fails gracefully (returns `None`) if an
     /// instance is already active or the OS pipe cannot be created.
-    pub fn start(
-        tx: Sender<PlatformEvent>,
-        wake: Arc<dyn Fn() + Send + Sync>,
-    ) -> Option<Self> {
+    pub fn start(tx: Sender<PlatformEvent>, wake: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
         let token = endpoint_token();

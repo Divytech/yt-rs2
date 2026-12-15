@@ -217,10 +217,7 @@ pub struct KeyCombo {
 impl KeyCombo {
     pub fn matches(self, key: Key, mods: Modifiers) -> bool {
         let ctrl_mod = mods.ctrl || mods.command;
-        self.key == key
-            && self.ctrl == ctrl_mod
-            && self.alt == mods.alt
-            && self.shift == mods.shift
+        self.key == key && self.ctrl == ctrl_mod && self.alt == mods.alt && self.shift == mods.shift
     }
 
     pub fn format(self) -> String {
@@ -597,7 +594,10 @@ impl ShortcutMap {
             return Vec::new();
         }
         let defaults = [
-            (ShortcutAction::TogglePip, self.get(ShortcutAction::TogglePip)),
+            (
+                ShortcutAction::TogglePip,
+                self.get(ShortcutAction::TogglePip),
+            ),
             (
                 ShortcutAction::ToggleAudioOnly,
                 self.get(ShortcutAction::ToggleAudioOnly),
@@ -664,7 +664,10 @@ mod tests {
 
         let mut map = ShortcutMap::default();
         assert!(map.conflicts().is_empty());
-        map.set(ShortcutAction::ToggleMute, ShortcutAction::ToggleFullscreen.default_combo());
+        map.set(
+            ShortcutAction::ToggleMute,
+            ShortcutAction::ToggleFullscreen.default_combo(),
+        );
         let conflicts = map.conflicts();
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].2, "F");

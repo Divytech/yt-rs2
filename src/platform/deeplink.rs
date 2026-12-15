@@ -61,10 +61,7 @@ fn parse_secs(raw: &str) -> Option<u64> {
 /// - `yt-rs://enqueue?v=<id>`
 pub fn parse_deep_link(raw: &str) -> Option<DeepLinkTarget> {
     let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > MAX_URI_LEN
-        || trimmed.chars().any(char::is_control)
-    {
+    if trimmed.is_empty() || trimmed.len() > MAX_URI_LEN || trimmed.chars().any(char::is_control) {
         return None;
     }
     let (scheme, rest) = trimmed.split_once("://")?;
@@ -390,10 +387,8 @@ mod tests {
         assert!(parse_deep_link("yt-rs://open?url=javascript%3Aalert(1)").is_none());
         assert!(parse_deep_link("yt-rs://open?url=file%3A%2F%2F%2FC%3A%2FWindows").is_none());
         assert!(
-            parse_deep_link(
-                "yt-rs://open?url=http%3A%2F%2Fyoutube.com%2Fwatch%3Fv%3D5C_HPTJg5ek"
-            )
-            .is_none()
+            parse_deep_link("yt-rs://open?url=http%3A%2F%2Fyoutube.com%2Fwatch%3Fv%3D5C_HPTJg5ek")
+                .is_none()
         );
         assert!(parse_deep_link("yt-rs://watch?v=5C_HPTJg5ek\r\ncalc.exe").is_none());
         assert!(parse_deep_link("yt-rs://channel/@bad;calc").is_none());

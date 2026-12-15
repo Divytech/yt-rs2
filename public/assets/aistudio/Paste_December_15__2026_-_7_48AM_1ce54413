@@ -1,0 +1,703 @@
+2026-12-15T02:08:50.4236600Z Current runner version: '2.338.2'
+2026-12-15T02:08:50.4275151Z ##[group]Runner Image Provisioner
+2026-12-15T02:08:50.4276512Z Hosted Compute Agent
+2026-12-15T02:08:50.4277473Z Version: 20261207.648
+2026-12-15T02:08:50.4278678Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-15T02:08:50.4279944Z Build Date: 2026-12-07T12:11:09Z
+2026-12-15T02:08:50.4281135Z Worker ID: {622b1d7f-d7dd-4b83-b6f3-cbb9ba828888}
+2026-12-15T02:08:50.4282337Z Region: eastus
+2026-12-15T02:08:50.4283270Z Cloud: Azure
+2026-12-15T02:08:50.4284161Z ##[endgroup]
+2026-12-15T02:08:50.4286573Z ##[group]Operating System
+2026-12-15T02:08:50.4288244Z Microsoft Windows Server 2025
+2026-12-15T02:08:50.4289601Z 10.0.26100
+2026-12-15T02:08:50.4290642Z Datacenter
+2026-12-15T02:08:50.4291602Z ##[endgroup]
+2026-12-15T02:08:50.4292646Z ##[group]Runner Image
+2026-12-15T02:08:50.4293827Z Image: windows-2025-vs2026
+2026-12-15T02:08:50.4294944Z Version: 20261207.335.1
+2026-12-15T02:08:50.4297646Z Included Software: https://github.com/actions/runner-images/blob/win25-vs2026/20261207.335/images/windows/Windows2025-VS2026-Readme.md
+2026-12-15T02:08:50.4300697Z Image Release: https://github.com/actions/runner-images/releases/tag/win25-vs2026%2F20261207.335
+2026-12-15T02:08:50.4302476Z ##[endgroup]
+2026-12-15T02:08:50.4304346Z ##[group]GITHUB_TOKEN Permissions
+2026-12-15T02:08:50.4306945Z Contents: read
+2026-12-15T02:08:50.4307894Z Metadata: read
+2026-12-15T02:08:50.4309256Z ##[endgroup]
+2026-12-15T02:08:50.4312102Z Secret source: Actions
+2026-12-15T02:08:50.4313562Z Cache mode: write
+2026-12-15T02:08:50.4314596Z Prepare workflow directory
+2026-12-15T02:08:50.4793286Z Prepare all required actions
+2026-12-15T02:08:50.4864531Z Getting action download info
+2026-12-15T02:08:50.8236826Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-15T02:08:50.9598419Z Download action repository 'dtolnay/rust-toolchain@stable' (SHA:e3de266d830a87de7ef0d2a8fd0427848d6e58f1)
+2026-12-15T02:08:51.0679001Z Download action repository 'Swatinem/rust-cache@v2' (SHA:d1527c8f67ef9af357290475d4af4b0fab8f12e0)
+2026-12-15T02:08:51.2957352Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-15T02:08:51.7731164Z Complete job name: build-windows
+2026-12-15T02:08:51.9442330Z ##[group]Run actions/checkout@v4
+2026-12-15T02:08:51.9445185Z with:
+2026-12-15T02:08:51.9445981Z   repository: Divytech/yt-rs2
+2026-12-15T02:08:51.9454486Z   token: ***
+2026-12-15T02:08:51.9455277Z   ssh-strict: true
+2026-12-15T02:08:51.9456041Z   ssh-user: git
+2026-12-15T02:08:51.9456825Z   persist-credentials: true
+2026-12-15T02:08:51.9457675Z   clean: true
+2026-12-15T02:08:51.9458467Z   sparse-checkout-cone-mode: true
+2026-12-15T02:08:51.9459376Z   fetch-depth: 1
+2026-12-15T02:08:51.9460146Z   fetch-tags: false
+2026-12-15T02:08:51.9460922Z   show-progress: true
+2026-12-15T02:08:51.9461692Z   lfs: false
+2026-12-15T02:08:51.9462418Z   submodules: false
+2026-12-15T02:08:51.9463240Z   set-safe-directory: true
+2026-12-15T02:08:51.9464318Z   allow-unsafe-pr-checkout: false
+2026-12-15T02:08:51.9465575Z ##[endgroup]
+2026-12-15T02:08:52.6728486Z Syncing repository: Divytech/yt-rs2
+2026-12-15T02:08:52.6731976Z ##[group]Getting Git version info
+2026-12-15T02:08:52.6733618Z Working directory is 'D:\a\yt-rs2\yt-rs2'
+2026-12-15T02:08:52.6736215Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-15T02:08:52.6737957Z git version 2.56.1.windows.2
+2026-12-15T02:08:52.6742397Z ##[endgroup]
+2026-12-15T02:08:52.6750468Z Temporarily overriding HOME='D:\a\_temp\94ca03ed-0ef3-49e7-b52b-036273b4be02' before making global git config changes
+2026-12-15T02:08:52.6754117Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-15T02:08:52.6757314Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\yt-rs2\yt-rs2
+2026-12-15T02:08:52.6763859Z Deleting the contents of 'D:\a\yt-rs2\yt-rs2'
+2026-12-15T02:08:52.6770602Z ##[group]Initializing the repository
+2026-12-15T02:08:52.6772560Z [command]"C:\Program Files\Git\bin\git.exe" init D:\a\yt-rs2\yt-rs2
+2026-12-15T02:08:53.6559488Z Initialized empty Git repository in D:/a/yt-rs2/yt-rs2/.git/
+2026-12-15T02:08:53.6563355Z [command]"C:\Program Files\Git\bin\git.exe" remote add origin https://github.com/Divytech/yt-rs2
+2026-12-15T02:08:53.6566316Z ##[endgroup]
+2026-12-15T02:08:53.6567290Z ##[group]Disabling automatic garbage collection
+2026-12-15T02:08:53.6568677Z [command]"C:\Program Files\Git\bin\git.exe" config --local gc.auto 0
+2026-12-15T02:08:53.6570795Z ##[endgroup]
+2026-12-15T02:08:53.6571630Z ##[group]Setting up auth
+2026-12-15T02:08:53.6572527Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-15T02:08:53.6575163Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-15T02:08:54.4346044Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-15T02:08:54.4560045Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-15T02:08:55.0641762Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-15T02:08:55.1027823Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-15T02:08:55.6955324Z [command]"C:\Program Files\Git\bin\git.exe" config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ***"
+2026-12-15T02:08:55.7460016Z ##[endgroup]
+2026-12-15T02:08:55.7460968Z ##[group]Fetching the repository
+2026-12-15T02:08:55.7462739Z [command]"C:\Program Files\Git\bin\git.exe" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +48ffd63b5796eea35f2d7038f461c726c9ac4523:refs/remotes/origin/main
+2026-12-15T02:08:56.9100257Z From https://github.com/Divytech/yt-rs2
+2026-12-15T02:08:56.9102067Z  * [new ref]         48ffd63b5796eea35f2d7038f461c726c9ac4523 -> origin/main
+2026-12-15T02:08:56.9138685Z ##[endgroup]
+2026-12-15T02:08:56.9139801Z ##[group]Determining the checkout info
+2026-12-15T02:08:56.9141315Z ##[endgroup]
+2026-12-15T02:08:56.9152698Z [command]"C:\Program Files\Git\bin\git.exe" sparse-checkout disable
+2026-12-15T02:08:56.9695560Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all extensions.worktreeConfig
+2026-12-15T02:08:57.0072420Z ##[group]Checking out the ref
+2026-12-15T02:08:57.0083257Z [command]"C:\Program Files\Git\bin\git.exe" checkout --progress --force -B main refs/remotes/origin/main
+2026-12-15T02:08:57.4427322Z Switched to a new branch 'main'
+2026-12-15T02:08:57.4527197Z branch 'main' set up to track 'origin/main'.
+2026-12-15T02:08:57.4593711Z ##[endgroup]
+2026-12-15T02:08:57.5148600Z [command]"C:\Program Files\Git\bin\git.exe" log -1 --format=%H
+2026-12-15T02:08:57.5914874Z 48ffd63b5796eea35f2d7038f461c726c9ac4523
+2026-12-15T02:08:57.6561947Z ##[group]Run dtolnay/rust-toolchain@stable
+2026-12-15T02:08:57.6562303Z with:
+2026-12-15T02:08:57.6562503Z   components: rustfmt, clippy
+2026-12-15T02:08:57.6562744Z   toolchain: stable
+2026-12-15T02:08:57.6562943Z ##[endgroup]
+2026-12-15T02:08:57.6630300Z ##[start-action display=Parse toolchain version;id=__dtolnay_rust-toolchain.parse]
+2026-12-15T02:08:57.6843834Z ##[group]Run if [[ -z $toolchain ]]; then
+2026-12-15T02:08:57.6844413Z [36;1mif [[ -z $toolchain ]]; then[0m
+2026-12-15T02:08:57.6845316Z [36;1m  # GitHub does not enforce `required: true` inputs itself. https://github.com/actions/runner/issues/1070[0m
+2026-12-15T02:08:57.6846286Z [36;1m  echo "'toolchain' is a required input" >&2[0m
+2026-12-15T02:08:57.6847826Z [36;1m  exit 1[0m
+2026-12-15T02:08:57.6848378Z [36;1melif [[ $toolchain =~ ^stable' '[0-9]+' '(year|month|week|day)s?' 'ago$ ]]; then[0m
+2026-12-15T02:08:57.6849088Z [36;1m  if [[ Windows == macOS ]]; then[0m
+2026-12-15T02:08:57.6850066Z [36;1m    echo "toolchain=1.$((($(date -v-$(sed 's/stable \([0-9]*\) \(.\).*/\1\2/' <<< $toolchain) +%s)/60/60/24-16569)/7/6))" >> $GITHUB_OUTPUT[0m
+2026-12-15T02:08:57.6850963Z [36;1m  else[0m
+2026-12-15T02:08:57.6851641Z [36;1m    echo "toolchain=1.$((($(date --date "${toolchain#stable }" +%s)/60/60/24-16569)/7/6))" >> $GITHUB_OUTPUT[0m
+2026-12-15T02:08:57.6852441Z [36;1m  fi[0m
+2026-12-15T02:08:57.6852925Z [36;1melif [[ $toolchain =~ ^stable' 'minus' '[0-9]+' 'releases?$ ]]; then[0m
+2026-12-15T02:08:57.6856791Z [36;1m  echo "toolchain=1.$((($(date +%s)/60/60/24-16569)/7/6-${toolchain//[^0-9]/}))" >> $GITHUB_OUTPUT[0m
+2026-12-15T02:08:57.6857625Z [36;1melif [[ $toolchain =~ ^1\.[0-9]+$ ]]; then[0m
+2026-12-15T02:08:57.6858553Z [36;1m  echo "toolchain=1.$((i=${toolchain#1.}, c=($(date +%s)/60/60/24-16569)/7/6, i+9*i*(10*i<=c)+90*i*(100*i<=c)))" >> $GITHUB_OUTPUT[0m
+2026-12-15T02:08:57.6859419Z [36;1melse[0m
+2026-12-15T02:08:57.6859728Z [36;1m  delimiter=EOF[0m
+2026-12-15T02:08:57.6860244Z [36;1m  while [[ $toolchain == *$delimiter* ]]; do delimiter+=_; done[0m
+2026-12-15T02:08:57.6861125Z [36;1m  printf 'toolchain<<%s\n%s\n%s\n' "$delimiter" "$toolchain" "$delimiter" >> $GITHUB_OUTPUT[0m
+2026-12-15T02:08:57.6861852Z [36;1mfi[0m
+2026-12-15T02:08:57.6888604Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+2026-12-15T02:08:57.6889274Z env:
+2026-12-15T02:08:57.6889564Z   toolchain: stable
+2026-12-15T02:08:57.6889889Z ##[endgroup]
+2026-12-15T02:08:57.8584419Z ##[end-action id=__dtolnay_rust-toolchain.parse;outcome=success;conclusion=success;duration_ms=195]
+2026-12-15T02:08:57.8589384Z ##[start-action display=Set $CARGO_HOME;id=__dtolnay_rust-toolchain.__run]
+2026-12-15T02:08:57.8763251Z ##[group]Run echo CARGO_HOME=${CARGO_HOME:-"$USERPROFILE\.cargo"} >> $GITHUB_ENV
+2026-12-15T02:08:57.8763825Z [36;1mecho CARGO_HOME=${CARGO_HOME:-"$USERPROFILE\.cargo"} >> $GITHUB_ENV[0m
+2026-12-15T02:08:57.8780280Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+2026-12-15T02:08:57.8780684Z ##[endgroup]
+2026-12-15T02:08:57.9221158Z ##[end-action id=__dtolnay_rust-toolchain.__run;outcome=success;conclusion=success;duration_ms=62]
+2026-12-15T02:08:57.9224434Z ##[start-action display=Install rustup if needed;id=__dtolnay_rust-toolchain.__run_2]
+2026-12-15T02:08:57.9235830Z ##[end-action id=__dtolnay_rust-toolchain.__run_2;outcome=skipped;conclusion=skipped;duration_ms=0]
+2026-12-15T02:08:57.9238162Z ##[start-action display=Install rustup if needed on windows;id=__dtolnay_rust-toolchain.__run_3]
+2026-12-15T02:08:57.9385424Z ##[group]Run if ! command -v rustup &>/dev/null; then
+2026-12-15T02:08:57.9385795Z [36;1mif ! command -v rustup &>/dev/null; then[0m
+2026-12-15T02:08:57.9386598Z [36;1m  curl --proto '=https' --tlsv1.2 --retry 10 --retry-connrefused --location --silent --show-error --fail https://win.rustup.rs/x86_64 --output 'D:\a\_temp\rustup-init.exe'[0m
+2026-12-15T02:08:57.9389974Z [36;1m  'D:\a\_temp\rustup-init.exe' --default-toolchain none --no-modify-path -y[0m
+2026-12-15T02:08:57.9390530Z [36;1m  echo "$CARGO_HOME\bin" >> $GITHUB_PATH[0m
+2026-12-15T02:08:57.9390822Z [36;1mfi[0m
+2026-12-15T02:08:57.9407940Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+2026-12-15T02:08:57.9408341Z env:
+2026-12-15T02:08:57.9408541Z   CARGO_HOME: C:\Users\runneradmin\.cargo
+2026-12-15T02:08:57.9408804Z ##[endgroup]
+2026-12-15T02:08:57.9923300Z ##[end-action id=__dtolnay_rust-toolchain.__run_3;outcome=success;conclusion=success;duration_ms=68]
+2026-12-15T02:08:57.9940592Z ##[start-action display=rustup toolchain install stable;id=__dtolnay_rust-toolchain.__run_4]
+2026-12-15T02:08:58.0089227Z ##[group]Run set -f  # split targets and components on commas and whitespace, without glob expansion
+2026-12-15T02:08:58.0089997Z [36;1mset -f  # split targets and components on commas and whitespace, without glob expansion[0m
+2026-12-15T02:08:58.0090482Z [36;1mflags=()[0m
+2026-12-15T02:08:58.0090794Z [36;1mfor t in ${targets//,/ }; do flags+=(--target "$t"); done[0m
+2026-12-15T02:08:58.0091241Z [36;1mfor c in ${components//,/ }; do flags+=(--component "$c"); done[0m
+2026-12-15T02:08:58.0091793Z [36;1mif [[ $toolchain == nightly && -n $components ]]; then flags+=(--allow-downgrade); fi[0m
+2026-12-15T02:08:58.0092248Z [36;1mlog=$(mktemp)[0m
+2026-12-15T02:08:58.0092488Z [36;1mtrap 'rm -f "$log"' EXIT[0m
+2026-12-15T02:08:58.0092755Z [36;1mfor attempt in 1 2 3 4 5; do[0m
+2026-12-15T02:08:58.0093403Z [36;1m  if rustup toolchain install "$toolchain" "${flags[@]}" --profile minimal --no-self-update --force-non-host 2>&1 | tee "$log"; then[0m
+2026-12-15T02:08:58.0094050Z [36;1m    break[0m
+2026-12-15T02:08:58.0094250Z [36;1m  else[0m
+2026-12-15T02:08:58.0094444Z [36;1m    status=$?[0m
+2026-12-15T02:08:58.0094658Z [36;1m  fi[0m
+2026-12-15T02:08:58.0095330Z [36;1m  if [[ $attempt == 5 ]] || ! grep -Fq 'checksum failed for ' "$log" \[0m
+2026-12-15T02:08:58.0096088Z [36;1m      || ! grep -Fq 'this is likely due to an ongoing update of the official release server' "$log"; then[0m
+2026-12-15T02:08:58.0096607Z [36;1m    exit "$status"[0m
+2026-12-15T02:08:58.0096836Z [36;1m  fi[0m
+2026-12-15T02:08:58.0097210Z [36;1m  echo "Retrying rustup toolchain install in 30 seconds (retry $attempt of 4)" >&2[0m
+2026-12-15T02:08:58.0097670Z [36;1m  sleep 30[0m
+2026-12-15T02:08:58.0097881Z [36;1mdone[0m
+2026-12-15T02:08:58.0113918Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+2026-12-15T02:08:58.0114326Z env:
+2026-12-15T02:08:58.0114527Z   CARGO_HOME: C:\Users\runneradmin\.cargo
+2026-12-15T02:08:58.0114796Z   toolchain: stable
+2026-12-15T02:08:58.0114997Z   targets: 
+2026-12-15T02:08:58.0115597Z   components: rustfmt, clippy
+2026-12-15T02:08:58.0115961Z   RUSTUP_PERMIT_COPY_RENAME: 1
+2026-12-15T02:08:58.0116193Z ##[endgroup]
+2026-12-15T02:09:01.3616139Z info: syncing channel updates for stable-x86_64-pc-windows-msvc
+2026-12-15T02:09:01.8378220Z info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+2026-12-15T02:09:01.8536806Z info: component clippy is up to date
+2026-12-15T02:09:01.8537448Z info: component rustfmt is up to date
+2026-12-15T02:09:01.8541289Z 
+2026-12-15T02:09:01.8854654Z   stable-x86_64-pc-windows-msvc unchanged - rustc 1.100.1 (20ddd0171 2026-11-25)
+2026-12-15T02:09:01.8857529Z 
+2026-12-15T02:09:01.9182491Z ##[end-action id=__dtolnay_rust-toolchain.__run_4;outcome=success;conclusion=success;duration_ms=3924]
+2026-12-15T02:09:01.9189478Z ##[start-action display=rustup default stable;id=__dtolnay_rust-toolchain.__run_5]
+2026-12-15T02:09:01.9362121Z ##[group]Run rustup default "$toolchain" --force-non-host
+2026-12-15T02:09:01.9362571Z [36;1mrustup default "$toolchain" --force-non-host[0m
+2026-12-15T02:09:01.9378585Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+2026-12-15T02:09:01.9379032Z env:
+2026-12-15T02:09:01.9379944Z   CARGO_HOME: C:\Users\runneradmin\.cargo
+2026-12-15T02:09:01.9380269Z   toolchain: stable
+2026-12-15T02:09:01.9380482Z ##[endgroup]
+2026-12-15T02:09:02.0167520Z info: using existing install for stable-x86_64-pc-windows-msvc
+2026-12-15T02:09:02.0218306Z info: default toolchain set to stable-x86_64-pc-windows-msvc
+2026-12-15T02:09:02.0218965Z 
+2026-12-15T02:09:02.0446312Z   stable-x86_64-pc-windows-msvc unchanged - rustc 1.100.1 (20ddd0171 2026-11-25)
+2026-12-15T02:09:02.0447309Z 
+2026-12-15T02:09:02.0536453Z ##[end-action id=__dtolnay_rust-toolchain.__run_5;outcome=success;conclusion=success;duration_ms=134]
+2026-12-15T02:09:02.0540871Z ##[start-action display=Create cachekey;id=__dtolnay_rust-toolchain.rustc-version]
+2026-12-15T02:09:02.0686741Z ##[group]Run DATE=$(rustc +"$toolchain" --version --verbose | sed -ne 's/^commit-date: \(20[0-9][0-9]\)-\([01][0-9]\)-\([0-3][0-9]\)$/\1\2\3/p')
+2026-12-15T02:09:02.0687738Z [36;1mDATE=$(rustc +"$toolchain" --version --verbose | sed -ne 's/^commit-date: \(20[0-9][0-9]\)-\([01][0-9]\)-\([0-3][0-9]\)$/\1\2\3/p')[0m
+2026-12-15T02:09:02.0688491Z [36;1mHASH=$(rustc +"$toolchain" --version --verbose | sed -ne 's/^commit-hash: //p')[0m
+2026-12-15T02:09:02.0689066Z [36;1mecho "cachekey=$(echo $DATE$HASH | head -c12)" >> $GITHUB_OUTPUT[0m
+2026-12-15T02:09:02.0710830Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+2026-12-15T02:09:02.0711601Z env:
+2026-12-15T02:09:02.0711976Z   CARGO_HOME: C:\Users\runneradmin\.cargo
+2026-12-15T02:09:02.0712866Z   toolchain: stable
+2026-12-15T02:09:02.0713248Z ##[endgroup]
+2026-12-15T02:09:02.8924889Z ##[end-action id=__dtolnay_rust-toolchain.rustc-version;outcome=success;conclusion=success;duration_ms=838]
+2026-12-15T02:09:02.8929010Z ##[start-action display=Disable incremental compilation;id=__dtolnay_rust-toolchain.__run_6]
+2026-12-15T02:09:02.9110562Z ##[group]Run if [ -z "${CARGO_INCREMENTAL+set}" ]; then
+2026-12-15T02:09:02.9111192Z [36;1mif [ -z "${CARGO_INCREMENTAL+set}" ]; then[0m
+2026-12-15T02:09:02.9111762Z [36;1m  echo CARGO_INCREMENTAL=0 >> $GITHUB_ENV[0m
+2026-12-15T02:09:02.9112224Z [36;1mfi[0m
+2026-12-15T02:09:02.9135622Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+2026-12-15T02:09:02.9136283Z env:
+2026-12-15T02:09:02.9136610Z   CARGO_HOME: C:\Users\runneradmin\.cargo
+2026-12-15T02:09:02.9137058Z ##[endgroup]
+2026-12-15T02:09:02.9628105Z ##[end-action id=__dtolnay_rust-toolchain.__run_6;outcome=success;conclusion=success;duration_ms=69]
+2026-12-15T02:09:02.9632705Z ##[start-action display=Enable colors in Cargo output;id=__dtolnay_rust-toolchain.__run_7]
+2026-12-15T02:09:02.9827142Z ##[group]Run if [ -z "${CARGO_TERM_COLOR+set}" ]; then
+2026-12-15T02:09:02.9827786Z [36;1mif [ -z "${CARGO_TERM_COLOR+set}" ]; then[0m
+2026-12-15T02:09:02.9828340Z [36;1m  echo CARGO_TERM_COLOR=always >> $GITHUB_ENV[0m
+2026-12-15T02:09:02.9828801Z [36;1mfi[0m
+2026-12-15T02:09:02.9856992Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+2026-12-15T02:09:02.9857402Z env:
+2026-12-15T02:09:02.9857604Z   CARGO_HOME: C:\Users\runneradmin\.cargo
+2026-12-15T02:09:02.9857865Z   CARGO_INCREMENTAL: 0
+2026-12-15T02:09:02.9858067Z ##[endgroup]
+2026-12-15T02:09:03.0312718Z ##[end-action id=__dtolnay_rust-toolchain.__run_7;outcome=success;conclusion=success;duration_ms=67]
+2026-12-15T02:09:03.0318932Z ##[start-action display=Enable Cargo sparse registry;id=__dtolnay_rust-toolchain.__run_8]
+2026-12-15T02:09:03.0512266Z ##[group]Run # implemented in 1.66, stabilized in 1.68, made default in 1.70
+2026-12-15T02:09:03.0512809Z [36;1m# implemented in 1.66, stabilized in 1.68, made default in 1.70[0m
+2026-12-15T02:09:03.0513514Z [36;1mif [ -z "${CARGO_REGISTRIES_CRATES_IO_PROTOCOL+set}" -o -f "D:\a\_temp"/.implicit_cargo_registries_crates_io_protocol ]; then[0m
+2026-12-15T02:09:03.0514261Z [36;1m  if rustc +"$toolchain" --version --verbose | grep -q '^release: 1\.6[89]\.'; then[0m
+2026-12-15T02:09:03.0514981Z [36;1m    touch "D:\a\_temp"/.implicit_cargo_registries_crates_io_protocol || true[0m
+2026-12-15T02:09:03.0515499Z [36;1m    echo CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse >> $GITHUB_ENV[0m
+2026-12-15T02:09:03.0516339Z [36;1m  elif rustc +"$toolchain" --version --verbose | grep -q '^release: 1\.6[67]\.'; then[0m
+2026-12-15T02:09:03.0517125Z [36;1m    touch "D:\a\_temp"/.implicit_cargo_registries_crates_io_protocol || true[0m
+2026-12-15T02:09:03.0517615Z [36;1m    echo CARGO_REGISTRIES_CRATES_IO_PROTOCOL=git >> $GITHUB_ENV[0m
+2026-12-15T02:09:03.0517972Z [36;1m  fi[0m
+2026-12-15T02:09:03.0518215Z [36;1mfi[0m
+2026-12-15T02:09:03.0533753Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+2026-12-15T02:09:03.0534943Z env:
+2026-12-15T02:09:03.0535147Z   CARGO_HOME: C:\Users\runneradmin\.cargo
+2026-12-15T02:09:03.0535417Z   CARGO_INCREMENTAL: 0
+2026-12-15T02:09:03.0535634Z   CARGO_TERM_COLOR: always
+2026-12-15T02:09:03.0535852Z   toolchain: stable
+2026-12-15T02:09:03.0536048Z ##[endgroup]
+2026-12-15T02:09:03.3211921Z ##[end-action id=__dtolnay_rust-toolchain.__run_8;outcome=success;conclusion=success;duration_ms=289]
+2026-12-15T02:09:03.3217947Z ##[start-action display=Work around spurious network errors in curl 8.0;id=__dtolnay_rust-toolchain.__run_9]
+2026-12-15T02:09:03.3415045Z ##[group]Run # https://rust-lang.zulipchat.com/#narrow/stream/246057-t-cargo/topic/timeout.20investigation
+2026-12-15T02:09:03.3415817Z [36;1m# https://rust-lang.zulipchat.com/#narrow/stream/246057-t-cargo/topic/timeout.20investigation[0m
+2026-12-15T02:09:03.3416475Z [36;1mif rustc +"$toolchain" --version --verbose | grep -q '^release: 1\.7[01]\.'; then[0m
+2026-12-15T02:09:03.3416968Z [36;1m  echo CARGO_HTTP_MULTIPLEXING=false >> $GITHUB_ENV[0m
+2026-12-15T02:09:03.3417299Z [36;1mfi[0m
+2026-12-15T02:09:03.3444363Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+2026-12-15T02:09:03.3445043Z env:
+2026-12-15T02:09:03.3445372Z   CARGO_HOME: C:\Users\runneradmin\.cargo
+2026-12-15T02:09:03.3445854Z   CARGO_INCREMENTAL: 0
+2026-12-15T02:09:03.3446296Z   CARGO_TERM_COLOR: always
+2026-12-15T02:09:03.3446658Z   toolchain: stable
+2026-12-15T02:09:03.3446983Z ##[endgroup]
+2026-12-15T02:09:03.4936094Z ##[end-action id=__dtolnay_rust-toolchain.__run_9;outcome=success;conclusion=success;duration_ms=171]
+2026-12-15T02:09:03.4942270Z ##[start-action display=rustc +stable --version --verbose;id=__dtolnay_rust-toolchain.__run_10]
+2026-12-15T02:09:03.5114961Z ##[group]Run rustc +"$toolchain" --version --verbose
+2026-12-15T02:09:03.5115358Z [36;1mrustc +"$toolchain" --version --verbose[0m
+2026-12-15T02:09:03.5131719Z shell: C:\Program Files\Git\bin\bash.EXE --noprofile --norc -e -o pipefail {0}
+2026-12-15T02:09:03.5132440Z env:
+2026-12-15T02:09:03.5132687Z   CARGO_HOME: C:\Users\runneradmin\.cargo
+2026-12-15T02:09:03.5133222Z   CARGO_INCREMENTAL: 0
+2026-12-15T02:09:03.5133450Z   CARGO_TERM_COLOR: always
+2026-12-15T02:09:03.5133673Z   toolchain: stable
+2026-12-15T02:09:03.5133889Z ##[endgroup]
+2026-12-15T02:09:03.6098118Z rustc 1.100.1 (20ddd0171 2026-11-25)
+2026-12-15T02:09:03.6099106Z binary: rustc
+2026-12-15T02:09:03.6099794Z commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+2026-12-15T02:09:03.6100568Z commit-date: 2026-11-25
+2026-12-15T02:09:03.6101142Z host: x86_64-pc-windows-msvc
+2026-12-15T02:09:03.6101764Z release: 1.100.1
+2026-12-15T02:09:03.6102891Z LLVM version: 23.1.5
+2026-12-15T02:09:03.6234411Z ##[end-action id=__dtolnay_rust-toolchain.__run_10;outcome=success;conclusion=success;duration_ms=129]
+2026-12-15T02:09:03.6562951Z ##[group]Run Swatinem/rust-cache@v2
+2026-12-15T02:09:03.6563292Z with:
+2026-12-15T02:09:03.6563483Z   prefix-key: v0-rust
+2026-12-15T02:09:03.6563727Z   add-job-id-key: true
+2026-12-15T02:09:03.6563958Z   add-rust-environment-hash-key: true
+2026-12-15T02:09:03.6564226Z   cache-targets: true
+2026-12-15T02:09:03.6564434Z   cache-all-crates: false
+2026-12-15T02:09:03.6564668Z   cache-workspace-crates: false
+2026-12-15T02:09:03.6564903Z   save-if: true
+2026-12-15T02:09:03.6565093Z   cache-provider: github
+2026-12-15T02:09:03.6565302Z   cache-bin: true
+2026-12-15T02:09:03.6565487Z   lookup-only: false
+2026-12-15T02:09:03.6565677Z   cmd-format: {0}
+2026-12-15T02:09:03.6565850Z env:
+2026-12-15T02:09:03.6566036Z   CARGO_HOME: C:\Users\runneradmin\.cargo
+2026-12-15T02:09:03.6566291Z   CARGO_INCREMENTAL: 0
+2026-12-15T02:09:03.6566489Z   CARGO_TERM_COLOR: always
+2026-12-15T02:09:03.6566694Z ##[endgroup]
+2026-12-15T02:09:06.1083794Z ##[group]Cache Configuration
+2026-12-15T02:09:06.1116441Z Cache Provider:
+2026-12-15T02:09:06.1143769Z     github
+2026-12-15T02:09:06.1153081Z Workspaces:
+2026-12-15T02:09:06.1177863Z     D:\a\yt-rs2\yt-rs2
+2026-12-15T02:09:06.1183234Z Cache Paths:
+2026-12-15T02:09:06.1200152Z     C:\Users\runneradmin\.cargo\bin
+2026-12-15T02:09:06.1202758Z     C:\Users\runneradmin\.cargo\.crates.toml
+2026-12-15T02:09:06.1205395Z     C:\Users\runneradmin\.cargo\.crates2.json
+2026-12-15T02:09:06.1240293Z     C:\Users\runneradmin\.cargo\registry
+2026-12-15T02:09:06.1247601Z     C:\Users\runneradmin\.cargo\git
+2026-12-15T02:09:06.1251461Z     D:\a\yt-rs2\yt-rs2\target
+2026-12-15T02:09:06.1252475Z Restore Key:
+2026-12-15T02:09:06.1253354Z     v0-rust-build-windows-Windows_NT-x64-40524fec
+2026-12-15T02:09:06.1254503Z Cache Key:
+2026-12-15T02:09:06.1255330Z     v0-rust-build-windows-Windows_NT-x64-40524fec-d171a060
+2026-12-15T02:09:06.1256718Z .. Prefix:
+2026-12-15T02:09:06.1257458Z   - v0-rust-build-windows-Windows_NT-x64
+2026-12-15T02:09:06.1258667Z .. Environment considered:
+2026-12-15T02:09:06.1259776Z   - Rust Versions:
+2026-12-15T02:09:06.1260927Z     - 1.100.1 x86_64-pc-windows-msvc 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+2026-12-15T02:09:06.1262292Z   - CARGO_HOME
+2026-12-15T02:09:06.1263385Z   - CARGO_INCREMENTAL
+2026-12-15T02:09:06.1265845Z   - CARGO_TERM_COLOR
+2026-12-15T02:09:06.1301131Z .. Lockfiles considered:
+2026-12-15T02:09:06.1302272Z   - D:\a\yt-rs2\yt-rs2\Cargo.lock
+2026-12-15T02:09:06.1303453Z   - D:\a\yt-rs2\yt-rs2\Cargo.toml
+2026-12-15T02:09:06.1304915Z ##[endgroup]
+2026-12-15T02:09:06.1305891Z 
+2026-12-15T02:09:06.1306352Z ... Restoring cache ...
+2026-12-15T02:09:06.3154322Z Cache hit for: v0-rust-build-windows-Windows_NT-x64-40524fec-d171a060
+2026-12-15T02:09:07.4658308Z Received 134217728 of 842854119 (15.9%), 117.0 MBs/sec
+2026-12-15T02:09:08.7204089Z Received 268435456 of 842854119 (31.8%), 109.4 MBs/sec
+2026-12-15T02:09:09.7072820Z Received 402653184 of 842854119 (47.8%), 115.0 MBs/sec
+2026-12-15T02:09:10.7068732Z Received 536870912 of 842854119 (63.7%), 117.9 MBs/sec
+2026-12-15T02:09:11.7160259Z Received 671088640 of 842854119 (79.6%), 119.8 MBs/sec
+2026-12-15T02:09:12.7072312Z Received 805306368 of 842854119 (95.5%), 121.1 MBs/sec
+2026-12-15T02:09:12.8966278Z Received 842854119 of 842854119 (100.0%), 123.1 MBs/sec
+2026-12-15T02:09:12.8970844Z Cache Size: ~804 MB (842854119 B)
+2026-12-15T02:09:12.9018174Z [command]"C:\Program Files\Git\usr\bin\tar.exe" -xf D:/a/_temp/d47aba94-c611-47d7-b391-6e2a93de6ebe/cache.tzst -P -C D:/a/yt-rs2/yt-rs2 --force-local --use-compress-program "zstd -d"
+2026-12-15T02:09:37.2237925Z Cache restored successfully
+2026-12-15T02:09:37.2566520Z Restored from cache key "v0-rust-build-windows-Windows_NT-x64-40524fec-d171a060" full match: true.
+2026-12-15T02:09:37.5553313Z ##[group]Run cargo fmt --check
+2026-12-15T02:09:37.5553714Z [36;1mcargo fmt --check[0m
+2026-12-15T02:09:37.5821103Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-15T02:09:37.5821728Z env:
+2026-12-15T02:09:37.5822072Z   CARGO_HOME: C:\Users\runneradmin\.cargo
+2026-12-15T02:09:37.5822553Z   CARGO_INCREMENTAL: 0
+2026-12-15T02:09:37.5822943Z   CARGO_TERM_COLOR: always
+2026-12-15T02:09:37.5823357Z   CACHE_ON_FAILURE: false
+2026-12-15T02:09:37.5823733Z ##[endgroup]
+2026-12-15T02:09:41.0718920Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\app\desktop.rs:8:
+2026-12-15T02:09:41.0726410Z  use crate::platform::autostart;
+2026-12-15T02:09:41.0727365Z  use crate::platform::cli::{CliLaunch, is_allowed_drop_file};
+2026-12-15T02:09:41.0728202Z  use crate::platform::deeplink::{
+2026-12-15T02:09:41.0729925Z [31m-    DeepLinkTarget, is_protocol_registered, parse_deep_link, register_protocol,
+2026-12-15T02:09:41.0731183Z [0m[31m-    unregister_protocol,
+2026-12-15T02:09:41.0732606Z [0m[32m+    DeepLinkTarget, is_protocol_registered, parse_deep_link, register_protocol, unregister_protocol,
+2026-12-15T02:09:41.0733905Z [0m };
+2026-12-15T02:09:41.0734955Z [31m-use crate::platform::events::{
+2026-12-15T02:09:41.0736118Z [0m[31m-    DesktopBridge, MediaSnapshot, NotificationCategory, PlatformEvent,
+2026-12-15T02:09:41.0737231Z [0m[31m-};
+2026-12-15T02:09:41.0738931Z [0m[32m+use crate::platform::events::{DesktopBridge, MediaSnapshot, NotificationCategory, PlatformEvent};
+2026-12-15T02:09:41.0740407Z [0m use crate::platform::instance::IpcCommand;
+2026-12-15T02:09:41.0741261Z  use crate::platform::power::AwakeMode;
+2026-12-15T02:09:41.0742246Z  use crate::platform::window::{clamp_rect_to_monitors, visible_monitors};
+2026-12-15T02:09:41.0743618Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\app\desktop.rs:88:
+2026-12-15T02:09:41.0744464Z      }
+2026-12-15T02:09:41.0745178Z      if mode.renders_video() && keep_display_awake {
+2026-12-15T02:09:41.0746025Z          AwakeMode::Display
+2026-12-15T02:09:41.0747397Z [31m-    } else if matches!(mode, PresentationMode::BackgroundAudio | PresentationMode::MiniPlayer)
+2026-12-15T02:09:41.0748648Z [0m[31m-        && background_playback
+2026-12-15T02:09:41.0749500Z [0m[32m+    } else if matches!(
+2026-12-15T02:09:41.0750231Z [0m[32m+        mode,
+2026-12-15T02:09:41.0751312Z [0m[32m+        PresentationMode::BackgroundAudio | PresentationMode::MiniPlayer
+2026-12-15T02:09:41.0752539Z [0m[32m+    ) && background_playback
+2026-12-15T02:09:41.0753311Z [0m     {
+2026-12-15T02:09:41.0753918Z          AwakeMode::System
+2026-12-15T02:09:41.0754584Z      } else {
+2026-12-15T02:09:41.0755305Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\app\desktop.rs:606:
+2026-12-15T02:09:41.0756280Z              ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+2026-12-15T02:09:41.0757167Z          }
+2026-12-15T02:09:41.0757725Z  
+2026-12-15T02:09:41.0758512Z [31m-        let actively_playing =
+2026-12-15T02:09:41.0759768Z [0m[31m-            self.playback.phase == PlaybackPhase::Playing && !self.status.paused;
+2026-12-15T02:09:41.0761590Z [0m[32m+        let actively_playing = self.playback.phase == PlaybackPhase::Playing && !self.status.paused;
+2026-12-15T02:09:41.0762901Z [0m         let awake = desired_awake_mode(
+2026-12-15T02:09:41.0764036Z              mode,
+2026-12-15T02:09:41.0764704Z              actively_playing,
+2026-12-15T02:09:41.0765510Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\app\desktop.rs:685:
+2026-12-15T02:09:41.0766309Z          }
+2026-12-15T02:09:41.0766871Z      }
+2026-12-15T02:09:41.0767432Z  
+2026-12-15T02:09:41.0768302Z [31m-    pub(super) fn push_shortcut_action(
+2026-12-15T02:09:41.0769136Z [0m[31m-        &self,
+2026-12-15T02:09:41.0769965Z [0m[31m-        action: ShortcutAction,
+2026-12-15T02:09:41.0770870Z [0m[31m-        acts: &mut Vec<UiAction>,
+2026-12-15T02:09:41.0771736Z [0m[31m-    ) {
+2026-12-15T02:09:41.0776157Z [0m[32m+    pub(super) fn push_shortcut_action(&self, action: ShortcutAction, acts: &mut Vec<UiAction>) {
+2026-12-15T02:09:41.0777663Z [0m         let has_watch = self.watch.is_some();
+2026-12-15T02:09:41.0778526Z          match action {
+2026-12-15T02:09:41.0779322Z              ShortcutAction::NavBack => acts.push(UiAction::Back),
+2026-12-15T02:09:41.1261920Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\app\shortcuts.rs:217:
+2026-12-15T02:09:41.1262921Z  impl KeyCombo {
+2026-12-15T02:09:41.1263915Z      pub fn matches(self, key: Key, mods: Modifiers) -> bool {
+2026-12-15T02:09:41.1264728Z          let ctrl_mod = mods.ctrl || mods.command;
+2026-12-15T02:09:41.1265707Z [31m-        self.key == key
+2026-12-15T02:09:41.1266533Z [0m[31m-            && self.ctrl == ctrl_mod
+2026-12-15T02:09:41.1267408Z [0m[31m-            && self.alt == mods.alt
+2026-12-15T02:09:41.1268293Z [0m[31m-            && self.shift == mods.shift
+2026-12-15T02:09:41.1269642Z [0m[32m+        self.key == key && self.ctrl == ctrl_mod && self.alt == mods.alt && self.shift == mods.shift
+2026-12-15T02:09:41.1271176Z [0m     }
+2026-12-15T02:09:41.1271808Z  
+2026-12-15T02:09:41.1272421Z      pub fn format(self) -> String {
+2026-12-15T02:09:41.1273262Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\app\shortcuts.rs:597:
+2026-12-15T02:09:41.1274099Z              return Vec::new();
+2026-12-15T02:09:41.1274813Z          }
+2026-12-15T02:09:41.1275396Z          let defaults = [
+2026-12-15T02:09:41.1276899Z [31m-            (ShortcutAction::TogglePip, self.get(ShortcutAction::TogglePip)),
+2026-12-15T02:09:41.1277895Z [0m             (
+2026-12-15T02:09:41.1278686Z [32m+                ShortcutAction::TogglePip,
+2026-12-15T02:09:41.1279644Z [0m[32m+                self.get(ShortcutAction::TogglePip),
+2026-12-15T02:09:41.1280455Z [0m[32m+            ),
+2026-12-15T02:09:41.1281130Z [0m[32m+            (
+2026-12-15T02:09:41.1281911Z [0m                 ShortcutAction::ToggleAudioOnly,
+2026-12-15T02:09:41.1282844Z                  self.get(ShortcutAction::ToggleAudioOnly),
+2026-12-15T02:09:41.1283673Z              ),
+2026-12-15T02:09:41.1284424Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\app\shortcuts.rs:664:
+2026-12-15T02:09:41.1285226Z  
+2026-12-15T02:09:41.1285839Z          let mut map = ShortcutMap::default();
+2026-12-15T02:09:41.1286667Z          assert!(map.conflicts().is_empty());
+2026-12-15T02:09:41.1288004Z [31m-        map.set(ShortcutAction::ToggleMute, ShortcutAction::ToggleFullscreen.default_combo());
+2026-12-15T02:09:41.1289165Z [0m[32m+        map.set(
+2026-12-15T02:09:41.1289976Z [0m[32m+            ShortcutAction::ToggleMute,
+2026-12-15T02:09:41.1291548Z [0m[32m+            ShortcutAction::ToggleFullscreen.default_combo(),
+2026-12-15T02:09:41.1292563Z [0m[32m+        );
+2026-12-15T02:09:41.1293283Z [0m         let conflicts = map.conflicts();
+2026-12-15T02:09:41.1294065Z          assert_eq!(conflicts.len(), 1);
+2026-12-15T02:09:41.1294810Z          assert_eq!(conflicts[0].2, "F");
+2026-12-15T02:09:41.1550191Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\app\state.rs:1070:
+2026-12-15T02:09:41.1551136Z          if diagnostics::trace_enabled() && !self.lib.private_mode {
+2026-12-15T02:09:41.1551972Z              eprintln!("[yt-rs error] {err}");
+2026-12-15T02:09:41.1552707Z          }
+2026-12-15T02:09:41.1553585Z [31m-        if (self.minimized_since.is_some() || self.desktop.hidden_to_tray)
+2026-12-15T02:09:41.1554553Z [0m[31m-            && !self.lib.private_mode
+2026-12-15T02:09:41.1555811Z [0m[32m+        if (self.minimized_since.is_some() || self.desktop.hidden_to_tray) && !self.lib.private_mode
+2026-12-15T02:09:41.1556921Z [0m         {
+2026-12-15T02:09:41.1557491Z              let msg = err.user_message();
+2026-12-15T02:09:41.1558144Z              if !msg.is_empty() {
+2026-12-15T02:09:41.2605096Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\mpv\player.rs:546:
+2026-12-15T02:09:41.2606151Z          // SAFETY: `args` is NULL-terminated and valid for the duration of `mpv_command`.
+2026-12-15T02:09:41.2608659Z          let rc = unsafe { (self.core.api.command)(self.core.mpv, args.as_ptr()) };
+2026-12-15T02:09:41.2609601Z          if rc < 0 {
+2026-12-15T02:09:41.2610776Z [31m-            Err(format!("mpv audio-only loadfile: {}", self.core.api.err(rc)))
+2026-12-15T02:09:41.2611748Z [0m[32m+            Err(format!(
+2026-12-15T02:09:41.2612533Z [0m[32m+                "mpv audio-only loadfile: {}",
+2026-12-15T02:09:41.2613427Z [0m[32m+                self.core.api.err(rc)
+2026-12-15T02:09:41.2614187Z [0m[32m+            ))
+2026-12-15T02:09:41.2614769Z [0m         } else {
+2026-12-15T02:09:41.2615295Z              Ok((audio_uri, stream_epoch))
+2026-12-15T02:09:41.2615966Z          }
+2026-12-15T02:09:41.2718965Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\deeplink.rs:61:
+2026-12-15T02:09:41.2719787Z  /// - `yt-rs://enqueue?v=<id>`
+2026-12-15T02:09:41.2720491Z  pub fn parse_deep_link(raw: &str) -> Option<DeepLinkTarget> {
+2026-12-15T02:09:41.2721389Z      let trimmed = raw.trim();
+2026-12-15T02:09:41.2722154Z [31m-    if trimmed.is_empty()
+2026-12-15T02:09:41.2722937Z [0m[31m-        || trimmed.len() > MAX_URI_LEN
+2026-12-15T02:09:41.2724013Z [0m[31m-        || trimmed.chars().any(char::is_control)
+2026-12-15T02:09:41.2724860Z [0m[31m-    {
+2026-12-15T02:09:41.2726039Z [0m[32m+    if trimmed.is_empty() || trimmed.len() > MAX_URI_LEN || trimmed.chars().any(char::is_control) {
+2026-12-15T02:09:41.2727102Z [0m         return None;
+2026-12-15T02:09:41.2728852Z      }
+2026-12-15T02:09:41.2729419Z      let (scheme, rest) = trimmed.split_once("://")?;
+2026-12-15T02:09:41.2730233Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\deeplink.rs:390:
+2026-12-15T02:09:41.2731221Z          assert!(parse_deep_link("yt-rs://open?url=javascript%3Aalert(1)").is_none());
+2026-12-15T02:09:41.2732881Z          assert!(parse_deep_link("yt-rs://open?url=file%3A%2F%2F%2FC%3A%2FWindows").is_none());
+2026-12-15T02:09:41.2733853Z          assert!(
+2026-12-15T02:09:41.2734503Z [31m-            parse_deep_link(
+2026-12-15T02:09:41.2735494Z [0m[31m-                "yt-rs://open?url=http%3A%2F%2Fyoutube.com%2Fwatch%3Fv%3D5C_HPTJg5ek"
+2026-12-15T02:09:41.2736448Z [0m[31m-            )
+2026-12-15T02:09:41.2737067Z [0m[31m-            .is_none()
+2026-12-15T02:09:41.2738170Z [0m[32m+            parse_deep_link("yt-rs://open?url=http%3A%2F%2Fyoutube.com%2Fwatch%3Fv%3D5C_HPTJg5ek")
+2026-12-15T02:09:41.2739221Z [0m[32m+                .is_none()
+2026-12-15T02:09:41.2739874Z [0m         );
+2026-12-15T02:09:41.2740630Z          assert!(parse_deep_link("yt-rs://watch?v=5C_HPTJg5ek\r\ncalc.exe").is_none());
+2026-12-15T02:09:41.2741714Z          assert!(parse_deep_link("yt-rs://channel/@bad;calc").is_none());
+2026-12-15T02:09:41.2754870Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\discord.rs:166:
+2026-12-15T02:09:41.2755574Z      {
+2026-12-15T02:09:41.2756092Z          for i in 0..10 {
+2026-12-15T02:09:41.2756655Z              let path = format!(r"\\.\pipe\discord-ipc-{i}");
+2026-12-15T02:09:41.2757779Z [31m-            if let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(path) {
+2026-12-15T02:09:41.2758812Z [0m[32m+            if let Ok(f) = std::fs::OpenOptions::new()
+2026-12-15T02:09:41.2759531Z [0m[32m+                .read(true)
+2026-12-15T02:09:41.2760124Z [0m[32m+                .write(true)
+2026-12-15T02:09:41.2760769Z [0m[32m+                .open(path)
+2026-12-15T02:09:41.2761444Z [0m[32m+            {
+2026-12-15T02:09:41.2762257Z [0m                 return Some(Box::new(f));
+2026-12-15T02:09:41.2762898Z              }
+2026-12-15T02:09:41.2763347Z          }
+2026-12-15T02:09:41.2794049Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\events.rs:123:
+2026-12-15T02:09:41.2794770Z  }
+2026-12-15T02:09:41.2795283Z  
+2026-12-15T02:09:41.2795748Z  impl DesktopBridge {
+2026-12-15T02:09:41.2796463Z [31m-    pub fn start(
+2026-12-15T02:09:41.2797208Z [0m[31m-        wake: Arc<dyn Fn() + Send + Sync>,
+2026-12-15T02:09:41.2798002Z [0m[31m-        start_ipc: bool,
+2026-12-15T02:09:41.2798705Z [0m[31m-        cfg: &DesktopConfig,
+2026-12-15T02:09:41.2799653Z [0m[31m-    ) -> Self {
+2026-12-15T02:09:41.2800841Z [0m[32m+    pub fn start(wake: Arc<dyn Fn() + Send + Sync>, start_ipc: bool, cfg: &DesktopConfig) -> Self {
+2026-12-15T02:09:41.2802143Z [0m         let caps = PlatformCapabilities::detect();
+2026-12-15T02:09:41.2803298Z          let (tx, rx) = mpsc::channel::<PlatformEvent>();
+2026-12-15T02:09:41.2804247Z          let shell = WinShellHandle::start(tx.clone(), Arc::clone(&wake));
+2026-12-15T02:09:41.2896137Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\instance.rs:30:
+2026-12-15T02:09:42.0699731Z          match self {
+2026-12-15T02:09:43.0829414Z              Self::Activate | Self::TogglePip => true,
+2026-12-15T02:09:43.0831039Z              Self::OpenTarget { target, .. } => {
+2026-12-15T02:09:43.0837611Z [31m-                !target.is_empty()
+2026-12-15T02:09:43.0839210Z [0m[31m-                    && target.len() <= 1024
+2026-12-15T02:09:43.0840577Z [0m[31m-                    && !target.chars().any(char::is_control)
+2026-12-15T02:09:43.0841952Z [0m[32m+                !target.is_empty() && target.len() <= 1024 && !target.chars().any(char::is_control)
+2026-12-15T02:09:43.0843002Z [0m             }
+2026-12-15T02:09:43.0843724Z              Self::EnqueueVideo { video_id } => crate::api::is_video_id(video_id),
+2026-12-15T02:09:43.0844585Z          }
+2026-12-15T02:09:43.0845171Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\instance.rs:102:
+2026-12-15T02:09:43.0846356Z  impl InstanceServer {
+2026-12-15T02:09:43.0847288Z      /// Starts the single-instance local IPC listener. Fails gracefully (returns `None`) if an
+2026-12-15T02:09:43.0848434Z      /// instance is already active or the OS pipe cannot be created.
+2026-12-15T02:09:43.0849263Z [31m-    pub fn start(
+2026-12-15T02:09:43.0849801Z [0m[31m-        tx: Sender<PlatformEvent>,
+2026-12-15T02:09:43.0850573Z [0m[31m-        wake: Arc<dyn Fn() + Send + Sync>,
+2026-12-15T02:09:43.0851322Z [0m[31m-    ) -> Option<Self> {
+2026-12-15T02:09:43.0852369Z [0m[32m+    pub fn start(tx: Sender<PlatformEvent>, wake: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
+2026-12-15T02:09:43.0853636Z [0m         let stop = Arc::new(AtomicBool::new(false));
+2026-12-15T02:09:43.0854287Z          #[cfg(windows)]
+2026-12-15T02:09:43.0854782Z          let token = endpoint_token();
+2026-12-15T02:09:43.0874851Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\win_shell.rs:26:
+2026-12-15T02:09:43.0905992Z  
+2026-12-15T02:09:43.0906503Z  #[cfg(not(windows))]
+2026-12-15T02:09:43.0907004Z  impl WinShellHandle {
+2026-12-15T02:09:43.0907616Z [31m-    pub fn start(
+2026-12-15T02:09:43.0908237Z [0m[31m-        _tx: Sender<PlatformEvent>,
+2026-12-15T02:09:43.0908966Z [0m[31m-        _wake: Arc<dyn Fn() + Send + Sync>,
+2026-12-15T02:09:43.0909651Z [0m[31m-    ) -> Option<Self> {
+2026-12-15T02:09:43.0910637Z [0m[32m+    pub fn start(_tx: Sender<PlatformEvent>, _wake: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
+2026-12-15T02:09:43.0911512Z [0m         None
+2026-12-15T02:09:43.0911919Z      }
+2026-12-15T02:09:43.0912262Z  
+2026-12-15T02:09:43.0912738Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\win_shell.rs:325:
+2026-12-15T02:09:43.0913426Z          fn DestroyIcon(icon: HICON) -> i32;
+2026-12-15T02:09:43.0914168Z          fn RegisterHotKey(hwnd: HWND, id: i32, mods: u32, vk: u32) -> i32;
+2026-12-15T02:09:43.0915026Z          fn UnregisterHotKey(hwnd: HWND, id: i32) -> i32;
+2026-12-15T02:09:43.0915792Z [31m-        fn EnumWindows(
+2026-12-15T02:09:43.0916562Z [0m[31m-            cb: unsafe extern "system" fn(HWND, isize) -> i32,
+2026-12-15T02:09:43.0917363Z [0m[31m-            lparam: isize,
+2026-12-15T02:09:43.0917988Z [0m[31m-        ) -> i32;
+2026-12-15T02:09:43.0918920Z [0m[32m+        fn EnumWindows(cb: unsafe extern "system" fn(HWND, isize) -> i32, lparam: isize) -> i32;
+2026-12-15T02:09:43.0920175Z [0m         fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
+2026-12-15T02:09:43.0921680Z          fn IsWindowVisible(hwnd: HWND) -> i32;
+2026-12-15T02:09:43.0922345Z          fn OpenClipboard(hwnd: HWND) -> i32;
+2026-12-15T02:09:43.0923049Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\win_shell.rs:351:
+2026-12-15T02:09:43.0923743Z              section: *mut c_void,
+2026-12-15T02:09:43.0924254Z              offset: u32,
+2026-12-15T02:09:43.0924725Z          ) -> HBITMAP;
+2026-12-15T02:09:43.0925288Z [31m-        fn CreateBitmap(
+2026-12-15T02:09:43.0925885Z [0m[31m-            w: i32,
+2026-12-15T02:09:43.0926448Z [0m[31m-            h: i32,
+2026-12-15T02:09:43.0927026Z [0m[31m-            planes: u32,
+2026-12-15T02:09:43.0927622Z [0m[31m-            bpp: u32,
+2026-12-15T02:09:43.0928236Z [0m[31m-            bits: *const c_void,
+2026-12-15T02:09:43.0928876Z [0m[31m-        ) -> HBITMAP;
+2026-12-15T02:09:43.0929833Z [0m[32m+        fn CreateBitmap(w: i32, h: i32, planes: u32, bpp: u32, bits: *const c_void) -> HBITMAP;
+2026-12-15T02:09:43.0930876Z [0m         fn DeleteObject(obj: *mut c_void) -> i32;
+2026-12-15T02:09:43.0931514Z      }
+2026-12-15T02:09:43.0931900Z  
+2026-12-15T02:09:43.0932401Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\win_shell.rs:405:
+2026-12-15T02:09:43.0933050Z  
+2026-12-15T02:09:43.0933595Z      fn copy_wide_into<const N: usize>(dst: &mut [u16; N], src: &str) {
+2026-12-15T02:09:43.0934290Z          dst.fill(0);
+2026-12-15T02:09:43.0935200Z [31m-        for (slot, unit) in dst.iter_mut().take(N.saturating_sub(1)).zip(src.encode_utf16()) {
+2026-12-15T02:09:43.0936477Z [0m[32m+        for (slot, unit) in dst
+2026-12-15T02:09:43.0937109Z [0m[32m+            .iter_mut()
+2026-12-15T02:09:43.0937750Z [0m[32m+            .take(N.saturating_sub(1))
+2026-12-15T02:09:43.0938470Z [0m[32m+            .zip(src.encode_utf16())
+2026-12-15T02:09:43.0939081Z [0m[32m+        {
+2026-12-15T02:09:43.0939637Z [0m             *slot = unit;
+2026-12-15T02:09:43.0940226Z          }
+2026-12-15T02:09:43.0940615Z      }
+2026-12-15T02:09:43.0941470Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\win_shell.rs:432:
+2026-12-15T02:09:43.0942183Z          let mut bits: *mut c_void = null_mut();
+2026-12-15T02:09:43.0942903Z          // SAFETY: Standard Win32 DIB creation for 32x32 BGRA icon bitmap.
+2026-12-15T02:09:43.0943605Z          unsafe {
+2026-12-15T02:09:43.0944177Z [31m-            let color = CreateDIBSection(
+2026-12-15T02:09:43.0944844Z [0m[31m-                null_mut(),
+2026-12-15T02:09:43.0945467Z [0m[31m-                &raw const bmi,
+2026-12-15T02:09:43.0946080Z [0m[31m-                0,
+2026-12-15T02:09:43.0946628Z [0m[31m-                &raw mut bits,
+2026-12-15T02:09:43.0947220Z [0m[31m-                null_mut(),
+2026-12-15T02:09:43.0947855Z [0m[31m-                0,
+2026-12-15T02:09:43.0948331Z [0m[31m-            );
+2026-12-15T02:09:43.0948837Z [0m[32m+            let color =
+2026-12-15T02:09:43.0949773Z [0m[32m+                CreateDIBSection(null_mut(), &raw const bmi, 0, &raw mut bits, null_mut(), 0);
+2026-12-15T02:09:43.0950789Z [0m             if color.is_null() || bits.is_null() {
+2026-12-15T02:09:43.0951406Z                  return null_mut();
+2026-12-15T02:09:43.0951914Z              }
+2026-12-15T02:09:43.0952447Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\win_shell.rs:752:
+2026-12-15T02:09:43.0953098Z  
+2026-12-15T02:09:43.0953700Z              // SAFETY: Resolves documented WinRT entry points from `combase.dll`.
+2026-12-15T02:09:43.0954596Z              let (ro_get_factory, create_hstr, delete_hstr) = unsafe {
+2026-12-15T02:09:43.0955821Z [31m-                let f1 = *combase.get::<RoGetFactoryFn>(b"RoGetActivationFactory\0").ok()?;
+2026-12-15T02:09:43.0957102Z [0m[31m-                let f2 = *combase.get::<WinCreateStrFn>(b"WindowsCreateString\0").ok()?;
+2026-12-15T02:09:43.0958409Z [0m[31m-                let f3 = *combase.get::<WinDeleteStrFn>(b"WindowsDeleteString\0").ok()?;
+2026-12-15T02:09:43.0959358Z [0m[32m+                let f1 = *combase
+2026-12-15T02:09:43.0961974Z [0m[32m+                    .get::<RoGetFactoryFn>(b"RoGetActivationFactory\0")
+2026-12-15T02:09:43.0962958Z [0m[32m+                    .ok()?;
+2026-12-15T02:09:43.0963592Z [0m[32m+                let f2 = *combase
+2026-12-15T02:09:43.0964512Z [0m[32m+                    .get::<WinCreateStrFn>(b"WindowsCreateString\0")
+2026-12-15T02:09:43.0965313Z [0m[32m+                    .ok()?;
+2026-12-15T02:09:43.0965918Z [0m[32m+                let f3 = *combase
+2026-12-15T02:09:43.0966800Z [0m[32m+                    .get::<WinDeleteStrFn>(b"WindowsDeleteString\0")
+2026-12-15T02:09:43.0967566Z [0m[32m+                    .ok()?;
+2026-12-15T02:09:43.0968155Z [0m                 (f1, f2, f3)
+2026-12-15T02:09:43.0968647Z              };
+2026-12-15T02:09:43.0969042Z  
+2026-12-15T02:09:43.0969527Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\win_shell.rs:761:
+2026-12-15T02:09:43.0970409Z              let class_w = to_wide("Windows.Media.SystemMediaTransportControls");
+2026-12-15T02:09:43.0971685Z              let mut hclass: HSTRING = null_mut();
+2026-12-15T02:09:43.0972408Z              // SAFETY: Valid UTF-16 class name and output pointer.
+2026-12-15T02:09:43.0973549Z [31m-            if unsafe { create_hstr(class_w.as_ptr(), (class_w.len() - 1) as u32, &raw mut hclass) }
+2026-12-15T02:09:43.0974528Z [0m[31m-                < 0
+2026-12-15T02:09:43.0975130Z [0m[32m+            if unsafe {
+2026-12-15T02:09:43.0975739Z [0m[32m+                create_hstr(
+2026-12-15T02:09:43.0976660Z [0m[32m+                    class_w.as_ptr(),
+2026-12-15T02:09:43.0977534Z [0m[32m+                    (class_w.len() - 1) as u32,
+2026-12-15T02:09:43.0978527Z [0m[32m+                    &raw mut hclass,
+2026-12-15T02:09:43.0979712Z [0m[32m+                )
+2026-12-15T02:09:43.0980208Z [0m[32m+            } < 0
+2026-12-15T02:09:43.0980681Z [0m             {
+2026-12-15T02:09:43.0981077Z                  return None;
+2026-12-15T02:09:43.0981512Z              }
+2026-12-15T02:09:43.0982010Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\win_shell.rs:1070:
+2026-12-15T02:09:43.0982699Z              let tip = if self.media.private_mode {
+2026-12-15T02:09:43.0983321Z                  "yt-rs (Private Session)".to_owned()
+2026-12-15T02:09:43.0984067Z              } else if self.media.has_media && !self.media.title.is_empty() {
+2026-12-15T02:09:43.0985142Z [31m-                let st = if self.media.paused { "Paused" } else { "Playing" };
+2026-12-15T02:09:43.0986094Z [0m[32m+                let st = if self.media.paused {
+2026-12-15T02:09:43.0986813Z [0m[32m+                    "Paused"
+2026-12-15T02:09:43.0987427Z [0m[32m+                } else {
+2026-12-15T02:09:43.0988034Z [0m[32m+                    "Playing"
+2026-12-15T02:09:43.0988686Z [0m[32m+                };
+2026-12-15T02:09:43.0989472Z [0m                 format!("yt-rs — {st}: {}", self.media.title)
+2026-12-15T02:09:43.1018775Z              } else {
+2026-12-15T02:09:43.1019431Z                  "yt-rs".to_owned()
+2026-12-15T02:09:43.1020145Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\win_shell.rs:1234:
+2026-12-15T02:09:43.1020827Z                      }
+2026-12-15T02:09:43.1021366Z                      ShellCommand::SetSmtcEnabled(on) => {
+2026-12-15T02:09:43.1022022Z                          self.smtc_enabled = on;
+2026-12-15T02:09:43.1022721Z [31m-                        if !on
+2026-12-15T02:09:43.1023454Z [0m[31m-                            && let Some(smtc) = &mut self.smtc
+2026-12-15T02:09:43.1024215Z [0m[31m-                        {
+2026-12-15T02:09:43.1024974Z [0m[32m+                        if !on && let Some(smtc) = &mut self.smtc {
+2026-12-15T02:09:43.1025782Z [0m                             smtc.clear();
+2026-12-15T02:09:43.1026346Z                          }
+2026-12-15T02:09:43.1026872Z                          self.sync_media_outputs();
+2026-12-15T02:09:43.1027577Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\platform\win_shell.rs:1378:
+2026-12-15T02:09:43.1028221Z      }
+2026-12-15T02:09:43.1028604Z  
+2026-12-15T02:09:43.1029282Z      impl WinShellHandle {
+2026-12-15T02:09:43.1029923Z [31m-        pub fn start(
+2026-12-15T02:09:43.1030570Z [0m[31m-            tx: Sender<PlatformEvent>,
+2026-12-15T02:09:43.1031338Z [0m[31m-            wake: Arc<dyn Fn() + Send + Sync>,
+2026-12-15T02:09:43.1032035Z [0m[31m-        ) -> Option<Self> {
+2026-12-15T02:09:43.1033077Z [0m[32m+        pub fn start(tx: Sender<PlatformEvent>, wake: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
+2026-12-15T02:09:43.1034383Z [0m             let (cmd_tx, cmd_rx) = mpsc::channel::<ShellCommand>();
+2026-12-15T02:09:43.1035199Z              let (ready_tx, ready_rx) = mpsc::channel::<isize>();
+2026-12-15T02:09:43.1035967Z              let hwnd_atomic = Arc::new(AtomicIsize::new(0));
+2026-12-15T02:09:43.2648011Z Diff in \\?\D:\a\yt-rs2\yt-rs2\src\ui\helpers.rs:8:
+2026-12-15T02:09:43.2649071Z  };
+2026-12-15T02:09:43.2649652Z  use crate::backend::BrowseTab;
+2026-12-15T02:09:43.2650448Z  use crate::mpv::{AudioDeviceEntry, PlaybackStatus, ToneMapping};
+2026-12-15T02:09:43.2651695Z [31m-use crate::storage::{
+2026-12-15T02:09:43.2652727Z [0m[31m-    AutoplayPolicy, CloseBehavior, CollectionKind, RepeatMode, SubscriptionSort,
+2026-12-15T02:09:43.2653798Z [0m[31m-};
+2026-12-15T02:09:43.2655110Z [0m[32m+use crate::storage::{AutoplayPolicy, CloseBehavior, CollectionKind, RepeatMode, SubscriptionSort};
+2026-12-15T02:09:43.2656534Z [0m use crate::streams::net::{BufferProfile, PowerMode};
+2026-12-15T02:09:43.2657923Z  use crate::streams::quality::{AudioTrackChoice, QualityMode};
+2026-12-15T02:09:43.2658678Z  
+2026-12-15T02:09:43.7535802Z ##[error]Process completed with exit code 1.
+2026-12-15T02:09:43.7853230Z Post job cleanup.
+2026-12-15T02:09:44.0643876Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-15T02:09:44.1758330Z git version 2.56.1.windows.2
+2026-12-15T02:09:44.1858461Z Temporarily overriding HOME='D:\a\_temp\4de281e1-f7ab-48d1-9f40-fa17921257dc' before making global git config changes
+2026-12-15T02:09:44.1859842Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-15T02:09:44.1870368Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\yt-rs2\yt-rs2
+2026-12-15T02:09:44.2318812Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-15T02:09:44.2745787Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-15T02:09:44.9608766Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-15T02:09:44.9955124Z http.https://github.com/.extraheader
+2026-12-15T02:09:45.0006131Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all http.https://github.com/.extraheader
+2026-12-15T02:09:45.0587743Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-15T02:09:45.6631623Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-15T02:09:45.7010850Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-15T02:09:46.3418917Z Cleaning up orphan processes
+2026-12-15T02:09:46.3564691Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

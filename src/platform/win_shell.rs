@@ -26,10 +26,7 @@ pub struct WinShellHandle;
 
 #[cfg(not(windows))]
 impl WinShellHandle {
-    pub fn start(
-        _tx: Sender<PlatformEvent>,
-        _wake: Arc<dyn Fn() + Send + Sync>,
-    ) -> Option<Self> {
+    pub fn start(_tx: Sender<PlatformEvent>, _wake: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
         None
     }
 
@@ -325,10 +322,7 @@ mod imp {
         fn DestroyIcon(icon: HICON) -> i32;
         fn RegisterHotKey(hwnd: HWND, id: i32, mods: u32, vk: u32) -> i32;
         fn UnregisterHotKey(hwnd: HWND, id: i32) -> i32;
-        fn EnumWindows(
-            cb: unsafe extern "system" fn(HWND, isize) -> i32,
-            lparam: isize,
-        ) -> i32;
+        fn EnumWindows(cb: unsafe extern "system" fn(HWND, isize) -> i32, lparam: isize) -> i32;
         fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: HWND) -> i32;
         fn OpenClipboard(hwnd: HWND) -> i32;
@@ -351,13 +345,7 @@ mod imp {
             section: *mut c_void,
             offset: u32,
         ) -> HBITMAP;
-        fn CreateBitmap(
-            w: i32,
-            h: i32,
-            planes: u32,
-            bpp: u32,
-            bits: *const c_void,
-        ) -> HBITMAP;
+        fn CreateBitmap(w: i32, h: i32, planes: u32, bpp: u32, bits: *const c_void) -> HBITMAP;
         fn DeleteObject(obj: *mut c_void) -> i32;
     }
 
@@ -405,7 +393,11 @@ mod imp {
 
     fn copy_wide_into<const N: usize>(dst: &mut [u16; N], src: &str) {
         dst.fill(0);
-        for (slot, unit) in dst.iter_mut().take(N.saturating_sub(1)).zip(src.encode_utf16()) {
+        for (slot, unit) in dst
+            .iter_mut()
+            .take(N.saturating_sub(1))
+            .zip(src.encode_utf16())
+        {
             *slot = unit;
         }
     }
@@ -432,14 +424,8 @@ mod imp {
         let mut bits: *mut c_void = null_mut();
         // SAFETY: Standard Win32 DIB creation for 32x32 BGRA icon bitmap.
         unsafe {
-            let color = CreateDIBSection(
-                null_mut(),
-                &raw const bmi,
-                0,
-                &raw mut bits,
-                null_mut(),
-                0,
-            );
+            let color =
+                CreateDIBSection(null_mut(), &raw const bmi, 0, &raw mut bits, null_mut(), 0);
             if color.is_null() || bits.is_null() {
                 return null_mut();
             }
@@ -752,17 +738,28 @@ mod imp {
 
             // SAFETY: Resolves documented WinRT entry points from `combase.dll`.
             let (ro_get_factory, create_hstr, delete_hstr) = unsafe {
-                let f1 = *combase.get::<RoGetFactoryFn>(b"RoGetActivationFactory\0").ok()?;
-                let f2 = *combase.get::<WinCreateStrFn>(b"WindowsCreateString\0").ok()?;
-                let f3 = *combase.get::<WinDeleteStrFn>(b"WindowsDeleteString\0").ok()?;
+                let f1 = *combase
+                    .get::<RoGetFactoryFn>(b"RoGetActivationFactory\0")
+                    .ok()?;
+                let f2 = *combase
+                    .get::<WinCreateStrFn>(b"WindowsCreateString\0")
+                    .ok()?;
+                let f3 = *combase
+                    .get::<WinDeleteStrFn>(b"WindowsDeleteString\0")
+                    .ok()?;
                 (f1, f2, f3)
             };
 
             let class_w = to_wide("Windows.Media.SystemMediaTransportControls");
             let mut hclass: HSTRING = null_mut();
             // SAFETY: Valid UTF-16 class name and output pointer.
-            if unsafe { create_hstr(class_w.as_ptr(), (class_w.len() - 1) as u32, &raw mut hclass) }
-                < 0
+            if unsafe {
+                create_hstr(
+                    class_w.as_ptr(),
+                    (class_w.len() - 1) as u32,
+                    &raw mut hclass,
+                )
+            } < 0
             {
                 return None;
             }
@@ -1070,7 +1067,11 @@ mod imp {
             let tip = if self.media.private_mode {
                 "yt-rs (Private Session)".to_owned()
             } else if self.media.has_media && !self.media.title.is_empty() {
-                let st = if self.media.paused { "Paused" } else { "Playing" };
+                let st = if self.media.paused {
+                    "Paused"
+                } else {
+                    "Playing"
+                };
                 format!("yt-rs — {st}: {}", self.media.title)
             } else {
                 "yt-rs".to_owned()
@@ -1234,9 +1235,7 @@ mod imp {
                     }
                     ShellCommand::SetSmtcEnabled(on) => {
                         self.smtc_enabled = on;
-                        if !on
-                            && let Some(smtc) = &mut self.smtc
-                        {
+                        if !on && let Some(smtc) = &mut self.smtc {
                             smtc.clear();
                         }
                         self.sync_media_outputs();
@@ -1378,10 +1377,7 @@ mod imp {
     }
 
     impl WinShellHandle {
-        pub fn start(
-            tx: Sender<PlatformEvent>,
-            wake: Arc<dyn Fn() + Send + Sync>,
-        ) -> Option<Self> {
+        pub fn start(tx: Sender<PlatformEvent>, wake: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
             let (cmd_tx, cmd_rx) = mpsc::channel::<ShellCommand>();
             let (ready_tx, ready_rx) = mpsc::channel::<isize>();
             let hwnd_atomic = Arc::new(AtomicIsize::new(0));

@@ -8,12 +8,9 @@ use crate::mpv::state::PlaybackPhase;
 use crate::platform::autostart;
 use crate::platform::cli::{CliLaunch, is_allowed_drop_file};
 use crate::platform::deeplink::{
-    DeepLinkTarget, is_protocol_registered, parse_deep_link, register_protocol,
-    unregister_protocol,
+    DeepLinkTarget, is_protocol_registered, parse_deep_link, register_protocol, unregister_protocol,
 };
-use crate::platform::events::{
-    DesktopBridge, MediaSnapshot, NotificationCategory, PlatformEvent,
-};
+use crate::platform::events::{DesktopBridge, MediaSnapshot, NotificationCategory, PlatformEvent};
 use crate::platform::instance::IpcCommand;
 use crate::platform::power::AwakeMode;
 use crate::platform::window::{clamp_rect_to_monitors, visible_monitors};
@@ -88,8 +85,10 @@ pub fn desired_awake_mode(
     }
     if mode.renders_video() && keep_display_awake {
         AwakeMode::Display
-    } else if matches!(mode, PresentationMode::BackgroundAudio | PresentationMode::MiniPlayer)
-        && background_playback
+    } else if matches!(
+        mode,
+        PresentationMode::BackgroundAudio | PresentationMode::MiniPlayer
+    ) && background_playback
     {
         AwakeMode::System
     } else {
@@ -606,8 +605,7 @@ impl YtApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
 
-        let actively_playing =
-            self.playback.phase == PlaybackPhase::Playing && !self.status.paused;
+        let actively_playing = self.playback.phase == PlaybackPhase::Playing && !self.status.paused;
         let awake = desired_awake_mode(
             mode,
             actively_playing,
@@ -685,11 +683,7 @@ impl YtApp {
         }
     }
 
-    pub(super) fn push_shortcut_action(
-        &self,
-        action: ShortcutAction,
-        acts: &mut Vec<UiAction>,
-    ) {
+    pub(super) fn push_shortcut_action(&self, action: ShortcutAction, acts: &mut Vec<UiAction>) {
         let has_watch = self.watch.is_some();
         match action {
             ShortcutAction::NavBack => acts.push(UiAction::Back),

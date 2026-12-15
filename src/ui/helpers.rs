@@ -8,9 +8,7 @@ use crate::api::{
 };
 use crate::backend::BrowseTab;
 use crate::mpv::{AudioDeviceEntry, PlaybackStatus, ToneMapping};
-use crate::storage::{
-    AutoplayPolicy, CloseBehavior, CollectionKind, RepeatMode, SubscriptionSort,
-};
+use crate::storage::{AutoplayPolicy, CloseBehavior, CollectionKind, RepeatMode, SubscriptionSort};
 use crate::streams::net::{BufferProfile, PowerMode};
 use crate::streams::quality::{AudioTrackChoice, QualityMode};
 

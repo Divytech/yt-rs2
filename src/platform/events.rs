@@ -123,11 +123,7 @@ pub struct DesktopBridge {
 }
 
 impl DesktopBridge {
-    pub fn start(
-        wake: Arc<dyn Fn() + Send + Sync>,
-        start_ipc: bool,
-        cfg: &DesktopConfig,
-    ) -> Self {
+    pub fn start(wake: Arc<dyn Fn() + Send + Sync>, start_ipc: bool, cfg: &DesktopConfig) -> Self {
         let caps = PlatformCapabilities::detect();
         let (tx, rx) = mpsc::channel::<PlatformEvent>();
         let shell = WinShellHandle::start(tx.clone(), Arc::clone(&wake));

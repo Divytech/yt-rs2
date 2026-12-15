@@ -1070,8 +1070,7 @@ impl YtApp {
         if diagnostics::trace_enabled() && !self.lib.private_mode {
             eprintln!("[yt-rs error] {err}");
         }
-        if (self.minimized_since.is_some() || self.desktop.hidden_to_tray)
-            && !self.lib.private_mode
+        if (self.minimized_since.is_some() || self.desktop.hidden_to_tray) && !self.lib.private_mode
         {
             let msg = err.user_message();
             if !msg.is_empty() {

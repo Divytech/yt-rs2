@@ -166,7 +166,11 @@ fn connect_discord() -> Option<Box<dyn IpcTransport>> {
     {
         for i in 0..10 {
             let path = format!(r"\\.\pipe\discord-ipc-{i}");
-            if let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(path) {
+            if let Ok(f) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+            {
                 return Some(Box::new(f));
             }
         }

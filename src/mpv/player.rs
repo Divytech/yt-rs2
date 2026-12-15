@@ -546,7 +546,10 @@ impl MpvPlayer {
         // SAFETY: `args` is NULL-terminated and valid for the duration of `mpv_command`.
         let rc = unsafe { (self.core.api.command)(self.core.mpv, args.as_ptr()) };
         if rc < 0 {
-            Err(format!("mpv audio-only loadfile: {}", self.core.api.err(rc)))
+            Err(format!(
+                "mpv audio-only loadfile: {}",
+                self.core.api.err(rc)
+            ))
         } else {
             Ok((audio_uri, stream_epoch))
         }
