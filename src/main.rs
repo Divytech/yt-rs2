@@ -178,6 +178,7 @@ fn main() -> eframe::Result {
         viewport: vp,
         ..Default::default()
     };
+    platform::init_app_identity();
     eframe::run_native(
         "yt-rs",
         options,

@@ -605,6 +605,14 @@ impl YtApp {
                     return;
                 }
                 self.on_video_switching();
+                if let Some(mpv) = &mut self.mpv {
+                    mpv.stop();
+                }
+                self.status.time_pos = 0.0;
+                self.status.duration = 0.0;
+                self.status.width = 0;
+                self.status.height = 0;
+                self.status.buffered_ranges.clear();
                 self.watch_gen = self.watch_gen.wrapping_add(1);
                 self.comments_gen = self.comments_gen.wrapping_add(1);
                 self.captions_gen = self.captions_gen.wrapping_add(1);

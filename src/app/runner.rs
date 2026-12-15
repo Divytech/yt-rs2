@@ -196,6 +196,7 @@ impl YtApp {
         let gpu_gl_ms = self.mpv.as_ref().and_then(|m| m.last_gpu_ms());
         let watch_props = WatchPageProps {
             tex_id,
+            active_video_id: route.watch_id(),
             watch: self.watch.as_ref(),
             loading_watch: self.loading_watch,
             loading_related: self.loading_related,
@@ -279,7 +280,13 @@ impl YtApp {
         };
 
         if self.fullscreen && route.watch_id().is_some() {
-            fullscreen_watch_page(ui, &watch_props, &mut self.video_size_px, &mut acts);
+            fullscreen_watch_page(
+                ui,
+                &watch_props,
+                &mut self.video_size_px,
+                &mut self.thumbs,
+                &mut acts,
+            );
         } else {
             let filters_active = !self.lib.bypass_filters
                 && (self.lib.hide_shorts

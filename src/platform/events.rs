@@ -97,9 +97,12 @@ impl PlatformCapabilities {
 #[derive(PartialEq, Eq)]
 struct MediaSyncKey {
     video_id: String,
+    has_media: bool,
     playing: bool,
     paused: bool,
     loading: bool,
+    can_next: bool,
+    can_prev: bool,
     private_mode: bool,
     pip_active: bool,
     always_on_top: bool,
@@ -207,9 +210,12 @@ impl DesktopBridge {
         };
         let key = MediaSyncKey {
             video_id: snap.video_id.clone(),
+            has_media: snap.has_media,
             playing: snap.playing,
             paused: snap.paused,
             loading: snap.loading,
+            can_next: snap.can_next,
+            can_prev: snap.can_prev,
             private_mode: snap.private_mode,
             pip_active: snap.pip_active,
             always_on_top: snap.always_on_top,

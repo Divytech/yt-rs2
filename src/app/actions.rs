@@ -198,11 +198,7 @@ impl YtApp {
                 }
                 UiAction::PlayQueued(index) => self.play_queued(index, ctx),
                 UiAction::PrevQueue => self.prev_queue_video(ctx),
-                UiAction::NextQueue => {
-                    if let Some(next_id) = self.next_queue_video() {
-                        self.play_queue_video(next_id, ctx);
-                    }
-                }
+                UiAction::NextQueue => self.play_next_video(ctx),
                 UiAction::MoveQueued { index, up } => self.move_queued(index, up),
                 UiAction::RemoveQueued(index) => self.remove_queued(index),
                 UiAction::ClearQueue => {
@@ -284,6 +280,7 @@ impl YtApp {
                         self.flush_playback_progress(true);
                     }
                     self.playback.user_paused = next_paused;
+                    self.status.paused = next_paused;
                     if let Some(mpv) = &self.mpv {
                         mpv.set_paused(next_paused);
                     }

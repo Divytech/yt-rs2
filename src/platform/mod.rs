@@ -326,6 +326,11 @@ pub fn read_clipboard_text() -> Option<String> {
     }
 }
 
+/// Registers user-scoped OS app identity (Windows AUMID + DisplayName) before window creation.
+pub fn init_app_identity() {
+    win_shell::init_app_identity();
+}
+
 /// Encodes a Rust string as a NUL-terminated UTF-16 buffer for Win32 wide APIs.
 #[cfg(windows)]
 pub(crate) fn to_wide(s: &str) -> Vec<u16> {

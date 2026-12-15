@@ -880,14 +880,91 @@ impl YtApp {
         }
     }
 
-    pub(super) fn prev_queue_video(&mut self, ctx: &egui::Context) {
-        let Some(cur) = self.lib.queue_idx else {
-            return;
+    fn prev_watch_hist_idx(&self) -> Option<usize> {
+        let cur_vid = self.current_route().watch_id();
+        (0..self.hist_idx).rev().find(|&i| {
+            self.history
+                .get(i)
+                .and_then(|r| r.watch_id())
+                .is_some_and(|id| Some(id) != cur_vid)
+        })
+    }
+
+    fn next_watch_hist_idx(&self) -> Option<usize> {
+        let cur_vid = self.current_route().watch_id();
+        ((self.hist_idx + 1)..self.history.len()).find(|&i| {
+            self.history
+                .get(i)
+                .and_then(|r| r.watch_id())
+                .is_some_and(|id| Some(id) != cur_vid)
+        })
+    }
+
+    fn next_related_video_id(&self) -> Option<String> {
+        let w = self.watch.as_ref()?;
+        let cur_vid = w.streams.video_id.as_str();
+        w.details
+            .related
+            .iter()
+            .find(|c| {
+                !c.unavailable
+                    && is_video_id(&c.id)
+                    && c.id != cur_vid
+                    && !self.lib.unavailable_skipped.contains(&c.id)
+            })
+            .map(|c| c.id.clone())
+    }
+
+    pub(super) fn can_go_prev_video(&self) -> bool {
+        let has_prev_q = self.lib.queue_idx.is_some_and(|cur| {
+            cur > 0 || (self.lib.repeat_mode == RepeatMode::All && self.lib.queue.len() > 1)
+        });
+        has_prev_q || self.prev_watch_hist_idx().is_some() || self.status.time_pos > 3.0
+    }
+
+    pub(super) fn can_go_next_video(&self) -> bool {
+        let qlen = self.lib.queue.len();
+        let has_next_q = if qlen == 0 {
+            false
+        } else if self.lib.repeat_mode == RepeatMode::All {
+            qlen > 1
+        } else {
+            self.lib.queue_idx.is_none_or(|idx| idx + 1 < qlen)
         };
-        if let Some(prev) = cur.checked_sub(1) {
-            self.play_queued(prev, ctx);
-        } else if self.lib.repeat_mode == RepeatMode::All && !self.lib.queue.is_empty() {
-            self.play_queued(self.lib.queue.len() - 1, ctx);
+        let has_fallback =
+            self.next_watch_hist_idx().is_some() || self.next_related_video_id().is_some();
+        has_next_q || has_fallback
+    }
+
+    pub(super) fn prev_queue_video(&mut self, ctx: &egui::Context) {
+        if let Some(cur) = self.lib.queue_idx {
+            if let Some(prev) = cur.checked_sub(1) {
+                self.play_queued(prev, ctx);
+                return;
+            }
+            if self.lib.repeat_mode == RepeatMode::All && self.lib.queue.len() > 1 {
+                self.play_queued(self.lib.queue.len() - 1, ctx);
+                return;
+            }
+        }
+        if let Some(prev_idx) = self.prev_watch_hist_idx() {
+            self.hist_idx = prev_idx;
+            let route = self.current_route().clone();
+            self.activate_route(route, ctx);
+        } else if self.watch.is_some() && self.status.time_pos > 3.0 {
+            self.restart_current_video();
+        }
+    }
+
+    pub(super) fn play_next_video(&mut self, ctx: &egui::Context) {
+        if let Some(next_id) = self.next_queue_video() {
+            self.play_queue_video(next_id, ctx);
+        } else if let Some(next_idx) = self.next_watch_hist_idx() {
+            self.hist_idx = next_idx;
+            let route = self.current_route().clone();
+            self.activate_route(route, ctx);
+        } else if let Some(rel_id) = self.next_related_video_id() {
+            self.navigate(Route::Watch(rel_id), ctx);
         }
     }
 

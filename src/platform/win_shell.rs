@@ -16,7 +16,10 @@ pub enum ShellCommand {
 }
 
 #[cfg(windows)]
-pub use imp::{WinShellHandle, read_clipboard_text};
+pub use imp::{WinShellHandle, init_app_identity, read_clipboard_text};
+
+#[cfg(not(windows))]
+pub fn init_app_identity() {}
 
 #[cfg(not(windows))]
 pub struct WinShellHandle;
@@ -126,6 +129,16 @@ mod imp {
     const TBPF_INDETERMINATE: u32 = 0x1;
     const TBPF_NORMAL: u32 = 0x2;
     const TBPF_PAUSED: u32 = 0x8;
+
+    const GW_OWNER: u32 = 4;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+
+    type HKEY = *mut c_void;
+    const HKEY_CURRENT_USER: HKEY = 0x8000_0001usize as HKEY;
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_SZ: u32 = 1;
+    const APP_USER_MODEL_ID: &str = "yt-rs.Desktop";
 
     const S_OK: HRESULT = 0;
     const E_NOINTERFACE: HRESULT = 0x8000_4002u32 as i32;
@@ -338,6 +351,9 @@ mod imp {
         fn EnumWindows(cb: unsafe extern "system" fn(HWND, isize) -> i32, lparam: isize) -> i32;
         fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: HWND) -> i32;
+        fn IsWindow(hwnd: HWND) -> i32;
+        fn GetWindow(hwnd: HWND, cmd: u32) -> HWND;
+        fn GetWindowTextW(hwnd: HWND, buf: *mut u16, max_count: i32) -> i32;
         fn OpenClipboard(hwnd: HWND) -> i32;
         fn CloseClipboard() -> i32;
         fn GetClipboardData(format: u32) -> HGLOBAL;
@@ -346,6 +362,71 @@ mod imp {
     #[link(name = "shell32")]
     unsafe extern "system" {
         fn Shell_NotifyIconW(msg: u32, data: *mut NotifyIconDataW) -> i32;
+        fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> HRESULT;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegCreateKeyExW(
+            hkey: HKEY,
+            sub_key: *const u16,
+            reserved: u32,
+            class: *const u16,
+            options: u32,
+            sam: u32,
+            sec: *mut c_void,
+            result: *mut HKEY,
+            disposition: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            hkey: HKEY,
+            value_name: *const u16,
+            reserved: u32,
+            typ: u32,
+            data: *const u8,
+            cb_data: u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: HKEY) -> i32;
+    }
+
+    /// Registers a user-scoped HKCU AppUserModelId DisplayName and stamps the process AUMID
+    /// before any window or SMTC session is created so Windows 10/11 displays "yt-rs".
+    pub fn init_app_identity() {
+        let sub_w = to_wide(&format!(r"Software\Classes\AppUserModelId\{APP_USER_MODEL_ID}"));
+        let name_w = to_wide("DisplayName");
+        let val_w = to_wide("yt-rs");
+        let aumid_w = to_wide(APP_USER_MODEL_ID);
+        // SAFETY: Non-elevated HKCU registry write + process-wide AUMID call before UI start.
+        unsafe {
+            let mut hkey: HKEY = null_mut();
+            let rc = RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                sub_w.as_ptr(),
+                0,
+                null(),
+                0,
+                KEY_SET_VALUE,
+                null_mut(),
+                &raw mut hkey,
+                null_mut(),
+            );
+            if rc == 0 && !hkey.is_null() {
+                let bytes = std::slice::from_raw_parts(
+                    val_w.as_ptr().cast::<u8>(),
+                    val_w.len() * std::mem::size_of::<u16>(),
+                );
+                RegSetValueExW(
+                    hkey,
+                    name_w.as_ptr(),
+                    0,
+                    REG_SZ,
+                    bytes.as_ptr(),
+                    bytes.len() as u32,
+                );
+                RegCloseKey(hkey);
+            }
+            SetCurrentProcessExplicitAppUserModelID(aumid_w.as_ptr());
+        }
     }
 
     #[link(name = "gdi32")]
@@ -496,7 +577,22 @@ mod imp {
             // SAFETY: Win32 window queries on valid enumerated HWND.
             unsafe {
                 GetWindowThreadProcessId(hwnd, &raw mut pid);
-                if pid == s.pid && IsWindowVisible(hwnd) != 0 {
+                if pid != s.pid || IsWindowVisible(hwnd) == 0 {
+                    return 1;
+                }
+                if !GetWindow(hwnd, GW_OWNER).is_null() {
+                    return 1;
+                }
+                if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0 {
+                    return 1;
+                }
+                let mut buf = [0u16; 256];
+                let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                if len <= 0 {
+                    return 1;
+                }
+                let title = String::from_utf16_lossy(&buf[..len as usize]);
+                if title.contains("yt-rs") && !title.starts_with("PiP —") {
                     s.found = hwnd;
                     return 0;
                 }
@@ -581,7 +677,8 @@ mod imp {
                 (TBPF_NOPROGRESS, 0)
             };
 
-            if state != self.last_state {
+            let state_changed = state != self.last_state;
+            if state_changed {
                 self.last_state = state;
                 // SAFETY: Slot 10 is `ITaskbarList3::SetProgressState`.
                 unsafe {
@@ -591,7 +688,9 @@ mod imp {
                     func(self.ptr.cast(), hwnd, state);
                 }
             }
-            if matches!(state, TBPF_NORMAL | TBPF_PAUSED) && permille != self.last_permille {
+            if matches!(state, TBPF_NORMAL | TBPF_PAUSED)
+                && (state_changed || permille != self.last_permille)
+            {
                 self.last_permille = permille;
                 // SAFETY: Slot 9 is `ITaskbarList3::SetProgressValue`.
                 unsafe {
@@ -1272,7 +1371,7 @@ mod imp {
                         MF_STRING | MF_GRAYED
                     },
                     MENU_PREV,
-                    "Previous in Queue",
+                    "Previous Video",
                 );
                 add(
                     if self.media.can_next {
@@ -1281,7 +1380,7 @@ mod imp {
                         MF_STRING | MF_GRAYED
                     },
                     MENU_NEXT,
-                    "Next in Queue",
+                    "Next Video",
                 );
                 add(media_flags, MENU_STOP, "Stop Playback");
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -1356,6 +1455,9 @@ mod imp {
             }
             if let Some(smtc) = &mut self.smtc {
                 smtc.sync(self.smtc_enabled, &self.media);
+            }
+            if self.main_hwnd.is_some_and(|h| unsafe { IsWindow(h) == 0 }) {
+                self.main_hwnd = None;
             }
             if self.main_hwnd.is_none() {
                 self.main_hwnd = find_main_app_hwnd(self.hwnd);

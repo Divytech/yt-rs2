@@ -42,6 +42,7 @@ pub struct NavBarProps<'a> {
 
 pub struct WatchPageProps<'a> {
     pub tex_id: Option<egui::TextureId>,
+    pub active_video_id: Option<&'a str>,
     pub watch: Option<&'a WatchLoad>,
     pub loading_watch: bool,
     pub loading_related: bool,
@@ -118,7 +119,9 @@ pub struct WatchPageProps<'a> {
 pub fn video_viewport(
     ui: &mut Ui,
     tex_id: Option<egui::TextureId>,
-    size: Vec2,
+    stage_size: Vec2,
+    video_w: i32,
+    video_h: i32,
     caption_cues: &[CaptionCue],
     time_pos: f64,
     sub_scale: f32,
@@ -132,19 +135,23 @@ pub fn video_viewport(
     pip_open: bool,
     audio_only: bool,
     always_on_top: bool,
+    loading: bool,
     video_id: Option<&str>,
+    thumbs: Option<&mut ThumbCache>,
     acts: &mut Vec<UiAction>,
 ) {
+    let draw_size = fit_aspect(stage_size, video_w, video_h);
     let ppp = ui.ctx().pixels_per_point();
-    let target_px = [(size.x * ppp).round() as i32, (size.y * ppp).round() as i32];
+    let target_px = [(draw_size.x * ppp).round() as i32, (draw_size.y * ppp).round() as i32];
     if target_px[0] > 0 && target_px[1] > 0 && !pip_open && !audio_only {
         *video_size_px = target_px;
     }
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+    let (stage_rect, resp) = ui.allocate_exact_size(stage_size, Sense::click());
+    let rect = egui::Rect::from_center_size(stage_rect.center(), draw_size);
+    ui.painter().rect_filled(stage_rect, 0.0, Color32::BLACK);
     if audio_only {
         ui.painter().text(
-            rect.center(),
+            stage_rect.center(),
             egui::Align2::CENTER_CENTER,
             "Audio-Only Mode — Video stream disabled",
             egui::FontId::proportional(15.0),
@@ -152,7 +159,7 @@ pub fn video_viewport(
         );
     } else if pip_open {
         ui.painter().text(
-            rect.center(),
+            stage_rect.center(),
             egui::Align2::CENTER_CENTER,
             "Playing in Picture-in-Picture window (click to return)",
             egui::FontId::proportional(15.0),
@@ -161,6 +168,21 @@ pub fn video_viewport(
     } else if let Some(id) = tex_id {
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         ui.painter().image(id, rect, uv, Color32::WHITE);
+    } else if let Some(vid) = video_id.filter(|v| crate::api::is_video_id(v)) {
+        if let Some(cache) = thumbs {
+            let thumb_url = format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg");
+            cache.paint(ui, rect, &thumb_url, 0.0);
+        }
+        if loading {
+            ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 110));
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Loading...",
+                egui::FontId::proportional(15.0),
+                Color32::from_gray(235),
+            );
+        }
     }
     if !audio_only
         && !pip_open
@@ -662,6 +684,7 @@ pub fn fullscreen_watch_page(
     ui: &mut Ui,
     props: &WatchPageProps<'_>,
     video_size_px: &mut [i32; 2],
+    thumbs: &mut ThumbCache,
     acts: &mut Vec<UiAction>,
 ) {
     let mut ctrl = build_watch_controls(props);
@@ -672,29 +695,34 @@ pub fn fullscreen_watch_page(
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(Color32::BLACK))
         .show(ui, |ui| {
-            let size = fit_aspect(ui.available_size(), props.status.width, props.status.height);
-            ui.centered_and_justified(|ui| {
-                video_viewport(
-                    ui,
-                    props.tex_id,
-                    size,
-                    props.caption_cues,
-                    props.status.time_pos,
-                    props.sub_font_scale,
-                    props.sub_bottom_margin,
-                    props.sub_bg_alpha,
-                    video_size_px,
-                    props.volume,
-                    props.scroll_wheel_volume,
-                    props.status.paused,
-                    props.status.muted,
-                    props.pip_open,
-                    props.audio_only,
-                    props.always_on_top,
-                    props.watch.map(|w| w.streams.video_id.as_str()),
-                    acts,
-                )
-            });
+            let stage = ui.available_size();
+            let vid = props
+                .active_video_id
+                .or_else(|| props.watch.map(|w| w.streams.video_id.as_str()));
+            video_viewport(
+                ui,
+                props.tex_id,
+                stage,
+                props.status.width,
+                props.status.height,
+                props.caption_cues,
+                props.status.time_pos,
+                props.sub_font_scale,
+                props.sub_bottom_margin,
+                props.sub_bg_alpha,
+                video_size_px,
+                props.volume,
+                props.scroll_wheel_volume,
+                props.status.paused,
+                props.status.muted,
+                props.pip_open,
+                props.audio_only,
+                props.always_on_top,
+                props.loading_watch || props.tex_id.is_none(),
+                vid,
+                Some(thumbs),
+                acts,
+            );
         });
 }
 
@@ -919,38 +947,49 @@ pub fn watch_page(
     thumbs: &mut ThumbCache,
     acts: &mut Vec<UiAction>,
 ) {
-    let wide = ui.available_width() >= 920.0;
+    let full = ui.available_rect_before_wrap();
+    let wide = full.width() >= 920.0;
+    let gap = 12.0;
+    let right_w = 340.0;
 
-    if wide {
-        egui::Panel::right("related-panel")
-            .resizable(false)
-            .exact_size(340.0)
-            .show(ui, |ui| {
-                ui.label(RichText::new("Related").size(15.0).strong());
-                ui.add_space(4.0);
-                if let Some(w) = props.watch {
-                    related_pager(ui, &w.details, props.loading_related, acts);
-                    if !w.details.related.is_empty() || !visible_related.is_empty() {
-                        related_list_scrolled(ui, visible_related, card_ctx, Some(thumbs), acts);
-                    }
-                }
-            });
-    }
+    let mut right_rect = None;
+    let main_rect = if wide {
+        let left_w = (full.width() - right_w - gap).max(320.0);
+        let left = egui::Rect::from_min_size(full.min, vec2(left_w, full.height()));
+        let right = egui::Rect::from_min_max(egui::pos2(left.max.x + gap, full.min.y), full.max);
+        ui.painter().vline(
+            left.max.x + gap * 0.5,
+            full.y_range(),
+            Stroke::new(1.0, Color32::from_gray(42)),
+        );
+        right_rect = Some(right);
+        left
+    } else {
+        full
+    };
+
+    let mut main_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(main_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    main_ui.set_clip_rect(main_rect);
 
     egui::ScrollArea::vertical()
         .id_salt("watch-main-scroll")
-        .show(ui, |ui| {
-            let avail_w = ui.available_width();
-            let player_h = (avail_w * 9.0 / 16.0).clamp(240.0, 560.0);
-            let draw = fit_aspect(
-                vec2(avail_w, player_h),
-                props.status.width,
-                props.status.height,
-            );
+        .show(&mut main_ui, |ui| {
+            let avail_w = (ui.available_width() - 10.0).max(320.0);
+            let max_h = (ui.ctx().content_rect().height() - 210.0).clamp(320.0, 760.0);
+            let player_h = (avail_w * 9.0 / 16.0).clamp(240.0, max_h);
+            let vid = props
+                .active_video_id
+                .or_else(|| props.watch.map(|w| w.streams.video_id.as_str()));
             video_viewport(
                 ui,
                 props.tex_id,
-                vec2(avail_w.min(draw.x.max(320.0)), draw.y.max(180.0)),
+                vec2(avail_w, player_h),
+                props.status.width,
+                props.status.height,
                 props.caption_cues,
                 props.status.time_pos,
                 props.sub_font_scale,
@@ -964,7 +1003,9 @@ pub fn watch_page(
                 props.pip_open,
                 props.audio_only,
                 props.always_on_top,
-                props.watch.map(|w| w.streams.video_id.as_str()),
+                props.loading_watch || props.tex_id.is_none(),
+                vid,
+                Some(thumbs),
                 acts,
             );
             ui.add_space(6.0);
@@ -1413,4 +1454,22 @@ pub fn watch_page(
                 }
             }
         });
+
+    if let Some(right) = right_rect {
+        let mut right_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(right)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        right_ui.set_clip_rect(right);
+        right_ui.label(RichText::new("Related").size(15.0).strong());
+        right_ui.add_space(4.0);
+        if let Some(w) = props.watch {
+            related_pager(&mut right_ui, &w.details, props.loading_related, acts);
+            if !w.details.related.is_empty() || !visible_related.is_empty() {
+                related_list_scrolled(&mut right_ui, visible_related, card_ctx, Some(thumbs), acts);
+            }
+        }
+    }
+    ui.allocate_rect(full, Sense::hover());
 }
