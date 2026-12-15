@@ -1,0 +1,125 @@
+name: Windows Release Packaging
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel"
+        required: true
+        default: "alpha"
+        type: choice
+        options:
+          - alpha
+          - beta
+          - rc
+          - stable
+      libmpv_url:
+        description: "HTTPS URL to pinned libmpv-2.dll archive or binary"
+        required: true
+        type: string
+      libmpv_sha256:
+        description: "Expected SHA-256 hex digest of libmpv-2.dll"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package-windows:
+    name: Build & Package Windows x64 Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Fetch pinned libmpv-2.dll
+        shell: pwsh
+        env:
+          LIBMPV_URL: ${{ inputs.libmpv_url }}
+          LIBMPV_SHA256: ${{ inputs.libmpv_sha256 }}
+        run: |
+          if (-not $env:LIBMPV_URL.StartsWith("https://")) {
+            throw "libmpv_url must use https://"
+          }
+          $work = Join-Path $env:RUNNER_TEMP "libmpv-fetch"
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $lower = $env:LIBMPV_URL.ToLowerInvariant().Split('?')[0]
+          $out = Join-Path $work "libmpv-2.dll"
+          if ($lower.EndsWith(".7z")) {
+            $arc = Join-Path $work "mpv.7z"
+            Invoke-WebRequest -Uri $env:LIBMPV_URL -OutFile $arc -UseBasicParsing
+            & 7z e $arc "libmpv-2.dll" "-o$work" -y
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $out)) {
+              throw "Failed to extract libmpv-2.dll from .7z archive"
+            }
+          } elseif ($lower.EndsWith(".zip")) {
+            $arc = Join-Path $work "mpv.zip"
+            $ext = Join-Path $work "extracted"
+            Invoke-WebRequest -Uri $env:LIBMPV_URL -OutFile $arc -UseBasicParsing
+            Expand-Archive -Path $arc -DestinationPath $ext -Force
+            $found = Get-ChildItem -Path $ext -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+            if (-not $found) { throw "libmpv-2.dll not found inside .zip archive" }
+            Copy-Item -Path $found.FullName -Destination $out -Force
+          } else {
+            Invoke-WebRequest -Uri $env:LIBMPV_URL -OutFile $out -UseBasicParsing
+          }
+          $actual = (Get-FileHash -Path $out -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:LIBMPV_SHA256.Trim().ToLowerInvariant()) {
+            throw "libmpv-2.dll SHA-256 mismatch! Expected $($env:LIBMPV_SHA256), got $actual"
+          }
+          "LIBMPV_LOCAL=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run dependency audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+
+      - name: Execute audit script
+        shell: pwsh
+        run: ./scripts/audit_deps.ps1 -StrictTools
+
+      - name: Build, package, and generate SBOM & checksums
+        shell: pwsh
+        env:
+          YT_LIBMPV_PATH: ${{ env.LIBMPV_LOCAL }}
+          YT_LIBMPV_SHA256: ${{ inputs.libmpv_sha256 }}
+        run: |
+          ./scripts/build_release.ps1 -Channel "${{ inputs.channel }}"
+
+      - name: Smoke-test packaged portable archive
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Path .\dist -Filter "yt-rs-*-windows-x64-portable.zip" | Select-Object -First 1
+          if (-not $zip) { throw "Portable zip not found in dist/" }
+          ./scripts/smoke_test_package.ps1 -PortableZipPath $zip.FullName
+
+      - name: Upload release artifacts (manual review before publish)
+        uses: actions/upload-artifact@v4
+        with:
+          name: yt-rs-windows-x64-release-${{ inputs.channel }}
+          path: |
+            dist/yt-rs-*-windows-x64-portable.zip
+            dist/yt-rs-*-windows-x64-setup.exe
+            dist/yt-rs-*-sbom.cdx.json
+            dist/SHA256SUMS.txt
+            dist/RELEASE_NOTES.md
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload private debug symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: yt-rs-windows-x64-symbols-${{ inputs.channel }}
+          path: dist/symbols/*.pdb
+          if-no-files-found: warn
+          retention-days: 30

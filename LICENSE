@@ -1,0 +1,44 @@
+yt-rs License
+=============
+
+Copyright (c) 2026 yt-rs Contributors
+
+Original `yt-rs` source code in this repository (excluding the read-only
+`reference/` mirror, which is NOT compiled into `yt-rs` and retains its own
+upstream license) is dual-licensed under either:
+
+  - MIT License (below), OR
+  - Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+
+at your option.
+
+IMPORTANT DISTRIBUTION NOTICE (`libmpv-2.dll` / FFmpeg):
+--------------------------------------------------------
+`yt-rs` dynamically loads `libmpv-2.dll` at runtime. Many prebuilt Windows
+`libmpv-2.dll` binaries (for example, shinchiro `mpv-dev` builds with GPL
+FFmpeg components) are licensed under GPL-2.0-or-later or GPL-3.0-or-later.
+If you distribute a packaged binary bundle containing a GPL-licensed
+`libmpv-2.dll`, the combined distribution must comply with the applicable GPL
+license terms (including corresponding source / build disclosures). See
+`THIRD_PARTY_NOTICES.txt` and `docs/LICENSING.md` before public redistribution.
+
+-------------------------------------------------------------------------------
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

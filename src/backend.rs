@@ -200,6 +200,7 @@ pub enum BgMessage {
         login_id: u64,
         name: Option<String>,
     },
+    UpdateCheckDone(Result<crate::platform::updater::UpdateCheckResult, AppError>),
     Error(AppError),
 }
 
@@ -1054,6 +1055,23 @@ impl Backend {
         let ctx = ctx.clone();
         auth::spawn_login(move |res| {
             let _ = tx.send(BgMessage::LoginResult(res.map_err(AppError::Auth)));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn check_updates(
+        &self,
+        cfg: crate::platform::updater::UpdateConfig,
+        current_version: String,
+        ctx: &egui::Context,
+    ) {
+        let http = self.api.http.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        self.rt.spawn(async move {
+            let res =
+                crate::platform::updater::check_for_updates(&http, &cfg, &current_version).await;
+            let _ = tx.send(BgMessage::UpdateCheckDone(res));
             ctx.request_repaint();
         });
     }

@@ -1,9 +1,8 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::api::parse_youtube_link;
 use crate::platform::deeplink::parse_deep_link;
-
-pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+use crate::platform::version::{APP_VERSION, BuildInfo};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CliLaunch {
@@ -16,6 +15,9 @@ pub struct CliLaunch {
     pub profile: Option<String>,
     pub private: bool,
     pub new_instance: bool,
+    pub safe_mode: bool,
+    pub portable: bool,
+    pub portable_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +27,8 @@ pub enum CliAction {
     PrintVersion(String),
     RegisterProtocol,
     UnregisterProtocol,
+    CleanupUserRegistrations,
+    ExportDiagnostics(CliLaunch),
     Error(String),
 }
 
@@ -36,20 +40,25 @@ pub fn help_text() -> String {
            yt-rs [OPTIONS] [URL | VIDEO_ID | yt-rs://URI | SEARCH_QUERY]\n\
          \n\
          OPTIONS:\n\
-           --url <TARGET>          Open a YouTube URL, video ID, or yt-rs:// URI\n\
-           --playlist <ID>         Open a YouTube playlist by ID\n\
-           --t, --start <SECS>     Start playback at timestamp in seconds\n\
-           --enqueue               Add target video to playback queue\n\
-           --pip                   Start or open target in Picture-in-Picture mode\n\
-           --minimized             Start minimized / hidden (tray if enabled)\n\
-           --profile <ID|NAME>     Launch using a specific local profile\n\
-           --private               Start in Private Session (no local history writes)\n\
-           --new-instance          Bypass single-instance forwarding and open a new window\n\
-           --register-protocol     Register user-scoped yt-rs:// protocol handler\n\
-           --unregister-protocol   Remove user-scoped yt-rs:// protocol handler\n\
-           --probe [TARGET]        Run headless stream diagnostic probe\n\
-           -V, --version           Print version and exit\n\
-           -h, --help              Print help and exit\n"
+           --url <TARGET>               Open a YouTube URL, video ID, or yt-rs:// URI\n\
+           --playlist <ID>              Open a YouTube playlist by ID\n\
+           --t, --start <SECS>          Start playback at timestamp in seconds\n\
+           --enqueue                    Add target video to playback queue\n\
+           --pip                        Start or open target in Picture-in-Picture mode\n\
+           --minimized                  Start minimized / hidden (tray if enabled)\n\
+           --profile <ID|NAME>          Launch using a specific local profile\n\
+           --private                    Start in Private Session (no local history writes)\n\
+           --safe-mode                  Start with hwdec & optional integrations disabled (preserves settings)\n\
+           --portable                   Store local data in <exe_dir>/yt-rs-data (OS keyring still used for auth)\n\
+           --portable-dir <PATH>        Store local data in explicit portable directory\n\
+           --new-instance               Bypass single-instance forwarding and open a new window\n\
+           --register-protocol          Register user-scoped yt-rs:// protocol handler\n\
+           --unregister-protocol        Remove user-scoped yt-rs:// protocol handler\n\
+           --cleanup-user-registrations Remove user-scoped autostart and yt-rs:// protocol entries\n\
+           --export-diagnostics         Write a sanitized local diagnostic report and exit\n\
+           --probe [TARGET]             Run headless stream diagnostic probe\n\
+           -V, --version                Print version and build metadata and exit\n\
+           -h, --help                   Print help and exit\n"
     )
 }
 
@@ -73,6 +82,7 @@ pub fn parse_cli(args: &[String]) -> CliAction {
     let mut launch = CliLaunch::default();
     let mut positional = Vec::new();
     let mut explicit_url = false;
+    let mut export_diagnostics = false;
     let mut i = 0;
 
     while i < args.len() {
@@ -83,16 +93,32 @@ pub fn parse_cli(args: &[String]) -> CliAction {
         match arg.as_str() {
             "-h" | "--help" => return CliAction::PrintHelp(help_text()),
             "-V" | "--version" => {
-                return CliAction::PrintVersion(format!("yt-rs {APP_VERSION}"));
+                return CliAction::PrintVersion(BuildInfo::current().version_line());
             }
             "--register-protocol" => return CliAction::RegisterProtocol,
             "--unregister-protocol" => return CliAction::UnregisterProtocol,
+            "--cleanup-user-registrations" => return CliAction::CleanupUserRegistrations,
+            "--export-diagnostics" => export_diagnostics = true,
             "--enqueue" => launch.enqueue = true,
             "--pip" => launch.pip = true,
             "--minimized" => launch.minimized = true,
             "--autostart" => launch.autostart = true,
             "--private" => launch.private = true,
             "--new-instance" => launch.new_instance = true,
+            "--safe-mode" => launch.safe_mode = true,
+            "--portable" => launch.portable = true,
+            "--portable-dir" => {
+                let Some(val) = args.get(i + 1) else {
+                    return CliAction::Error("--portable-dir requires a directory path.".into());
+                };
+                let clean = val.trim();
+                if clean.is_empty() || clean.len() > 512 || clean.chars().any(char::is_control) {
+                    return CliAction::Error("Invalid --portable-dir path.".into());
+                }
+                launch.portable = true;
+                launch.portable_dir = Some(PathBuf::from(clean));
+                i += 1;
+            }
             "--url" => {
                 let Some(val) = args.get(i + 1) else {
                     return CliAction::Error("--url requires a value.".into());
@@ -154,6 +180,14 @@ pub fn parse_cli(args: &[String]) -> CliAction {
                         return CliAction::Error("Invalid --profile argument.".into());
                     }
                     launch.profile = Some(clean.to_owned());
+                } else if let Some(val) = other.strip_prefix("--portable-dir=") {
+                    let clean = val.trim();
+                    if clean.is_empty() || clean.len() > 512 || clean.chars().any(char::is_control)
+                    {
+                        return CliAction::Error("Invalid --portable-dir path.".into());
+                    }
+                    launch.portable = true;
+                    launch.portable_dir = Some(PathBuf::from(clean));
                 } else if other.starts_with("--") {
                     return CliAction::Error(format!("Unknown option: {other}"));
                 } else {
@@ -162,6 +196,10 @@ pub fn parse_cli(args: &[String]) -> CliAction {
             }
         }
         i += 1;
+    }
+
+    if export_diagnostics {
+        return CliAction::ExportDiagnostics(launch);
     }
 
     if launch.target.is_none() && !positional.is_empty() {
@@ -208,6 +246,8 @@ mod tests {
             "42",
             "--pip",
             "--private",
+            "--safe-mode",
+            "--portable",
             "--profile",
             "Work",
         ]
@@ -224,6 +264,8 @@ mod tests {
         assert_eq!(launch.start_secs, Some(42));
         assert!(launch.pip);
         assert!(launch.private);
+        assert!(launch.safe_mode);
+        assert!(launch.portable);
         assert_eq!(launch.profile.as_deref(), Some("Work"));
 
         let bad: Vec<String> = vec!["--url".into(), "javascript:alert(1)".into()];
@@ -233,7 +275,22 @@ mod tests {
         assert!(matches!(parse_cli(&help), CliAction::PrintHelp(_)));
 
         let ver: Vec<String> = vec!["--version".into()];
-        assert!(matches!(parse_cli(&ver), CliAction::PrintVersion(_)));
+        let CliAction::PrintVersion(v) = parse_cli(&ver) else {
+            panic!("expected PrintVersion");
+        };
+        assert!(v.contains(APP_VERSION));
+
+        let cleanup: Vec<String> = vec!["--cleanup-user-registrations".into()];
+        assert!(matches!(
+            parse_cli(&cleanup),
+            CliAction::CleanupUserRegistrations
+        ));
+
+        let diag: Vec<String> = vec!["--export-diagnostics".into(), "--safe-mode".into()];
+        assert!(matches!(
+            parse_cli(&diag),
+            CliAction::ExportDiagnostics(l) if l.safe_mode
+        ));
     }
 
     #[test]

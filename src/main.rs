@@ -67,6 +67,49 @@ fn main() -> eframe::Result {
             println!("Unregistered yt-rs:// protocol handler.");
             return Ok(());
         }
+        platform::cli::CliAction::CleanupUserRegistrations => {
+            let mut failed = false;
+            if let Err(e) = platform::autostart::set_launch_at_startup(false) {
+                eprintln!("Failed to remove startup registration: {e}");
+                failed = true;
+            }
+            if let Err(e) = platform::deeplink::unregister_protocol() {
+                eprintln!("Failed to remove yt-rs:// protocol registration: {e}");
+                failed = true;
+            }
+            if failed {
+                std::process::exit(1);
+            }
+            println!("Removed user-scoped autostart and yt-rs:// protocol registrations.");
+            return Ok(());
+        }
+        platform::cli::CliAction::ExportDiagnostics(launch) => {
+            apply_portable_cli(&launch);
+            let paths = storage::StoragePaths::resolve();
+            let input = platform::logging::DiagnosticBundleInput {
+                logs_dir: &paths.logs_dir,
+                exports_dir: &paths.exports_dir,
+                storage_mode: paths.portable_status.label(),
+                safe_mode: launch.safe_mode,
+                hwdec_enabled: !launch.safe_mode,
+                hwdec_active: "cli-export",
+                video_codec: "none",
+                audio_device: "default",
+                buffer_profile: "default",
+                power_mode: "default",
+                private_mode: launch.private,
+            };
+            match platform::logging::export_diagnostic_bundle(&input) {
+                Ok(out) => {
+                    println!("Exported sanitized diagnostics to: {}", out.display());
+                    return Ok(());
+                }
+                Err(e) => {
+                    eprintln!("Failed to export diagnostics: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         platform::cli::CliAction::Error(msg) => {
             eprintln!("Error: {msg}\nRun `yt-rs --help` for usage.");
             std::process::exit(2);
@@ -74,7 +117,17 @@ fn main() -> eframe::Result {
         platform::cli::CliAction::Run(launch) => launch,
     };
 
+    apply_portable_cli(&cli_launch);
     let paths = storage::StoragePaths::resolve();
+    platform::logging::init_logging(&paths.logs_dir, cli_launch.safe_mode);
+    platform::logging::install_panic_hook(paths.logs_dir.clone(), cli_launch.safe_mode);
+    if let platform::PortableStatus::ReadOnlyFallback { attempted } = &paths.portable_status {
+        platform::logging::log_warn(&format!(
+            "Portable directory '{}' is not writable; fell back to standard per-user storage.",
+            attempted.display()
+        ));
+    }
+
     let settings_start = std::time::Instant::now();
     let mut global_cfg = storage::GlobalConfig::load(&paths.global_config_path());
     if diagnostics::trace_enabled() {
@@ -84,7 +137,7 @@ fn main() -> eframe::Result {
         );
     }
 
-    if global_cfg.desktop.single_instance && !cli_launch.new_instance {
+    if global_cfg.desktop.single_instance && !cli_launch.new_instance && !cli_launch.safe_mode {
         let cmd = if let Some(target) = &cli_launch.target {
             if cli_launch.enqueue {
                 if let Some(platform::deeplink::DeepLinkTarget::EnqueueVideo(id)) =
@@ -156,15 +209,21 @@ fn main() -> eframe::Result {
     let mut vp = egui::ViewportBuilder::default()
         .with_inner_size([clamped_w, clamped_h])
         .with_min_inner_size([480.0, 360.0])
-        .with_title("yt-rs");
+        .with_title(if cli_launch.safe_mode {
+            "yt-rs (Safe Mode)"
+        } else {
+            "yt-rs"
+        });
     if let (Some(x), Some(y)) = (clamped_x, clamped_y) {
         vp = vp.with_position([x, y]);
     }
-    if global_cfg.window.maximized {
-        vp = vp.with_maximized(true);
-    }
-    if global_cfg.desktop.always_on_top {
-        vp = vp.with_always_on_top();
+    if !cli_launch.safe_mode {
+        if global_cfg.window.maximized {
+            vp = vp.with_maximized(true);
+        }
+        if global_cfg.desktop.always_on_top {
+            vp = vp.with_always_on_top();
+        }
     }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
@@ -192,4 +251,12 @@ fn main() -> eframe::Result {
             )))
         }),
     )
+}
+
+fn apply_portable_cli(launch: &platform::cli::CliLaunch) {
+    if let Some(dir) = &launch.portable_dir {
+        platform::set_portable_request(platform::PortableRequest::CustomDir(dir.clone()));
+    } else if launch.portable {
+        platform::set_portable_request(platform::PortableRequest::ExeSibling);
+    }
 }

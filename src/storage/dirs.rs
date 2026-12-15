@@ -18,11 +18,13 @@ pub struct StoragePaths {
     pub backups_dir: PathBuf,
     pub exports_dir: PathBuf,
     pub portable: bool,
+    pub portable_status: platform::PortableStatus,
 }
 
 impl StoragePaths {
     pub fn resolve() -> Self {
-        let portable = platform::explicit_portable_root().is_some();
+        let portable_status = platform::portable_status();
+        let portable = matches!(portable_status, platform::PortableStatus::Active(_));
         let data_dir = platform::data_dir();
         let config_dir = platform::config_dir();
         let cache_dir = platform::cache_dir();
@@ -39,6 +41,7 @@ impl StoragePaths {
             config_dir,
             cache_dir,
             portable,
+            portable_status,
         }
     }
 
@@ -57,6 +60,7 @@ impl StoragePaths {
             config_dir,
             cache_dir,
             portable: true,
+            portable_status: platform::PortableStatus::Active(root.to_path_buf()),
         }
     }
 

@@ -1,0 +1,1121 @@
+# Phase 8 — Production Readiness, Security Audit, Packaging and Distribution
+
+Act as a senior Rust systems engineer, application security engineer, software release engineer, QA engineer, and Windows deployment specialist.
+
+Continue developing yt-rs from its current state.
+
+The complete parent ytm-rs project is available locally as a read-only reference. All development, modifications, builds, tests, and documentation must remain inside yt-rs.
+
+The objective is to prepare yt-rs for reliable distribution and everyday use on clean desktop systems while preserving every existing functional feature, native architecture, playback quality, security improvement, and performance optimization.
+
+Phase 9 remains reserved for the complete premium UI/UX redesign. Do not begin that redesign during this phase.
+
+## 1. Preparation and comprehensive project audit
+
+Read all relevant project documentation and inspect the current source code.
+
+Verify the completion and acceptance criteria of Phases 0–7.
+
+Identify:
+
+- Incomplete implementations.
+- Partially working features.
+- Known bugs.
+- Unhandled errors.
+- Temporary workarounds.
+- Placeholder functionality.
+- Unnecessary dependencies.
+- Security risks.
+- Performance regressions.
+- Platform limitations.
+- Development-only code.
+- Outdated documentation.
+
+Create a prioritized release-blocker list.
+
+Classify findings as:
+
+- Critical.
+- High priority.
+- Medium priority.
+- Low priority.
+- Deferred enhancement.
+
+Resolve confirmed release-blocking defects before packaging.
+
+Do not introduce unrelated features.
+
+## 2. Complete functionality audit
+
+Audit every existing feature across:
+
+- Application startup.
+- Authentication.
+- Home feeds.
+- Search and filters.
+- Channel pages.
+- Video playback.
+- Quality selection.
+- Adaptive streaming.
+- Hardware decoding.
+- Audio tracks.
+- Captions and transcripts.
+- Comments and replies.
+- Live streams.
+- Shorts.
+- Recommendations.
+- Playlists.
+- Playback queue.
+- Autoplay.
+- Local subscriptions.
+- History.
+- Playback resumption.
+- Profiles.
+- Import and export.
+- Backup and restore.
+- External integrations.
+- Picture-in-picture.
+- System media controls.
+- Background playback.
+- System tray.
+- Keyboard shortcuts.
+- Notifications.
+- Single-instance handling.
+- Application settings.
+
+Compare visible functionality against actual implementation.
+
+Every visible control must either work correctly or clearly communicate its unavailable state.
+
+Do not silently remove existing functional features.
+
+Do not claim unsupported functionality works.
+
+## 3. Final Rust safety audit
+
+Review all unsafe Rust code and FFI boundaries.
+
+Pay particular attention to:
+
+- libmpv bindings.
+- OpenGL integration.
+- Native operating-system APIs.
+- Pointer ownership.
+- Callback lifetimes.
+- Concurrent cancellation.
+- Thread affinity.
+- Mutable aliasing.
+- Resource destruction.
+- Partial initialization failures.
+- Native window lifecycle.
+- Panics crossing FFI boundaries.
+
+Document remaining safety invariants.
+
+Use appropriate analysis tools where compatible.
+
+Consider Miri for isolated pure-Rust components and sanitizers for supported native test configurations.
+
+Do not claim these tools verify unsupported FFI or graphics execution paths.
+
+Resolve confirmed undefined behavior before release.
+
+## 4. Application security audit
+
+Review all security-sensitive functionality.
+
+Include:
+
+- Authentication and session management.
+- Credential storage.
+- Account switching.
+- Sign-out behavior.
+- HTTP requests.
+- TLS validation.
+- Redirect handling.
+- External subprocesses.
+- Dynamic library loading.
+- Local IPC.
+- Deep links.
+- URL parsing.
+- File imports.
+- Archive extraction.
+- Database operations.
+- Temporary files.
+- Cache paths.
+- Update verification.
+
+Check for:
+
+- Credential exposure.
+- Path traversal.
+- DLL hijacking.
+- Command injection.
+- Unsafe file permissions.
+- Unbounded allocations.
+- Untrusted input processing.
+- Stale authentication state.
+- Unrestricted IPC access.
+- Sensitive information in logs.
+
+Do not weaken operating-system, browser, or network security protections.
+
+Preserve all Phase 1 security improvements.
+
+## 5. Dependency and supply-chain audit
+
+Inspect all direct and transitive dependencies.
+
+Review:
+
+- Known vulnerabilities.
+- Unmaintained dependencies.
+- Duplicate dependency versions.
+- Unnecessary Cargo features.
+- Unused crates.
+- Native library dependencies.
+- External executables.
+- Build scripts.
+- Git dependencies.
+- Licensing compatibility.
+
+Use appropriate tools, including cargo-audit and cargo-deny.
+
+Generate a software bill of materials in an appropriate standard format, such as CycloneDX or SPDX.
+
+Pin release dependencies and maintain Cargo.lock.
+
+Do not blindly upgrade every dependency.
+
+Evaluate security fixes and compatibility before updating versions.
+
+Document any accepted advisory exceptions, their justification, and associated risks.
+
+Never suppress vulnerabilities merely to make CI pass.
+
+## 6. Native runtime dependency management
+
+Identify every dependency required by the distributed application.
+
+Include applicable:
+
+- libmpv.
+- FFmpeg components.
+- Required native DLLs.
+- Graphics libraries.
+- Microsoft Visual C++ runtime.
+- WebView2 runtime for optional authentication.
+- yt-dlp or other existing fallback extractors.
+- Fonts.
+- Icons.
+- Application assets.
+- Certificates and trust-store requirements.
+
+Determine which dependencies are:
+
+- Bundled.
+- Provided by Windows.
+- Optional.
+- Downloaded separately.
+- Required only during development.
+
+Do not bundle an entire development environment.
+
+Do not require Rust, Cargo, Python, Node.js, or Git to run the application unless an existing optional feature genuinely requires a separately documented runtime.
+
+If an extractor is required, package or manage a compatible standalone executable where licensing and platform support permit.
+
+Clearly identify the origin, version, checksum, and license of bundled native binaries.
+
+Avoid accidentally loading development-machine DLLs.
+
+## 7. Standalone release build
+
+Establish a consistent release-build configuration.
+
+Evaluate and preserve appropriate:
+
+- Compiler optimization settings.
+- Link-time optimization.
+- Code generation units.
+- Debug symbol handling.
+- Panic behavior.
+- Linker configuration.
+- Target architecture.
+- Minimum supported operating system.
+- Executable metadata.
+
+Create an automated release-build script.
+
+Use locked dependencies.
+
+Keep debug symbols separately when practical for crash analysis.
+
+Do not sacrifice crash recovery, performance, or functionality solely to minimize executable size.
+
+Avoid packing or compressing executables using techniques that unnecessarily complicate antivirus compatibility or crash diagnostics.
+
+Build a distribution-ready application rather than copying arbitrary files from the development target directory.
+
+## 8. Application identity and versioning
+
+Establish consistent application identity.
+
+Include:
+
+- Application name.
+- Semantic version.
+- Publisher information.
+- Executable description.
+- Copyright information.
+- Application icon.
+- Windows application identity where appropriate.
+- Build commit identifier.
+- Build configuration.
+- Release channel.
+
+Maintain a single authoritative version source.
+
+Avoid conflicting version numbers across Cargo.toml, installers, release manifests, and application metadata.
+
+Support development, alpha, beta, release candidate, and stable version identifiers where appropriate.
+
+Do not invent publisher identities or signing information.
+
+Implement a working version command and About information.
+
+Use the existing application icon or a temporary functional identity until Phase 9 finalizes the visual identity.
+
+## 9. Portable distribution
+
+Create a portable Windows x64 distribution.
+
+The user should be able to extract the archive and launch yt-rs without a development environment.
+
+Include only necessary runtime files.
+
+Provide:
+
+- Application executable.
+- Required trusted native libraries.
+- Required application assets.
+- Applicable license notices.
+- Installation and usage instructions.
+- Version information.
+
+Explicitly distinguish an extract-and-run distribution from true portable-data mode.
+
+By default, continue using appropriate per-user application data directories.
+
+If true portable-data mode is supported:
+
+- Make it explicitly selectable.
+- Keep persistent data within the designated portable directory.
+- Validate write permissions.
+- Handle read-only locations gracefully.
+- Preserve OS-backed credential security.
+- Explain that credentials may not be transferable between computers.
+
+Do not export authentication credentials into plaintext portable configuration files.
+
+Test the portable package outside the source repository.
+
+## 10. Windows installer
+
+Implement a professional Windows installer.
+
+Evaluate Inno Setup, WiX, NSIS, or other suitable packaging tools.
+
+Prefer a straightforward installer with minimal installation complexity.
+
+Support:
+
+- Per-user installation.
+- Optional installation directory selection.
+- Start menu shortcut.
+- Optional desktop shortcut.
+- Application registration.
+- Proper uninstallation.
+- Upgrade detection.
+- Existing installation detection.
+- Appropriate architecture checks.
+- Installation error reporting.
+
+Avoid requiring administrative privileges unless genuinely necessary.
+
+Use supported Windows installation mechanisms.
+
+Do not silently install unrelated software or optional integrations.
+
+Do not modify browser defaults.
+
+Do not alter system-wide file associations unnecessarily.
+
+Ensure installer scripts and packaging resources remain inside yt-rs.
+
+## 11. Installation and application data separation
+
+Keep installed program files separate from mutable user data.
+
+Ensure upgrades preserve:
+
+- Settings.
+- Profiles.
+- Local subscriptions.
+- Watch history.
+- Playback resume state.
+- Playlists.
+- Favorites.
+- Watch Later.
+- Keyboard shortcuts.
+- Appropriate authentication state.
+- Other persistent preferences.
+
+Do not overwrite or delete user databases during normal application updates.
+
+Treat caches as disposable but persistent user data as valuable.
+
+Do not load executable libraries from writable cache or temporary directories.
+
+Keep the installed runtime layout consistent with trusted DLL loading requirements.
+
+## 12. Upgrade and downgrade behavior
+
+Implement reliable application-version transitions.
+
+Support:
+
+- Upgrading an existing installation.
+- Detecting incompatible versions.
+- Transactional database migrations.
+- Pre-migration backups where appropriate.
+- Preserving user preferences.
+- Recovering from interrupted updates.
+- Detecting incompatible database schemas.
+
+Define downgrade behavior explicitly.
+
+Do not assume an older application version can safely read a newer database schema.
+
+Where downgrade compatibility cannot be guaranteed, provide safe recovery instructions and compatible backups.
+
+Test upgrades using realistic existing user-data fixtures.
+
+Never overwrite actual user data during automated testing.
+
+## 13. Uninstallation
+
+Implement clean uninstallation.
+
+Remove application-owned:
+
+- Executables.
+- Bundled runtime libraries.
+- Start menu shortcuts.
+- Desktop shortcuts.
+- Application protocol registrations.
+- Startup entries.
+- Application registration.
+- Other installer-created resources.
+
+Preserve user data by default.
+
+Offer an explicit option to remove local user data and application-owned credentials.
+
+Explain what will be deleted before performing destructive cleanup.
+
+Do not delete unrelated files, shared system dependencies, other applications' credentials, or the parent ytm-rs reference.
+
+Ensure uninstalling one installation does not damage another independent installation.
+
+## 14. Application update architecture
+
+Implement a secure and maintainable application-update mechanism.
+
+Support:
+
+- Checking for new versions.
+- Comparing semantic versions.
+- Stable and optional prerelease channels.
+- Release notes.
+- Manual update checks.
+- Configurable automatic checking.
+- Download progress.
+- Cancellation.
+- Verified update artifacts.
+- Safe installation handoff.
+- Update failure recovery.
+
+Do not perform silent automatic installation by default.
+
+Avoid unnecessary background polling.
+
+Use the existing settings infrastructure.
+
+Keep updater logic isolated from the UI and playback engine.
+
+Do not hardcode a nonexistent release repository or distribution endpoint.
+
+If no official release endpoint has been configured, implement a configurable architecture and test it using a controlled local release server.
+
+Never claim live updates work without a real verified distribution endpoint.
+
+## 15. Update security
+
+Treat the update mechanism as a privileged security-sensitive subsystem.
+
+Require:
+
+- HTTPS for production distribution.
+- Trusted release metadata.
+- Cryptographically authenticated update manifests or equivalent trusted signatures.
+- Verified artifact hashes.
+- Validated target platform and architecture.
+- Safe temporary staging.
+- Bounded download sizes.
+- Safe archive extraction.
+- Protection against path traversal.
+- Atomic or recoverable installation behavior.
+- Appropriate rollback protection.
+
+Do not rely solely on a checksum downloaded from the same untrusted source as the binary.
+
+Do not execute an update artifact until its authenticity and integrity have been verified.
+
+Keep signing keys outside the source repository and ordinary build artifacts.
+
+If trusted signing infrastructure is unavailable, disable unattended update installation and clearly document the limitation.
+
+A failed update must not leave the application unusable.
+
+## 16. External dependency updates
+
+Establish a controlled update strategy for bundled external components.
+
+Include applicable:
+
+- libmpv.
+- FFmpeg.
+- yt-dlp.
+- Other bundled runtime executables.
+
+Do not automatically replace native libraries with arbitrary latest versions.
+
+Verify compatibility with:
+
+- libmpv API version.
+- FFI bindings.
+- Rendering behavior.
+- Decoder support.
+- Hardware acceleration.
+- Security requirements.
+- Licensing obligations.
+
+Pin verified component versions.
+
+Prefer updating native components through tested application releases.
+
+If an extractor requires more frequent updates, design a separately verified update process with compatibility checks and explicit trust boundaries.
+
+Preserve rollback capability where practical.
+
+## 17. Code signing
+
+Prepare Windows Authenticode signing support.
+
+Support appropriate signing of:
+
+- Application executable.
+- Installer.
+- Application-produced executable components.
+- Other relevant distributable artifacts.
+
+Preserve valid upstream signatures on third-party components where appropriate.
+
+Use trusted signing infrastructure when available.
+
+Support timestamping and signature verification.
+
+Do not commit private keys or certificate passwords.
+
+Do not automatically install untrusted signing certificates into system trust stores.
+
+If no trusted signing certificate is available:
+
+- Generate unsigned development or prerelease packages.
+- Label them accurately.
+- Document possible Windows reputation warnings.
+- Keep the signing pipeline ready for future configuration.
+
+Never claim that unsigned packages are signed or that signing guarantees an absence of SmartScreen warnings.
+
+Do not instruct users to disable Windows security protections.
+
+## 18. Licensing and attribution
+
+Perform a complete source-provenance and licensing audit.
+
+Review:
+
+- The local ytm-rs reference license.
+- Source code copied or adapted from ytm-rs.
+- libmpv licensing.
+- FFmpeg build configuration.
+- Rust dependency licenses.
+- External extractor licensing.
+- Fonts.
+- Icons.
+- Images.
+- Other bundled assets.
+
+Determine the obligations associated with the exact distributed builds.
+
+Do not assume dynamic linking automatically removes GPL-related obligations.
+
+Verify whether the application must be distributed under GPL-compatible terms.
+
+Preserve required copyright notices and attribution.
+
+Provide corresponding source code, build instructions, patches, and license texts where required.
+
+Create or update:
+
+- LICENSE.
+- THIRD_PARTY_NOTICES.txt.
+- Dependency license report.
+- Source-provenance documentation.
+
+Review relevant YouTube service terms and developer policies.
+
+Do not claim official YouTube affiliation, endorsement, or complete service-policy compliance without supporting evidence.
+
+Document unresolved licensing or distribution restrictions as release blockers.
+
+## 19. Crash handling and recovery
+
+Improve application crash diagnostics and recovery.
+
+Implement appropriate:
+
+- Structured error reporting.
+- Panic diagnostics.
+- Crash-session identification.
+- Safe shutdown procedures.
+- Recovery from interrupted writes.
+- Recovery from unexpected application termination.
+- Restoration of valid persistent settings.
+- Restoration of local playback state where appropriate.
+
+Evaluate platform-native crash dumps only where useful.
+
+Ensure crash diagnostics do not expose:
+
+- Authentication cookies.
+- Access tokens.
+- Signed playback URLs.
+- Private session content.
+- Sensitive account information.
+
+Do not automatically upload crash reports.
+
+Require explicit consent before transmitting diagnostics.
+
+Document crash-report locations and their privacy implications.
+
+Do not attempt to continue executing after unrecoverable memory corruption.
+
+## 20. Safe mode and startup recovery
+
+Implement a useful recovery mechanism for startup failures.
+
+Consider a safe-mode command or option that temporarily disables appropriate optional components, such as:
+
+- Optional external integrations.
+- Custom graphics settings.
+- Hardware decoding.
+- Previously problematic optional configuration.
+
+Safe mode must not permanently erase user preferences.
+
+Support recovery from:
+
+- Invalid settings.
+- Unavailable audio devices.
+- Unsupported decoder configurations.
+- Missing runtime dependencies.
+- Failed optional integrations.
+- Corrupt disposable caches.
+
+Provide clear diagnostic messages.
+
+Do not silently delete a corrupt user database.
+
+Offer recovery or backup-restoration procedures where appropriate.
+
+## 21. Logging and diagnostics
+
+Establish production-appropriate logging.
+
+Support meaningful log levels.
+
+Ensure logs are:
+
+- Size-bounded.
+- Rotated.
+- Stored in appropriate user directories.
+- Sanitized.
+- Useful for troubleshooting.
+
+Avoid logging every rendered frame or every ordinary network chunk.
+
+Disable excessive debug output in normal release builds.
+
+Provide a user-initiated diagnostic export.
+
+Include relevant application version, system information, decoder configuration, dependency versions, and sanitized errors.
+
+Do not include secrets, private viewing activity, or unnecessary personal information.
+
+Keep diagnostic collection lightweight.
+
+## 22. Network and upstream failure resilience
+
+Test the application when external services fail.
+
+Handle:
+
+- No internet connection.
+- DNS failures.
+- TLS failures.
+- CDN interruption.
+- API schema changes.
+- Invalid server responses.
+- Rate limiting.
+- Authentication expiration.
+- Unavailable videos.
+- Unavailable optional external services.
+- Unsupported content.
+
+Preserve access to available local data.
+
+Avoid indefinite loading indicators.
+
+Provide meaningful retry and recovery actions.
+
+Do not introduce aggressive retry behavior or circumvent access restrictions.
+
+Ensure optional integration failures cannot crash the entire application.
+
+## 23. Comprehensive automated testing
+
+Expand the existing automated test suite.
+
+Include relevant:
+
+- Unit tests.
+- Integration tests.
+- Regression tests.
+- Property-based tests.
+- Parser fixture tests.
+- Mock network tests.
+- Database migration tests.
+- Credential lifecycle tests.
+- Concurrency tests.
+- IPC validation tests.
+- Update verification tests.
+- Packaging tests.
+
+Add tests for previously discovered defects.
+
+Test invalid, malformed, truncated, oversized, and unexpected inputs.
+
+Use deterministic fixtures where practical.
+
+Do not depend exclusively on live YouTube responses for ordinary automated testing.
+
+Do not use real personal authentication credentials in automated tests.
+
+## 24. Runtime smoke tests
+
+Establish an automated or documented runtime smoke-test procedure.
+
+Verify:
+
+- Application launches.
+- Main window becomes interactive.
+- Required libraries initialize.
+- Search and browsing work.
+- Video playback starts.
+- Audio plays correctly.
+- Hardware decoding works where supported.
+- Seeking works.
+- Quality changes work.
+- Captions work.
+- Local storage works.
+- Native desktop integrations work.
+- Shutdown completes cleanly.
+
+Test the actual packaged build, not only the development executable.
+
+Distinguish automated checks from manual observations.
+
+Do not declare a feature runtime verified unless it was actually exercised.
+
+## 25. Compatibility testing
+
+Prioritize Windows x64.
+
+Test applicable supported Windows configurations.
+
+Evaluate:
+
+- Windows 10 compatibility where technically supported.
+- Windows 11.
+- Standard non-administrator accounts.
+- Clean user profiles.
+- Systems without development tools.
+- Systems with and without optional runtimes.
+- Integrated GPUs.
+- Dedicated GPUs.
+- Software-decoding fallback.
+- Different display resolutions.
+- Different DPI settings.
+- Multiple monitors.
+- Different audio devices.
+
+Distinguish application compatibility from Microsoft's operating-system support lifecycle.
+
+Test Windows ARM64, Linux, and macOS only when appropriate hardware or verified environments are available.
+
+Do not advertise untested platform support.
+
+Document exact tested operating-system versions and hardware configurations.
+
+## 26. Clean-system installation testing
+
+Test installer and portable builds using a clean Windows environment or virtual machine.
+
+Verify that the application does not depend on:
+
+- Developer-specific PATH entries.
+- Absolute source-directory paths.
+- Installed Rust toolchains.
+- Development DLL locations.
+- Existing database files.
+- Existing application settings.
+- Existing authentication sessions.
+- Untracked local runtime files.
+
+Launch the application from paths containing spaces and Unicode characters.
+
+Test restricted filesystem permissions where practical.
+
+Verify correct startup, playback, persistence, upgrades, and uninstallation.
+
+If graphics acceleration is unavailable in a virtual machine, perform separate GPU-dependent tests on real hardware.
+
+Never treat a successful virtual-machine launch as proof of hardware-decoding compatibility.
+
+## 27. Long-duration stability testing
+
+Perform extended runtime tests.
+
+Include:
+
+- Prolonged idle sessions.
+- Extended video playback.
+- Repeated video switching.
+- Repeated quality switching.
+- Repeated seeking.
+- Extended playlist playback.
+- Background audio playback.
+- Picture-in-picture.
+- Fullscreen transitions.
+- Minimize and restore.
+- Network interruptions.
+- Sleep and wake.
+- Repeated navigation.
+- Large local libraries.
+
+Monitor:
+
+- RAM.
+- CPU.
+- GPU.
+- GPU memory.
+- Threads.
+- Native handles.
+- File descriptors where applicable.
+- Cache growth.
+- Database growth.
+- Network requests.
+- Dropped frames.
+
+Identify leaks, uncontrolled resource growth, and stability degradation.
+
+Report actual test durations.
+
+Do not fabricate overnight or extended-duration test results.
+
+## 28. Final performance regression audit
+
+Compare the current build against Phase 4 and subsequent established baselines.
+
+Measure:
+
+- Cold startup.
+- Warm startup.
+- Time to interactive UI.
+- Time to first video frame.
+- Idle RAM.
+- Peak playback RAM.
+- CPU utilization.
+- GPU utilization.
+- GPU memory consumption.
+- Dropped frames.
+- Seeking latency.
+- Buffering interruptions.
+- Background playback efficiency.
+- Picture-in-picture overhead.
+- Shutdown duration.
+- Executable size.
+- Total package size.
+- Installed size.
+- Battery consumption where measurable.
+
+Use equivalent workloads and realistic test conditions.
+
+Do not reduce playback quality or remove existing functionality to achieve favorable benchmarks.
+
+Document regressions and resolve material performance problems.
+
+Save sanitized benchmark results and reproducible test scripts.
+
+## 29. Continuous integration
+
+Establish an automated CI pipeline.
+
+Use the project's existing version-control and CI infrastructure if available.
+
+Otherwise, prepare portable scripts and suitable workflow definitions without assuming access to a remote repository.
+
+CI should perform applicable:
+
+- Formatting checks.
+- Compilation.
+- Clippy.
+- Unit tests.
+- Integration tests.
+- Dependency auditing.
+- License checks.
+- Release builds.
+- Packaging validation.
+
+Pin trusted workflow dependencies appropriately.
+
+Use minimal workflow permissions.
+
+Do not expose secrets to untrusted pull-request builds.
+
+Separate ordinary CI from privileged release and signing workflows.
+
+Keep GPU-dependent and manual platform tests separately documented when CI cannot reproduce them.
+
+## 30. Release automation
+
+Create a repeatable release pipeline.
+
+The pipeline should:
+
+1. Validate the source revision.
+2. Validate the version.
+3. Run mandatory quality checks.
+4. Build release binaries.
+5. Assemble trusted runtime dependencies.
+6. Generate the portable archive.
+7. Generate the installer.
+8. Generate license notices.
+9. Generate the software bill of materials.
+10. Sign supported artifacts when signing infrastructure is available.
+11. Generate release checksums.
+12. Verify packaged artifacts.
+13. Produce release notes.
+
+Do not publish releases automatically without explicit approval.
+
+Do not assume a remote repository has been configured.
+
+Produce local release artifacts even when publication infrastructure is unavailable.
+
+## 31. Reproducible build infrastructure
+
+Document the complete build environment.
+
+Include:
+
+- Rust toolchain version.
+- Target architecture.
+- Native library versions.
+- Native library build configurations.
+- Build tools.
+- Installer tool version.
+- Dependency checksums.
+- Required environment variables.
+- Build commands.
+
+Use a pinned toolchain where appropriate.
+
+Preserve Cargo.lock.
+
+Avoid fetching unversioned native binaries during release builds.
+
+Aim for reproducible build inputs and consistent artifact generation.
+
+Do not claim bit-for-bit reproducibility unless independently demonstrated.
+
+Ensure another developer can reproduce the release using the documented instructions.
+
+## 32. Recommended packaging structure
+
+Adapt the following structure to the existing repository:
+
+- packaging/windows: Windows installer definitions and packaging resources.
+- scripts: build, package, audit, benchmark, and release scripts.
+- tests: integration and release validation tests.
+- docs: installation, troubleshooting, security, licensing, and release documentation.
+- licenses: applicable third-party license texts.
+- dist: generated distribution artifacts.
+
+Avoid committing unnecessary generated binaries to the source repository.
+
+Do not introduce empty directories or unnecessary scaffolding.
+
+Keep packaging code separate from normal application runtime code.
+
+## 33. User documentation
+
+Create concise and accurate documentation covering:
+
+- Application overview.
+- Supported operating systems.
+- Hardware requirements.
+- Installation.
+- Portable usage.
+- First launch.
+- Authentication options.
+- Playback settings.
+- Hardware decoding.
+- Background playback.
+- Picture-in-picture.
+- Keyboard shortcuts.
+- Local library features.
+- Privacy controls.
+- Updates.
+- Troubleshooting.
+- Backup and restoration.
+- Uninstallation.
+- Known limitations.
+
+Explain optional runtime requirements.
+
+Clearly distinguish official support from experimental compatibility.
+
+Do not advertise unimplemented features.
+
+Do not invent performance claims.
+
+## 34. Privacy and telemetry
+
+Keep the application privacy-conscious.
+
+Do not introduce analytics, advertising, device fingerprinting, or mandatory telemetry.
+
+Any optional diagnostics transmission must:
+
+- Be explicitly opt-in.
+- Explain transmitted information.
+- Avoid sensitive credentials.
+- Respect private sessions.
+- Allow users to disable transmission.
+
+Review external services already integrated into the application.
+
+Document relevant network requests and privacy considerations.
+
+Preserve local-only functionality where available.
+
+## 35. Release acceptance criteria
+
+Do not mark Phase 8 complete until:
+
+- All critical release-blocking defects are resolved or explicitly documented as blockers.
+- Existing functional features remain intact.
+- Required builds and tests pass.
+- Dependency security findings have been addressed appropriately.
+- Native runtime requirements are documented.
+- Portable package launches outside the source directory.
+- Installer functions correctly where the necessary tools are available.
+- Installation preserves user data during upgrades.
+- Uninstallation behaves safely.
+- Update authenticity verification is implemented and tested.
+- Licensing obligations are understood and addressed.
+- No material unexplained performance regressions remain.
+- Release scripts are reproducible and documented.
+- Unsupported features and platforms are clearly identified.
+
+Do not declare the application publicly release-ready while critical security, licensing, or distribution issues remain unresolved.
+
+## 36. Engineering constraints
+
+- Preserve every existing functional feature.
+- Preserve the existing native technology stack.
+- Preserve modular architecture.
+- Preserve previous security improvements.
+- Preserve hardware acceleration.
+- Preserve playback and networking reliability.
+- Preserve resource efficiency.
+- Preserve local storage and privacy guarantees.
+- Keep modules small and cohesive.
+- Avoid unnecessary dependencies.
+- Avoid unrelated architectural rewrites.
+- Avoid heavyweight runtime requirements.
+- Keep the local ytm-rs reference unmodified.
+- Do not begin the premium UI/UX redesign.
+- Do not publish or distribute artifacts without explicit approval.
+- Never fabricate test results, signing status, compatibility claims, or benchmarks.
+
+## 37. Final completion report
+
+Update relevant project documentation.
+
+Produce a detailed Phase 8 completion report containing:
+
+- Release version.
+- Source revision.
+- Resolved release blockers.
+- Remaining release blockers.
+- Feature verification matrix.
+- Security audit findings.
+- Dependency audit findings.
+- Licensing conclusions.
+- Native runtime dependency inventory.
+- Portable package location.
+- Installer location.
+- Package sizes.
+- Signing status.
+- Update implementation status.
+- CI and release pipeline status.
+- Clean-system testing results.
+- Supported and tested operating systems.
+- Long-duration stability results.
+- Performance regression results.
+- Known limitations.
+- Exact build and packaging commands.
+
+Provide a final recommendation on whether the current application is suitable for internal testing, alpha distribution, beta distribution, or stable release.
+
+Prepare the Phase 9 premium native UI/UX implementation prerequisites.
+
+After Phase 9, repeat applicable Phase 8 security, compatibility, performance, packaging, and release acceptance checks.
+
+Do not proceed to Phase 9 automatically.

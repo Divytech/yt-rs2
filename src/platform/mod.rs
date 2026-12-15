@@ -4,7 +4,10 @@ pub mod deeplink;
 pub mod discord;
 pub mod events;
 pub mod instance;
+pub mod logging;
 pub mod power;
+pub mod updater;
+pub mod version;
 pub mod win_shell;
 pub mod window;
 
@@ -12,9 +15,39 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
+static PORTABLE_CLI_OVERRIDE: OnceLock<PortableRequest> = OnceLock::new();
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortableRequest {
+    ExeSibling,
+    CustomDir(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortableStatus {
+    Standard,
+    Active(PathBuf),
+    ReadOnlyFallback { attempted: PathBuf },
+}
+
+impl PortableStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Standard => "Standard (per-user)",
+            Self::Active(_) => "Portable (local data directory)",
+            Self::ReadOnlyFallback { .. } => "Standard fallback (portable path read-only)",
+        }
+    }
+}
+
+/// Configures an explicit portable-data request parsed from CLI (`--portable` / `--portable-dir`).
+pub fn set_portable_request(req: PortableRequest) {
+    let _ = PORTABLE_CLI_OVERRIDE.set(req);
+}
 
 /// Returns the per-secret size limit for the active OS credential store.
 pub fn keyring_chunk_size() -> usize {
@@ -22,23 +55,12 @@ pub fn keyring_chunk_size() -> usize {
     if cfg!(windows) { 2560 } else { usize::MAX }
 }
 
-/// Returns an explicit portable root `<exe_dir>/yt-rs-data` ONLY when `YT_DATA_DIR` is set or
-/// an explicit `portable.txt` marker sits beside a writable executable directory.
-pub fn explicit_portable_root() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("YT_DATA_DIR") {
-        let p = PathBuf::from(dir);
-        if !p.as_os_str().is_empty() {
-            return Some(p);
-        }
+fn test_writable_dir(root: &Path) -> bool {
+    if create_private_dir(root).is_err() {
+        return false;
     }
-    let exe = std::env::current_exe().ok()?;
-    let parent = exe.parent()?;
-    if !parent.join("portable.txt").is_file() {
-        return None;
-    }
-    let root = parent.join("yt-rs-data");
-    let _ = create_private_dir(&root);
-    let probe = root.join(format!(".write-probe-{}", std::process::id()));
+    let seq = ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = root.join(format!(".write-probe-{}-{seq}", std::process::id()));
     if OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -46,9 +68,62 @@ pub fn explicit_portable_root() -> Option<PathBuf> {
         .is_ok()
     {
         let _ = std::fs::remove_file(&probe);
-        Some(root)
+        true
     } else {
-        None
+        false
+    }
+}
+
+/// Resolves whether portable-data mode is active, standard per-user mode is active, or a
+/// requested portable path was read-only and fell back safely to per-user storage.
+pub fn portable_status() -> PortableStatus {
+    if let Some(dir) = std::env::var_os("YT_DATA_DIR") {
+        let p = PathBuf::from(dir);
+        if !p.as_os_str().is_empty() {
+            return if test_writable_dir(&p) {
+                PortableStatus::Active(p)
+            } else {
+                PortableStatus::ReadOnlyFallback { attempted: p }
+            };
+        }
+    }
+    if let Some(req) = PORTABLE_CLI_OVERRIDE.get() {
+        let target = match req {
+            PortableRequest::CustomDir(p) => p.clone(),
+            PortableRequest::ExeSibling => std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|p| p.join("yt-rs-data")))
+                .unwrap_or_else(|| PathBuf::from("yt-rs-data")),
+        };
+        return if test_writable_dir(&target) {
+            PortableStatus::Active(target)
+        } else {
+            PortableStatus::ReadOnlyFallback { attempted: target }
+        };
+    }
+    let Some(exe) = std::env::current_exe().ok() else {
+        return PortableStatus::Standard;
+    };
+    let Some(parent) = exe.parent() else {
+        return PortableStatus::Standard;
+    };
+    if !parent.join("portable.txt").is_file() {
+        return PortableStatus::Standard;
+    }
+    let root = parent.join("yt-rs-data");
+    if test_writable_dir(&root) {
+        PortableStatus::Active(root)
+    } else {
+        PortableStatus::ReadOnlyFallback { attempted: root }
+    }
+}
+
+/// Returns an explicit writable portable root ONLY when `YT_DATA_DIR`, `--portable`,
+/// `--portable-dir`, or a `portable.txt` marker beside a writable executable directory is active.
+pub fn explicit_portable_root() -> Option<PathBuf> {
+    match portable_status() {
+        PortableStatus::Active(root) => Some(root),
+        PortableStatus::Standard | PortableStatus::ReadOnlyFallback { .. } => None,
     }
 }
 
@@ -335,4 +410,31 @@ pub fn init_app_identity() {
 #[cfg(windows)]
 pub(crate) fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Loads a Windows system DLL strictly from `%SystemRoot%\System32` (never searching the
+/// executable directory or current working directory) to prevent DLL search-order hijacking.
+#[cfg(windows)]
+pub(crate) fn load_system32_library(dll_name: &str) -> Result<libloading::Library, String> {
+    if dll_name.is_empty()
+        || dll_name.contains('\\')
+        || dll_name.contains('/')
+        || dll_name.contains("..")
+    {
+        return Err("invalid system DLL name".into());
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemDirectoryW(buf: *mut u16, size: u32) -> u32;
+    }
+    let mut buf = [0u16; 260];
+    // SAFETY: Valid writable UTF-16 buffer and length passed to `GetSystemDirectoryW`.
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 || len >= buf.len() {
+        return Err("could not resolve Windows System32 directory".into());
+    }
+    let sys_dir = String::from_utf16_lossy(&buf[..len]);
+    let full = PathBuf::from(sys_dir).join(dll_name);
+    // SAFETY: `full` is a canonical absolute path strictly inside `%SystemRoot%\System32`.
+    unsafe { libloading::Library::new(&full) }.map_err(|e| format!("load {dll_name}: {e}"))
 }

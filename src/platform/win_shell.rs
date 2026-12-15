@@ -845,8 +845,8 @@ mod imp {
             tx: Sender<PlatformEvent>,
             wake: Arc<dyn Fn() + Send + Sync>,
         ) -> Option<Self> {
-            // SAFETY: Loads system `combase.dll` for WinRT activation functions.
-            let combase = unsafe { Library::new("combase.dll").ok()? };
+            // Load system `combase.dll` strictly from System32 (never app dir / CWD).
+            let combase = crate::platform::load_system32_library("combase.dll").ok()?;
             type RoGetFactoryFn =
                 unsafe extern "system" fn(HSTRING, *const Guid, *mut *mut c_void) -> HRESULT;
             type WinCreateStrFn =
@@ -1681,9 +1681,9 @@ mod imp {
                         return;
                     }
 
-                    // Dynamically load wtsapi32.dll for session lock/unlock events.
+                    // Dynamically load wtsapi32.dll strictly from System32 for session lock/unlock events.
                     let (wts_lib, wts_unreg) = unsafe {
-                        if let Ok(lib) = Library::new("wtsapi32.dll") {
+                        if let Ok(lib) = crate::platform::load_system32_library("wtsapi32.dll") {
                             type WtsReg = unsafe extern "system" fn(HWND, u32) -> i32;
                             type WtsUnreg = unsafe extern "system" fn(HWND) -> i32;
                             let reg_ok = lib

@@ -1789,3 +1789,78 @@ fn phase7_desktop_actions_deeplinks_audio_only_shortcuts_and_privacy() {
     app.sync_desktop_outputs(&ctx, false);
     assert_eq!(app.desktop.last_window_title, "yt-rs (Private Session)");
 }
+
+#[test]
+fn phase8_safe_mode_preserves_saved_preferences_and_updater_is_honest() {
+    use crate::platform::updater::UpdateChannel;
+    use crate::storage::{GlobalConfig, StoragePaths};
+
+    let ctx = egui::Context::default();
+    let mut cfg = GlobalConfig::default();
+    cfg.desktop.smtc_enabled = true;
+    cfg.desktop.tray_enabled = true;
+    cfg.desktop.always_on_top = true;
+    cfg.desktop.discord_rpc_enabled = true;
+    cfg.desktop.global_hotkeys_enabled = true;
+    cfg.desktop
+        .custom_shortcuts
+        .insert("toggle_mute".into(), "Ctrl+M".into());
+
+    let mut app = YtApp::new_headless_safe_mode(cfg.clone());
+    assert!(app.safe_mode);
+    assert!(!app.hwdec_on);
+    assert!(!app.interpolation);
+    assert!(!app.desktop.always_on_top);
+    // Saved GlobalConfig must remain completely untouched in safe mode.
+    assert!(app.global_cfg.desktop.smtc_enabled);
+    assert!(app.global_cfg.desktop.tray_enabled);
+    assert!(app.global_cfg.desktop.always_on_top);
+    assert!(app.global_cfg.desktop.discord_rpc_enabled);
+    assert!(app.global_cfg.desktop.global_hotkeys_enabled);
+    assert!(
+        app.global_cfg
+            .desktop
+            .custom_shortcuts
+            .contains_key("toggle_mute")
+    );
+
+    // Unconfigured updater must never claim "Up to date" or enter checking state.
+    app.apply_actions(vec![UiAction::CheckForUpdates], &ctx);
+    assert!(!app.checking_updates);
+    let status = app.update_status.as_deref().unwrap_or("");
+    assert!(status.contains("not configured"));
+    assert!(!status.to_ascii_lowercase().contains("up to date"));
+
+    // Update preferences toggle cleanly.
+    app.apply_actions(
+        vec![
+            UiAction::SetUpdateChannel(UpdateChannel::Prerelease),
+            UiAction::SetUpdateAutoCheck(true),
+        ],
+        &ctx,
+    );
+    assert_eq!(app.global_cfg.updates.channel, UpdateChannel::Prerelease);
+    assert!(app.global_cfg.updates.auto_check);
+
+    // Diagnostic export via UI action writes a sanitized report into exports_dir.
+    let tmp = std::env::temp_dir().join(format!("yt-rs-phase8-diag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let paths = StoragePaths::for_root(&tmp);
+    paths.ensure_dirs().unwrap();
+    app.attach_storage(paths.clone(), None);
+    app.apply_actions(vec![UiAction::ExportDiagnostics], &ctx);
+    let notice = app.lib.storage_notice.as_deref().unwrap_or("");
+    assert!(notice.contains("Exported sanitized diagnostics"));
+    let exported_count = std::fs::read_dir(&paths.exports_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("yt-rs-diagnostics-")
+        })
+        .count();
+    assert_eq!(exported_count, 1);
+    drop(app);
+    let _ = std::fs::remove_dir_all(&tmp);
+}

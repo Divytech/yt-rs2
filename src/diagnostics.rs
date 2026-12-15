@@ -253,7 +253,20 @@ pub fn log_mpv_message(prefix: &str, level: &str, text: &str) {
         || prefix.contains("stream")
         || text.contains("audio")
     {
-        eprintln!("MPV[{prefix}/{level}]: {}", text.trim_end());
+        let clean = crate::error::sanitize_log_text(text.trim_end(), 360);
+        if clean.is_empty() {
+            return;
+        }
+        if matches!(level, "fatal" | "error") {
+            crate::platform::logging::log_error(&format!("mpv/{prefix}: {clean}"));
+        } else if level == "warn" {
+            crate::platform::logging::log_warn(&format!("mpv/{prefix}: {clean}"));
+        } else if trace_enabled() {
+            crate::platform::logging::log_info(&format!("mpv/{prefix}: {clean}"));
+        }
+        if cfg!(debug_assertions) || trace_enabled() || matches!(level, "fatal" | "error") {
+            eprintln!("MPV[{prefix}/{level}]: {clean}");
+        }
     }
 }
 

@@ -89,6 +89,10 @@ pub struct YtApp {
     pub(super) private_mode_flag: Arc<AtomicBool>,
     pub(super) lib: LibraryState,
     pub(super) desktop: DesktopState,
+    pub(super) safe_mode: bool,
+    pub(super) portable_status: crate::platform::PortableStatus,
+    pub(super) update_status: Option<String>,
+    pub(super) checking_updates: bool,
 
     pub(super) signing_in: bool,
     pub(super) account_name: Option<String>,
@@ -221,9 +225,12 @@ impl YtApp {
         let account_epoch = backend.api.epoch();
         let rt_handle = backend.runtime_handle();
         let thumbs = ThumbCache::new(rt_handle, backend.api.http.clone());
+        let safe_mode = cli_launch.safe_mode;
+        let portable_status = paths.portable_status.clone();
         let initial_profile_id = global_cfg.active_profile_id;
         let private_mode_flag = Arc::new(AtomicBool::new(false));
-        let desktop = DesktopState::new(&global_cfg.desktop, &cc.egui_ctx);
+        let effective_desktop_cfg = effective_desktop_config(&global_cfg.desktop, safe_mode);
+        let desktop = DesktopState::new(&effective_desktop_cfg, &cc.egui_ctx);
         let selected_audio_device = global_cfg.desktop.preferred_audio_device.clone();
         let (mpv_init, error) = match (&cc.gl, &cc.get_proc_address) {
             (Some(gl), Some(proc_loader)) => (
@@ -242,7 +249,7 @@ impl YtApp {
             ),
         };
         let hw_override = diagnostics::hwdec_env();
-        let hwdec_on = hw_override.as_deref() != Some("no");
+        let hwdec_on = !safe_mode && hw_override.as_deref() != Some("no");
         let power_mode = diagnostics::power_mode_env();
         let quality_user_pinned = diagnostics::quality_env_set();
         let buffer_user_pinned = diagnostics::buffer_env_set();
@@ -255,8 +262,9 @@ impl YtApp {
                 PowerMode::MaxPerformance => QualityMode::BestAvailable,
             }
         };
-        let interpolation =
-            diagnostics::interp_env() && !matches!(power_mode, PowerMode::BatterySaver);
+        let interpolation = !safe_mode
+            && diagnostics::interp_env()
+            && !matches!(power_mode, PowerMode::BatterySaver);
         let buffer_profile = if buffer_user_pinned {
             diagnostics::buffer_profile_env()
         } else {
@@ -279,6 +287,10 @@ impl YtApp {
             private_mode_flag,
             lib: LibraryState::new(initial_profile_id),
             desktop,
+            safe_mode,
+            portable_status,
+            update_status: None,
+            checking_updates: false,
             signing_in: false,
             account_name,
             account_epoch,
@@ -396,6 +408,27 @@ impl YtApp {
             app.backend.refresh_account_name(&cc.egui_ctx);
         }
         app.attach_storage(paths, Some(cc.egui_ctx.clone()));
+        if let crate::platform::PortableStatus::ReadOnlyFallback { attempted } =
+            &app.portable_status
+        {
+            app.lib.storage_notice = Some(format!(
+                "Portable directory '{}' is read-only; fell back to standard per-user storage.",
+                attempted.display()
+            ));
+        }
+        if app.safe_mode {
+            app.status_note = Some(
+                "Safe Mode active: hardware decoding and optional integrations are disabled for this session."
+                    .to_owned(),
+            );
+        } else if app.global_cfg.updates.auto_check && app.global_cfg.updates.is_configured() {
+            app.checking_updates = true;
+            app.backend.check_updates(
+                app.global_cfg.updates.clone(),
+                crate::platform::version::APP_VERSION.to_owned(),
+                &cc.egui_ctx,
+            );
+        }
         app.apply_cli_launch(cli_launch, &cc.egui_ctx);
         app.activate_route(initial, &cc.egui_ctx);
         app
@@ -408,12 +441,23 @@ impl YtApp {
 
     #[cfg(test)]
     pub(super) fn new_headless_with_cfg(global_cfg: GlobalConfig) -> Self {
+        Self::new_headless_inner(global_cfg, false)
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_headless_safe_mode(global_cfg: GlobalConfig) -> Self {
+        Self::new_headless_inner(global_cfg, true)
+    }
+
+    #[cfg(test)]
+    fn new_headless_inner(global_cfg: GlobalConfig, safe_mode: bool) -> Self {
         let backend = Backend::new(None);
         let account_epoch = backend.api.epoch();
         let thumbs = ThumbCache::new(backend.runtime_handle(), backend.api.http.clone());
         let initial_profile_id = global_cfg.active_profile_id;
         let private_mode_flag = Arc::new(AtomicBool::new(false));
-        let desktop = DesktopState::new_headless(&global_cfg.desktop);
+        let effective_desktop_cfg = effective_desktop_config(&global_cfg.desktop, safe_mode);
+        let desktop = DesktopState::new_headless(&effective_desktop_cfg);
         let selected_audio_device = global_cfg.desktop.preferred_audio_device.clone();
         Self {
             backend,
@@ -425,6 +469,10 @@ impl YtApp {
             private_mode_flag,
             lib: LibraryState::new(initial_profile_id),
             desktop,
+            safe_mode,
+            portable_status: crate::platform::PortableStatus::Standard,
+            update_status: None,
+            checking_updates: false,
             signing_in: false,
             account_name: None,
             account_epoch,
@@ -475,7 +523,7 @@ impl YtApp {
             account_liked_state: None,
             quality: QualityMode::Auto,
             audio_lang: None,
-            hwdec_on: true,
+            hwdec_on: !safe_mode,
             fullscreen: false,
             stream_summary: String::new(),
             video_bitrate: 0,
@@ -758,7 +806,7 @@ impl YtApp {
     }
 
     pub(super) fn fetch_enrichments_for_current(&self, ctx: &egui::Context) {
-        if self.lib.private_mode || self.lib.private_route {
+        if self.safe_mode || self.lib.private_mode || self.lib.private_route {
             return;
         }
         let Some(w) = &self.watch else {
@@ -1903,10 +1951,49 @@ impl YtApp {
                         self.lib.sub_refreshing = false;
                     }
                 }
+                BgMessage::UpdateCheckDone(res) => {
+                    self.checking_updates = false;
+                    self.update_status = Some(match res {
+                        Ok(crate::platform::updater::UpdateCheckResult::NotConfigured(msg)) => msg,
+                        Ok(crate::platform::updater::UpdateCheckResult::UpToDate {
+                            current,
+                            latest,
+                        }) => format!("Up to date (installed v{current}, latest v{latest})."),
+                        Ok(crate::platform::updater::UpdateCheckResult::Available {
+                            version,
+                            channel,
+                            artifact_name,
+                            artifact_size,
+                            ..
+                        }) => format!(
+                            "Verified update available: v{version} ({channel}) — {artifact_name} ({:.1} MiB).",
+                            artifact_size as f64 / (1024.0 * 1024.0)
+                        ),
+                        Err(e) => format!("Update check failed: {e}"),
+                    });
+                }
                 BgMessage::Error(e) => self.record_error(e),
             }
         }
     }
+}
+
+pub(super) fn effective_desktop_config(
+    cfg: &crate::storage::DesktopConfig,
+    safe_mode: bool,
+) -> crate::storage::DesktopConfig {
+    let mut out = cfg.clone();
+    if safe_mode {
+        out.smtc_enabled = false;
+        out.tray_enabled = false;
+        out.global_hotkeys_enabled = false;
+        out.notifications_enabled = false;
+        out.discord_rpc_enabled = false;
+        out.always_on_top = false;
+        out.taskbar_progress = false;
+        out.custom_shortcuts.clear();
+    }
+    out
 }
 
 fn append_comments(comments: &mut Vec<Comment>, batch: Vec<Comment>, limit: usize) {

@@ -1345,7 +1345,9 @@ pub(crate) unsafe extern "C" fn ytchunk_open(
         let Ok(size_i64) = i64::try_from(src.size) else {
             return MPV_ERROR_LOADING_FAILED;
         };
-        if src.size == 0 || (!src.url.starts_with("https://") && !src.url.starts_with("http://")) {
+        let scheme_ok =
+            src.url.starts_with("https://") || (cfg!(test) && src.url.starts_with("http://"));
+        if src.size == 0 || !scheme_ok {
             return MPV_ERROR_LOADING_FAILED;
         }
         let cancel = Arc::new(CancelSignal::new());

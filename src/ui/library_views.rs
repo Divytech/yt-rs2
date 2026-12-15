@@ -65,6 +65,10 @@ pub struct LibraryPageProps<'a> {
     pub audio_only: bool,
     pub startup_os_enabled: bool,
     pub protocol_os_registered: bool,
+    pub safe_mode: bool,
+    pub portable_status: &'a crate::platform::PortableStatus,
+    pub update_status: Option<&'a str>,
+    pub checking_updates: bool,
 }
 
 pub fn library_page(
@@ -1539,5 +1543,80 @@ fn draw_desktop_section(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Ve
                         ui.end_row();
                     }
                 });
+
+            ui.separator();
+            ui.heading("About, Diagnostics & Updates");
+            ui.label(crate::platform::version::BuildInfo::current().about_summary());
+            ui.label(format!("Storage mode: {}", props.portable_status.label()));
+            if let crate::platform::PortableStatus::ReadOnlyFallback { attempted } =
+                props.portable_status
+            {
+                ui.colored_label(
+                    Color32::from_rgb(240, 170, 95),
+                    format!(
+                        "Portable path '{}' was read-only; fell back to standard per-user storage.",
+                        attempted.display()
+                    ),
+                );
+            }
+            if props.safe_mode {
+                ui.colored_label(
+                    Color32::from_rgb(240, 170, 95),
+                    "Safe Mode is active for this session (saved preferences remain untouched).",
+                );
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Export Sanitized Diagnostics").clicked() {
+                    acts.push(UiAction::ExportDiagnostics);
+                }
+                let check_label = if props.checking_updates {
+                    "Checking Updates..."
+                } else {
+                    "Check for Updates"
+                };
+                if ui
+                    .add_enabled(!props.checking_updates, egui::Button::new(check_label))
+                    .clicked()
+                {
+                    acts.push(UiAction::CheckForUpdates);
+                }
+                egui::ComboBox::from_id_salt("update-channel-combo")
+                    .selected_text(format!(
+                        "Channel: {}",
+                        props.global_cfg.updates.channel.label()
+                    ))
+                    .show_ui(ui, |ui| {
+                        for ch in crate::platform::updater::UpdateChannel::ALL {
+                            if ui
+                                .selectable_label(props.global_cfg.updates.channel == ch, ch.label())
+                                .clicked()
+                            {
+                                acts.push(UiAction::SetUpdateChannel(ch));
+                            }
+                        }
+                    });
+                let mut auto_chk = props.global_cfg.updates.auto_check;
+                if ui
+                    .checkbox(&mut auto_chk, "Auto-check signed updates on launch")
+                    .changed()
+                {
+                    acts.push(UiAction::SetUpdateAutoCheck(auto_chk));
+                }
+            });
+            if let Some(status) = props.update_status {
+                ui.label(
+                    RichText::new(status)
+                        .size(11.5)
+                        .color(Color32::from_gray(175)),
+                );
+            } else if !props.global_cfg.updates.is_configured() {
+                ui.label(
+                    RichText::new(
+                        "Updates: manual/unconfigured (no signed release endpoint configured for this build).",
+                    )
+                    .size(11.5)
+                    .color(Color32::from_gray(145)),
+                );
+            }
         });
 }

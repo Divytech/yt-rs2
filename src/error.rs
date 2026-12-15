@@ -76,9 +76,15 @@ impl fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 
-/// Strips URLs/query strings (which may contain signed tokens) and control chars before UI display.
+/// Strips URLs/query strings (which may contain signed tokens), auth headers/cookies,
+/// and control chars before UI display or log persistence.
 pub fn sanitize_for_ui(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(220));
+    sanitize_log_text(raw, 220)
+}
+
+/// Redacts inline URLs (`https://...`, `http://...`), auth cookies/headers, and control chars.
+pub fn sanitize_log_text(raw: &str, max_len: usize) -> String {
+    let mut out = String::with_capacity(raw.len().min(max_len));
     let mut rest = raw;
     while let Some(idx) = rest.find(" for url (") {
         out.push_str(&rest[..idx]);
@@ -91,12 +97,76 @@ pub fn sanitize_for_ui(raw: &str) -> String {
         }
     }
     out.push_str(rest);
-    out.chars()
+
+    let redacted_urls = redact_inline_urls(&out);
+    let redacted_secrets = redact_secret_tokens(&redacted_urls);
+    redacted_secrets
+        .chars()
         .map(|c| if c.is_control() && c != ' ' { ' ' } else { c })
-        .take(220)
+        .take(max_len)
         .collect::<String>()
         .trim()
         .to_owned()
+}
+
+fn redact_inline_urls(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while !rest.is_empty() {
+        let next_https = rest.find("https://");
+        let next_http = rest.find("http://");
+        let idx = match (next_https, next_http) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => {
+                out.push_str(rest);
+                break;
+            }
+        };
+        out.push_str(&rest[..idx]);
+        let url_part = &rest[idx..];
+        let end = url_part
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '>' | ','))
+            .unwrap_or(url_part.len());
+        out.push_str("[redacted-url]");
+        rest = &url_part[end..];
+    }
+    out
+}
+
+fn redact_secret_tokens(input: &str) -> String {
+    const MARKERS: [&str; 9] = [
+        "SAPISID=",
+        "__Secure-1PAPISID=",
+        "__Secure-3PAPISID=",
+        "HSID=",
+        "SSID=",
+        "APISID=",
+        "Authorization:",
+        "Cookie:",
+        "Set-Cookie:",
+    ];
+    let mut cur = input.to_owned();
+    for marker in MARKERS {
+        let lower_marker = marker.to_ascii_lowercase();
+        let mut out = String::with_capacity(cur.len());
+        let mut offset = 0;
+        let lower = cur.to_ascii_lowercase();
+        while let Some(rel) = lower[offset..].find(&lower_marker) {
+            let start = offset + rel;
+            out.push_str(&cur[offset..start]);
+            out.push_str(marker);
+            out.push_str("[redacted]");
+            let after = start + marker.len();
+            let stop_rel = cur[after..]
+                .find([';', '\n', '\r', '"', '\''])
+                .unwrap_or(cur.len() - after);
+            offset = after + stop_rel;
+        }
+        out.push_str(&cur[offset..]);
+        cur = out;
+    }
+    cur
 }
 
 #[cfg(test)]
@@ -111,6 +181,17 @@ mod tests {
         assert!(!clean.contains("timedtext"));
         assert!(clean.contains("caption fetch failed: error sending request"));
         assert!(clean.contains("connection reset"));
+    }
+
+    #[test]
+    fn redacts_inline_signed_urls_and_auth_cookies_in_logs() {
+        let raw = "mpv stream error on https://rr1---sn.googlevideo.com/videoplayback?sig=TOPSECRET&ip=1.2.3.4 Cookie: SAPISID=abc123; SID=xyz";
+        let clean = sanitize_log_text(raw, 512);
+        assert!(!clean.contains("TOPSECRET"));
+        assert!(!clean.contains("abc123"));
+        assert!(!clean.contains("googlevideo.com"));
+        assert!(clean.contains("[redacted-url]"));
+        assert!(clean.contains("[redacted]"));
     }
 
     #[test]

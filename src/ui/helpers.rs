@@ -386,6 +386,12 @@ pub enum UiAction {
     SetProtocolRegistered(bool),
     SetDiscordRpcEnabled(bool),
     SetReducedMotion(bool),
+
+    // Phase 8: Diagnostics & verified updates
+    ExportDiagnostics,
+    CheckForUpdates,
+    SetUpdateChannel(crate::platform::updater::UpdateChannel),
+    SetUpdateAutoCheck(bool),
 }
 
 impl UiAction {

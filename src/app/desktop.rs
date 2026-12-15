@@ -202,7 +202,8 @@ impl YtApp {
         if launch.pip && !self.desktop.audio_only {
             self.desktop.pip_open = true;
         }
-        if (launch.minimized || (launch.autostart && self.global_cfg.desktop.start_minimized))
+        if !self.safe_mode
+            && (launch.minimized || (launch.autostart && self.global_cfg.desktop.start_minimized))
             && self.global_cfg.desktop.tray_enabled
         {
             self.hide_to_tray(ctx);
@@ -218,7 +219,7 @@ impl YtApp {
                 self.enqueue(v.id, false);
             }
         }
-        if self.global_cfg.desktop.always_on_top {
+        if !self.safe_mode && self.global_cfg.desktop.always_on_top {
             self.apply_always_on_top(true, ctx);
         }
     }
@@ -1245,6 +1246,73 @@ impl YtApp {
             }
             UiAction::SetReducedMotion(on) => {
                 self.global_cfg.desktop.reduced_motion = on;
+                self.save_global_config_now();
+            }
+            UiAction::ExportDiagnostics => {
+                let paths = self
+                    .storage
+                    .as_ref()
+                    .map(|s| s.paths().clone())
+                    .unwrap_or_else(crate::storage::StoragePaths::resolve);
+                let hwdec_active = if self.status.hwdec_current.is_empty() {
+                    "none"
+                } else {
+                    self.status.hwdec_current.as_str()
+                };
+                let video_codec = if self.status.video_codec.is_empty() {
+                    "none"
+                } else {
+                    self.status.video_codec.as_str()
+                };
+                let input = crate::platform::logging::DiagnosticBundleInput {
+                    logs_dir: &paths.logs_dir,
+                    exports_dir: &paths.exports_dir,
+                    storage_mode: self.portable_status.label(),
+                    safe_mode: self.safe_mode,
+                    hwdec_enabled: self.hwdec_on,
+                    hwdec_active,
+                    video_codec,
+                    audio_device: &self.selected_audio_device,
+                    buffer_profile: self.buffer_profile.label(),
+                    power_mode: self.power_mode.label(),
+                    private_mode: self.lib.private_mode,
+                };
+                match crate::platform::logging::export_diagnostic_bundle(&input) {
+                    Ok(path) => {
+                        self.lib.storage_notice = Some(format!(
+                            "Exported sanitized diagnostics to {}",
+                            path.display()
+                        ));
+                    }
+                    Err(e) => {
+                        self.lib.storage_notice = Some(format!("Diagnostic export failed: {e}"));
+                    }
+                }
+            }
+            UiAction::CheckForUpdates => {
+                if !self.checking_updates {
+                    if !self.global_cfg.updates.is_configured() {
+                        self.update_status = Some(
+                            "Updates are not configured for this build (no signed release endpoint set)."
+                                .to_owned(),
+                        );
+                    } else {
+                        self.checking_updates = true;
+                        self.update_status = Some("Checking signed release manifest...".to_owned());
+                        self.backend.check_updates(
+                            self.global_cfg.updates.clone(),
+                            crate::platform::version::APP_VERSION.to_owned(),
+                            ctx,
+                        );
+                    }
+                }
+            }
+            UiAction::SetUpdateChannel(ch) => {
+                self.global_cfg.updates.channel = ch;
+                self.save_global_config_now();
+            }
+            UiAction::SetUpdateAutoCheck(on) => {
+                self.global_cfg.updates.auto_check = on;
                 self.save_global_config_now();
             }
             other => return Some(other),

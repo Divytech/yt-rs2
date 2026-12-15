@@ -1,4 +1,4 @@
-name: Windows Build
+name: Windows CI
 
 on:
   push:
@@ -9,11 +9,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-build-${{ github.ref }}
+  group: windows-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-windows:
+  build-and-test:
+    name: Build, Lint & Test (Windows x64)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,25 +25,60 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Check formatting
+      - name: Verify formatting
         run: cargo fmt --check
 
-      - name: Check all targets
+      - name: Check all targets (--locked)
         run: cargo check --locked --all-targets
 
-      - name: Clippy
+      - name: Clippy (-D warnings)
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Run tests
+      - name: Unit & integration tests (--locked)
         run: cargo test --locked
 
-      - name: Build release binary
+      - name: Build release binary (--locked)
         run: cargo build --release --locked
 
-      - name: Upload yt-rs.exe
+      - name: Smoke-test standalone release CLI
+        shell: pwsh
+        run: |
+          & .\target\release\yt-rs.exe --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & .\target\release\yt-rs.exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $diagDir = Join-Path $env:RUNNER_TEMP "yt-rs-ci-diag"
+          & .\target\release\yt-rs.exe --portable-dir $diagDir --export-diagnostics
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Upload unsigned CI binary
         uses: actions/upload-artifact@v4
         with:
-          name: yt-rs-windows-x86_64
-          path: target/release/yt-rs.exe
+          name: yt-rs-windows-x64-ci-unsigned
+          path: |
+            target/release/yt-rs.exe
+            LICENSE
+            THIRD_PARTY_NOTICES.txt
           if-no-files-found: error
           retention-days: 14
+
+  dependency-audit:
+    name: Dependency & License Policy Audit
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify Cargo.lock has no git dependencies
+        shell: pwsh
+        run: ./scripts/audit_deps.ps1
+
+      - name: Install cargo-audit & cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+
+      - name: Run cargo-audit & cargo-deny
+        shell: pwsh
+        run: ./scripts/audit_deps.ps1 -StrictTools

@@ -15,8 +15,9 @@ For shared project context and user engineering workflow, see [CONTEXT.md](CONTE
 | Phase 4 | Comprehensive Resource and Performance Optimization | `PARTIAL` *(Host IP `LOGIN_REQUIRED` block on `/player`)* | `57 passed` | `11,068,416` B (`fat` LTO) |
 | Phase 5 | Persistent Storage, Local Library and Intelligent Caching | `PASS` *(Storage + signed-in playback follow-up)* | `74 passed` | `14,268,928` B |
 | Phase 6 | Comprehensive YouTube Feature Expansion | `PASS` | `91 passed` | `15,844,864` B |
-| Phase 7 | Native Desktop Integrations | `PENDING CI / WINDOWS RUNTIME` *(Code & unit tests implemented)* | Pending CI | Pending CI |
-| Phase 8+ | Upcoming Enhancement Phases | Pending | — | — |
+| Phase 7 | Native Desktop Integrations | `PASS` *(Windows live verification + CI)* | `102 passed` | Verified on Windows |
+| Phase 8 | Production Readiness, Security Audit, Packaging & Distribution | `PASS (Code/Tests) / PENDING PACKAGING SMOKE` | `110 passed` | Pending `build_release.ps1` |
+| Phase 9+ | Premium UI/UX Redesign | Blocked until Phase 8 `PASS` | — | — |
 
 ---
 

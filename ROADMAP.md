@@ -29,15 +29,19 @@ Phase 5 adds the local library and persistent storage on top of the existing pla
 
 The discovery, playlist, queue, and Watch expansion is tracked in the [Phase 6 feature audit](PHASE6.md). The matrix records verified behavior, backend constraints, and incomplete capabilities. Windows runtime measurements are in [BENCHMARKS.md](BENCHMARKS.md).
 
-## Phase 7 — Native Desktop Integrations (`Implemented — Pending CI & Windows Runtime Verification`)
+## Phase 7 — Native Desktop Integrations (`Complete`)
 
 - Modularized `src/platform/` (`cli`, `deeplink`, `instance`, `power`, `autostart`, `window`, `discord`, `win_shell`, `events`) with zero dependency changes (`Cargo.toml`/`Cargo.lock` untouched).
-- Added Windows SMTC & hardware media keys, event-driven system tray & taskbar progress, Win32 balloon notifications, thread-affine keep-awake & suspend/lock/display handling, opt-in `HKCU` autostart and `yt-rs://` deep links, local single-instance IPC, multi-monitor window clamping, opt-in Discord Rich Presence, centralized `ShortcutMap` + rebind UI, single-decoder `PresentationMode` + native PiP viewport, audio-only playback (`MpvPlayer::load_audio_only`), drag-and-drop / explicit `Paste Link`, and persistent `DesktopConfig` in `Library -> Desktop`.
-- Pending GitHub Actions `windows-build.yml` (`fmt`, `clippy`, `test`, release build) and live Windows desktop verification.
+- Added Windows SMTC & hardware media keys, event-driven system tray & taskbar progress, Win32 balloon notifications, thread-affine keep-awake & suspend/lock/display handling, opt-in `HKCU` autostart and `yt-rs://` deep links, local single-instance IPC, multi-monitor window clamping, opt-in Discord Rich Presence, centralized `ShortcutMap` + rebind UI, single-decoder `PresentationMode` + frameless hover-overlay PiP viewport, audio-only playback (`MpvPlayer::load_audio_only`), drag-and-drop / explicit `Paste Link`, and persistent `DesktopConfig` in `Library -> Desktop`.
+- Verified on Windows (`fmt`, `check`, `clippy` 0 warnings, `102/102` tests, live desktop checks); two minor polish items (taskbar progress visibility and brief thumbnail delay on video switch) deferred to check back later in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
-## Phase 8 — Packaging, Distribution, Auto-Updates & Production Readiness (Recommended Next)
+## Phase 8 — Production Readiness, Security Audit, Packaging & Distribution (`Implemented — Pending Windows Verification`)
 
-1. Bundle signed Windows installer / portable release layout (`yt-rs.exe` + verified `libmpv-2.dll`, Start Menu shortcut with stable `AppUserModelID` for modern Windows Toast notifications, clean uninstall removing `HKCU` autostart & `yt-rs://` keys).
-2. Add opt-in release update checker (signed manifest / checksum verification, never silent auto-execution) and crash-report / diagnostic bundle export.
-3. Expand CI release pipeline with versioned tags, SHA-256 checksums, and repeatable Windows smoke tests before Phase 9 UI polish.
+1. Security & safety hardening: System32-pinned Windows DLL loading (`combase.dll`, `wtsapi32.dll`, `bcrypt.dll`), HTTPS-only redirect & `ytchunk://` stream enforcement, secret-sanitized rotating logs + panic crash reports + diagnostic export, and full unsafe/FFI & licensing audit ([docs/SECURITY.md](docs/SECURITY.md), [docs/LICENSING.md](docs/LICENSING.md)).
+2. Release identity, recovery & verified updates: dynamic `build.rs` metadata + `yt-rs.ico`, `--safe-mode` (preserves saved settings), `--portable` / `--portable-dir` + read-only fallback, `--cleanup-user-registrations`, and pure-Rust SHA-256 + Windows CNG ECDSA P-256 updater core (`src/platform/updater.rs`, unconfigured by default).
+3. Windows packaging & automation: Inno Setup per-user installer (`packaging/windows/yt-rs.iss`), `scripts/{build_release,audit_deps,smoke_test_package}.ps1`, `deny.toml`, upgraded CI + manual release workflows, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, and user/release docs (`docs/PHASE8_REPORT.md`).
+4. **Remaining before marking Phase 8 `PASS`:** Execute Windows `fmt`/`check`/`clippy`/`test`, `cargo-audit`/`cargo-deny`, pinned `libmpv-2.dll` packaging & clean-machine smoke tests on Windows hardware.
 
+## Phase 9 — Premium UI/UX Redesign (Blocked Until Phase 8 Verified `PASS`)
+
+- Visual hierarchy, design-system polish, animations, and layout refinements — strictly gated until Phase 8 Windows verification passes cleanly.

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::platform;
+use crate::platform::updater::UpdateConfig;
 
 pub const GLOBAL_CONFIG_VERSION: u32 = 1;
 
@@ -208,6 +209,7 @@ pub struct GlobalConfig {
     pub meta_cache_enabled: bool,
     pub auto_offline_fallback: bool,
     pub desktop: DesktopConfig,
+    pub updates: UpdateConfig,
 }
 
 impl Default for GlobalConfig {
@@ -223,6 +225,7 @@ impl Default for GlobalConfig {
             meta_cache_enabled: true,
             auto_offline_fallback: true,
             desktop: DesktopConfig::default(),
+            updates: UpdateConfig::default(),
         }
     }
 }
@@ -239,6 +242,7 @@ impl GlobalConfig {
         self.backup_retention = self.backup_retention.clamp(1, 30);
         self.disk_thumb_budget_mb = self.disk_thumb_budget_mb.clamp(8, 512);
         self.desktop = self.desktop.sanitized();
+        self.updates = self.updates.sanitized();
         self
     }
 

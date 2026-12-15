@@ -591,6 +591,10 @@ impl YtApp {
                             audio_only: self.desktop.audio_only,
                             startup_os_enabled: self.desktop.startup_os_enabled,
                             protocol_os_registered: self.desktop.protocol_os_registered,
+                            safe_mode: self.safe_mode,
+                            portable_status: &self.portable_status,
+                            update_status: self.update_status.as_deref(),
+                            checking_updates: self.checking_updates,
                         };
                         library_page(
                             ui,

@@ -1,0 +1,61 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+============================================
+
+`yt-rs` incorporates or interoperates with the following third-party open-source
+software components. For the full machine-readable crate inventory locked to
+exact versions and SHA-256 checksums, see `Cargo.lock` and the generated
+CycloneDX SBOM (`yt-rs-<version>-sbom.cdx.json`) shipped with release builds.
+
+1. Native Runtime Dependencies
+------------------------------
+
+- libmpv (`libmpv-2.dll`) & FFmpeg
+  Project: https://mpv.io/  |  https://ffmpeg.org/
+  License: GPL-2.0-or-later or LGPL-2.1-or-later (depends on build flags of
+           the exact `libmpv-2.dll` distributed with the package).
+  Notice:  Standard Windows `mpv-dev` builds with GPL FFmpeg filters/codecs
+           are GPL-licensed. Any binary distribution bundling a GPL build of
+           `libmpv-2.dll` must provide corresponding source / build provenance
+           per GPL terms. See `docs/LICENSING.md`.
+
+- SQLite (bundled via `rusqlite` / `libsqlite3-sys`)
+  Project: https://www.sqlite.org/
+  License: Public Domain
+
+- Microsoft Edge WebView2 Runtime (OS-provided, not bundled)
+  Used optionally via `wry` only when the user initiates interactive Google
+  sign-in. Subject to Microsoft Windows / WebView2 terms.
+
+- yt-dlp (optional external tool, NOT bundled)
+  Project: https://github.com/yt-dlp/yt-dlp
+  License: The Unlicense
+  Used only if already installed on the user's system and needed as an
+  optional fallback stream resolver.
+
+2. Direct Rust Crate Dependencies (Cargo.toml / Cargo.lock)
+-----------------------------------------------------------
+Total resolved external crate instances in Cargo.lock: 578 (511 unique crate
+names, 0 git dependencies). Direct dependencies:
+
+- base64 (0.22.x) — MIT OR Apache-2.0
+- directories (6.x) — MIT OR Apache-2.0
+- eframe (0.37.x) — MIT OR Apache-2.0
+- image (0.25.x) — MIT OR Apache-2.0
+- keyring (3.x) — MIT OR Apache-2.0
+- libloading (0.9.x) — ISC
+- reqwest (0.12.x) — MIT OR Apache-2.0
+- rusqlite (0.32.x, feature: bundled) — MIT
+- serde (1.x) — MIT OR Apache-2.0
+- serde_json (1.x) — MIT OR Apache-2.0
+- sha1 (0.10.x) — MIT OR Apache-2.0
+- tao (0.35.x) — Apache-2.0
+- tokio (1.x) — MIT
+- winres (0.1.x, build dependency) — MIT
+- wry (0.55.x) — Apache-2.0 OR MIT
+
+3. Read-Only Reference Directory Notice
+---------------------------------------
+The `reference/` directory in the source tree is a read-only architectural
+reference (`ytm-rs`, licensed under GPL-3.0-only). It is NOT part of the
+`yt-rs` Cargo workspace, is NOT compiled into `yt-rs`, and is NOT distributed
+in `yt-rs` packages.

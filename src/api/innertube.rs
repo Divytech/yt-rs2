@@ -49,13 +49,22 @@ pub struct InnerTubeSession {
 }
 
 pub fn build_http_client() -> Client {
+    let redirect = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many redirects");
+        }
+        if !cfg!(test) && attempt.url().scheme() != "https" {
+            return attempt.error("blocked insecure non-HTTPS redirect");
+        }
+        attempt.follow()
+    });
     Client::builder()
         .connect_timeout(Duration::from_secs(8))
         .pool_idle_timeout(Duration::from_secs(45))
         .pool_max_idle_per_host(8)
         .tcp_keepalive(Duration::from_secs(30))
         .tcp_nodelay(true)
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(redirect)
         .build()
         .unwrap_or_else(|_| Client::new())
 }
