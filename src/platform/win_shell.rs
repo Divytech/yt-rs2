@@ -1,7 +1,4 @@
-use std::sync::Arc;
-use std::sync::mpsc::Sender;
-
-use crate::platform::events::{GlobalHotkeySpec, MediaSnapshot, PlatformEvent};
+use crate::platform::events::{GlobalHotkeySpec, MediaSnapshot};
 
 #[derive(Debug, Clone)]
 pub enum ShellCommand {
@@ -26,7 +23,10 @@ pub struct WinShellHandle;
 
 #[cfg(not(windows))]
 impl WinShellHandle {
-    pub fn start(_tx: Sender<PlatformEvent>, _wake: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
+    pub fn start(
+        _tx: std::sync::mpsc::Sender<crate::platform::events::PlatformEvent>,
+        _wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Self> {
         None
     }
 
@@ -156,25 +156,25 @@ mod imp {
         d3: 0x49E0,
         d4: [0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90],
     };
-    const CLSID_TASKBAR_LIST: Guid = Guid {
+    static CLSID_TASKBAR_LIST: Guid = Guid {
         d1: 0x56FD_F344,
         d2: 0xFD6D,
         d3: 0x11D0,
         d4: [0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90],
     };
-    const IID_ITASKBAR_LIST3: Guid = Guid {
+    static IID_ITASKBAR_LIST3: Guid = Guid {
         d1: 0xEA1A_FB91,
         d2: 0x9E28,
         d3: 0x4B86,
         d4: [0x90, 0xE9, 0x9E, 0x9F, 0x8A, 0x5E, 0xEF, 0xAF],
     };
-    const IID_SMTC_INTEROP: Guid = Guid {
+    static IID_SMTC_INTEROP: Guid = Guid {
         d1: 0xDDB0_472D,
         d2: 0xC911,
         d3: 0x4A1F,
         d4: [0x86, 0xD9, 0xDC, 0x3D, 0x71, 0xA9, 0x5F, 0x5A],
     };
-    const IID_SMTC: Guid = Guid {
+    static IID_SMTC: Guid = Guid {
         d1: 0x99FA_3FF4,
         d2: 0x1742,
         d3: 0x42A6,

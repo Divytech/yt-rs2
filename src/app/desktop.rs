@@ -666,7 +666,7 @@ impl YtApp {
         // Drag-and-drop file handling with strict allowlist (never executes unknown files).
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for file in dropped {
-            if let Some(path) = file.path {
+            if let Some(path) = file.path() {
                 if is_allowed_drop_file(&path) {
                     if let Some(s) = path.to_str() {
                         acts.push(UiAction::ImportLibraryFile(s.to_owned()));

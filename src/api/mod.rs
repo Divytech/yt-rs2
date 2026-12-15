@@ -18,7 +18,7 @@ pub use innertube::InnerTubeSession;
 pub use innertube::build_http_client;
 pub(crate) use innertube::{CONSENT, TIMEOUT, WEB_UA, YOUTUBE};
 pub use links::{
-    RemoteTarget, VideoLink, YouTubeLink, is_channel_id, parse_youtube_link,
+    RemoteTarget, VideoLink, YouTubeLink, is_channel_id, is_playlist_id, parse_youtube_link,
     sanitize_external_https_url,
 };
 pub use media_parse::{VISIONOS_UA, active_caption, parse_player, parse_yt_dlp_json};

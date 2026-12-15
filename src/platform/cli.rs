@@ -142,7 +142,7 @@ pub fn parse_cli(args: &[String]) -> CliAction {
                 } else if other.starts_with("--") {
                     return CliAction::Error(format!("Unknown option: {other}"));
                 } else {
-                    positional.push(other.as_str());
+                    positional.push(other);
                 }
             }
         }
@@ -170,8 +170,8 @@ pub fn parse_cli(args: &[String]) -> CliAction {
 
 /// Validates dropped file paths strictly against allowed library import extensions.
 /// Rejects executables, scripts, and unknown file types.
-pub fn is_allowed_drop_file(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+pub fn is_allowed_drop_file(path: impl AsRef<Path>) -> bool {
+    let Some(ext) = path.as_ref().extension().and_then(|e| e.to_str()) else {
         return false;
     };
     matches!(

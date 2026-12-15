@@ -11,7 +11,7 @@ pub mod worker;
 pub use backup::BackupSummary;
 pub use dirs::StoragePaths;
 pub use disk_cache::{CachedFeed, CachedWatchMeta, DiskThumbBacking};
-pub use global::{CloseBehavior, DesktopConfig, GlobalConfig, PipGeometry};
+pub use global::{CloseBehavior, DesktopConfig, GlobalConfig};
 pub use models::{
     AutoplayPolicy, CollectionItem, CollectionKind, CollectionSummary, HistoryEntry,
     LocalSubscription, ProfileSummary, QueueEntry, RepeatMode, SearchHistoryItem, StorageStats,
