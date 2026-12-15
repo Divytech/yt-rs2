@@ -57,9 +57,22 @@ fn has_unsafe_control(s: &str) -> bool {
     s.len() > 2048 || s.chars().any(char::is_control)
 }
 
+fn has_uri_scheme(s: &str) -> bool {
+    let Some((scheme, rest)) = s.split_once(':') else {
+        return false;
+    };
+    if scheme.is_empty() || rest.is_empty() || rest.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
 pub fn parse_cli(args: &[String]) -> CliAction {
     let mut launch = CliLaunch::default();
     let mut positional = Vec::new();
+    let mut explicit_url = false;
     let mut i = 0;
 
     while i < args.len() {
@@ -88,6 +101,7 @@ pub fn parse_cli(args: &[String]) -> CliAction {
                     return CliAction::Error("Invalid --url value.".into());
                 }
                 launch.target = Some(val.trim().to_owned());
+                explicit_url = true;
                 i += 1;
             }
             "--playlist" => {
@@ -128,6 +142,7 @@ pub fn parse_cli(args: &[String]) -> CliAction {
                         return CliAction::Error("Invalid --url value.".into());
                     }
                     launch.target = Some(val.trim().to_owned());
+                    explicit_url = true;
                 } else if let Some(val) = other.strip_prefix("--start=") {
                     let Ok(secs) = val.trim().parse::<u64>() else {
                         return CliAction::Error("Invalid --start timestamp.".into());
@@ -158,7 +173,7 @@ pub fn parse_cli(args: &[String]) -> CliAction {
 
     // Validate explicit yt-rs:// or URL targets early so malformed schemes fail safely.
     if let Some(target) = &launch.target
-        && target.contains("://")
+        && (explicit_url || target.contains("://") || has_uri_scheme(target))
         && parse_deep_link(target).is_none()
         && parse_youtube_link(target).is_none()
     {

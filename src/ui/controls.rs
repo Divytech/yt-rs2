@@ -34,14 +34,14 @@ pub fn watch_controls(ui: &mut Ui, ctrl: &WatchControls<'_>, acts: &mut Vec<UiAc
         let mut pos = ctrl.status.time_pos.clamp(0.0, dur.max(0.0));
         ui.label(fmt_time(pos));
 
-        let mut reserve = 395.0;
+        let mut reserve = 510.0;
         if !ctrl.captions.is_empty() {
-            reserve += 88.0;
+            reserve += 96.0;
         }
         if ctrl.audio_tracks.len() > 1 {
-            reserve += 84.0;
+            reserve += 96.0;
         }
-        ui.spacing_mut().slider_width = (ui.available_width() - reserve).max(80.0);
+        ui.spacing_mut().slider_width = (ui.available_width() - reserve).max(60.0);
         if ctrl.is_live || !ctrl.status.seekable {
             ui.label(
                 RichText::new("LIVE")
