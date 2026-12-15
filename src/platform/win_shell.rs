@@ -392,7 +392,9 @@ mod imp {
     /// Registers a user-scoped HKCU AppUserModelId DisplayName and stamps the process AUMID
     /// before any window or SMTC session is created so Windows 10/11 displays "yt-rs".
     pub fn init_app_identity() {
-        let sub_w = to_wide(&format!(r"Software\Classes\AppUserModelId\{APP_USER_MODEL_ID}"));
+        let sub_w = to_wide(&format!(
+            r"Software\Classes\AppUserModelId\{APP_USER_MODEL_ID}"
+        ));
         let name_w = to_wide("DisplayName");
         let val_w = to_wide("yt-rs");
         let aumid_w = to_wide(APP_USER_MODEL_ID);

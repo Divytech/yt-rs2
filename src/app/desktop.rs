@@ -964,7 +964,11 @@ impl YtApp {
                         {
                             acts.push(UiAction::ReturnFromPip);
                         }
-                        if top_ui.small_button("X").on_hover_text("Close PiP").clicked() {
+                        if top_ui
+                            .small_button("X")
+                            .on_hover_text("Close PiP")
+                            .clicked()
+                        {
                             acts.push(UiAction::TogglePip);
                         }
 

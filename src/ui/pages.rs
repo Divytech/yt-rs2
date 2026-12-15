@@ -142,7 +142,10 @@ pub fn video_viewport(
 ) {
     let draw_size = fit_aspect(stage_size, video_w, video_h);
     let ppp = ui.ctx().pixels_per_point();
-    let target_px = [(draw_size.x * ppp).round() as i32, (draw_size.y * ppp).round() as i32];
+    let target_px = [
+        (draw_size.x * ppp).round() as i32,
+        (draw_size.y * ppp).round() as i32,
+    ];
     if target_px[0] > 0 && target_px[1] > 0 && !pip_open && !audio_only {
         *video_size_px = target_px;
     }
@@ -174,7 +177,8 @@ pub fn video_viewport(
             cache.paint(ui, rect, &thumb_url, 0.0);
         }
         if loading {
-            ui.painter().rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 110));
+            ui.painter()
+                .rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 110));
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
