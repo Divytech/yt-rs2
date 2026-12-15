@@ -187,7 +187,10 @@ pub(crate) struct MpvApi {
 
 impl MpvApi {
     pub(crate) fn load() -> Result<Self, String> {
-        let lib = load_mpv_library()?;
+        Self::from_library(load_mpv_library()?)
+    }
+
+    fn from_library(lib: Library) -> Result<Self, String> {
         // SAFETY: All queried symbols match `libmpv` 2.x C-ABI signatures, and `Library`
         // outlives every function pointer because `_lib` is held inside `MpvApi`.
         let api = unsafe {
@@ -348,7 +351,10 @@ mod tests {
         if !candidate.is_file() {
             return;
         }
-        let api = MpvApi::load().expect("bundled libmpv in dist/ must load cleanly");
+        // SAFETY: Test the packaged library by absolute path, independent of the
+        // test harness location and the application's production search paths.
+        let lib = unsafe { Library::new(&candidate) }.expect("load bundled libmpv from dist/");
+        let api = MpvApi::from_library(lib).expect("resolve the packaged libmpv API");
         // SAFETY: side-effect-free version getter.
         let ver = unsafe { (api.client_api_version)() };
         assert_eq!(ver >> 16, MPV_CLIENT_API_MAJOR);

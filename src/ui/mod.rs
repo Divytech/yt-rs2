@@ -1,4 +1,10 @@
 mod components;
+mod design;
+mod icons;
+mod shell;
+mod timeline;
+pub use design::{install as install_design, motion};
+pub use shell::{NavBarProps, nav_bar};
 mod controls;
 mod discovery;
 mod helpers;
@@ -11,8 +17,8 @@ pub use discovery::{QueuePageProps, browse_controls, queue_page, remote_page, se
 pub use helpers::{LibraryFormState, LibrarySection, UiAction, fit_aspect, fmt_time};
 pub use library_views::{LibraryPageProps, library_page};
 pub use pages::{
-    NavBarProps, SearchPageProps, WatchPageProps, feed_page, fullscreen_watch_page,
-    mini_player_bar, nav_bar, search_page, watch_page,
+    SearchPageProps, WatchPageProps, feed_page, fullscreen_watch_page, mini_player_bar,
+    search_page, watch_page,
 };
 
 #[cfg(test)]
@@ -169,6 +175,7 @@ mod tests {
             speed: 1.0,
             loudnorm: false,
             tone_mapping: ToneMapping::Hable,
+            safe_mode: false,
             interpolation: false,
             audio_devices: &[],
             selected_audio_device: "auto",

@@ -52,7 +52,12 @@ Verification and resolved issues are logged in [PROGRESS.md](PROGRESS.md). Upcom
 
 ## 8. Phase 8 Production Readiness & Release Blockers
 
-- **Windows Packaging & Dependency Audit Remaining:** `cargo fmt --check`, `cargo check --locked`, `cargo clippy --locked --all-targets -- -D warnings` (`0` warnings), `cargo test --locked` (`110 passed; 0 failed`), and `cargo build --locked` all passed on Windows. Remaining local checks before marking Phase 8 fully `PASS`: `./scripts/audit_deps.ps1 -StrictTools`, `./scripts/build_release.ps1` (with pinned `libmpv-2.dll`), and `./scripts/smoke_test_package.ps1`.
+- See [the Phase 9 report](docs/PHASE9.md) for current Windows artifact, audit and smoke evidence. A local process smoke run does not establish clean-machine installation, upgrade or removal.
 - **`libmpv-2.dll` / FFmpeg License Provenance Blocker:** Before public redistribution, maintainers must record and pin the exact `libmpv-2.dll` build URL, SHA-256, and GPL vs. LGPL license compliance (see [docs/LICENSING.md](docs/LICENSING.md)).
 - **Unsigned Builds & SmartScreen:** Without an Authenticode signing certificate configured via `-SignCertPath`, release binaries remain unsigned and will trigger Windows SmartScreen warnings.
 - **Unconfigured Update Endpoint by Default:** The verified ECDSA P-256 + SHA-256 updater (`src/platform/updater.rs`) intentionally ships unconfigured with no fake URL; an offline signing keypair and HTTPS release manifest host are required before enabling live update checks.
+
+## Phase 9 Windows verification
+
+- **Frame pacing.** On the Radeon 680M with a 1920x1200 60 Hz display and Balanced power plan, both the pre-redesign and first redesigned builds sometimes rendered roughly 50 fps for 60 fps AV1. The separate no-vsync experiment approached 60 fps with higher CPU consumption. A later run reproduced the default pacing without a concurrent release build during playback. See [measurements](BENCHMARKS.md).
+- **Release evidence.** Packaging and hardware playback were exercised on one Windows system. The clean-machine lifecycle, account changes and accessibility review remain open. The pinned DLL matched a GPL-enabled upstream build. The release is unsigned and public distribution is on hold. See [the remaining checks](docs/PHASE9.md).

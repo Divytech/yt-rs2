@@ -1,6 +1,6 @@
 # Enhancement Phases Ledger (`yt-rs`)
 
-This file preserves **every verbatim Enhancement Phase prompt (as-is)** alongside **the verified work done** for each phase of `yt-rs` in this repository. Future enhancement phases (**Phase 7, Phase 8, Phase 9, ...**) should be appended using the same two-part structure.
+This file preserves **every verbatim Enhancement Phase prompt (as-is)** alongside **the verified work done** for each phase of `yt-rs` in this repository. Phase 8 is documented in [the production report](docs/PHASE8_REPORT.md).
 
 For shared project context and user engineering workflow, see [CONTEXT.md](CONTEXT.md). For step-by-step code verification logs, see [PROGRESS.md](PROGRESS.md).
 
@@ -16,8 +16,8 @@ For shared project context and user engineering workflow, see [CONTEXT.md](CONTE
 | Phase 5 | Persistent Storage, Local Library and Intelligent Caching | `PASS` *(Storage + signed-in playback follow-up)* | `74 passed` | `14,268,928` B |
 | Phase 6 | Comprehensive YouTube Feature Expansion | `PASS` | `91 passed` | `15,844,864` B |
 | Phase 7 | Native Desktop Integrations | `PASS` *(Windows live verification + CI)* | `102 passed` | Verified on Windows |
-| Phase 8 | Production Readiness, Security Audit, Packaging & Distribution | `PASS (Code/Tests) / PENDING PACKAGING SMOKE` | `110 passed` | Pending `build_release.ps1` |
-| Phase 9+ | Premium UI/UX Redesign | Blocked until Phase 8 `PASS` | — | — |
+| Phase 8 | Production Readiness, Security Audit, Packaging & Distribution | Code passed. Packaging follow-up in Phase 9 | 110 passed | 16,784,896 B baseline |
+| Phase 9 | Native UI, motion and certification | In progress, release on hold | 119 passed | 17,070,080 B. [Chat history, artifacts and remaining work](docs/PHASE9.md) |
 
 ---
 
@@ -4198,20 +4198,1408 @@ Do not proceed to Phase 8 automatically.
 
 ---
 
-## Future Enhancement Phases (Phase 8+)
-
-Append each new phase below in the exact same format:
-
-```markdown
-## Phase N — <Phase Title>
+## Phase 9 - Native UI, motion and release certification
 
 ### Original Prompt (As-Is)
-...
+
+# Phase 9 — Premium Native UI/UX, Fluid Animations and Final Release Certification
+
+Act as a senior product designer, native desktop UI engineer, Rust graphics engineer, UX architect, accessibility specialist, and performance engineer.
+
+Continue developing yt-rs from its current state.
+
+The complete parent ytm-rs project is available locally as a read-only reference. All development, modifications, builds, tests, and documentation must remain inside yt-rs.
+
+This is the final development phase.
+
+The objective is to transform yt-rs into an exceptionally polished, professional, genuinely native YouTube desktop application without compromising its functionality, security, modular architecture, playback quality, startup time, memory efficiency, or resource consumption.
+
+The application must not resemble a default egui demo, developer utility, generic AI-generated dashboard, or browser-wrapped website.
+
+## 1. Preparation and existing UI audit
+
+Before modifying anything:
+
+- Read all relevant project documentation.
+- Verify the completion and acceptance criteria of Phases 0–8.
+- Inspect every existing screen, component, interaction, and application state.
+- Launch the actual application and capture baseline screenshots.
+- Study the local ytm-rs UI architecture, styling, components, rendering, animations, and interaction patterns.
+- Inventory every existing functional control.
+- Identify visual inconsistencies, usability problems, accessibility issues, layout problems, and unnecessary visual complexity.
+- Establish baseline CPU, GPU, RAM, startup, scrolling, and playback measurements.
+
+Create a complete UI redesign plan before implementation.
+
+Do not blindly copy the reference application's appearance.
+
+Preserve every existing functional feature.
+
+## 2. Product design direction
+
+Create a cohesive visual identity combining:
+
+- YouTube's familiar content organization and navigation.
+- The polish of modern Windows native applications.
+- The minimalism and playback experience of professional desktop multimedia players.
+- The lightweight architectural principles of ytm-rs.
+
+The design should feel:
+
+- Professional.
+- Minimal.
+- Refined.
+- Mature.
+- Content-focused.
+- Consistent.
+- Responsive.
+- Native.
+- Fluid.
+
+Avoid:
+
+- Excessive gradients.
+- Unnecessary glassmorphism.
+- Excessive rounded corners.
+- Oversized buttons.
+- Oversized headings.
+- Unnecessary cards and containers.
+- Decorative borders around every component.
+- Excessive shadows.
+- Excessive accent colors.
+- Emoji-based interface icons.
+- Unnecessary badges.
+- Cluttered toolbars.
+- Childish illustrations.
+- Generic dashboard layouts.
+- Debug information exposed in normal screens.
+- Animations without functional purpose.
+
+Every visual decision should serve content discovery, navigation, playback, usability, or clear feedback.
+
+## 3. Centralized design system
+
+Create or improve a dedicated design system.
+
+Centralize:
+
+- Semantic colors.
+- Surface colors.
+- Text colors.
+- Accent colors.
+- Typography.
+- Font weights.
+- Spacing.
+- Component sizes.
+- Icon sizes.
+- Corner radii.
+- Border widths.
+- Shadows.
+- Animation durations.
+- Animation easing.
+- Interaction states.
+- Focus indicators.
+- Responsive layout thresholds.
+
+Do not scatter arbitrary colors, spacing values, font sizes, and animation constants throughout individual UI modules.
+
+Use consistent design tokens.
+
+Keep the design system lightweight and idiomatic to egui.
+
+Do not introduce a heavyweight external UI framework.
+
+## 4. Theme system
+
+Implement complete, consistent themes:
+
+- Light.
+- Dark.
+- Follow system.
+- Optional AMOLED black.
+
+Support an appropriate configurable accent color if it can be implemented consistently.
+
+Ensure every application surface follows the selected theme, including:
+
+- Navigation.
+- Video cards.
+- Search.
+- Player controls.
+- Settings.
+- Menus.
+- Dialogs.
+- Tooltips.
+- Notifications.
+- Context menus.
+- Picture-in-picture.
+- Mini-player.
+- Scrollbars.
+- Loading placeholders.
+- Error states.
+
+Do not leave hardcoded dark surfaces in light mode or vice versa.
+
+Ensure appropriate text contrast and clear visual hierarchy.
+
+Support smooth theme transitions where practical without producing unnecessary rendering overhead.
+
+Respect system theme changes when Follow System is enabled.
+
+Persist theme preferences through the existing storage infrastructure.
+
+## 5. Typography
+
+Establish a consistent typography system.
+
+Prefer an appropriate native system font or a carefully selected licensed bundled font.
+
+Use appropriate typography for:
+
+- Page headings.
+- Section headings.
+- Video titles.
+- Channel names.
+- Secondary metadata.
+- Search input.
+- Settings labels.
+- Descriptions.
+- Comments.
+- Captions.
+- Tooltips.
+- Player controls.
+- Technical diagnostics.
+
+Avoid unnecessary font families and weights.
+
+Use appropriate line height and text wrapping.
+
+Handle:
+
+- Long video titles.
+- Long channel names.
+- Multilingual text.
+- Unicode.
+- Emoji appearing in actual YouTube content.
+- Font fallback.
+- High-DPI displays.
+
+Do not render text at uncomfortable sizes merely to fit more content.
+
+Ensure text remains sharp and readable.
+
+## 6. Iconography
+
+Implement a consistent professional vector icon system.
+
+Use an appropriately licensed icon collection or carefully implemented native vector icons.
+
+Ensure consistent:
+
+- Stroke width.
+- Visual weight.
+- Icon dimensions.
+- Alignment.
+- Corner treatment.
+- Active and inactive states.
+- Hover behavior.
+
+Include appropriate icons for navigation, playback, settings, search, account operations, playlists, subscriptions, history, filtering, notifications, and desktop integrations.
+
+Do not use Unicode symbols or emojis as substitutes for ordinary interface icons when professional vector icons are available.
+
+Avoid unnecessary icon-rendering dependencies.
+
+Provide tooltips and accessible names for icon-only controls.
+
+## 7. Main window and native window chrome
+
+Redesign the main application shell.
+
+Provide a refined title bar with:
+
+- Application identity.
+- Appropriate navigation controls.
+- Window controls.
+- Search integration where appropriate.
+- Relevant account and application actions.
+
+Evaluate custom window chrome only if it can preserve native window behavior.
+
+Preserve:
+
+- Window dragging.
+- Native resizing.
+- Double-click maximize.
+- Minimize.
+- Maximize.
+- Restore.
+- Close.
+- System menus.
+- Snap layouts where supported.
+- DPI scaling.
+- Multi-monitor support.
+- Keyboard accessibility.
+
+Investigate supported Windows 11 visual capabilities, including native corner preferences and appropriate backdrop effects.
+
+Do not fake native effects using expensive continuous rendering.
+
+Keep the application visually correct on platforms where those effects are unavailable.
+
+Do not compromise operating-system window functionality for visual appearance.
+
+## 8. Sidebar and navigation
+
+Create a refined collapsible navigation sidebar.
+
+Organize existing destinations logically.
+
+Potential primary destinations include:
+
+- Home.
+- Subscriptions.
+- Shorts.
+- History.
+- Watch Later.
+- Favorites.
+- Playlists.
+- Settings.
+
+Display other existing destinations where appropriate.
+
+Support:
+
+- Expanded sidebar.
+- Compact icon-only sidebar.
+- Clear active-page indication.
+- Hover and focus states.
+- Smooth expansion and collapse.
+- Contextual tooltips.
+- Responsive behavior.
+- Persistent user preference.
+
+Avoid making the sidebar unnecessarily wide.
+
+Keep navigation available without consuming excessive viewing space.
+
+Preserve navigation history and previous scroll positions.
+
+Do not introduce duplicate navigation systems.
+
+## 9. Search experience
+
+Redesign the search interface.
+
+Provide:
+
+- Clear search input.
+- Appropriate search icon.
+- Clear-text action.
+- Search suggestions.
+- Recent search history.
+- Keyboard navigation through suggestions.
+- Search submission.
+- Supported content filters.
+- Search result counts only when actually available.
+
+Create a polished suggestion dropdown.
+
+Use appropriate transition animations.
+
+Cancel outdated suggestions.
+
+Do not allow dropdown animations to interfere with typing responsiveness.
+
+Preserve search state while navigating.
+
+Make opening pasted YouTube links intuitive.
+
+Ensure search filters are easy to discover without cluttering the interface.
+
+## 10. Home page and video feeds
+
+Create a professional, responsive content feed.
+
+Implement:
+
+- Responsive video grids.
+- Appropriate thumbnail aspect ratios.
+- Consistent thumbnail corner treatment.
+- Readable video titles.
+- Channel names.
+- Channel avatars where appropriate.
+- Duration indicators.
+- Live indicators.
+- Watched-progress indicators.
+- Relevant metadata.
+- Context actions.
+- Topic filters where supported.
+
+Adjust the number of grid columns according to available content width.
+
+Avoid excessively large gaps.
+
+Avoid wrapping every video into a heavily bordered dashboard card.
+
+Use thumbnails as the main visual focus.
+
+Provide subtle hover and press feedback.
+
+Preserve virtualization and efficient image loading.
+
+Do not load unnecessary thumbnails outside visible or near-visible regions.
+
+Avoid automatic thumbnail video previews by default unless they can be implemented efficiently and optionally.
+
+## 11. Loading experiences
+
+Replace generic loading states with meaningful, lightweight loading interfaces.
+
+Use:
+
+- Skeleton placeholders for video grids.
+- Appropriate loading indicators for metadata.
+- Inline loading states for pagination.
+- Thumbnail placeholders.
+- Progressive rendering of available content.
+- Clear retry actions.
+
+Avoid blocking an entire page while unrelated information loads.
+
+Do not use fabricated video metadata as placeholders.
+
+Skeleton animations should be lightweight and stop when no longer visible.
+
+Respect reduced-motion preferences.
+
+Do not repeatedly animate loading placeholders during ordinary cached navigation.
+
+## 12. Complete watch-page redesign
+
+The watch page is the most important screen.
+
+Create a clean, professional, content-focused layout.
+
+Prioritize:
+
+1. The video itself.
+2. Essential playback controls.
+3. Video title and channel information.
+4. Relevant video actions.
+5. Description and chapters.
+6. Recommendations.
+7. Comments.
+
+Use available width efficiently.
+
+Support adaptive layouts for:
+
+- Small windows.
+- Normal desktop windows.
+- Maximized windows.
+- Ultrawide displays.
+- Fullscreen.
+- Theater mode.
+- Embedded mini-player.
+
+Avoid unnecessary framing around the video surface.
+
+Ensure metadata and recommendations never obscure essential playback controls.
+
+Preserve playback while navigating compatible watch-page sections.
+
+## 13. Premium video player controls
+
+Completely refine the existing player control presentation without rewriting the underlying playback engine.
+
+Provide polished controls for existing features, including:
+
+- Play and pause.
+- Previous and next.
+- Volume.
+- Mute.
+- Current time.
+- Duration.
+- Playback speed.
+- Audio language.
+- Captions.
+- Quality selection.
+- Settings.
+- Fullscreen.
+- Theater mode.
+- Mini-player.
+- Picture-in-picture.
+- Chapters.
+- Looping.
+- Screenshots where supported.
+
+Create an elegant overlay control bar.
+
+Controls should:
+
+- Appear appropriately during interaction.
+- Hide when inactive during normal playback.
+- Remain available when paused.
+- Remain visible when keyboard-focused.
+- Remain visible while interacting with menus.
+- Never disappear while the user is actively manipulating a control.
+
+Use subtle opacity and position transitions.
+
+Keep overlays readable over bright and dark video content.
+
+Do not permanently obscure unnecessary portions of the video.
+
+Avoid expensive blur effects over continuously changing video frames.
+
+## 14. Playback timeline
+
+Create a high-quality interactive timeline.
+
+Display appropriate:
+
+- Played progress.
+- Remaining duration.
+- Buffered information when reliable.
+- Chapter markers.
+- SponsorBlock segments.
+- Seek position.
+- Timestamp preview.
+- Current chapter.
+
+Support:
+
+- Click-to-seek.
+- Drag-to-seek.
+- Keyboard seeking.
+- Hover timestamp preview.
+- Smooth scrubber behavior.
+- Accurate time updates.
+- Chapter navigation.
+
+Evaluate thumbnail seek previews using available backend-provided storyboard data where supported.
+
+Do not generate preview frames by repeatedly decoding or seeking the active video.
+
+Keep preview retrieval bounded and cached.
+
+Do not visually represent unbuffered regions as buffered.
+
+Preserve existing seek performance and cancellation behavior.
+
+## 15. Player settings menus
+
+Implement professional, compact player settings menus.
+
+Organize controls logically.
+
+Potential categories:
+
+- Playback speed.
+- Video quality.
+- Audio track.
+- Subtitles.
+- Repeat.
+- Playback behavior.
+- Advanced video settings.
+
+Support nested menus where appropriate.
+
+Use smooth transitions between menu levels.
+
+Provide clear selected states.
+
+Display accurate available quality information, including resolution, FPS, HDR, and codec where appropriate.
+
+Do not expose unsupported options.
+
+Keep advanced technical controls separate from common settings.
+
+Avoid covering excessive portions of the video.
+
+## 16. Fullscreen and theater mode
+
+Refine fullscreen and theater-mode experiences.
+
+Ensure:
+
+- Smooth transitions.
+- Correct aspect ratio.
+- Appropriate control positioning.
+- Cursor hiding when suitable.
+- Keyboard accessibility.
+- Correct Escape behavior.
+- Reliable multi-monitor behavior.
+- Appropriate subtitle placement.
+- Accurate timeline behavior.
+
+Avoid restarting playback during presentation-mode changes.
+
+Preserve the existing video decoder and stream wherever possible.
+
+Do not recreate the rendering context unnecessarily.
+
+Maintain smooth video playback during transitions.
+
+## 17. Mini-player and picture-in-picture design
+
+Redesign the embedded mini-player and native PiP controls.
+
+Provide:
+
+- Clean compact layout.
+- Minimal playback controls.
+- Appropriate hover behavior.
+- Clear close action.
+- Return-to-player action.
+- Resize and move affordances where appropriate.
+- Current video information where space permits.
+
+Implement a visually coordinated transition between the main watch page and the embedded mini-player.
+
+Investigate morph-style transitions where technically compatible.
+
+Preserve one playback engine and one authoritative playback state.
+
+Do not introduce duplicate decoding or networking for visual transitions.
+
+Native external-window transitions must respect platform and graphics-context constraints.
+
+If a true shared-element transition is not technically viable, implement the closest reliable lightweight alternative and document the limitation.
+
+## 18. Channel pages
+
+Redesign channel pages.
+
+Provide a cohesive layout for:
+
+- Banner.
+- Avatar.
+- Channel name.
+- Handle.
+- Description.
+- Subscription actions.
+- Subscriber information where available.
+- Content tabs.
+- Videos.
+- Shorts.
+- Live streams.
+- Playlists.
+- Community posts.
+
+Use clear tab navigation and selected-state indicators.
+
+Preserve scroll position when switching tabs where appropriate.
+
+Avoid oversized channel headers that consume excessive screen space.
+
+Make channel browsing feel consistent with the home feed and search experience.
+
+## 19. Comments and discussion
+
+Redesign comments and replies.
+
+Provide:
+
+- Avatar.
+- Author.
+- Timestamp.
+- Comment text.
+- Like information.
+- Creator indicators where available.
+- Reply controls.
+- Expand and collapse actions.
+- Sorting controls.
+- Pagination.
+- Comment input where supported.
+
+Use appropriate indentation and spacing for replies.
+
+Avoid excessive nested card borders.
+
+Handle long comments and links gracefully.
+
+Support clickable timestamps.
+
+Preserve efficient rendering of large comment lists.
+
+Do not load or render all nested replies unnecessarily.
+
+## 20. Playlists and playback queue
+
+Create a professional playlist and queue experience.
+
+Support appropriate existing actions for:
+
+- Playlist browsing.
+- Creating and editing playlists.
+- Reordering.
+- Removing entries.
+- Playing selected videos.
+- Shuffle.
+- Repeat.
+- Queue management.
+- Context actions.
+- Search within collections.
+
+Provide clear current-playing indicators.
+
+Use efficient drag-and-drop reordering.
+
+Animate list reordering smoothly when practical.
+
+Avoid rebuilding entire lists during every drag operation.
+
+Keep queue controls accessible while watching a video.
+
+Preserve playback state while modifying the queue.
+
+## 21. History, subscriptions and local library
+
+Redesign all local-library screens.
+
+Ensure consistent treatment of:
+
+- Watch history.
+- Subscriptions.
+- Favorites.
+- Watch Later.
+- Local playlists.
+- Remote playlists.
+- Search history.
+- Continue watching.
+
+Provide clear organization, sorting, filtering, and search controls.
+
+Use meaningful empty states.
+
+Visually distinguish local data from Google-account data where necessary.
+
+Keep destructive actions discoverable but protected against accidental use.
+
+Do not clutter ordinary browsing with unnecessary confirmation dialogs.
+
+## 22. Shorts experience
+
+Refine the existing Shorts experience for desktop use.
+
+Provide:
+
+- Correct vertical video presentation.
+- Appropriate surrounding space.
+- Convenient next and previous navigation.
+- Minimal playback controls.
+- Video metadata.
+- Channel information.
+- Comments.
+- Existing collection and sharing actions.
+
+Avoid blindly reproducing a narrow mobile interface across the entire desktop window.
+
+Use smooth, efficient transitions between Shorts.
+
+Do not maintain multiple active video decoders to achieve animations.
+
+Preserve the user's option to hide Shorts.
+
+## 23. Settings redesign
+
+Create a complete, professionally organized settings experience.
+
+Group existing settings into logical categories, such as:
+
+- General.
+- Appearance.
+- Playback.
+- Video.
+- Audio.
+- Streaming and buffering.
+- Performance.
+- Subtitles.
+- Privacy.
+- History and library.
+- Storage and cache.
+- Accounts and profiles.
+- Desktop integration.
+- Keyboard shortcuts.
+- External integrations.
+- Updates.
+- Advanced.
+- About.
+
+Use an appropriate settings navigation structure.
+
+Support settings search where practical.
+
+Provide clear descriptions for technical options.
+
+Distinguish recommended defaults from advanced settings.
+
+Use appropriate controls:
+
+- Toggles.
+- Sliders.
+- Dropdowns.
+- Radio selections.
+- Input fields.
+- Keybinding editors.
+- Action buttons.
+
+Avoid presenting every setting as an oversized card.
+
+Every setting must reflect actual application state and functionality.
+
+Do not introduce fake settings.
+
+Provide reset-to-default behavior where appropriate.
+
+## 24. Account and profile experience
+
+Refine the account and local-profile interfaces.
+
+Provide clear access to:
+
+- Current local profile.
+- Google-account state.
+- Profile switching.
+- Account sign-in.
+- Sign-out.
+- Local library isolation.
+- Relevant privacy settings.
+
+Clearly distinguish local profiles from authenticated accounts.
+
+Do not expose cookies, tokens, or other sensitive authentication information.
+
+Maintain all previously implemented authentication safety improvements.
+
+Do not redesign authentication in a way that weakens browser or credential security.
+
+## 25. Menus, popovers and dialogs
+
+Create a unified component system for:
+
+- Context menus.
+- Dropdowns.
+- Tooltips.
+- Popovers.
+- Confirmation dialogs.
+- Selection dialogs.
+- Error dialogs.
+- Settings overlays.
+- Notifications.
+- Toast messages.
+
+Ensure consistent positioning, spacing, typography, animation, focus management, and dismissal behavior.
+
+Support:
+
+- Escape dismissal.
+- Outside-click dismissal where appropriate.
+- Keyboard navigation.
+- Correct layering.
+- Focus restoration.
+- Safe handling near window boundaries.
+
+Use destructive confirmations only when warranted.
+
+Avoid stacking unnecessary modal dialogs.
+
+Do not block the UI thread while waiting for asynchronous operations.
+
+## 26. Empty states and error experiences
+
+Design meaningful states for:
+
+- No search results.
+- Empty history.
+- Empty playlists.
+- No subscriptions.
+- No internet connection.
+- Failed playback.
+- Unavailable video.
+- Authentication failure.
+- Unsupported content.
+- Failed metadata requests.
+- Failed updates.
+- Missing optional dependencies.
+
+Explain what happened in concise, understandable language.
+
+Provide relevant recovery actions.
+
+Avoid exposing raw technical error messages in ordinary interfaces.
+
+Keep detailed diagnostics accessible separately.
+
+Do not fabricate success messages or hide real errors.
+
+Preserve available cached content during partial failures.
+
+## 27. Centralized animation architecture
+
+Build or improve a lightweight, reusable animation system suitable for immediate-mode egui rendering.
+
+Support appropriate:
+
+- Opacity transitions.
+- Position transitions.
+- Size transitions.
+- Color transitions.
+- Scale transitions.
+- Expand and collapse.
+- Shared-element transitions.
+- Spring-based motion where appropriate.
+- Easing-based motion.
+- Animated state changes.
+
+Use stable component identities.
+
+Use elapsed-time-based animation rather than frame-count-based animation.
+
+Animations must work consistently across different refresh rates.
+
+Support interruption and reversal without abrupt jumps.
+
+Avoid allocating unnecessary animation objects every frame.
+
+Remove inactive animation state when no longer needed.
+
+Use egui repaint scheduling appropriately.
+
+Request animation frames only while an animation is active.
+
+Do not implement a permanent global animation render loop.
+
+## 28. Motion design and micro-interactions
+
+Introduce purposeful animations throughout the application where they improve interaction quality.
+
+Examples:
+
+- Button hover and press.
+- Toggle transitions.
+- Sidebar expansion.
+- Navigation selection.
+- Search suggestions.
+- Dropdown opening.
+- Dialog appearance.
+- Thumbnail loading.
+- Playlist reordering.
+- Progress indicators.
+- Player control appearance.
+- Mini-player transitions.
+- Settings category changes.
+- Theme changes.
+- Toast notifications.
+
+Use restrained, consistent motion.
+
+Prefer short feedback animations for frequently used actions.
+
+Avoid delaying actions until an animation finishes.
+
+Do not replay entrance animations unnecessarily whenever an immediate-mode widget is reconstructed.
+
+Do not animate every element simply because animation support exists.
+
+Motion should communicate hierarchy, continuity, interaction feedback, or state changes.
+
+## 29. Morph and shared-element transitions
+
+Investigate visually continuous transitions between related interface elements.
+
+Potential transitions include:
+
+- Video thumbnail to watch-page player.
+- Main player to mini-player.
+- Mini-player back to main player.
+- Search field between compatible layouts.
+- Navigation indicator movement.
+- Expanded and compact sidebar.
+- Playlist and queue panels.
+- Settings panels.
+
+Use lightweight geometry interpolation and appropriate clipping.
+
+Prefer reusing existing textures and rendered content.
+
+Do not create additional video decoders.
+
+Do not introduce unnecessary GPU readbacks.
+
+Do not capture full-window screenshots continuously to simulate transitions.
+
+Implement transitions only where they remain technically reliable and visually beneficial.
+
+Keep interaction responsive during transition interruptions.
+
+## 30. Scrolling and interaction responsiveness
+
+Refine scrolling behavior.
+
+Support smooth wheel scrolling and trackpad input where available.
+
+Ensure:
+
+- Responsive scrolling.
+- Accurate scroll restoration.
+- Appropriate scroll boundaries.
+- Smooth content insertion.
+- Stable layouts during image loading.
+- Efficient list virtualization.
+- Appropriate keyboard scrolling.
+
+Avoid excessive artificial inertia.
+
+Do not make scrolling feel disconnected from input.
+
+Preserve performance in large feeds, long playlists, and comment sections.
+
+Do not disable virtualization for animation purposes.
+
+## 31. Responsive layout and display scaling
+
+Audit the entire application across different window dimensions.
+
+Support:
+
+- Small desktop windows.
+- Standard laptop displays.
+- Full HD displays.
+- High-resolution displays.
+- Ultrawide displays.
+- High-DPI displays.
+- Mixed-DPI multi-monitor configurations.
+
+Use logical dimensions appropriately.
+
+Adapt:
+
+- Grid columns.
+- Navigation width.
+- Player dimensions.
+- Recommendations.
+- Settings layouts.
+- Toolbars.
+- Dialog sizes.
+- Search width.
+- Text wrapping.
+- Control placement.
+
+Do not rely on one fixed development-machine resolution.
+
+Prevent overlapping, clipped, unreachable, or offscreen controls.
+
+## 32. Accessibility
+
+Perform a comprehensive accessibility audit.
+
+Improve:
+
+- Keyboard-only navigation.
+- Logical focus order.
+- Visible focus indicators.
+- Accessible control names.
+- Appropriate contrast.
+- Font scaling.
+- Reduced-motion preferences.
+- Tooltip accessibility.
+- Dialog focus management.
+- Screen-reader support where the existing stack permits.
+- Non-color-only status indicators.
+
+Ensure controls remain usable without requiring hover.
+
+Provide a reduced-motion mode that disables or simplifies nonessential animations.
+
+Do not claim screen-reader compatibility or accessibility conformance unless properly verified.
+
+Document platform and framework limitations.
+
+## 33. Animation and graphics performance
+
+Preserve the established Phase 4 performance improvements.
+
+Measure:
+
+- UI frame times.
+- Animation frame times.
+- CPU utilization.
+- GPU utilization.
+- RAM consumption.
+- GPU memory consumption.
+- Idle CPU usage.
+- Paused playback resource consumption.
+- Scrolling performance.
+- Animation interruption behavior.
+- Video dropped frames.
+
+Avoid:
+
+- Continuous repainting while idle.
+- Per-frame texture allocation.
+- Unnecessary layout recalculation.
+- Expensive full-screen blur effects.
+- Redundant GPU synchronization.
+- Unbounded animation caches.
+- Excessive overdraw.
+- Unnecessary video-frame copying.
+- Duplicate decoding.
+
+Animation overhead must not interfere with video playback.
+
+Use appropriate rendering priorities.
+
+Target the display refresh rate during interaction where practical.
+
+Allow the application to return to idle immediately after animations finish.
+
+## 34. Modular UI architecture
+
+Maintain the small, dedicated module structure established during Phase 0.
+
+Organize existing UI code into cohesive responsibilities for:
+
+- Design tokens.
+- Themes.
+- Typography.
+- Icons.
+- Animations.
+- Shared widgets.
+- Application shell.
+- Navigation.
+- Pages.
+- Video cards.
+- Player controls.
+- Timeline.
+- Mini-player.
+- PiP.
+- Settings.
+- Menus.
+- Dialogs.
+- Notifications.
+- Accessibility.
+
+Do not accumulate the redesign inside one giant ui.rs or ui/mod.rs file.
+
+Keep UI components independent of direct network requests.
+
+Keep playback coordination in the existing application and playback layers.
+
+Use reusable components without introducing unnecessary abstractions.
+
+Avoid duplicating component behavior across screens.
+
+## 35. Functional preservation
+
+Create and maintain a before-and-after feature matrix.
+
+Verify that every existing functional feature remains present and accessible.
+
+Pay particular attention to advanced or less frequently used features that might accidentally disappear during the redesign.
+
+Do not remove features merely to achieve a cleaner layout.
+
+Instead, use progressive disclosure, appropriate menus, advanced settings, and logical organization.
+
+Do not replace real functionality with mockups, placeholder buttons, simulated data, or nonfunctional visual controls.
+
+Every visible interactive control must work as advertised.
+
+## 36. Visual verification
+
+Launch the actual application throughout development.
+
+Capture screenshots of:
+
+- Home.
+- Search.
+- Search suggestions.
+- Channel pages.
+- Watch page.
+- Player settings.
+- Fullscreen.
+- Theater mode.
+- Mini-player.
+- Picture-in-picture.
+- Comments.
+- Playlists.
+- Queue.
+- History.
+- Subscriptions.
+- Shorts.
+- Settings.
+- Account and profile selection.
+- Dialogs.
+- Error states.
+- Empty states.
+- Loading states.
+- Light theme.
+- Dark theme.
+- Compact navigation.
+
+Inspect the actual rendered screenshots for:
+
+- Alignment.
+- Spacing.
+- Typography.
+- Contrast.
+- Clipping.
+- Inconsistent icon sizes.
+- Excessive visual clutter.
+- Incorrect theme colors.
+- Layout overflow.
+- Broken controls.
+- Inappropriate component dimensions.
+
+Test multiple window sizes and DPI settings.
+
+Do not declare the redesign visually complete based on source-code inspection alone.
+
+## 37. Iterative design refinement
+
+Perform at least one complete visual review after the initial redesign.
+
+Identify remaining inconsistencies and usability issues.
+
+Refine individual components instead of repeatedly redesigning the entire application.
+
+Prioritize visual consistency across the whole application.
+
+Ensure frequently used interactions require minimal effort.
+
+Evaluate the interface from the perspective of a normal YouTube user, not only a developer familiar with the codebase.
+
+Do not mistake adding more decoration for improving design quality.
+
+## 38. Final application branding
+
+Finalize a consistent application identity.
+
+Include:
+
+- Application icon.
+- Executable icon.
+- Window icon.
+- System tray icon.
+- Installer icon.
+- About screen.
+- Appropriate application metadata.
+
+Keep branding minimal and professional.
+
+Use consistent icon variants across different display sizes.
+
+Avoid copying official YouTube trademarks or implying official affiliation.
+
+Review applicable asset licensing.
+
+Update Phase 8 packaging resources with the finalized identity.
+
+## 39. Final regression testing
+
+Repeat all applicable feature and runtime tests established during previous phases.
+
+Verify:
+
+- Search.
+- Navigation.
+- Feeds.
+- Video playback.
+- Audio playback.
+- Hardware acceleration.
+- Quality switching.
+- Adaptive streaming.
+- Seeking.
+- Captions.
+- Audio languages.
+- Comments.
+- Playlists.
+- Queue.
+- Autoplay.
+- Subscriptions.
+- History.
+- Profiles.
+- Authentication.
+- External integrations.
+- Background playback.
+- Picture-in-picture.
+- System media controls.
+- System tray.
+- Shortcuts.
+- Settings.
+- Import and export.
+- Backup and restoration.
+- Updates.
+
+Verify that animations do not alter functional state incorrectly.
+
+Test rapid clicking, repeated navigation, animation interruption, window resizing, and simultaneous playback interactions.
+
+Never fabricate verification results.
+
+## 40. Final performance certification
+
+Compare the final application against the Phase 4 and Phase 8 baselines.
+
+Measure:
+
+- Cold startup.
+- Warm startup.
+- Time to interactive UI.
+- Time to first video frame.
+- Idle RAM.
+- Idle CPU.
+- Playback CPU.
+- GPU decoding utilization.
+- GPU rendering utilization.
+- GPU memory.
+- UI frame-time distributions.
+- Scrolling performance.
+- Dropped video frames.
+- Animation responsiveness.
+- Background playback overhead.
+- Picture-in-picture overhead.
+- Battery consumption where measurable.
+- Executable size.
+- Installed size.
+
+Use equivalent workloads.
+
+Do not reduce video quality or remove functionality to improve benchmark results.
+
+Investigate material regressions.
+
+Retain visual effects only when their cost is acceptable.
+
+The application should remain lightweight after the redesign, not merely before it.
+
+## 41. Final production readiness checks
+
+Repeat applicable Phase 8 acceptance checks.
+
+Re-run:
+
+- Formatting checks.
+- Compilation.
+- Clippy.
+- Unit tests.
+- Integration tests.
+- Dependency audits.
+- License audits.
+- Security checks.
+- Release builds.
+- Packaging validation.
+- Runtime smoke tests.
+
+Rebuild the portable package and installer using the final application.
+
+Verify installation, upgrades, uninstallation, data preservation, and update behavior.
+
+Test the final packaged build outside the development repository.
+
+Do not publish automatically.
+
+Do not declare a stable public release while critical security, functionality, licensing, compatibility, or distribution blockers remain unresolved.
+
+## 42. Final documentation
+
+Update all relevant project documentation.
+
+Include:
+
+- Final architecture.
+- Final feature matrix.
+- Design system.
+- Theme architecture.
+- Animation architecture.
+- Accessibility capabilities.
+- Supported platforms.
+- Performance benchmarks.
+- Build instructions.
+- Installation instructions.
+- Troubleshooting.
+- Security considerations.
+- Licensing.
+- Known limitations.
+- Release notes.
+
+Keep documentation concise and synchronized with the actual implementation.
+
+Remove obsolete development assumptions and outdated instructions.
+
+Preserve useful historical development records.
+
+## 43. Engineering constraints
+
+- Preserve every existing functional feature.
+- Retain Rust, egui, eframe, Glow, libmpv, Tokio, and reqwest unless a separately approved decision justifies a change.
+- Do not migrate to Electron, Tauri, HTML/CSS-based application rendering, or another GUI framework merely to simplify styling.
+- Preserve native GPU video rendering.
+- Preserve hardware acceleration.
+- Preserve all previous security improvements.
+- Preserve modular architecture.
+- Preserve resource efficiency.
+- Preserve local storage and privacy guarantees.
+- Keep UI modules small and cohesive.
+- Avoid unnecessary dependencies.
+- Avoid heavyweight animation frameworks.
+- Keep the local ytm-rs reference completely unmodified.
+- Do not introduce unrelated features.
+- Do not use placeholder functionality.
+- Do not remove advanced functionality for visual simplicity.
+- Do not sacrifice native behavior for custom appearance.
+- Never fabricate screenshots, performance results, tests, or compatibility claims.
+
+## 44. Final deliverables
+
+Produce:
+
+1. Complete final yt-rs source code.
+2. Optimized release executable.
+3. Portable Windows distribution.
+4. Windows installer where supported.
+5. Final application icons and assets.
+6. Updated project documentation.
+7. Final feature verification matrix.
+8. Before-and-after UI screenshots.
+9. Final performance benchmark report.
+10. Security and dependency audit report.
+11. Licensing and attribution information.
+12. Release checksums and applicable SBOM.
+13. Known limitations and remaining blockers.
+14. Final release-readiness assessment.
+
+Provide exact artifact paths and measured package sizes.
+
+Distinguish completed, verified, partially implemented, unsupported, and blocked functionality.
+
+## 45. Completion criteria
+
+The project is complete only when:
+
+- The application has a cohesive, premium, native visual identity.
+- Every existing functional feature remains accessible.
+- All visible controls work correctly.
+- Navigation is intuitive.
+- Animations are smooth, consistent, interruptible, and efficient.
+- All supported themes are visually consistent.
+- Layouts adapt correctly to supported window dimensions.
+- Video playback remains smooth.
+- Hardware acceleration remains functional.
+- Idle resource usage remains low.
+- No material unexplained performance regressions exist.
+- Required security and licensing checks pass.
+- Automated tests and applicable runtime verification are complete.
+- Final distribution artifacts are generated and tested.
+- Remaining limitations are clearly documented.
+
+Do not mark the project complete simply because the application compiles or looks visually attractive.
+
+The final result must be a polished, reliable, lightweight native YouTube desktop application suitable for real everyday use.
 
 ### Work Done & Verified Outcomes
-...
-```
 
-Planned upcoming milestones tracked in [ROADMAP.md](ROADMAP.md) & [PHASE6.md](PHASE6.md):
-- **Phase 8 — Production Readiness, Packaging & Distribution:** Installer/uninstaller integration (Jump Lists, protocol & startup cleanup), updater pipeline, release packaging.
-- **Phase 9 — Full Native UI/UX Redesign:** Deferred until earlier platform/functionality phases conclude.
+See the [design plan and feature matrix](docs/PHASE9.md), [benchmarks](BENCHMARKS.md) and [verification log](PROGRESS.md). Release certification remains open.

@@ -9,6 +9,16 @@
 - `yt-rs` original source code is licensed under **MIT OR Apache-2.0** (see root `/LICENSE`).
 
 ## 2. Critical Distribution Blocker: `libmpv-2.dll` / FFmpeg License
+
+### Phase 9 Windows x64 evidence (2026-12-15)
+
+The pinned DLL is 123,267,584 bytes with SHA-256 `0cdea144d82472c0fa7b74e6184d30cbea123d2bcad9f4f8dec9bded4fccb62a`. Its embedded strings identify mpv v0.42.0-269-gafd386480, built Dec 10 2026 00:31:08, and FFmpeg N-129782-ga08586ab6.
+
+The 32,156,873-byte archive matched the GitHub release digest `9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5`. Streaming its DLL through SHA-256 reproduced the pinned hash. [Upstream archive](https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z) · [Build run](https://github.com/shinchiro/mpv-winbuild-cmake/actions/runs/48435676886)
+
+The tag points to commit `75033c1e5b207aee88d0c44a5839331ba64dfb5d`. Its FFmpeg configure arguments include `--enable-gpl`, `--enable-version3`, `--enable-libx264` and `--enable-libx265`. Treat this as a GPL-enabled build. Release review still needs the complete corresponding source, dependency revisions, build instructions, licenses and distribution terms. [Tagged recipe](https://github.com/shinchiro/mpv-winbuild-cmake/blob/75033c1e5b207aee88d0c44a5839331ba64dfb5d/packages/ffmpeg.cmake)
+
+### Distribution checklist
 - `yt-rs` dynamically loads `libmpv-2.dll` at runtime and bundles `libmpv-2.dll` inside Windows release packages (`yt-rs-<ver>-windows-x64-portable.zip` and `yt-rs-<ver>-windows-x64-setup.exe`).
 - **License impact:**
   - Most prebuilt Windows `libmpv-2.dll` binaries (including popular `shinchiro/mpv-winbuild-cmake` builds compiled with `--enable-gpl` FFmpeg components such as `libx264`/`libx265`) are licensed under **GPL-2.0-or-later** or **GPL-3.0-or-later**.
@@ -25,8 +35,8 @@ Audited directly from `Cargo.lock`:
 - **Unique external crate names:** 511
 - **Duplicate crate names:** 51 (primarily transitive Win32/proc-macro versions pulled by `eframe`, `wry`, `tao`, `reqwest`, and `keyring`, such as `windows-sys` x6, `syn` x3, `toml_edit` x3, `windows-targets` x3)
 - **Git / unknown-registry dependencies:** 0 (100% crates.io with locked SHA-256 checksums)
-- **Policy enforcement:** `/deny.toml` allows only permissive / weak-copyleft OSI-approved licenses (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `BSL-1.0`, `CC0-1.0`, `Unlicense`, `Unicode-3.0`, `Unicode-DFS-2016`, `MPL-2.0`, `CDLA-Permissive-2.0`) and denies wildcard versions, unknown registries, and git sources.
-- **Pending Windows execution:** Running `cargo audit` and `cargo deny check` via `./scripts/audit_deps.ps1 -StrictTools` on a networked Windows host/CI runner is required before any public release to verify live RustSec advisories and transitive crate license metadata.
+- The Rust manifest now declares the existing MIT OR Apache-2.0 terms. The only extra license allowance is scoped to epaint_default_fonts 0.37.0 for OFL-1.1 and Ubuntu-font-1.0. The package notices include the font texts supplied by that crate. The sidebar and transport line drawings are original.
+- The Windows audit result and remaining native binary provenance gap are recorded in [the phase report](PHASE9.md). Repeat the audit for each release.
 
 ## 4. Platform & Service Disclaimer
 - `yt-rs` is an independent, unofficial desktop client that communicates with YouTube's public web/InnerTube endpoints and optional third-party community APIs (SponsorBlock, Return YouTube Dislike, DeArrow).

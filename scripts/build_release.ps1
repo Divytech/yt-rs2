@@ -48,7 +48,8 @@ function Write-CycloneDxSbom {
     param(
         [Parameter(Mandatory = $true)][string]$LockPath,
         [Parameter(Mandatory = $true)][string]$OutPath,
-        [Parameter(Mandatory = $true)][string]$AppVersion
+        [Parameter(Mandatory = $true)][string]$AppVersion,
+        [Parameter(Mandatory = $true)][string]$MpvHash
     )
     $raw = Get-Content -Path $LockPath -Raw
     $blocks = [regex]::Split($raw, '(?m)^\[\[package\]\]\r?\n') | Select-Object -Skip 1
@@ -73,6 +74,11 @@ function Write-CycloneDxSbom {
         $components.Add($comp)
     }
 
+    $components.Add([ordered]@{
+        type = "file"
+        name = "libmpv-2.dll"
+        hashes = @([ordered]@{ alg = "SHA-256"; content = $MpvHash })
+    })
     $sbom = [ordered]@{
         bomFormat   = "CycloneDX"
         specVersion = "1.5"
@@ -220,7 +226,7 @@ try {
 
     Write-Host "`n[7/7] Generating CycloneDX SBOM, SHA256SUMS.txt, and RELEASE_NOTES.md..." -ForegroundColor Yellow
     $SbomPath = Join-Path $DistDir "yt-rs-$Version-sbom.cdx.json"
-    Write-CycloneDxSbom -LockPath (Join-Path $RepoRoot "Cargo.lock") -OutPath $SbomPath -AppVersion $Version
+    Write-CycloneDxSbom -LockPath (Join-Path $RepoRoot "Cargo.lock") -OutPath $SbomPath -AppVersion $Version -MpvHash $ActualMpvHash
 
     $Artifacts = @($ZipPath, $SbomPath)
     if ($InstallerPath -and (Test-Path $InstallerPath)) {

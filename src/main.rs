@@ -20,6 +20,34 @@ use eframe::egui;
 
 const DEFAULT_VIDEO: &str = "5C_HPTJg5ek";
 
+// ICO entries in the packaged resource contain PNG images at four sizes.
+fn app_icon() -> Option<egui::IconData> {
+    let ico = include_bytes!("../packaging/windows/yt-rs.ico");
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let entry = ico[6..]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .take(count)
+        .max_by_key(|e| if e[0] == 0 { 256 } else { e[0] as usize })?;
+    let start = u32::from_le_bytes(entry[12..16].try_into().ok()?) as usize;
+    let len = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
+    let img = image::load_from_memory(ico.get(start..start.checked_add(len)?)?)
+        .ok()?
+        .into_rgba8();
+    Some(egui::IconData {
+        width: img.width(),
+        height: img.height(),
+        rgba: img.into_raw(),
+    })
+}
+
+#[test]
+fn native_window_icon_decodes_from_packaged_resource() {
+    let icon = app_icon().expect("missing embedded icon");
+    assert_eq!((icon.width, icon.height), (256, 256));
+}
+
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == auth::LOGIN_FLAG)
@@ -214,6 +242,9 @@ fn main() -> eframe::Result {
         } else {
             "yt-rs"
         });
+    if let Some(icon) = app_icon() {
+        vp = vp.with_icon(icon);
+    }
     if let (Some(x), Some(y)) = (clamped_x, clamped_y) {
         vp = vp.with_position([x, y]);
     }

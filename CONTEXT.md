@@ -1,5 +1,7 @@
 # Project & Conversation Context (`yt-rs` & `ytm-rs`)
 
+**2026-12-15 handoff**  Phase 9 is in progress. Start at [PROGRESS.md](PROGRESS.md) and [the phase report](docs/PHASE9.md). The following historic snapshot predates Phases 7 and 8. The active standalone workspace is the checkout root.
+
 This document captures the full context, chronological history, verified architecture, host environment, and user workstyle from the development session so any AI model or engineer can pick up seamlessly from **Phase 7** onward without losing decisions, constraints, or lessons learned.
 
 See [ENHANCEMENT_PHASE.md](ENHANCEMENT_PHASE.md) for the **verbatim as-is prompts** and **completed work ledger** for **Phases 0–6**, and [PROGRESS.md](PROGRESS.md) for the live per-edit verification audit log inside the repository.

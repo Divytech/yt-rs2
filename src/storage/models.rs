@@ -580,6 +580,13 @@ pub struct CollectionSummary {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CollectionMove {
+    Up,
+    Down,
+    Onto(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CollectionItem {
     pub id: i64,

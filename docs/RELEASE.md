@@ -5,7 +5,7 @@
 - **Toolchain:** Stable Rust (`rustfmt`, `clippy` components installed) + MSVC Build Tools (`v143` / Windows 10+ SDK)
 - **Dependency pinning:** Always build and test with `--locked` so `Cargo.lock` is never silently mutated.
 - **Version source of truth:** `Cargo.toml` (`package.version`). `build.rs` embeds the version, commit hash (`YT_BUILD_COMMIT` or `git rev-parse --short=12 HEAD`), profile, target, release channel (`YT_RELEASE_CHANNEL`), and `packaging/windows/yt-rs.ico` into Windows `VS_VERSION_INFO`.
-- **Release profile (`Cargo.toml`):** `lto = "thin"`, `codegen-units = 1`, `opt-level = 3`. Debug symbols (`yt_rs.pdb`) are retained separately in `dist/symbols/` by `scripts/build_release.ps1` and excluded from end-user archives.
+- **Release profile (`Cargo.toml`):** `lto = "fat"`, `codegen-units = 1`, `opt-level = 3`. Debug symbols (`yt_rs.pdb`) are retained separately in `dist/symbols/` by `scripts/build_release.ps1` and excluded from end-user archives.
 
 ## 2. Native Runtime Dependency Matrix
 
@@ -18,6 +18,8 @@
 | `yt-dlp.exe` | **No** (optional external fallback) | PATH lookup only if InnerTube direct playback fails | Optional; never required when direct streams resolve |
 
 ## 3. Building a Windows Release Locally
+
+The current alpha uses a pinned DLL whose hash matches the upstream archive. Review the [native dependency evidence](LICENSING.md) before distribution. The release script accepts an explicit `-IsccPath` for Inno Setup. The CycloneDX file inventories the lockfile and the bundled DLL. The embedded commit identifies the Git base of local builds, including builds with working-tree changes.
 ```powershell
 # 1. Run dependency & license policy audit
 ./scripts/audit_deps.ps1 -StrictTools

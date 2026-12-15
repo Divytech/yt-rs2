@@ -166,7 +166,7 @@ pub enum StorageCmd {
         epoch: u64,
         collection_id: i64,
         video_id: String,
-        up: bool,
+        destination: crate::storage::models::CollectionMove,
     },
     TransferCollectionItem {
         epoch: u64,
@@ -1026,9 +1026,10 @@ fn run_loop(
                 epoch,
                 collection_id,
                 video_id,
-                up,
+                destination,
             } => {
-                match repo_library::move_collection_item(lib, collection_id, &video_id, up) {
+                match repo_library::move_collection_item(lib, collection_id, &video_id, destination)
+                {
                     Ok(()) => send_collections_changed(lib, &tx, epoch, collection_id),
                     Err(e) => {
                         let _ = tx.send(StorageEvent::Error(e));
@@ -1575,10 +1576,67 @@ mod tests {
             )
             .unwrap()
         );
-        repo_library::move_collection_item(&mut conn, pid, "VID00000002", true).unwrap();
+        use crate::storage::models::CollectionMove;
+        repo_library::move_collection_item(&mut conn, pid, "VID00000002", CollectionMove::Up)
+            .unwrap();
         let items = repo_library::query_collection_items(&conn, pid, "", 50, 0).unwrap();
         assert_eq!(items[0].video_id, "VID00000002");
         assert_eq!(items[1].video_id, "VID00000001");
+        assert!(
+            repo_library::add_item_to_collection(
+                &mut conn,
+                pid,
+                "VID00000003",
+                "Third",
+                "Ch",
+                "3:00",
+                ""
+            )
+            .unwrap()
+        );
+        let order = |conn: &rusqlite::Connection| {
+            repo_library::query_collection_items(conn, pid, "", 50, 0)
+                .unwrap()
+                .into_iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    assert_eq!(item.position, i as i64);
+                    item.video_id
+                })
+                .collect::<Vec<_>>()
+        };
+        let original = order(&conn);
+        for (from, to, expected) in [
+            (
+                "VID00000002",
+                "VID00000003",
+                vec!["VID00000001", "VID00000003", "VID00000002"],
+            ),
+            (
+                "VID00000002",
+                "VID00000001",
+                vec!["VID00000002", "VID00000001", "VID00000003"],
+            ),
+        ] {
+            repo_library::move_collection_item(
+                &mut conn,
+                pid,
+                from,
+                CollectionMove::Onto(to.into()),
+            )
+            .unwrap();
+            assert_eq!(order(&conn), expected);
+        }
+        for target in ["missing", "VID00000002"] {
+            repo_library::move_collection_item(
+                &mut conn,
+                pid,
+                "VID00000002",
+                CollectionMove::Onto(target.into()),
+            )
+            .unwrap();
+            assert_eq!(order(&conn), original);
+        }
         drop(conn);
 
         // Reopen worker cleanly and verify persisted profile isolation across restart.

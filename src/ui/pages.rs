@@ -1,16 +1,17 @@
 use std::collections::HashSet;
 
-use eframe::egui::{self, Color32, Key, RichText, Sense, Stroke, Ui, Vec2, vec2};
+use eframe::egui::{self, Color32, RichText, Sense, Stroke, Ui, Vec2, vec2};
 
 use crate::api::{
     AccountActionKind, CaptionCue, Comment, DeArrowInfo, DynamicRange, LiveChatMessage, RydVotes,
     SkipSegment, VideoCard, WatchLoad, active_caption,
 };
 use crate::backend::BrowseTab;
+use crate::mpv::state::PlaybackPhase;
 use crate::mpv::{AudioDeviceEntry, PlaybackStatus, ToneMapping};
 use crate::storage::{
-    AutoplayPolicy, CollectionKind, CollectionSummary, ProfileSummary, RepeatMode,
-    SearchHistoryItem, VideoLibraryFlags,
+    AutoplayPolicy, CollectionKind, CollectionSummary, RepeatMode, SearchHistoryItem,
+    VideoLibraryFlags,
 };
 use crate::streams::net::{BufferProfile, NetTelemetry, PowerMode};
 use crate::streams::quality::{AudioTrackChoice, QualityMode};
@@ -21,24 +22,7 @@ use super::components::{
     paint_rich_text_interactive, related_list_scrolled, video_grid_scrolled,
 };
 use super::controls::{RepliesView, comments_section, watch_controls};
-use super::helpers::{LibrarySection, UiAction, WatchControls, fit_aspect, fmt_time};
-
-pub struct NavBarProps<'a> {
-    pub can_back: bool,
-    pub can_forward: bool,
-    pub active_tab: Option<BrowseTab>,
-    pub active_library: Option<LibrarySection>,
-    pub active_profile_id: i64,
-    pub profiles: &'a [ProfileSummary],
-    pub private_mode: bool,
-    pub hwdec_on: bool,
-    pub signed_in: bool,
-    pub signing_in: bool,
-    pub account_name: Option<&'a str>,
-    pub suggestions: &'a [String],
-    pub focus_search: bool,
-    pub always_on_top: bool,
-}
+use super::helpers::{UiAction, WatchControls, fit_aspect, fmt_time};
 
 pub struct WatchPageProps<'a> {
     pub tex_id: Option<egui::TextureId>,
@@ -97,6 +81,7 @@ pub struct WatchPageProps<'a> {
     pub autoplay_policy: AutoplayPolicy,
     pub repeat_mode: RepeatMode,
     pub tone_mapping: ToneMapping,
+    pub safe_mode: bool,
     pub interpolation: bool,
     pub audio_devices: &'a [AudioDeviceEntry],
     pub selected_audio_device: &'a str,
@@ -135,7 +120,7 @@ pub fn video_viewport(
     pip_open: bool,
     audio_only: bool,
     always_on_top: bool,
-    loading: bool,
+    phase: PlaybackPhase,
     video_id: Option<&str>,
     thumbs: Option<&mut ThumbCache>,
     acts: &mut Vec<UiAction>,
@@ -148,6 +133,24 @@ pub fn video_viewport(
     ];
     if target_px[0] > 0 && target_px[1] > 0 && !pip_open && !audio_only {
         *video_size_px = target_px;
+    }
+    if phase == PlaybackPhase::Error {
+        let (stage, _) = ui.allocate_exact_size(stage_size, Sense::hover());
+        ui.painter()
+            .rect_filled(stage, 0.0, ui.visuals().window_fill);
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(stage)
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+            |ui| {
+                ui.add_space((stage.height() * 0.5 - 38.0).max(0.0));
+                ui.heading("Video unavailable");
+                if ui.button("Retry playback").clicked() {
+                    acts.push(UiAction::RetryWatch);
+                }
+            },
+        );
+        return;
     }
     let (stage_rect, resp) = ui.allocate_exact_size(stage_size, Sense::click());
     let rect = egui::Rect::from_center_size(stage_rect.center(), draw_size);
@@ -176,7 +179,7 @@ pub fn video_viewport(
             let thumb_url = format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg");
             cache.paint(ui, rect, &thumb_url, 0.0);
         }
-        if loading {
+        if phase.is_active() {
             ui.painter()
                 .rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(0, 0, 0, 110));
             ui.painter().text(
@@ -199,7 +202,7 @@ pub fn video_viewport(
         acts.push(UiAction::ToggleFullscreen);
     } else if resp.clicked() {
         if pip_open {
-            acts.push(UiAction::ReturnFromPip);
+            acts.push(UiAction::ReturnToWatch);
         } else {
             acts.push(UiAction::TogglePause);
         }
@@ -230,7 +233,7 @@ pub fn video_viewport(
             .clicked()
         {
             acts.push(if pip_open {
-                UiAction::ReturnFromPip
+                UiAction::ReturnToWatch
             } else {
                 UiAction::TogglePip
             });
@@ -287,219 +290,111 @@ pub fn video_viewport(
     });
 }
 
-pub fn nav_bar(
-    ui: &mut Ui,
-    props: &NavBarProps<'_>,
-    search_input: &mut String,
-    acts: &mut Vec<UiAction>,
-) {
-    egui::Panel::top("nav-bar").show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(props.can_back, egui::Button::new("<"))
-                .clicked()
-            {
-                acts.push(UiAction::Back);
-            }
-            if ui
-                .add_enabled(props.can_forward, egui::Button::new(">"))
-                .clicked()
-            {
-                acts.push(UiAction::Forward);
-            }
-            for tab in BrowseTab::ALL {
-                let active = props.active_tab == Some(tab);
-                if ui.selectable_label(active, tab.label()).clicked() {
-                    acts.push(UiAction::SelectTab(tab));
-                }
-            }
-            if ui
-                .selectable_label(
-                    props.active_library.is_some()
-                        && !matches!(
-                            props.active_library,
-                            Some(LibrarySection::Storage | LibrarySection::Desktop)
-                        ),
-                    tr!(library_library),
-                )
-                .clicked()
-            {
-                acts.push(UiAction::OpenLibrary(LibrarySection::History));
-            }
-            if ui
-                .selectable_label(
-                    props.active_library == Some(LibrarySection::Storage),
-                    tr!(library_storage),
-                )
-                .clicked()
-            {
-                acts.push(UiAction::OpenLibrary(LibrarySection::Storage));
-            }
-            if ui
-                .selectable_label(
-                    props.active_library == Some(LibrarySection::Desktop),
-                    "Desktop",
-                )
-                .on_hover_text("Desktop integration, tray, SMTC, PiP & keyboard shortcuts")
-                .clicked()
-            {
-                acts.push(UiAction::OpenLibrary(LibrarySection::Desktop));
-            }
-
-            if ui.button(tr!(phase6_queue)).clicked() {
-                acts.push(UiAction::OpenQueue);
-            }
-            ui.separator();
-            let edit = ui.add(
-                egui::TextEdit::singleline(search_input)
-                    .desired_width(190.0)
-                    .hint_text("Search YouTube or paste link / ID (Ctrl+F)"),
-            );
-            if props.focus_search {
-                edit.request_focus();
-            }
-            if edit.changed() {
-                acts.push(UiAction::EditSearch);
-            }
-            let submit = ui.button("Search").clicked()
-                || (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
-            if submit && !search_input.trim().is_empty() {
-                acts.push(UiAction::SubmitSearch(search_input.trim().to_owned()));
-            }
-            if ui
-                .small_button("Paste Link")
-                .on_hover_text("Explicitly read clipboard and open a YouTube or yt-rs:// link")
-                .clicked()
-            {
-                acts.push(UiAction::PasteAndOpenLink);
-            }
-            if ui
-                .selectable_label(props.always_on_top, "Pin")
-                .on_hover_text("Keep main window Always on Top (Ctrl+Shift+T)")
-                .clicked()
-            {
-                acts.push(UiAction::ToggleAlwaysOnTop);
-            }
-
-            let hw_label = if props.hwdec_on {
-                "hwdec: auto-safe"
-            } else {
-                "hwdec: CPU"
-            };
-            if ui.button(hw_label).clicked() {
-                acts.push(UiAction::ToggleHwdec);
-            }
-
-            let priv_text = if props.private_mode {
-                RichText::new(tr!(library_private_on)).color(Color32::from_rgb(240, 165, 95))
-            } else {
-                RichText::new(tr!(library_private))
-            };
-            if ui.selectable_label(props.private_mode, priv_text).clicked() {
-                acts.push(UiAction::TogglePrivateSession);
-            }
-
-            if !props.profiles.is_empty() {
-                let cur_name = props
-                    .profiles
-                    .iter()
-                    .find(|p| p.id == props.active_profile_id)
-                    .map_or("Default", |p| p.name.as_str());
-                ui.menu_button(format!("Profile: {cur_name}"), |ui| {
-                    for p in props.profiles {
-                        if ui
-                            .selectable_label(p.id == props.active_profile_id, &p.name)
-                            .clicked()
-                        {
-                            acts.push(UiAction::SwitchProfile(p.id));
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Manage Profiles & Data...").clicked() {
-                        acts.push(UiAction::OpenLibrary(LibrarySection::Storage));
-                        ui.close();
-                    }
-                });
-            }
-
-            if props.signed_in {
-                let name = props.account_name.unwrap_or("Signed in");
-                ui.label(
-                    RichText::new(name)
-                        .size(12.0)
-                        .color(Color32::from_rgb(130, 200, 140)),
-                );
-                if ui.button("Sign out").clicked() {
-                    acts.push(UiAction::SignOut);
-                }
-            } else if props.signing_in {
-                ui.add_enabled(false, egui::Button::new("Signing in..."));
-            } else if ui.button("Sign in").clicked() {
-                acts.push(UiAction::SignIn);
-            }
-        });
-        if !props.suggestions.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.weak("Suggestions:");
-                for suggestion in props.suggestions {
-                    if ui.small_button(suggestion).clicked() {
-                        acts.push(UiAction::SubmitSearch(suggestion.clone()));
-                    }
-                }
-            });
-        }
-    });
-}
-
+#[allow(clippy::too_many_arguments)]
 pub fn mini_player_bar(
     ui: &mut Ui,
-    video_id: String,
     title: &str,
+    mini_video: bool,
+    reveal: f32,
+    texture: Option<egui::TextureId>,
+    video_size_px: &mut [i32; 2],
     status: &PlaybackStatus,
     pip_open: bool,
     audio_only: bool,
     acts: &mut Vec<UiAction>,
 ) {
-    egui::Panel::bottom("mini-bar").show(ui, |ui| {
-        ui.horizontal(|ui| {
-            if ui.button("Return to Watch").clicked() {
-                acts.push(UiAction::OpenWatch(video_id));
-            }
-            if ui.small_button("< Prev").clicked() {
-                acts.push(UiAction::PrevQueue);
-            }
-            if ui
-                .button(if status.paused { "Play" } else { "Pause" })
-                .clicked()
-            {
-                acts.push(UiAction::TogglePause);
-            }
-            if ui.small_button("Next >").clicked() {
-                acts.push(UiAction::NextQueue);
-            }
-            if ui
-                .selectable_label(pip_open, "PiP")
-                .on_hover_text("Toggle Picture-in-Picture window")
-                .clicked()
-            {
-                acts.push(UiAction::TogglePip);
-            }
-            if ui
-                .selectable_label(audio_only, "Audio")
-                .on_hover_text("Toggle Audio-Only mode")
-                .clicked()
-            {
-                acts.push(UiAction::ToggleAudioOnly);
-            }
-            ui.label(RichText::new(title).strong());
-            ui.label(format!(
-                "{} / {}",
-                fmt_time(status.time_pos),
-                fmt_time(status.duration)
-            ));
+    let available = !pip_open && !audio_only;
+    let show_video = mini_video && available;
+    // Reserve the final height immediately so a resize never shifts a pressed button.
+    let height = if show_video || ui.available_width() < 650.0 {
+        110.0
+    } else {
+        76.0
+    };
+    egui::Panel::bottom("mini-bar")
+        .exact_size(height)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if show_video {
+                    let size = if ui.available_width() < 720.0 {
+                        vec2(112.0, 63.0)
+                    } else {
+                        vec2(160.0, 90.0)
+                    };
+                    let draw = fit_aspect(size, status.width, status.height);
+                    let px = draw * ui.ctx().pixels_per_point();
+                    *video_size_px = [px.x.round() as i32, px.y.round() as i32];
+                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                    ui.painter().rect_filled(rect, 4.0, Color32::BLACK);
+                    if let Some(texture) = texture {
+                        let target = egui::Rect::from_center_size(
+                            rect.center(),
+                            draw * (0.96 + 0.04 * reveal),
+                        );
+                        ui.painter().image(
+                            texture,
+                            target,
+                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                            Color32::WHITE.gamma_multiply(reveal),
+                        );
+                    }
+                    if response.on_hover_text("Return to Watch").clicked() {
+                        acts.push(UiAction::ReturnToWatch);
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Return to Watch").clicked() {
+                            acts.push(UiAction::ReturnToWatch);
+                        }
+                        if available
+                            && ui
+                                .selectable_label(mini_video, "Video")
+                                .on_hover_text("Show video while browsing")
+                                .clicked()
+                        {
+                            acts.push(UiAction::ToggleMiniVideo);
+                        }
+                        if super::icons::Icon::PrevTrack.button(ui, "Previous") {
+                            acts.push(UiAction::PrevQueue);
+                        }
+                        if ui
+                            .button(if status.paused { "Play" } else { "Pause" })
+                            .clicked()
+                        {
+                            acts.push(UiAction::TogglePause);
+                        }
+                        if super::icons::Icon::NextTrack.button(ui, "Next") {
+                            acts.push(UiAction::NextQueue);
+                        }
+                        if ui
+                            .selectable_label(pip_open, "PiP")
+                            .on_hover_text("Toggle Picture-in-Picture window")
+                            .clicked()
+                        {
+                            acts.push(UiAction::TogglePip);
+                        }
+                        if ui
+                            .selectable_label(audio_only, "Audio")
+                            .on_hover_text("Toggle Audio-Only mode")
+                            .clicked()
+                        {
+                            acts.push(UiAction::ToggleAudioOnly);
+                        }
+                        if super::icons::Icon::Close.button(ui, "Close mini player") {
+                            acts.push(UiAction::CloseMini);
+                        }
+
+                        ui.label(format!(
+                            "{} / {}",
+                            fmt_time(status.time_pos),
+                            fmt_time(status.duration)
+                        ));
+                    });
+                });
+            });
         });
-    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -537,11 +432,14 @@ pub fn feed_page(
             ui.label(
                 RichText::new(note)
                     .size(12.0)
-                    .color(Color32::from_gray(165)),
+                    .color(ui.visuals().weak_text_color()),
             );
         }
         if loading && cards.is_empty() {
-            ui.centered_and_justified(|ui| ui.label(format!("Loading {}...", tab.label())));
+            super::components::skeleton(ui);
+        } else if cards.is_empty() {
+            ui.heading("No videos to show");
+            ui.weak("Check your filters or refresh this feed.");
         } else {
             video_grid_scrolled(
                 ui,
@@ -583,7 +481,7 @@ pub fn search_page(
         ui.label(
             RichText::new(note)
                 .size(12.0)
-                .color(Color32::from_rgb(230, 175, 110)),
+                .color(ui.visuals().warn_fg_color),
         );
     }
     if !props.recent_searches.is_empty() {
@@ -602,7 +500,7 @@ pub fn search_page(
                 ui.label(
                     RichText::new("Local recent:")
                         .size(11.5)
-                        .color(Color32::from_gray(155)),
+                        .color(ui.visuals().weak_text_color()),
                 );
                 for s in chips {
                     if ui.small_button(&s.query).clicked() {
@@ -621,7 +519,10 @@ pub fn search_page(
     }
     ui.add_space(6.0);
     if props.loading && props.cards.is_empty() {
-        ui.centered_and_justified(|ui| ui.label("Searching YouTube..."));
+        super::components::skeleton(ui);
+    } else if props.cards.is_empty() {
+        ui.heading("No matching videos");
+        ui.weak("Try another phrase or clear your filters.");
     } else {
         video_grid_scrolled(
             ui,
@@ -675,6 +576,7 @@ fn build_watch_controls<'a>(props: &'a WatchPageProps<'a>) -> WatchControls<'a> 
         speed: props.speed,
         loudnorm: props.loudnorm,
         tone_mapping: props.tone_mapping,
+        safe_mode: props.safe_mode,
         interpolation: props.interpolation,
         audio_devices: props.audio_devices,
         selected_audio_device: props.selected_audio_device,
@@ -693,13 +595,21 @@ pub fn fullscreen_watch_page(
 ) {
     let mut ctrl = build_watch_controls(props);
     ctrl.fullscreen = true;
-    egui::Panel::bottom("full-controls").show(ui, |ui| {
-        watch_controls(ui, &ctrl, acts);
-    });
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(Color32::BLACK))
         .show(ui, |ui| {
             let stage = ui.available_size();
+            let height = if stage.x < 760.0 { 118.0 } else { 78.0 };
+            let mut bar = ui.available_rect_before_wrap();
+            bar.min.y = bar.max.y - height;
+            let alpha = super::controls::overlay_visibility(
+                ui,
+                bar,
+                props.status.paused
+                    || props.loading_watch
+                    || props.status.phase == PlaybackPhase::Error,
+            );
+
             let vid = props
                 .active_video_id
                 .or_else(|| props.watch.map(|w| w.streams.video_id.as_str()));
@@ -712,7 +622,11 @@ pub fn fullscreen_watch_page(
                 props.caption_cues,
                 props.status.time_pos,
                 props.sub_font_scale,
-                props.sub_bottom_margin,
+                if alpha > 0.0 {
+                    props.sub_bottom_margin.max(height + 8.0)
+                } else {
+                    props.sub_bottom_margin
+                },
                 props.sub_bg_alpha,
                 video_size_px,
                 props.volume,
@@ -722,16 +636,46 @@ pub fn fullscreen_watch_page(
                 props.pip_open,
                 props.audio_only,
                 props.always_on_top,
-                props.loading_watch || props.tex_id.is_none(),
+                props.status.phase,
                 vid,
                 Some(thumbs),
                 acts,
             );
+            if alpha > 0.0 {
+                let mut controls = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(bar)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                controls.set_opacity(alpha);
+                controls.set_style(ui.ctx().style_of(egui::Theme::Dark));
+                egui::Frame::NONE
+                    .fill(Color32::from_black_alpha(211))
+                    .inner_margin(8)
+                    .show(&mut controls, |ui| {
+                        watch_controls(ui, &ctrl, acts);
+                    });
+            }
         });
 }
 
 fn paint_telemetry_line(ui: &mut Ui, props: &WatchPageProps<'_>) {
     let status = props.status;
+    if !props.show_stats {
+        if status.buffering {
+            ui.weak("Buffering...");
+        }
+        if status.duration > 0.0 && status.time_pos > 2.0 && status.aid <= 0 {
+            ui.colored_label(ui.visuals().error_fg_color, "No audio track is playing");
+        }
+        for text in [props.sponsor_note, props.status_note]
+            .into_iter()
+            .flatten()
+        {
+            ui.label(text);
+        }
+        return;
+    }
     let active_hw = if status.hwdec_current.is_empty() {
         "none"
     } else {
@@ -782,9 +726,9 @@ fn paint_telemetry_line(ui: &mut Ui, props: &WatchPageProps<'_>) {
         ))
         .size(11.5)
         .color(if audio_txt.contains("NO AUDIO") {
-            Color32::LIGHT_RED
+            ui.visuals().error_fg_color
         } else {
-            Color32::from_gray(150)
+            ui.visuals().weak_text_color()
         }),
     );
 
@@ -819,8 +763,8 @@ fn paint_telemetry_line(ui: &mut Ui, props: &WatchPageProps<'_>) {
             &status.pixel_format
         };
         egui::Frame::NONE
-            .fill(Color32::from_rgba_unmultiplied(16, 18, 24, 235))
-            .stroke(Stroke::new(1.0, Color32::from_gray(48)))
+            .fill(ui.visuals().window_fill)
+            .stroke(Stroke::new(1.0, ui.visuals().window_stroke.color))
             .corner_radius(6.0)
             .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
@@ -952,7 +896,11 @@ pub fn watch_page(
     acts: &mut Vec<UiAction>,
 ) {
     let full = ui.available_rect_before_wrap();
-    let wide = full.width() >= 920.0;
+    let theater_id = egui::Id::unique("theater");
+    let theater = ui
+        .data(|d| d.get_temp::<bool>(theater_id))
+        .unwrap_or_default();
+    let wide = !theater && full.width() >= super::design::WATCH_BREAKPOINT;
     let gap = 12.0;
     let right_w = 340.0;
 
@@ -964,7 +912,7 @@ pub fn watch_page(
         ui.painter().vline(
             left.max.x + gap * 0.5,
             full.y_range(),
-            Stroke::new(1.0, Color32::from_gray(42)),
+            Stroke::new(1.0, ui.visuals().window_stroke.color),
         );
         right_rect = Some(right);
         left
@@ -984,7 +932,9 @@ pub fn watch_page(
         .show(&mut main_ui, |ui| {
             let avail_w = (ui.available_width() - 10.0).max(320.0);
             let max_h = (ui.ctx().content_rect().height() - 210.0).clamp(320.0, 760.0);
-            let player_h = (avail_w * 9.0 / 16.0).clamp(240.0, max_h);
+            let player_h = if theater || props.status.height>props.status.width {
+                max_h
+            } else {(avail_w*9.0/16.0).clamp(190.0,max_h)};
             let vid = props
                 .active_video_id
                 .or_else(|| props.watch.map(|w| w.streams.video_id.as_str()));
@@ -1007,7 +957,7 @@ pub fn watch_page(
                 props.pip_open,
                 props.audio_only,
                 props.always_on_top,
-                props.loading_watch || props.tex_id.is_none(),
+                props.status.phase,
                 vid,
                 Some(thumbs),
                 acts,
@@ -1017,6 +967,13 @@ pub fn watch_page(
             let ctrl = build_watch_controls(props);
             watch_controls(ui, &ctrl, acts);
 
+            ui.horizontal_wrapped(|ui|{
+                if ui.selectable_label(theater,"Theater").clicked(){
+                    ui.data_mut(|d|d.insert_temp(theater_id,!theater));
+                }
+                if ui.button("Open queue").clicked() { acts.push(UiAction::OpenQueue); }
+                if let Some(w)=props.watch && let Some(ch)=w.details.chapters.iter().rev().find(|c|c.secs<=props.status.time_pos){ui.weak(&ch.title);}
+            });
             paint_telemetry_line(ui, props);
             ui.separator();
 
@@ -1024,7 +981,7 @@ pub fn watch_page(
                 ui.label(
                     RichText::new(note)
                         .size(12.5)
-                        .color(Color32::from_rgb(235, 175, 95)),
+                        .color(ui.visuals().warn_fg_color),
                 );
             }
             if props.loading_watch && props.watch.is_none() {
@@ -1063,7 +1020,7 @@ pub fn watch_page(
                                 .link(
                                     RichText::new(tag)
                                         .size(12.0)
-                                        .color(Color32::from_rgb(130, 185, 245)),
+                                        .color(ui.visuals().hyperlink_color),
                                 )
                                 .clicked()
                             {
@@ -1096,22 +1053,22 @@ pub fn watch_page(
                         ui.label(
                             RichText::new("✓")
                                 .size(12.0)
-                                .color(Color32::from_rgb(130, 195, 245)),
+                                .color(ui.visuals().hyperlink_color),
                         )
                         .on_hover_text("Verified channel");
                     }
                     if !d.subscribers.is_empty() {
-                        ui.label(RichText::new(&d.subscribers).color(Color32::from_gray(150)));
+                        ui.label(RichText::new(&d.subscribers).color(ui.visuals().weak_text_color()));
                     }
                     if !d.views.is_empty() {
                         ui.label(
-                            RichText::new(format!("• {}", d.views)).color(Color32::from_gray(170)),
+                            RichText::new(format!("• {}", d.views)).color(ui.visuals().weak_text_color()),
                         );
                     }
                     if !d.likes.is_empty() {
                         ui.label(
                             RichText::new(format!("• 👍 {}", d.likes))
-                                .color(Color32::from_gray(170)),
+                                .color(ui.visuals().weak_text_color()),
                         );
                     }
                     if props.ryd_enabled
@@ -1119,7 +1076,7 @@ pub fn watch_page(
                     {
                         ui.label(
                             RichText::new(format!("👎 {}", ryd.dislikes))
-                                .color(Color32::from_rgb(225, 145, 145)),
+                                .color(ui.visuals().error_fg_color),
                         )
                         .on_hover_text(format!(
                             "Estimated dislikes via Return YouTube Dislike ({} likes, rating {:.1}/5)",
@@ -1129,19 +1086,19 @@ pub fn watch_page(
                     if !d.duration_text.is_empty() {
                         ui.label(
                             RichText::new(format!("• {}", d.duration_text))
-                                .color(Color32::from_gray(150)),
+                                .color(ui.visuals().weak_text_color()),
                         );
                     }
                     if !d.published.is_empty() {
                         ui.label(
                             RichText::new(format!("• {}", d.published))
-                                .color(Color32::from_gray(150)),
+                                .color(ui.visuals().weak_text_color()),
                         );
                     }
                     if let Some(qpos) = props.queue_pos {
                         ui.label(
                             RichText::new(format!("• Queue {}/{}", qpos + 1, props.queue_len))
-                                .color(Color32::from_rgb(130, 195, 235)),
+                                .color(ui.visuals().hyperlink_color),
                         );
                     }
                 });
@@ -1325,7 +1282,7 @@ pub fn watch_page(
                 }
                 ui.horizontal_wrapped(|ui| {
                     if w.streams.is_live || d.is_live {
-                        ui.colored_label(Color32::from_rgb(235, 80, 80), tr!(phase6_live));
+                        ui.colored_label(ui.visuals().error_fg_color, tr!(phase6_live));
                         if props.status.seekable
                             && !props.status.buffered_ranges.is_empty()
                             && ui.button(tr!(phase6_go_live)).clicked()
@@ -1338,7 +1295,7 @@ pub fn watch_page(
                         } else {
                             format!("UPCOMING / PREMIERE ({})", d.premiere_text)
                         };
-                        ui.colored_label(Color32::from_rgb(235, 180, 90), msg);
+                        ui.colored_label(ui.visuals().warn_fg_color, msg);
                     }
                     if props.has_live_chat
                         && ui
@@ -1353,8 +1310,8 @@ pub fn watch_page(
                 });
                 if props.live_chat_open {
                     egui::Frame::NONE
-                        .fill(Color32::from_gray(20))
-                        .stroke(Stroke::new(1.0, Color32::from_gray(44)))
+                        .fill(ui.visuals().faint_bg_color)
+                        .stroke(Stroke::new(1.0, ui.visuals().window_stroke.color))
                         .corner_radius(6.0)
                         .inner_margin(egui::Margin::symmetric(8, 6))
                         .show(ui, |ui| {
@@ -1371,7 +1328,7 @@ pub fn watch_page(
                                             }
                                             if !m.badges.is_empty() {
                                                 ui.colored_label(
-                                                    Color32::from_rgb(235, 195, 95),
+                                                    ui.visuals().warn_fg_color,
                                                     &m.badges,
                                                 );
                                             }
@@ -1395,7 +1352,7 @@ pub fn watch_page(
                 }
                 if !d.description.is_empty() {
                     egui::Frame::NONE
-                        .fill(Color32::from_gray(24))
+                        .fill(ui.visuals().faint_bg_color)
                         .corner_radius(6.0)
                         .inner_margin(egui::Margin::symmetric(10, 8))
                         .show(ui, |ui| {

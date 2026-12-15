@@ -89,6 +89,14 @@ fn url_like(input: &str) -> bool {
 }
 
 impl YtApp {
+    fn save_appearance(&self) {
+        if let Some(st) = &self.storage {
+            st.send(crate::storage::StorageCmd::SaveGlobalConfig(
+                self.global_cfg.clone(),
+            ));
+        }
+    }
+
     pub(super) fn clear_suggestions(&mut self) {
         self.suggestion_request = self.suggestion_request.wrapping_add(1);
         self.suggestions.clear();
@@ -97,10 +105,29 @@ impl YtApp {
 
     pub(super) fn apply_actions(&mut self, acts: Vec<UiAction>, ctx: &egui::Context) {
         for act in acts {
+            if self.safe_mode
+                && matches!(act, UiAction::ToggleHwdec | UiAction::ToggleInterpolation)
+            {
+                continue;
+            }
             if act.changes_persisted_setting() {
                 self.mark_settings_dirty();
             }
             match act {
+                UiAction::Appearance(prefs) => {
+                    self.global_cfg.appearance = prefs;
+                    crate::ui::install_design(ctx, prefs, self.global_cfg.desktop.reduced_motion);
+                    self.save_appearance();
+                }
+                UiAction::ToggleMiniVideo => {
+                    self.global_cfg.mini_video = !self.global_cfg.mini_video;
+                    self.save_appearance();
+                    ctx.request_repaint();
+                }
+                UiAction::ToggleSidebar => {
+                    self.global_cfg.sidebar_visible = !self.global_cfg.sidebar_visible;
+                    self.save_appearance();
+                }
                 UiAction::Back => self.go_back(ctx),
                 UiAction::Forward => self.go_forward(ctx),
                 UiAction::SelectTab(tab) => self.navigate(Route::Feed(tab), ctx),
@@ -200,6 +227,7 @@ impl YtApp {
                 UiAction::PrevQueue => self.prev_queue_video(ctx),
                 UiAction::NextQueue => self.play_next_video(ctx),
                 UiAction::MoveQueued { index, up } => self.move_queued(index, up),
+                UiAction::ReorderQueue { from, to } => self.reorder_queue(from, to),
                 UiAction::RemoveQueued(index) => self.remove_queued(index),
                 UiAction::ClearQueue => {
                     self.lib.queue.clear();
@@ -266,6 +294,14 @@ impl YtApp {
                         mpv.set_hwdec(if self.hwdec_on { "auto-safe" } else { "no" });
                     }
                 }
+                UiAction::RetryWatch => {
+                    if self.current_route().watch_id().is_some()
+                        && self.playback.phase == crate::mpv::state::PlaybackPhase::Error
+                        && !self.loading_watch
+                    {
+                        self.activate_route(self.current_route().clone(), ctx);
+                    }
+                }
                 UiAction::OpenWatch(id) => {
                     self.lib.queue_idx = self
                         .lib
@@ -287,7 +323,7 @@ impl YtApp {
                     self.playback.sync_from_mpv(&self.status);
                     self.status.phase = self.playback.phase;
                 }
-                UiAction::Stop => {
+                UiAction::Stop | UiAction::CloseMini => {
                     self.flush_playback_progress(true);
                     if let Some(mpv) = &mut self.mpv {
                         mpv.stop();
@@ -300,6 +336,13 @@ impl YtApp {
                     self.pending_autoplay = None;
                     self.abr_note = None;
                     self.status_note = Some("Stopped playback".to_owned());
+                    if act == UiAction::CloseMini {
+                        self.backend.abort_watch_group();
+                        self.watch_gen = self.watch_gen.wrapping_add(1);
+                        self.watch = None;
+                        self.live_chat_open = false;
+                        self.desktop.pip_open = false;
+                    }
                 }
                 UiAction::ToggleMute => {
                     let next = !self.status.muted;

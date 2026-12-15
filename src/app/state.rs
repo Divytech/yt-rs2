@@ -215,6 +215,11 @@ impl YtApp {
         paths: StoragePaths,
         global_cfg: GlobalConfig,
     ) -> Self {
+        crate::ui::install_design(
+            &cc.egui_ctx,
+            global_cfg.appearance,
+            global_cfg.desktop.reduced_motion,
+        );
         let saved_session = if std::env::var_os("YT_SIGNED_OUT").is_none() {
             Session::load()
         } else {
@@ -638,10 +643,11 @@ impl YtApp {
                 self.open_discovery(route, ctx)
             }
             Route::Watch(video_id) | Route::WatchLink(VideoLink { id: video_id, .. }) => {
-                if self
-                    .watch
-                    .as_ref()
-                    .is_some_and(|w| w.streams.video_id == video_id)
+                if self.playback.phase != PlaybackPhase::Error
+                    && self
+                        .watch
+                        .as_ref()
+                        .is_some_and(|w| w.streams.video_id == video_id)
                 {
                     if let Some(start) = start
                         && self.status.seekable
@@ -715,6 +721,7 @@ impl YtApp {
                 self.quick_recoveries = 0;
                 self.last_recovery_at = None;
                 self.playback.begin_resolving();
+                self.status.phase = self.playback.phase;
                 self.backend
                     .fetch_watch(self.watch_gen, video_id.clone(), ctx);
                 self.request_watch_metadata_sync(&video_id, "");
@@ -760,7 +767,7 @@ impl YtApp {
                 p.set_volume(self.volume);
                 p.set_muted(self.lib.muted_pref);
                 p.set_speed(self.speed);
-                if let Some(hw) = diagnostics::hwdec_env() {
+                if let Some(hw) = diagnostics::hwdec_env().filter(|_| !self.safe_mode) {
                     p.set_hwdec(&hw);
                     self.hwdec_on = hw != "no";
                 } else if !self.hwdec_on {
@@ -1549,8 +1556,13 @@ impl YtApp {
                                 self.comments_token = load.details.comments_token.clone();
                                 self.live_chat_token = load.details.live_chat_token.clone();
                                 self.lib.offline_notice = None;
+                                self.lib.unavailable_skipped.remove(&vid_id);
                                 // Enrich queue metadata if this video was queued bare.
                                 for q in &mut self.lib.queue {
+                                    if q.video_id == vid_id && q.unavailable {
+                                        q.unavailable = false;
+                                        self.lib.queue_dirty = true;
+                                    }
                                     if q.video_id == vid_id && q.title.is_empty() {
                                         q.title = load.details.title.clone();
                                         q.channel_name = load.details.channel.clone();

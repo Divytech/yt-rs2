@@ -929,26 +929,38 @@ pub fn move_collection_item(
     conn: &mut Connection,
     collection_id: i64,
     video_id: &str,
-    up: bool,
+    destination: crate::storage::models::CollectionMove,
 ) -> Result<(), AppError> {
-    let direction = if up { -1 } else { 1 };
+    use crate::storage::models::CollectionMove;
+
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| map_err("begin move item", e))?;
-    let positions = tx.query_row(
-        "SELECT a.position, b.position FROM collection_items a
-         JOIN collection_items b ON b.collection_id = a.collection_id AND b.position = a.position + ?3
-         WHERE a.collection_id = ?1 AND a.video_id = ?2",
-        params![collection_id, video_id, direction],
-        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-    ).optional().map_err(|e| map_err("find adjacent collection item", e))?;
-    if let Some((from, to)) = positions {
-        tx.execute(
-            "UPDATE collection_items SET position = CASE WHEN position = ?2 THEN ?3 ELSE ?2 END
-             WHERE collection_id = ?1 AND position IN (?2, ?3)",
-            params![collection_id, from, to],
+    // Resolve both rows inside the transaction so a stale drop cannot move a replacement.
+    let (offset, target) = match destination {
+        CollectionMove::Up => (-1, None),
+        CollectionMove::Down => (1, None),
+        CollectionMove::Onto(id) => (0, Some(id)),
+    };
+    let positions = tx
+        .query_row(
+            "SELECT a.position, b.position FROM collection_items a
+         JOIN collection_items b ON b.collection_id = a.collection_id
+         WHERE a.collection_id = ?1 AND a.video_id = ?2
+         AND b.position = CASE WHEN ?4 IS NULL THEN a.position + ?3 ELSE
+            (SELECT position FROM collection_items WHERE collection_id = ?1 AND video_id = ?4) END",
+            params![collection_id, video_id, offset, target],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
         )
-        .map_err(|e| map_err("swap collection positions", e))?;
+        .optional()
+        .map_err(|e| map_err("find collection move endpoints", e))?;
+    if let Some((from, to)) = positions.filter(|(a, b)| a != b) {
+        tx.execute(
+            "UPDATE collection_items SET position = CASE WHEN position = ?2 THEN ?3 ELSE position + ?4 END
+             WHERE collection_id = ?1 AND position BETWEEN MIN(?2, ?3) AND MAX(?2, ?3)",
+            params![collection_id, from, to, if from < to { -1 } else { 1 }],
+        )
+        .map_err(|e| map_err("shift collection positions", e))?;
         tx.execute(
             "UPDATE collections SET updated_at = ?1 WHERE id = ?2",
             params![now_unix(), collection_id],

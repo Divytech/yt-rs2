@@ -1,5 +1,7 @@
 # Phase 8 Completion Report — Production Readiness, Security Audit, Packaging & Distribution (`yt-rs`)
 
+The status below records the original Phase 8 handoff. Subsequent Windows build, audit, packaging and playback results appear in [Phase 9](PHASE9.md).
+
 **Release Target:** `yt-rs` `0.1.0` (channel: `alpha`, target: `x86_64-pc-windows-msvc`)  
 **Status:** `CODE & TESTS VERIFIED ON WINDOWS (110/110 PASS) — PENDING PACKAGING & HARDWARE SMOKE`  
 **Date:** 2026-12-15  

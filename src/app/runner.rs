@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32};
+use eframe::egui;
 use eframe::glow;
 
 use crate::api::VideoCard;
@@ -157,6 +157,13 @@ impl YtApp {
         };
         if !self.fullscreen {
             let nav = NavBarProps {
+                recent: if self.lib.private_mode || self.lib.private_route {
+                    &[]
+                } else {
+                    &self.lib.search_history
+                },
+                queue: matches!(self.current_route(), Route::Queue),
+                expanded: self.global_cfg.sidebar_visible,
                 can_back: self.hist_idx > 0,
                 can_forward: self.hist_idx + 1 < self.history.len(),
                 active_tab,
@@ -164,6 +171,7 @@ impl YtApp {
                 active_profile_id: self.lib.active_profile_id,
                 profiles: &self.lib.profiles,
                 private_mode: self.lib.private_mode,
+                safe_mode: self.safe_mode,
                 hwdec_on: self.hwdec_on,
                 signed_in,
                 signing_in: self.signing_in,
@@ -175,15 +183,22 @@ impl YtApp {
             nav_bar(ui, &nav, &mut self.search_input, &mut acts);
         }
 
-        // Bottom mini-player bar when browsing Feed/Search while a video is loaded.
+        let reveal = crate::ui::motion(
+            ui,
+            egui::Id::unique("mini-video-reveal"),
+            tex_id.is_some() && self.current_route().watch_id().is_none(),
+        );
         if !self.fullscreen
             && self.current_route().watch_id().is_none()
             && let Some(w) = &self.watch
         {
             mini_player_bar(
                 ui,
-                w.streams.video_id.clone(),
                 &w.details.title,
+                self.global_cfg.mini_video,
+                reveal,
+                tex_id,
+                &mut self.video_size_px,
                 &self.status,
                 self.desktop.pip_open,
                 self.desktop.audio_only,
@@ -261,6 +276,7 @@ impl YtApp {
             autoplay_policy: self.lib.autoplay_policy,
             repeat_mode: self.lib.repeat_mode,
             tone_mapping: self.tone_mapping,
+            safe_mode: self.safe_mode,
             interpolation: self.interpolation,
             audio_devices: &self.audio_devices,
             selected_audio_device: &self.selected_audio_device,
@@ -314,11 +330,16 @@ impl YtApp {
                     _ => None,
                 },
             };
-            egui::CentralPanel::default().show(ui, |ui| {
+            let panel = egui::CentralPanel::default().frame(
+                egui::Frame::NONE
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(14),
+            );
+            panel.show(ui, |ui| {
                 if let Some(err) = &self.error {
                     let msg = err.user_message();
                     if !msg.is_empty() {
-                        ui.colored_label(Color32::LIGHT_RED, msg);
+                        ui.colored_label(ui.visuals().error_fg_color, msg);
                     }
                 }
                 if self.lib.last_hidden_video.is_some() {
@@ -680,6 +701,7 @@ impl eframe::App for YtApp {
         let video_visible = mode.renders_video();
 
         if self.live_chat_open
+            && self.current_route().watch_id().is_some()
             && !minimized
             && video_visible
             && let Some(due) = self.live_chat_due

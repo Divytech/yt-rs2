@@ -59,8 +59,7 @@ mod imp {
     type HINSTANCE = *mut c_void;
     type HICON = *mut c_void;
     type HMENU = *mut c_void;
-    type HBITMAP = *mut c_void;
-    type HDC = *mut c_void;
+
     type HGLOBAL = *mut c_void;
     type HSTRING = *mut c_void;
     type HRESULT = i32;
@@ -265,36 +264,6 @@ mod imp {
         h_balloon_icon: HICON,
     }
 
-    #[repr(C)]
-    struct BitmapInfoHeader {
-        bi_size: u32,
-        bi_width: i32,
-        bi_height: i32,
-        bi_planes: u16,
-        bi_bit_count: u16,
-        bi_compression: u32,
-        bi_size_image: u32,
-        bi_x_pels_per_meter: i32,
-        bi_y_pels_per_meter: i32,
-        bi_clr_used: u32,
-        bi_clr_important: u32,
-    }
-
-    #[repr(C)]
-    struct BitmapInfo {
-        bmi_header: BitmapInfoHeader,
-        bmi_colors: [u32; 1],
-    }
-
-    #[repr(C)]
-    struct IconInfo {
-        f_icon: i32,
-        x_hotspot: u32,
-        y_hotspot: u32,
-        hbm_mask: HBITMAP,
-        hbm_color: HBITMAP,
-    }
-
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
@@ -344,8 +313,7 @@ mod imp {
         fn DestroyMenu(menu: HMENU) -> i32;
         fn GetCursorPos(pt: *mut Point) -> i32;
         fn SetForegroundWindow(hwnd: HWND) -> i32;
-        fn CreateIconIndirect(info: *const IconInfo) -> HICON;
-        fn DestroyIcon(icon: HICON) -> i32;
+        fn LoadIconW(instance: HINSTANCE, name: *const u16) -> HICON;
         fn RegisterHotKey(hwnd: HWND, id: i32, mods: u32, vk: u32) -> i32;
         fn UnregisterHotKey(hwnd: HWND, id: i32) -> i32;
         fn EnumWindows(cb: unsafe extern "system" fn(HWND, isize) -> i32, lparam: isize) -> i32;
@@ -431,20 +399,6 @@ mod imp {
         }
     }
 
-    #[link(name = "gdi32")]
-    unsafe extern "system" {
-        fn CreateDIBSection(
-            hdc: HDC,
-            pbmi: *const BitmapInfo,
-            usage: u32,
-            bits: *mut *mut c_void,
-            section: *mut c_void,
-            offset: u32,
-        ) -> HBITMAP;
-        fn CreateBitmap(w: i32, h: i32, planes: u32, bpp: u32, bits: *const c_void) -> HBITMAP;
-        fn DeleteObject(obj: *mut c_void) -> i32;
-    }
-
     #[link(name = "ole32")]
     unsafe extern "system" {
         fn CoInitializeEx(reserved: *mut c_void, coinit: u32) -> HRESULT;
@@ -495,71 +449,6 @@ mod imp {
             .zip(src.encode_utf16())
         {
             *slot = unit;
-        }
-    }
-
-    /// Generates a crisp 32x32 red play-badge HICON in memory (no external .ico asset required).
-    fn create_app_icon() -> HICON {
-        const SIZE: i32 = 32;
-        let bmi = BitmapInfo {
-            bmi_header: BitmapInfoHeader {
-                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-                bi_width: SIZE,
-                bi_height: -SIZE,
-                bi_planes: 1,
-                bi_bit_count: 32,
-                bi_compression: 0,
-                bi_size_image: 0,
-                bi_x_pels_per_meter: 0,
-                bi_y_pels_per_meter: 0,
-                bi_clr_used: 0,
-                bi_clr_important: 0,
-            },
-            bmi_colors: [0],
-        };
-        let mut bits: *mut c_void = null_mut();
-        // SAFETY: Standard Win32 DIB creation for 32x32 BGRA icon bitmap.
-        unsafe {
-            let color =
-                CreateDIBSection(null_mut(), &raw const bmi, 0, &raw mut bits, null_mut(), 0);
-            if color.is_null() || bits.is_null() {
-                return null_mut();
-            }
-            let px = std::slice::from_raw_parts_mut(bits.cast::<u8>(), (SIZE * SIZE * 4) as usize);
-            for y in 0..SIZE {
-                for x in 0..SIZE {
-                    let idx = ((y * SIZE + x) * 4) as usize;
-                    let in_box = (2..30).contains(&x) && (5..27).contains(&y);
-                    // White right-pointing play triangle centered inside red rounded-like rect.
-                    let dy = (y - 16).abs();
-                    let in_tri = (12..=23).contains(&x) && dy * 2 <= (23 - x) + 1;
-                    let (b, g, r, a) = if in_tri {
-                        (255u8, 255u8, 255u8, 255u8)
-                    } else if in_box {
-                        (38u8, 36u8, 224u8, 255u8)
-                    } else {
-                        (0u8, 0u8, 0u8, 0u8)
-                    };
-                    px[idx] = b;
-                    px[idx + 1] = g;
-                    px[idx + 2] = r;
-                    px[idx + 3] = a;
-                }
-            }
-            let mask = CreateBitmap(SIZE, SIZE, 1, 1, null());
-            let info = IconInfo {
-                f_icon: 1,
-                x_hotspot: 0,
-                y_hotspot: 0,
-                hbm_mask: mask,
-                hbm_color: color,
-            };
-            let icon = CreateIconIndirect(&raw const info);
-            DeleteObject(color);
-            if !mask.is_null() {
-                DeleteObject(mask);
-            }
-            icon
         }
     }
 
@@ -1633,10 +1522,12 @@ mod imp {
                         unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED) >= 0 };
                     let class_name = to_wide("yt-rs-native-shell-v1");
                     let title = to_wide("yt-rs");
-                    let icon = create_app_icon();
+                    // SAFETY: build.rs embeds icon resource 1. LoadIconW returns a
+                    // shared handle owned by Windows for the life of this module.
+                    let hinst = unsafe { GetModuleHandleW(null()) };
+                    let icon = unsafe { LoadIconW(hinst, std::ptr::without_provenance(1)) };
                     // SAFETY: Registers window class and creates hidden top-level broadcast-receiving HWND.
-                    let (hinst, hwnd) = unsafe {
-                        let hinst = GetModuleHandleW(null());
+                    let hwnd = unsafe {
                         let wc = WndClassExW {
                             cb_size: std::mem::size_of::<WndClassExW>() as u32,
                             style: 0,
@@ -1652,7 +1543,7 @@ mod imp {
                             h_icon_sm: icon,
                         };
                         RegisterClassExW(&raw const wc);
-                        let hwnd = CreateWindowExW(
+                        CreateWindowExW(
                             0,
                             class_name.as_ptr(),
                             title.as_ptr(),
@@ -1665,14 +1556,9 @@ mod imp {
                             null_mut(),
                             hinst,
                             null_mut(),
-                        );
-                        (hinst, hwnd)
+                        )
                     };
                     if hwnd.is_null() {
-                        if !icon.is_null() {
-                            // SAFETY: Releases icon created above on early window creation failure.
-                            unsafe { DestroyIcon(icon) };
-                        }
                         let _ = ready_tx.send(0);
                         if com_ok {
                             // SAFETY: Balanced with `CoInitializeEx`.
@@ -1747,10 +1633,6 @@ mod imp {
                         SetWindowLongPtrW(hwnd, -21, 0);
                     }
                     state.cleanup();
-                    if !state.icon.is_null() {
-                        // SAFETY: Destroys icon created via `CreateIconIndirect`.
-                        unsafe { DestroyIcon(state.icon) };
-                    }
                     drop(state);
                     // SAFETY: Unregisters window class and uninitializes COM on worker exit.
                     unsafe {

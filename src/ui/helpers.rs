@@ -51,7 +51,7 @@ impl LibrarySection {
             Self::WatchLater => tr!(library_watch_later_2),
             Self::Favorites => tr!(library_favorites_2),
             Self::Storage => tr!(library_storage_data),
-            Self::Desktop => "Desktop & Shortcuts",
+            Self::Desktop => "Settings",
         }
     }
 }
@@ -67,6 +67,7 @@ pub struct LibraryFormState {
     pub manual_sub_id: String,
     pub manual_sub_name: String,
     pub sub_group_input: String,
+    pub settings_search: String,
     pub collection_search: String,
     pub collection_offset: usize,
     pub channel_search_query: String,
@@ -98,6 +99,7 @@ impl Default for LibraryFormState {
             manual_sub_id: String::new(),
             manual_sub_name: String::new(),
             sub_group_input: String::new(),
+            settings_search: String::new(),
             collection_search: String::new(),
             collection_offset: 0,
             channel_search_query: String::new(),
@@ -121,6 +123,10 @@ impl Default for LibraryFormState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiAction {
+    Appearance(crate::storage::global::Scheme),
+    ToggleSidebar,
+    ToggleMiniVideo,
+    CloseMini,
     Back,
     Forward,
     SelectTab(BrowseTab),
@@ -165,6 +171,10 @@ pub enum UiAction {
         index: usize,
         up: bool,
     },
+    ReorderQueue {
+        from: usize,
+        to: usize,
+    },
     RemoveQueued(usize),
     ClearQueue,
     ShuffleQueue,
@@ -205,6 +215,7 @@ pub enum UiAction {
 
     ToggleHwdec,
     OpenWatch(String),
+    RetryWatch,
     TogglePause,
     Stop,
     ToggleMute,
@@ -315,7 +326,7 @@ pub enum UiAction {
     MoveCollectionItem {
         collection_id: i64,
         video_id: String,
-        up: bool,
+        destination: crate::storage::models::CollectionMove,
     },
     TransferCollectionItem {
         from_collection_id: i64,
@@ -359,7 +370,7 @@ pub enum UiAction {
 
     // Phase 7: Native desktop integrations
     TogglePip,
-    ReturnFromPip,
+    ReturnToWatch,
     ToggleAudioOnly,
     ToggleAlwaysOnTop,
     SetPipAlwaysOnTop(bool),
@@ -472,6 +483,7 @@ pub struct WatchControls<'a> {
     pub speed: f64,
     pub loudnorm: bool,
     pub tone_mapping: ToneMapping,
+    pub safe_mode: bool,
     pub interpolation: bool,
     pub audio_devices: &'a [AudioDeviceEntry],
     pub selected_audio_device: &'a str,

@@ -25,6 +25,7 @@ use super::state::{Route, YtApp};
 pub enum PresentationMode {
     Main,
     MiniPlayer,
+    MiniVideo,
     PictureInPicture,
     BackgroundAudio,
     Fullscreen,
@@ -33,7 +34,7 @@ pub enum PresentationMode {
 impl PresentationMode {
     /// Whether the main window watch viewport should present video frames.
     pub fn shows_main_video(self) -> bool {
-        matches!(self, Self::Main | Self::Fullscreen)
+        matches!(self, Self::Main | Self::Fullscreen | Self::MiniVideo)
     }
 
     /// Whether the dedicated PiP OS window should present video frames.
@@ -181,18 +182,27 @@ fn link_to_route(link: YouTubeLink) -> Route {
 
 impl YtApp {
     pub(super) fn presentation_mode(&self, minimized: bool) -> PresentationMode {
-        resolve_presentation_mode(
+        let mode = resolve_presentation_mode(
             self.current_route().watch_id().is_some(),
             self.fullscreen,
             self.desktop.pip_open,
             self.desktop.audio_only,
             minimized,
             self.desktop.hidden_to_tray,
-        )
+        );
+        if mode == PresentationMode::MiniPlayer
+            && self.global_cfg.mini_video
+            && self.watch.is_some()
+        {
+            PresentationMode::MiniVideo
+        } else {
+            mode
+        }
     }
 
     pub(super) fn apply_cli_launch(&mut self, launch: CliLaunch, ctx: &egui::Context) {
         if launch.private {
+            self.lib.launch_private.get_or_insert(self.lib.private_mode);
             self.lib.private_mode = true;
             self.sync_privacy_and_global();
         }
@@ -562,7 +572,8 @@ impl YtApp {
     }
 
     pub(super) fn maybe_notify_new_sub_uploads(&mut self) {
-        if self.lib.private_mode || !self.global_cfg.desktop.notifications_enabled {
+        if self.safe_mode || self.lib.private_mode || !self.global_cfg.desktop.notifications_enabled
+        {
             return;
         }
         if self.desktop.seen_sub_videos.is_empty() {
@@ -893,7 +904,7 @@ impl YtApp {
                     if resp.drag_started_by(PointerButton::Primary) {
                         pip_ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                     } else if resp.double_clicked() {
-                        acts.push(UiAction::ReturnFromPip);
+                        acts.push(UiAction::ReturnToWatch);
                     } else if resp.clicked() {
                         acts.push(UiAction::TogglePause);
                     }
@@ -905,7 +916,15 @@ impl YtApp {
                         }
                     }
 
-                    if pointer_inside {
+                    let show = pointer_inside
+                        || pip_ctx.egui_wants_keyboard_input()
+                        || pip_ctx.input(|i| i.key_pressed(egui::Key::Tab));
+                    let alpha = crate::ui::motion(ui, ui.scope_id().with("pip-controls"), show);
+                    if alpha > 0.0 {
+                        ui.set_style(pip_ctx.style_of(egui::Theme::Dark));
+                        ui.set_opacity(alpha);
+                        ui.spacing_mut().button_padding = vec2(5.0, 2.0);
+                        ui.spacing_mut().interact_size.y = 22.0;
                         let bg = Color32::from_rgba_unmultiplied(12, 14, 18, 195);
                         let top_h = 30.0_f32.min(full_rect.height() * 0.35);
                         let bot_h = 36.0_f32.min(full_rect.height() * 0.35);
@@ -963,7 +982,7 @@ impl YtApp {
                             .on_hover_text("Return to main window")
                             .clicked()
                         {
-                            acts.push(UiAction::ReturnFromPip);
+                            acts.push(UiAction::ReturnToWatch);
                         }
                         if top_ui
                             .small_button("X")
@@ -1088,7 +1107,7 @@ impl YtApp {
     ) -> Option<UiAction> {
         match act {
             UiAction::TogglePip => self.toggle_pip(ctx),
-            UiAction::ReturnFromPip => {
+            UiAction::ReturnToWatch => {
                 self.desktop.pip_open = false;
                 self.restore_main_window(ctx);
                 if let Some(vid) = self.watch.as_ref().map(|w| w.streams.video_id.clone())
@@ -1246,6 +1265,7 @@ impl YtApp {
             }
             UiAction::SetReducedMotion(on) => {
                 self.global_cfg.desktop.reduced_motion = on;
+                crate::ui::install_design(ctx, self.global_cfg.appearance, on);
                 self.save_global_config_now();
             }
             UiAction::ExportDiagnostics => {

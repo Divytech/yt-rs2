@@ -371,7 +371,13 @@ pub fn maybe_capture_shot(ctx: &egui::Context, shot_requested: &mut bool, s: Sho
         (s.search_cards > 0 && s.started_at.elapsed() >= Duration::from_secs(4))
             || s.started_at.elapsed() >= Duration::from_secs(12)
     } else {
-        s.library_ready && s.started_at.elapsed() >= Duration::from_millis(600)
+        // Let remote thumbnails settle when an explicit review delay is requested.
+        let delay = if std::env::var_os("YT_SHOT_SECS").is_some() {
+            shot_secs_env().min(25.0)
+        } else {
+            0.6
+        };
+        s.library_ready && s.started_at.elapsed().as_secs_f64() >= delay
     };
     if !ready {
         return;

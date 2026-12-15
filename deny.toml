@@ -31,6 +31,11 @@ allow = [
     "CDLA-Permissive-2.0",
 ]
 
+# Font texts ship in THIRD_PARTY_NOTICES.txt for this exact locked package.
+[[licenses.exceptions]]
+crate = "epaint_default_fonts@0.37.0"
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"

@@ -1,11 +1,12 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 
-use eframe::egui::{self, Color32, RichText, ScrollArea, Ui};
+use eframe::egui::{self, RichText, ScrollArea, Ui};
 
 use crate::api::{VideoCard, is_channel_id};
 use crate::mpv::AudioDeviceEntry;
 use crate::platform::events::PlatformCapabilities;
+use crate::storage::models::CollectionMove;
 use crate::storage::{
     AutoplayPolicy, BackupSummary, COLLECTION_PAGE_SIZE, CloseBehavior, CollectionItem,
     CollectionKind, CollectionSummary, GlobalConfig, HistoryEntry, LocalSubscription,
@@ -88,19 +89,12 @@ pub fn library_page(
         return;
     }
     ui.horizontal_wrapped(|ui| {
-        for sec in LibrarySection::ALL {
-            if ui
-                .selectable_label(props.section == sec, sec.label())
-                .clicked()
-            {
-                acts.push(UiAction::OpenLibrary(sec));
-            }
-        }
+        ui.heading(props.section.label());
         if props.private_mode {
             ui.label(
                 RichText::new(tr!(library_private_session_active))
                     .size(12.0)
-                    .color(Color32::from_rgb(235, 160, 90)),
+                    .color(ui.visuals().warn_fg_color),
             );
         }
     });
@@ -108,7 +102,7 @@ pub fn library_page(
         ui.label(
             RichText::new(msg)
                 .size(12.0)
-                .color(Color32::from_rgb(130, 200, 145)),
+                .color(ui.visuals().hyperlink_color),
         );
     }
     ui.separator();
@@ -122,8 +116,27 @@ pub fn library_page(
             draw_collections_section(ui, props, form, acts);
         }
         LibrarySection::Storage => draw_storage_section(ui, props, form, acts),
-        LibrarySection::Desktop => draw_desktop_section(ui, props, acts),
+        LibrarySection::Desktop => draw_desktop_section(ui, props, &mut form.settings_search, acts),
     }
+}
+
+fn confirmed(ui: &mut Ui, label: &str) -> bool {
+    ui.menu_button(label, |ui| {
+        ui.label("This cannot be undone.");
+        if ui
+            .button(egui::RichText::new(label).color(ui.visuals().error_fg_color))
+            .clicked()
+        {
+            ui.close();
+            return true;
+        }
+        if ui.button(tr!(library_cancel)).clicked() {
+            ui.close();
+        }
+        false
+    })
+    .inner
+    .unwrap_or(false)
 }
 
 fn draw_history_section(
@@ -138,7 +151,7 @@ fn draw_history_section(
             library_local_watch_history_stored_on_this_device_separate_from
         ))
         .size(12.0)
-        .color(Color32::from_gray(165)),
+        .color(ui.visuals().weak_text_color()),
     );
     ui.horizontal_wrapped(|ui| {
         let edit = ui.add(
@@ -182,10 +195,10 @@ fn draw_history_section(
                 .range(1..=3650)
                 .suffix(tr!(library_d)),
         );
-        if ui.button(tr!(library_delete_recent_history)).clicked() {
+        if confirmed(ui, tr!(library_delete_recent_history)) {
             acts.push(UiAction::DeleteHistoryRangeDays(form.clear_days_input));
         }
-        if ui.button(tr!(library_clear_all_history)).clicked() {
+        if confirmed(ui, tr!(library_clear_all_history)) {
             acts.push(UiAction::ClearAllHistory);
         }
     });
@@ -228,7 +241,7 @@ fn draw_history_section(
                                 entry.channel_name, entry.watch_count
                             ))
                             .size(11.5)
-                            .color(Color32::from_gray(165)),
+                            .color(ui.visuals().weak_text_color()),
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -245,7 +258,7 @@ fn draw_history_section(
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr!(library_local_search_history)).strong());
-            if ui.button(tr!(library_clear_searches)).clicked() {
+            if confirmed(ui, tr!(library_clear_searches)) {
                 acts.push(UiAction::ClearSearchHistory);
             }
         });
@@ -279,7 +292,7 @@ fn draw_subscriptions_section(
             library_local_subscriptions_stored_locally_on_this_device_does_n
         ))
         .size(12.0)
-        .color(Color32::from_gray(165)),
+        .color(ui.visuals().weak_text_color()),
     );
     ui.horizontal_wrapped(|ui| {
         let edit = ui.add(
@@ -418,7 +431,7 @@ fn draw_subscriptions_section(
                             ui.label(
                                 RichText::new(format!(tr!(library_text), s.group_name))
                                     .size(11.0)
-                                    .color(Color32::from_gray(150)),
+                                    .color(ui.visuals().weak_text_color()),
                             );
                         }
                         if is_channel_id(&s.channel_id) && ui.small_button("Open").clicked() {
@@ -505,13 +518,13 @@ fn draw_subscriptions_section(
                                         item.channel_name, item.duration
                                     ))
                                     .size(11.5)
-                                    .color(Color32::from_gray(160)),
+                                    .color(ui.visuals().weak_text_color()),
                                 );
                                 if watched {
                                     ui.label(
                                         RichText::new("[Watched]")
                                             .size(11.0)
-                                            .color(Color32::from_rgb(125, 195, 145)),
+                                            .color(ui.visuals().hyperlink_color),
                                     );
                                 }
                             });
@@ -522,6 +535,11 @@ fn draw_subscriptions_section(
             },
         );
     });
+}
+
+struct CollectionDrag {
+    collection_id: i64,
+    video_id: String,
 }
 
 fn draw_collections_section(
@@ -535,7 +553,7 @@ fn draw_collections_section(
             library_local_collections_playlists_local_favorites_watch_later
         ))
         .size(12.0)
-        .color(Color32::from_gray(165)),
+        .color(ui.visuals().weak_text_color()),
     );
     if props.section == LibrarySection::Playlists {
         ui.horizontal(|ui| {
@@ -653,7 +671,7 @@ fn draw_collections_section(
                 });
                 form.rename_playlist_name.clear();
             }
-            if ui.button(tr!(library_delete_playlist)).clicked() {
+            if confirmed(ui, tr!(library_delete_playlist)) {
                 acts.push(UiAction::DeletePlaylist(active_id));
             }
         }
@@ -676,92 +694,132 @@ fn draw_collections_section(
         ))
         .show_rows(ui, 38.0, len, |ui, range| {
             for item in &props.collection_items[range] {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(tr!(library_text_4), item.position + 1))
-                            .color(Color32::from_gray(140)),
-                    );
-                    let label = if item.title.is_empty() {
-                        &item.video_id
-                    } else {
-                        &item.title
-                    };
-                    if ui.link(RichText::new(label).strong()).clicked() {
-                        acts.push(UiAction::PlayCollection {
-                            collection_id: active_id,
-                            start_video_id: Some(item.video_id.clone()),
-                        });
-                    }
-                    if !item.channel_name.is_empty() {
-                        ui.label(
-                            RichText::new(format!(
-                                tr!(library_text_5),
+                let row = ui
+                    .horizontal(|ui| {
+                        let handle = ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(tr!(library_text_4), item.position + 1))
+                                    .color(ui.visuals().weak_text_color()),
+                            )
+                            .sense(egui::Sense::drag()),
+                        );
+                        if handle.drag_started() {
+                            handle.dnd_set_drag_payload(CollectionDrag {
+                                collection_id: active_id,
+                                video_id: item.video_id.clone(),
+                            });
+                        }
+                        handle
+                            .on_hover_cursor(egui::CursorIcon::Grab)
+                            .on_hover_text("Drag to reorder");
+                        let label = if item.title.is_empty() {
+                            &item.video_id
+                        } else {
+                            &item.title
+                        };
+                        let width = (ui.available_width() - 272.0).max(60.0);
+                        let title = ui.add_sized(
+                            [width, 30.0],
+                            egui::Button::new(RichText::new(label).strong())
+                                .frame(false)
+                                .truncate(),
+                        );
+                        if title
+                            .on_hover_text(format!(
+                                "{label}\n{}  {}",
                                 item.channel_name, item.duration
                             ))
-                            .size(11.5)
-                            .color(Color32::from_gray(155)),
-                        );
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button(tr!(library_remove)).clicked() {
-                            acts.push(UiAction::RemoveCollectionItem {
-                                collection_id: active_id,
-                                video_id: item.video_id.clone(),
-                            });
-                        }
-                        if ui
-                            .add_enabled(
-                                active_summary
-                                    .is_some_and(|c| item.position + 1 < c.item_count as i64),
-                                egui::Button::new(tr!(library_down)).small(),
-                            )
                             .clicked()
                         {
-                            acts.push(UiAction::MoveCollectionItem {
+                            acts.push(UiAction::PlayCollection {
                                 collection_id: active_id,
-                                video_id: item.video_id.clone(),
-                                up: false,
+                                start_video_id: Some(item.video_id.clone()),
                             });
                         }
-                        if ui
-                            .add_enabled(
-                                item.position > 0,
-                                egui::Button::new(tr!(library_up)).small(),
-                            )
-                            .clicked()
-                        {
-                            acts.push(UiAction::MoveCollectionItem {
-                                collection_id: active_id,
-                                video_id: item.video_id.clone(),
-                                up: true,
-                            });
-                        }
-                        if !targets.is_empty() {
-                            ui.menu_button(tr!(library_copy_move), |ui| {
-                                for (tid, tname) in &targets {
-                                    if ui.button(format!("Copy -> {tname}")).clicked() {
-                                        acts.push(UiAction::TransferCollectionItem {
-                                            from_collection_id: active_id,
-                                            to_collection_id: *tid,
-                                            video_id: item.video_id.clone(),
-                                            move_item: false,
-                                        });
-                                        ui.close();
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button(tr!(library_remove)).clicked() {
+                                acts.push(UiAction::RemoveCollectionItem {
+                                    collection_id: active_id,
+                                    video_id: item.video_id.clone(),
+                                });
+                            }
+                            if ui
+                                .add_enabled(
+                                    active_summary
+                                        .is_some_and(|c| item.position + 1 < c.item_count as i64),
+                                    egui::Button::new(tr!(library_down)).small(),
+                                )
+                                .clicked()
+                            {
+                                acts.push(UiAction::MoveCollectionItem {
+                                    collection_id: active_id,
+                                    video_id: item.video_id.clone(),
+                                    destination: CollectionMove::Down,
+                                });
+                            }
+                            if ui
+                                .add_enabled(
+                                    item.position > 0,
+                                    egui::Button::new(tr!(library_up)).small(),
+                                )
+                                .clicked()
+                            {
+                                acts.push(UiAction::MoveCollectionItem {
+                                    collection_id: active_id,
+                                    video_id: item.video_id.clone(),
+                                    destination: CollectionMove::Up,
+                                });
+                            }
+                            if !targets.is_empty() {
+                                ui.menu_button(tr!(library_copy_move), |ui| {
+                                    for (tid, tname) in &targets {
+                                        if ui.button(format!("Copy -> {tname}")).clicked() {
+                                            acts.push(UiAction::TransferCollectionItem {
+                                                from_collection_id: active_id,
+                                                to_collection_id: *tid,
+                                                video_id: item.video_id.clone(),
+                                                move_item: false,
+                                            });
+                                            ui.close();
+                                        }
+                                        if ui.button(format!("Move -> {tname}")).clicked() {
+                                            acts.push(UiAction::TransferCollectionItem {
+                                                from_collection_id: active_id,
+                                                to_collection_id: *tid,
+                                                video_id: item.video_id.clone(),
+                                                move_item: true,
+                                            });
+                                            ui.close();
+                                        }
                                     }
-                                    if ui.button(format!("Move -> {tname}")).clicked() {
-                                        acts.push(UiAction::TransferCollectionItem {
-                                            from_collection_id: active_id,
-                                            to_collection_id: *tid,
-                                            video_id: item.video_id.clone(),
-                                            move_item: true,
-                                        });
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        }
+                                });
+                            }
+                        });
+                    })
+                    .response;
+                if row
+                    .dnd_hover_payload::<CollectionDrag>()
+                    .is_some_and(|src| {
+                        src.collection_id == active_id && src.video_id != item.video_id
+                    })
+                {
+                    ui.painter().rect_stroke(
+                        row.rect,
+                        5,
+                        ui.visuals().selection.stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if let Some(src) = row.dnd_release_payload::<CollectionDrag>()
+                    && src.collection_id == active_id
+                    && src.video_id != item.video_id
+                {
+                    acts.push(UiAction::MoveCollectionItem {
+                        collection_id: active_id,
+                        video_id: src.video_id.clone(),
+                        destination: CollectionMove::Onto(item.video_id.clone()),
                     });
-                });
+                }
                 ui.separator();
             }
         });
@@ -818,7 +876,7 @@ fn draw_storage_section(
                         if ui
                             .button(
                                 RichText::new(tr!(library_confirm_delete_profile))
-                                    .color(Color32::LIGHT_RED),
+                                    .color(ui.visuals().error_fg_color),
                             )
                             .clicked()
                         {
@@ -1069,7 +1127,7 @@ fn draw_storage_section(
                     if ui
                         .button(
                             RichText::new(tr!(library_confirm_clear_profile_activity))
-                                .color(Color32::LIGHT_RED),
+                                .color(ui.visuals().error_fg_color),
                         )
                         .clicked()
                     {
@@ -1093,7 +1151,7 @@ fn draw_storage_section(
                 ui.label(
                     RichText::new(format!(tr!(library_exports_directory), dir.display()))
                         .size(11.5)
-                        .color(Color32::from_gray(155)),
+                        .color(ui.visuals().weak_text_color()),
                 );
             }
             ui.horizontal_wrapped(|ui| {
@@ -1124,7 +1182,7 @@ fn draw_storage_section(
                     library_warning_backup_files_ytdb_contain_your_private_watch_and
                 ))
                 .size(11.5)
-                .color(Color32::from_rgb(230, 175, 110)),
+                .color(ui.visuals().warn_fg_color),
             );
             ui.horizontal(|ui| {
                 if ui.button(tr!(library_create_backup_now)).clicked() {
@@ -1178,26 +1236,127 @@ fn draw_storage_section(
         });
 }
 
-fn draw_desktop_section(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+fn appearance(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    use crate::storage::global::Scheme;
+    let mut prefs = props.global_cfg.appearance;
+    ui.heading("Theme");
+    ui.horizontal_wrapped(|ui| {
+        for (value, label) in [
+            (Scheme::System, "Follow system"),
+            (Scheme::Light, "Light"),
+            (Scheme::Dark, "Dark"),
+            (Scheme::Black, "Black"),
+        ] {
+            ui.selectable_value(&mut prefs, value, label);
+        }
+    });
+    let mut reduced = props.global_cfg.desktop.reduced_motion;
+    if ui.checkbox(&mut reduced, "Reduce motion").changed() {
+        acts.push(UiAction::SetReducedMotion(reduced));
+    }
+    if ui.button("Reset appearance").clicked() {
+        if reduced {
+            acts.push(UiAction::SetReducedMotion(false));
+        }
+        prefs = Default::default();
+    }
+    if prefs != props.global_cfg.appearance {
+        acts.push(UiAction::Appearance(prefs));
+    }
+}
+
+const SETTINGS: [(&str, &str); 7] = [
+    (
+        "Appearance",
+        "theme dark light black system reduce motion animations reset",
+    ),
+    (
+        "Window",
+        "media controls smtc taskbar tray icon close behavior always on top pip picture wheel volume",
+    ),
+    (
+        "Audio and power",
+        "device output background minimize hidden lock display awake",
+    ),
+    (
+        "Notifications",
+        "subscription uploads live premieres errors",
+    ),
+    (
+        "Integrations",
+        "single instance startup login launch tray discord protocol links",
+    ),
+    ("Shortcuts", "keyboard keys global hotkeys rebind reset"),
+    (
+        "About and updates",
+        "version diagnostics export logs safe mode channel release",
+    ),
+];
+
+fn settings_match(index: usize, query: &str) -> bool {
+    let (label, keywords) = SETTINGS[index];
+    let label = label.to_ascii_lowercase();
+    query
+        .split_whitespace()
+        .all(|term| label.contains(term) || keywords.contains(term))
+}
+
+fn draw_desktop_section(
+    ui: &mut Ui,
+    props: &LibraryPageProps<'_>,
+    search: &mut String,
+    acts: &mut Vec<UiAction>,
+) {
+    let id = ui.scope_id().with("settings-section");
+    let mut section = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(search)
+                .hint_text("Find a settings category")
+                .desired_width(245.0),
+        );
+        if !search.is_empty() && ui.button("Clear").clicked() {
+            search.clear();
+        }
+    });
+    let query = search.trim().to_ascii_lowercase();
+    if !settings_match(section, &query) {
+        let Some(first) = (0..SETTINGS.len()).find(|&i| settings_match(i, &query)) else {
+            ui.weak("No matching category. Try another word or clear the search.");
+            return;
+        };
+        section = first;
+    }
+    ui.horizontal_wrapped(|ui| {
+        for (i, (label, _)) in SETTINGS.iter().enumerate() {
+            if query.is_empty() || settings_match(i, &query) {
+                ui.selectable_value(&mut section, i, *label);
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, section));
+    ui.add_space(8.0);
+    ScrollArea::vertical()
+        .id_salt(("lib-desktop-scroll", section))
+        .show(ui, |ui| match section {
+            0 => appearance(ui, props, acts),
+            1 => window_options(ui, props, acts),
+            2 => power_options(ui, props, acts),
+            3 => notifications(ui, props, acts),
+            4 => integrations(ui, props, acts),
+            5 => shortcuts(ui, props, acts),
+            _ => about(ui, props, acts),
+        });
+}
+
+fn window_options(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
     let d = &props.global_cfg.desktop;
     let caps = props.desktop_caps;
-
-    ScrollArea::vertical()
-        .id_salt("lib-desktop-scroll")
-        .show(ui, |ui| {
-            ui.heading("Desktop Integrations & Window Behavior");
-            ui.label(
-                RichText::new(if caps.windows_shell {
-                    "Platform: Windows native shell active (SMTC, Tray, Taskbar, Power Keep-Awake, HKCU Startup/Protocol, Named-Pipe IPC)."
-                } else {
-                    "Platform: Non-Windows build — in-app PiP, Audio-Only, Shortcuts, Drag-Drop, and Unix IPC active; Windows shell features degrade cleanly."
-                })
-                .size(11.5)
-                .color(Color32::from_gray(165)),
-            );
-            ui.add_space(6.0);
-
-            ui.horizontal_wrapped(|ui| {
+    ui.heading("Desktop integrations");
+    if !caps.windows_shell {
+        ui.weak("Some desktop integrations require Windows.");
+    }
+    ui.horizontal_wrapped(|ui| {
                 let mut smtc = d.smtc_enabled;
                 if ui
                     .add_enabled(
@@ -1235,222 +1394,225 @@ fn draw_desktop_section(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Ve
                 }
             });
 
-            ui.horizontal_wrapped(|ui| {
-                ui.label("When clicking main window Close (X):");
-                for behavior in CloseBehavior::ALL {
-                    let enabled =
-                        behavior != CloseBehavior::MinimizeToTray || (d.tray_enabled && caps.tray);
-                    ui.add_enabled_ui(enabled, |ui| {
-                        if ui
-                            .selectable_label(d.close_behavior == behavior, behavior.label())
-                            .clicked()
-                        {
-                            acts.push(UiAction::SetCloseBehavior(behavior));
-                        }
-                    });
+    egui::ComboBox::from_label("When closing the window")
+        .selected_text(d.close_behavior.label())
+        .show_ui(ui, |ui| {
+            for behavior in CloseBehavior::ALL {
+                let enabled =
+                    behavior != CloseBehavior::MinimizeToTray || (d.tray_enabled && caps.tray);
+                if ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::selectable(d.close_behavior == behavior, behavior.label()),
+                    )
+                    .clicked()
+                {
+                    acts.push(UiAction::SetCloseBehavior(behavior));
                 }
-            });
+            }
+        });
 
-            ui.horizontal_wrapped(|ui| {
-                let mut on_top = props.always_on_top;
-                if ui.checkbox(&mut on_top, "Main Window Always on Top").changed() {
-                    acts.push(UiAction::ToggleAlwaysOnTop);
-                }
-                let mut pip_top = d.pip_always_on_top;
-                if ui
-                    .checkbox(&mut pip_top, "Picture-in-Picture Always on Top")
-                    .changed()
-                {
-                    acts.push(UiAction::SetPipAlwaysOnTop(pip_top));
-                }
-                let mut wheel = d.scroll_wheel_volume;
-                if ui
-                    .checkbox(&mut wheel, "Mouse Wheel Adjusts Volume Over Video")
-                    .changed()
-                {
-                    acts.push(UiAction::SetScrollWheelVolume(wheel));
-                }
-                let mut reduced = d.reduced_motion;
-                if ui.checkbox(&mut reduced, "Reduced Motion").changed() {
-                    acts.push(UiAction::SetReducedMotion(reduced));
-                }
-            });
+    ui.horizontal_wrapped(|ui| {
+        let mut on_top = props.always_on_top;
+        if ui
+            .checkbox(&mut on_top, "Main Window Always on Top")
+            .changed()
+        {
+            acts.push(UiAction::ToggleAlwaysOnTop);
+        }
+        let mut pip_top = d.pip_always_on_top;
+        if ui
+            .checkbox(&mut pip_top, "Picture-in-Picture Always on Top")
+            .changed()
+        {
+            acts.push(UiAction::SetPipAlwaysOnTop(pip_top));
+        }
+        let mut wheel = d.scroll_wheel_volume;
+        if ui
+            .checkbox(&mut wheel, "Mouse Wheel Adjusts Volume Over Video")
+            .changed()
+        {
+            acts.push(UiAction::SetScrollWheelVolume(wheel));
+        }
+    });
+}
 
-            ui.separator();
-            ui.heading("Audio, Background Playback & Power Management");
-            ui.horizontal_wrapped(|ui| {
-                let mut audio_only = props.audio_only;
-                if ui
-                    .checkbox(
-                        &mut audio_only,
-                        "Audio-Only Mode (downloads audio stream only; vid=no)",
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::ToggleAudioOnly);
-                }
-                let mut bg = props.background_playback;
-                if ui
-                    .checkbox(&mut bg, "Continue Audio When Minimized / Hidden")
-                    .changed()
-                {
-                    acts.push(UiAction::SetBackgroundPlayback(bg));
-                }
-            });
+fn power_options(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    let d = &props.global_cfg.desktop;
+    let caps = props.desktop_caps;
+    ui.heading("Audio and power");
+    ui.horizontal_wrapped(|ui| {
+        let mut audio_only = props.audio_only;
+        if ui
+            .checkbox(
+                &mut audio_only,
+                "Audio-Only Mode (downloads audio stream only; vid=no)",
+            )
+            .changed()
+        {
+            acts.push(UiAction::ToggleAudioOnly);
+        }
+        let mut bg = props.background_playback;
+        if ui
+            .checkbox(&mut bg, "Continue Audio When Minimized / Hidden")
+            .changed()
+        {
+            acts.push(UiAction::SetBackgroundPlayback(bg));
+        }
+    });
 
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Preferred Audio Output Device:");
-                ui.menu_button(
-                    props
-                        .audio_devices
-                        .iter()
-                        .find(|dev| dev.name == props.selected_audio_device)
-                        .map_or(props.selected_audio_device, |dev| dev.description.as_str()),
-                    |ui| {
-                        if ui
-                            .selectable_label(
-                                props.selected_audio_device == "auto",
-                                "Autoselect (OS Default)",
-                            )
-                            .clicked()
-                        {
-                            acts.push(UiAction::SelectAudioDevice("auto".into()));
-                            ui.close();
-                        }
-                        for dev in props.audio_devices {
-                            if ui
-                                .selectable_label(
-                                    props.selected_audio_device == dev.name,
-                                    &dev.description,
-                                )
-                                .clicked()
-                            {
-                                acts.push(UiAction::SelectAudioDevice(dev.name.clone()));
-                                ui.close();
-                            }
-                        }
-                    },
-                );
-                if ui.button("Refresh Audio Devices").clicked() {
-                    acts.push(UiAction::RefreshAudioDevices);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Preferred Audio Output Device:");
+        ui.menu_button(
+            props
+                .audio_devices
+                .iter()
+                .find(|dev| dev.name == props.selected_audio_device)
+                .map_or(props.selected_audio_device, |dev| dev.description.as_str()),
+            |ui| {
+                if ui
+                    .selectable_label(
+                        props.selected_audio_device == "auto",
+                        "Autoselect (OS Default)",
+                    )
+                    .clicked()
+                {
+                    acts.push(UiAction::SelectAudioDevice("auto".into()));
+                    ui.close();
                 }
-            });
+                for dev in props.audio_devices {
+                    if ui
+                        .selectable_label(props.selected_audio_device == dev.name, &dev.description)
+                        .clicked()
+                    {
+                        acts.push(UiAction::SelectAudioDevice(dev.name.clone()));
+                        ui.close();
+                    }
+                }
+            },
+        );
+        if ui.button("Refresh Audio Devices").clicked() {
+            acts.push(UiAction::RefreshAudioDevices);
+        }
+    });
 
-            ui.horizontal_wrapped(|ui| {
-                let mut awake = d.keep_display_awake;
-                if ui
-                    .add_enabled(
-                        caps.keep_awake,
-                        egui::Checkbox::new(&mut awake, "Keep Display Awake During Video Playback"),
-                    )
-                    .on_hover_text(
-                        "Automatically released when paused, stopped, or in audio-only mode",
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetKeepDisplayAwake(awake));
-                }
-                let mut lock_pause = d.pause_on_screen_lock;
-                if ui
-                    .add_enabled(
-                        caps.windows_shell,
-                        egui::Checkbox::new(&mut lock_pause, "Pause Video on Screen Lock"),
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetPauseOnScreenLock(lock_pause));
-                }
-            });
+    ui.horizontal_wrapped(|ui| {
+        let mut awake = d.keep_display_awake;
+        if ui
+            .add_enabled(
+                caps.keep_awake,
+                egui::Checkbox::new(&mut awake, "Keep Display Awake During Video Playback"),
+            )
+            .on_hover_text("Automatically released when paused, stopped, or in audio-only mode")
+            .changed()
+        {
+            acts.push(UiAction::SetKeepDisplayAwake(awake));
+        }
+        let mut lock_pause = d.pause_on_screen_lock;
+        if ui
+            .add_enabled(
+                caps.windows_shell,
+                egui::Checkbox::new(&mut lock_pause, "Pause Video on Screen Lock"),
+            )
+            .changed()
+        {
+            acts.push(UiAction::SetPauseOnScreenLock(lock_pause));
+        }
+    });
+}
 
-            ui.separator();
-            ui.heading("Opt-In Notifications (Disabled by Default)");
-            ui.label(
-                RichText::new(
-                    "All notifications are suppressed automatically during Private Session.",
-                )
-                .size(11.5)
-                .color(Color32::from_gray(155)),
-            );
-            ui.horizontal_wrapped(|ui| {
-                let mut notif = d.notifications_enabled;
-                if ui
-                    .add_enabled(
-                        caps.notifications,
-                        egui::Checkbox::new(&mut notif, "Enable Desktop Notifications"),
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetNotificationsEnabled(notif));
-                }
-                let mut up = d.notify_new_uploads;
-                if ui
-                    .add_enabled(
-                        caps.notifications && d.notifications_enabled,
-                        egui::Checkbox::new(&mut up, "New Subscription Uploads"),
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetNotifyNewUploads(up));
-                }
-                let mut live = d.notify_live_premieres;
-                if ui
-                    .add_enabled(
-                        caps.notifications && d.notifications_enabled,
-                        egui::Checkbox::new(&mut live, "Live / Premieres"),
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetNotifyLivePremieres(live));
-                }
-                let mut err = d.notify_background_errors;
-                if ui
-                    .add_enabled(
-                        caps.notifications && d.notifications_enabled,
-                        egui::Checkbox::new(&mut err, "Background Playback Errors"),
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetNotifyBackgroundErrors(err));
-                }
-            });
+fn notifications(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    let d = &props.global_cfg.desktop;
+    let caps = props.desktop_caps;
+    ui.heading("Notifications");
+    ui.label(
+        RichText::new("All notifications are suppressed automatically during Private Session.")
+            .size(11.5)
+            .color(ui.visuals().weak_text_color()),
+    );
+    ui.horizontal_wrapped(|ui| {
+        let mut notif = d.notifications_enabled;
+        if ui
+            .add_enabled(
+                caps.notifications,
+                egui::Checkbox::new(&mut notif, "Enable Desktop Notifications"),
+            )
+            .changed()
+        {
+            acts.push(UiAction::SetNotificationsEnabled(notif));
+        }
+        let mut up = d.notify_new_uploads;
+        if ui
+            .add_enabled(
+                caps.notifications && d.notifications_enabled,
+                egui::Checkbox::new(&mut up, "New Subscription Uploads"),
+            )
+            .changed()
+        {
+            acts.push(UiAction::SetNotifyNewUploads(up));
+        }
+        let mut live = d.notify_live_premieres;
+        if ui
+            .add_enabled(
+                caps.notifications && d.notifications_enabled,
+                egui::Checkbox::new(&mut live, "Live / Premieres"),
+            )
+            .changed()
+        {
+            acts.push(UiAction::SetNotifyLivePremieres(live));
+        }
+        let mut err = d.notify_background_errors;
+        if ui
+            .add_enabled(
+                caps.notifications && d.notifications_enabled,
+                egui::Checkbox::new(&mut err, "Background Playback Errors"),
+            )
+            .changed()
+        {
+            acts.push(UiAction::SetNotifyBackgroundErrors(err));
+        }
+    });
+}
 
-            ui.separator();
-            ui.heading("System Integration & Optional Extras (Opt-In, User-Scoped)");
-            ui.horizontal_wrapped(|ui| {
-                let mut single = d.single_instance;
-                if ui
-                    .checkbox(
-                        &mut single,
-                        "Single-Instance Mode (forward CLI/links to running window)",
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetSingleInstance(single));
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                let mut startup = props.startup_os_enabled;
-                if ui
-                    .add_enabled(
-                        caps.startup,
-                        egui::Checkbox::new(&mut startup, "Launch yt-rs at User Login (HKCU Run)"),
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetLaunchAtStartup(startup));
-                }
-                let mut start_min = d.start_minimized;
-                if ui
-                    .add_enabled(
-                        caps.startup && props.startup_os_enabled,
-                        egui::Checkbox::new(&mut start_min, "Start Minimized / Tray on Auto-Start"),
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetStartMinimized(start_min));
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
+fn integrations(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    let d = &props.global_cfg.desktop;
+    let caps = props.desktop_caps;
+    ui.heading("Optional integrations");
+    ui.horizontal_wrapped(|ui| {
+        let mut single = d.single_instance;
+        if ui
+            .checkbox(
+                &mut single,
+                "Single-Instance Mode (forward CLI/links to running window)",
+            )
+            .changed()
+        {
+            acts.push(UiAction::SetSingleInstance(single));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        let mut startup = props.startup_os_enabled;
+        if ui
+            .add_enabled(
+                caps.startup,
+                egui::Checkbox::new(&mut startup, "Launch yt-rs at User Login (HKCU Run)"),
+            )
+            .changed()
+        {
+            acts.push(UiAction::SetLaunchAtStartup(startup));
+        }
+        let mut start_min = d.start_minimized;
+        if ui
+            .add_enabled(
+                caps.startup && props.startup_os_enabled,
+                egui::Checkbox::new(&mut start_min, "Start Minimized / Tray on Auto-Start"),
+            )
+            .changed()
+        {
+            acts.push(UiAction::SetStartMinimized(start_min));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
                 let mut proto = props.protocol_os_registered;
                 if ui
                     .add_enabled(
@@ -1481,10 +1643,13 @@ fn draw_desktop_section(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Ve
                     acts.push(UiAction::SetDiscordRpcEnabled(rpc));
                 }
             });
+}
 
-            ui.separator();
-            ui.heading("Keyboard Shortcuts");
-            ui.horizontal_wrapped(|ui| {
+fn shortcuts(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    let d = &props.global_cfg.desktop;
+    let caps = props.desktop_caps;
+    ui.heading("Keyboard Shortcuts");
+    ui.horizontal_wrapped(|ui| {
                 let mut global_hk = d.global_hotkeys_enabled;
                 if ui
                     .add_enabled(
@@ -1505,118 +1670,126 @@ fn draw_desktop_section(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Ve
                     acts.push(UiAction::ResetShortcuts);
                 }
             });
-            if !props.shortcut_conflicts.is_empty() {
-                for (a, b, combo) in props.shortcut_conflicts {
-                    ui.colored_label(
-                        Color32::from_rgb(240, 170, 95),
-                        format!("Shortcut conflict on [{combo}]: {a} and {b}"),
-                    );
-                }
-            }
-            if let Some(reb) = props.rebinding_action_id {
-                ui.colored_label(
-                    Color32::from_rgb(130, 200, 245),
-                    format!(
-                        "Listening for new key combination for '{reb}'... (Press Esc to cancel)"
-                    ),
-                );
-            }
-            egui::Grid::new("shortcuts-grid")
-                .striped(true)
-                .num_columns(3)
-                .spacing([14.0, 4.0])
-                .show(ui, |ui| {
-                    ui.strong("Action");
-                    ui.strong("Shortcut");
-                    ui.strong("");
-                    ui.end_row();
-                    for (id, label, combo) in props.shortcuts {
-                        ui.label(label);
-                        ui.monospace(combo);
-                        let is_rebinding = props.rebinding_action_id == Some(id.as_str());
-                        if ui
-                            .small_button(if is_rebinding { "Press key..." } else { "Rebind" })
-                            .clicked()
-                        {
-                            acts.push(UiAction::BeginShortcutRebind(id.clone()));
-                        }
-                        ui.end_row();
-                    }
-                });
-
-            ui.separator();
-            ui.heading("About, Diagnostics & Updates");
-            ui.label(crate::platform::version::BuildInfo::current().about_summary());
-            ui.label(format!("Storage mode: {}", props.portable_status.label()));
-            if let crate::platform::PortableStatus::ReadOnlyFallback { attempted } =
-                props.portable_status
-            {
-                ui.colored_label(
-                    Color32::from_rgb(240, 170, 95),
-                    format!(
-                        "Portable path '{}' was read-only; fell back to standard per-user storage.",
-                        attempted.display()
-                    ),
-                );
-            }
-            if props.safe_mode {
-                ui.colored_label(
-                    Color32::from_rgb(240, 170, 95),
-                    "Safe Mode is active for this session (saved preferences remain untouched).",
-                );
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Export Sanitized Diagnostics").clicked() {
-                    acts.push(UiAction::ExportDiagnostics);
-                }
-                let check_label = if props.checking_updates {
-                    "Checking Updates..."
-                } else {
-                    "Check for Updates"
-                };
+    if !props.shortcut_conflicts.is_empty() {
+        for (a, b, combo) in props.shortcut_conflicts {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("Shortcut conflict on [{combo}]: {a} and {b}"),
+            );
+        }
+    }
+    if let Some(reb) = props.rebinding_action_id {
+        ui.colored_label(
+            ui.visuals().hyperlink_color,
+            format!("Listening for new key combination for '{reb}'... (Press Esc to cancel)"),
+        );
+    }
+    egui::Grid::new("shortcuts-grid")
+        .striped(true)
+        .num_columns(3)
+        .spacing([14.0, 4.0])
+        .show(ui, |ui| {
+            ui.strong("Action");
+            ui.strong("Shortcut");
+            ui.strong("");
+            ui.end_row();
+            for (id, label, combo) in props.shortcuts {
+                ui.label(label);
+                ui.monospace(combo);
+                let is_rebinding = props.rebinding_action_id == Some(id.as_str());
                 if ui
-                    .add_enabled(!props.checking_updates, egui::Button::new(check_label))
+                    .small_button(if is_rebinding {
+                        "Press key..."
+                    } else {
+                        "Rebind"
+                    })
                     .clicked()
                 {
-                    acts.push(UiAction::CheckForUpdates);
+                    acts.push(UiAction::BeginShortcutRebind(id.clone()));
                 }
-                egui::ComboBox::from_id_salt("update-channel-combo")
-                    .selected_text(format!(
-                        "Channel: {}",
-                        props.global_cfg.updates.channel.label()
-                    ))
-                    .show_ui(ui, |ui| {
-                        for ch in crate::platform::updater::UpdateChannel::ALL {
-                            if ui
-                                .selectable_label(props.global_cfg.updates.channel == ch, ch.label())
-                                .clicked()
-                            {
-                                acts.push(UiAction::SetUpdateChannel(ch));
-                            }
-                        }
-                    });
-                let mut auto_chk = props.global_cfg.updates.auto_check;
-                if ui
-                    .checkbox(&mut auto_chk, "Auto-check signed updates on launch")
-                    .changed()
-                {
-                    acts.push(UiAction::SetUpdateAutoCheck(auto_chk));
+                ui.end_row();
+            }
+        });
+}
+
+fn about(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    ui.heading("About, Diagnostics & Updates");
+    ui.label(crate::platform::version::BuildInfo::current().about_summary());
+    ui.label(format!("Storage mode: {}", props.portable_status.label()));
+    if let crate::platform::PortableStatus::ReadOnlyFallback { attempted } = props.portable_status {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!(
+                "Portable path '{}' was read-only; fell back to standard per-user storage.",
+                attempted.display()
+            ),
+        );
+    }
+    if props.safe_mode {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "Safe Mode is active for this session (saved preferences remain untouched).",
+        );
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Export Sanitized Diagnostics").clicked() {
+            acts.push(UiAction::ExportDiagnostics);
+        }
+        let check_label = if props.checking_updates {
+            "Checking Updates..."
+        } else {
+            "Check for Updates"
+        };
+        if ui
+            .add_enabled(!props.checking_updates, egui::Button::new(check_label))
+            .clicked()
+        {
+            acts.push(UiAction::CheckForUpdates);
+        }
+        egui::ComboBox::from_id_salt("update-channel-combo")
+            .selected_text(format!(
+                "Channel: {}",
+                props.global_cfg.updates.channel.label()
+            ))
+            .show_ui(ui, |ui| {
+                for ch in crate::platform::updater::UpdateChannel::ALL {
+                    if ui
+                        .selectable_label(props.global_cfg.updates.channel == ch, ch.label())
+                        .clicked()
+                    {
+                        acts.push(UiAction::SetUpdateChannel(ch));
+                    }
                 }
             });
-            if let Some(status) = props.update_status {
-                ui.label(
-                    RichText::new(status)
-                        .size(11.5)
-                        .color(Color32::from_gray(175)),
-                );
-            } else if !props.global_cfg.updates.is_configured() {
-                ui.label(
+        let mut auto_chk = props.global_cfg.updates.auto_check;
+        if ui
+            .checkbox(&mut auto_chk, "Auto-check signed updates on launch")
+            .changed()
+        {
+            acts.push(UiAction::SetUpdateAutoCheck(auto_chk));
+        }
+    });
+    if let Some(status) = props.update_status {
+        ui.label(
+            RichText::new(status)
+                .size(11.5)
+                .color(ui.visuals().weak_text_color()),
+        );
+    } else if !props.global_cfg.updates.is_configured() {
+        ui.label(
                     RichText::new(
                         "Updates: manual/unconfigured (no signed release endpoint configured for this build).",
                     )
                     .size(11.5)
-                    .color(Color32::from_gray(145)),
+                    .color(ui.visuals().weak_text_color()),
                 );
-            }
-        });
+    }
+}
+
+#[test]
+fn settings_search_matches_category_and_option_together() {
+    assert!(settings_match(0, "appearance motion"));
+    assert!(settings_match(4, "discord"));
+    assert!(!settings_match(2, "audio discord"));
+    assert!((0..SETTINGS.len()).all(|i| settings_match(i, "")));
 }

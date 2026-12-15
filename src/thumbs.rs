@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureOptions, Ui};
+use eframe::egui::{self, ColorImage, Rect, TextureHandle, TextureOptions, Ui};
 use image::ImageReader;
 use image::imageops::FilterType;
 use reqwest::Client;
@@ -176,7 +176,7 @@ impl ThumbCache {
             return;
         }
         ui.painter()
-            .rect_filled(rect, rounding, Color32::from_gray(28));
+            .rect_filled(rect, rounding, ui.visuals().faint_bg_color);
         if url.is_empty() || !url.starts_with("https://") {
             return;
         }
@@ -193,8 +193,10 @@ impl ThumbCache {
                 self.mem_hits.fetch_add(1, Ordering::Relaxed);
                 ready.last_used = self.tick;
                 let mesh_uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                ui.painter()
-                    .image(ready.tex.id(), rect, mesh_uv, Color32::WHITE);
+                egui::Image::new((ready.tex.id(), rect.size()))
+                    .uv(mesh_uv)
+                    .corner_radius(rounding)
+                    .paint_at(ui, rect);
             }
             Some(ThumbEntry::Loading | ThumbEntry::Failed(_)) => {}
             None => {
@@ -368,7 +370,7 @@ mod tests {
             .unwrap();
         let mut cache = ThumbCache::new(rt.handle().clone(), Client::new());
         let ctx = egui::Context::default();
-        let small = ColorImage::filled([320, 180], Color32::RED);
+        let small = ColorImage::filled([320, 180], egui::Color32::RED);
         let entry_bytes = 320 * 180 * 4;
         for (i, tick) in [(1usize, 1u64), (2, 2), (3, 3)] {
             cache.tick = tick;

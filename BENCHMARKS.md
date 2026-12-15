@@ -262,3 +262,82 @@ The 91-test suite includes URL origin validation (`/embed/`, `/v/`, `/e/`, `/c/`
 | `queue` (`home + enqueue`) | `0` | `5` | `116.0` | — | — | `ui_med=0.30 ms`, clean exit |
 | `timestamp_watch` (`youtu.be/aqz-KE-bpKQ?t=35s`, 30s) | `0` | `23` | `499.7` | `489.2` | `3.69` | `FirstFrame=3037 ms`, `3840x2160 av1 d3d11va-copy nv12 wasapi opus`, `render_fps=60.0 ui_fps=60.0 vf_fps=60.0`, `cpu_gl_med=0.81 ms`, `gpu_gl_med=2.22 ms`, `avsync=+0.0ms`, `drops=1/0`, `rebuf=0/0.0s`, `dl=88.19 MiB` / `cons=63.53 MiB` |
 | `short_vid` (`youtube.com/shorts/aqz-KE-bpKQ?t=5`) | `0` | `4` | — | — | — | `TRACE_MPV_INIT=200 ms`, `FirstFrame=3867 ms`, `3840x2160 av1 2160p60 d3d11va-copy`, WASAPI restart `@5.00s` |
+
+## Phase 9 Windows measurements, 2026-12-15
+
+### Comparison method
+
+The pre-redesign executable was 16,784,896 bytes. The first Phase 9 candidate was 17,046,528 bytes. Both used the same pinned libmpv DLL on the same Windows x64 machine. Run bench/profile_p4.ps1 with -Suite core, an isolated YT_DATA_DIR, YT_SIGNED_OUT=1 and separate -Tag values. Local CSV files are in target/p9-results. The historical tag "final" identifies the first candidate, before collection dragging, settings search, icon reuse and optional mini video.
+
+First UI measures the first egui pass inside the app. Window time measures the first process window handle observed by the harness. Neither measures network readiness. Steady samples start at six seconds, CPU is normalized across logical processors and WS is mean working set. Each suite has nine processes. All 18 exited with code zero. One older run overlapped compilation. Network responses and hardware power states can vary.
+
+| Workload | Build | Window ms | First UI ms | Steady CPU % | WS MiB | UI median / p95 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Home, 36 videos and 11 links | Before | 931 | 5 | 0.00 | 127.0 | 0.24 / 0.53 |
+| Home, 36 videos and 11 links | First candidate | 579 | 6 | 0.01 | 136.0 | 0.22 / 0.44 |
+| Search, 47 videos and 1 link | Before | 170 | 8 | 0.02 | 98.7 | 0.27 / 0.57 |
+| Search, 47 videos and 1 link | First candidate | 166 | 6 | 0.05 | 107.2 | 0.25 / 0.51 |
+
+The Phase 4 record reports a 11,068,416-byte executable, 3-4 ms first UI and a 122.4 MiB Home peak. That build predates the persistent library and desktop features. Its live playback was blocked. Here the first candidate peaked at 148.6 MiB on Home. The 9.0 MiB steady Home increase over the immediate baseline warrants repeat sampling.
+
+### Playback and frame pacing
+
+The original 1080p60 case actually rendered 3840x2160 and the HDR run hit HTTP 403. Comparing those rows as identical video workloads would be misleading. After fixing launch preferences, both requested resolutions were confirmed via TRACE_FIRST_FRAME. Both used AV1 and d3d11va-copy with WASAPI Opus, and logged zero rebuffer events. The GPU decode counter reported 0% despite the active decoder. Treat decode utilization as unresolved.
+
+| First candidate | First frame ms | CPU % | WS MiB | GPU 3D % | Local GPU MiB | Render fps | Drops | UI median / p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| 1920x1080 60 nv12 | 3643 | 2.24 | 287.1 | 10.7 | 184.6 | 51.4 | 137/0 | 1.37 / 2.73 |
+| 3840x2160 60 p010 | 3259 | 6.04 | 654.0 | 40.5 | 717.8 | 51.5 | 146/0 | 2.13 / 6.16 |
+
+Paused 1080p measured 0.01% CPU and 264.8 MiB. Browsing with video hidden measured 0.58% and 280.5 MiB. Its 593/0 drops include intentionally suppressed presentation. The lifecycle case switched videos, selected 360p, entered and exited fullscreen, sought to 60 s and closed at 64.97 s.
+
+### Matched 4K60 diagnostic
+
+Four signed-out 19-second runs used fresh data directories, aqz-KE-bpKQ, Auto, 3840x2160 AV1 nv12, d3d11va-copy and zero rebuffer events. The release linker was active during this diagnostic. CPU samples start around eight seconds. FPS is the last trace sample. Drops are cumulative. Logs are under target/p9-matched.
+
+| Build | Vsync | First frame ms | CPU % | Render fps | UI fps | Drops | UI median / p95 ms |
+| --- | --- | ---: | ---: | ---: | ---: | --- | ---: |
+| Before | Default | 3092 | 3.326 | 49.9 | 49.9 | 133/0 | 1.52 / 5.74 |
+| First candidate | Default | 3455 | 3.709 | 50.3 | 50.3 | 163/0 | 1.45 / 6.17 |
+| First candidate | YT_NO_VSYNC=1 | 3357 | 6.192 | 59.9 | 137.8 | 25/0 | 0.95 / 2.34 |
+| Before | YT_NO_VSYNC=1 | 2569 | 5.250 | 60.0 | 144.0 | 2/0 | 0.96 / 2.58 |
+
+Both executables showed similar pacing under default sync. Disabling sync doubled UI work and increased CPU while restoring the final frame rate. Keep the default for now. The data support further investigation of display scheduling and power conditions. A single short run per condition cannot establish sustained parity or isolate driver behavior.
+
+### Second candidate with optional embedded video
+
+The 17,065,472-byte executable includes settings search, shared tray icon, optional mini video and collection dragging. The release9_core.csv suite used the same pinned DLL after compilation finished. Windows reported an AMD Radeon 680M, a 1920x1200 display at 60 Hz and the Balanced power plan. The nine processes exited successfully. Test compilation started during the latter portion of this suite, after the playing runs.
+
+| Workload | First UI ms | First frame ms | Steady CPU % | WS MiB | Local GPU MiB | Drops |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Home | 8 | - | 0.00 | 136.3 | 36.1 | - |
+| Search | 7 | - | 0.00 | 107.9 | 36.1 | - |
+| Minimized Home | 6 | - | 0.00 | 106.8 | 36.1 | - |
+| 1080p60 | 7 | 3616 | 2.37 | 287.2 | 185.6 | 115/0 |
+| 2160p60 p010 | 8 | 2887 | 5.81 | 696.3 | 725.7 | 190/0 |
+| Paused 1080p | 8 | 3159 | 0.00 | 266.4 | 182.1 | 12/0 |
+| Minimized 1080p | 7 | 3235 | 2.59 | 277.0 | 183.1 | 96/0 |
+| Background 1080p | 8 | 2906 | 0.65 | 276.5 | 186.1 | 493/0 |
+| Video, quality, fullscreen and seek | 8 | 2925 | 1.82 | 255.2 | 170.5 | 0/0 |
+
+The lifecycle log recorded 720p30 at 2,925 ms and 720p60 at 7,173 ms after switching. The CSV retains only the latter timestamp. Playback ended the sample at 360p30 and 64.97 seconds after a seek to 60. Both 60 fps test videos decoded via d3d11va-copy. The 1080p and 4K cases averaged 51.9 and 51.0 rendered fps, with UI median/p95 of 1.41/2.73 ms and 2.06/5.96 ms respectively. Home and Search median/p95 were 0.23/0.44 ms and 0.25/0.46 ms. Zero CPU values are rounded. GPU decode usage and battery consumption remain unverified.
+
+### Mini-player and native PiP
+
+The second candidate ran three signed-out 22-second 1080p60 AV1 cases. For the first two, navigation switched to Music at six seconds. The third launched with --pip. CPU measurement starts around eight seconds. WS is the last sample and FPS is the last trace sample. Another build was linking during this comparison.
+
+| Presentation | CPU % | WS MiB | Render fps | UI median / p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Controls only | 0.681 | 284.0 | 0.0 | 1.21 / 31.91 |
+| Embedded video | 2.066 | 278.8 | 50.0 | 1.30 / 2.91 |
+| Native PiP | 2.559 | 277.6 | 49.8 | 4.99 / 23.65 |
+
+The UI distributions include startup and the transition. The controls-only run suppressed video presentation and reached 1.0 UI fps. Embedded video cost 1.385 additional CPU percentage points in this sample. This supports keeping video opt-in. A separate scroll experiment encountered CDN 403 responses during 4K playback. The narrow-window rerun at 1080p loaded 20 comments.
+
+### Post-fix release and portable archive
+
+The optimized executable measures 17,070,080 bytes, up 285,184 bytes (1.70%) from the immediate baseline. The 54,886,146-byte ZIP and 41,711,038-byte installer use the same staged executable. The six staged files total 140,366,988 bytes. Installed disk usage requires a clean-machine test.
+
+The staged executable rendered 3840x2160 AV1 via d3d11va-copy in 3,929 ms. At five seconds of media it reported 49.8 fps, 65/0 drops, zero rebuffer events and WASAPI Opus. This short screenshot run overlapped package compression.
+
+Two sequential launches from one fresh portable extraction used the same video and 1080p60 setting. Both exited with code zero. Safe mode plus private mode selected software H.264 in 5,016 ms with a 5 ms first UI. The database had zero history, resume and search rows. Normal launch selected AV1 d3d11va-copy in 3,421 ms with a 7 ms first UI. The database then held one history row, one resume row and zero searches. Normal playback reached 12.32 s with 51.5 fps, 115/0 drops and zero rebuffer events. The different codecs preclude a direct performance comparison.

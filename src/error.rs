@@ -53,7 +53,13 @@ impl AppError {
             }
             Self::Playback(msg) => sanitize_for_ui(&format!("Playback failed: {msg}")),
             Self::Parse(_) => "YouTube returned an unexpected response format.".to_owned(),
-            Self::Unavailable(msg) => sanitize_for_ui(msg),
+            Self::Unavailable(msg) => {
+                let reason = msg
+                    .strip_prefix("playabilityStatus ")
+                    .and_then(|s| s.split_once(": "))
+                    .map_or(msg.as_str(), |(_, detail)| detail);
+                sanitize_for_ui(reason)
+            }
             Self::Storage(msg) => sanitize_for_ui(&format!("Storage error: {msg}")),
             Self::Cancelled => String::new(),
         }

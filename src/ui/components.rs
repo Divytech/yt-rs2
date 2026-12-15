@@ -96,12 +96,12 @@ fn paint_card_text(
             .max_rect(text_rect)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
-    text_ui.set_clip_rect(text_rect);
+    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
     text_ui.spacing_mut().item_spacing.y = 2.0;
     let title_color = if card.unavailable {
-        Color32::from_gray(135)
+        ui.visuals().weak_text_color()
     } else {
-        Color32::from_gray(240)
+        ui.visuals().text_color()
     };
     let title = egui::Label::new(
         RichText::new(&card.title)
@@ -119,7 +119,7 @@ fn paint_card_text(
             egui::Label::new(
                 RichText::new(&card.channel)
                     .size(12.0)
-                    .color(Color32::from_gray(170)),
+                    .color(ui.visuals().weak_text_color()),
             )
             .truncate(),
         );
@@ -129,7 +129,7 @@ fn paint_card_text(
             egui::Label::new(
                 RichText::new(&card.meta)
                     .size(11.5)
-                    .color(Color32::from_gray(135)),
+                    .color(ui.visuals().weak_text_color()),
             )
             .truncate(),
         );
@@ -269,7 +269,7 @@ fn paint_card(
     acts: &mut Vec<UiAction>,
 ) -> bool {
     let thumb_h = (width * 9.0 / 16.0).round();
-    let card_h = thumb_h + 64.0;
+    let card_h = thumb_h + super::design::CARD_META;
     let sense = if card.unavailable {
         Sense::hover()
     } else {
@@ -279,24 +279,41 @@ fn paint_card(
     if !ui.is_rect_visible(card_rect) {
         return false;
     }
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, !card.unavailable, &card.title)
+    });
     if resp.hovered() && !card.unavailable {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         ui.painter().rect_filled(
             card_rect.expand(4.0),
             CornerRadius::same(8),
-            Color32::from_white_alpha(12),
+            ui.visuals().faint_bg_color,
         );
     }
 
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            card_rect.expand(4.0),
+            8,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
     let thumb_rect = Rect::from_min_size(card_rect.min, vec2(width, thumb_h));
     if card.unavailable || card.thumbnail_url.is_empty() {
-        ui.painter()
-            .rect_filled(thumb_rect, CornerRadius::same(8), Color32::from_gray(24));
+        ui.painter().rect_filled(
+            thumb_rect,
+            CornerRadius::same(8),
+            ui.visuals().faint_bg_color,
+        );
     } else if let Some(cache) = thumbs {
         cache.paint(ui, thumb_rect, &card.thumbnail_url, 8.0);
     } else {
-        ui.painter()
-            .rect_filled(thumb_rect, CornerRadius::same(8), Color32::from_gray(28));
+        ui.painter().rect_filled(
+            thumb_rect,
+            CornerRadius::same(8),
+            ui.visuals().faint_bg_color,
+        );
     }
     draw_duration_badge(
         ui,
@@ -309,10 +326,47 @@ fn paint_card(
         Pos2::new(card_rect.min.x, thumb_rect.max.y + 6.0),
         card_rect.max,
     );
-    paint_card_text(ui, text_rect, card, 13.5, false);
+    paint_card_text(ui, text_rect, card, 15.0, false);
 
     video_context_menu(&resp, card, card_ctx, acts);
-    !card.unavailable && resp.clicked()
+    !card.unavailable && resp.on_hover_text(&card.title).clicked()
+}
+
+fn grid_layout(ui: &Ui) -> (f32, usize, f32) {
+    let gap = super::design::GAP;
+    let avail = ui.available_width().max(260.0);
+    let cols = ((avail + gap) / (254.0 + gap)).floor().clamp(1.0, 9.0) as usize;
+    (gap, cols, (avail - gap * (cols - 1) as f32) / cols as f32)
+}
+
+pub fn skeleton(ui: &mut Ui) {
+    let (gap, cols, width) = grid_layout(ui);
+    let top = ui.cursor().min;
+    let h = (width * 9.0 / 16.0).round();
+    for row in 0..3 {
+        for col in 0..cols {
+            let origin = top
+                + vec2(
+                    col as f32 * (width + gap),
+                    row as f32 * (h + super::design::CARD_META + ui.spacing().item_spacing.y),
+                );
+            let tile = Rect::from_min_size(origin, vec2(width, h));
+            if ui.is_rect_visible(tile) {
+                let fill = ui.visuals().faint_bg_color;
+                ui.painter().rect_filled(tile, 8, fill);
+                for (dy, w) in [(10.0, 0.85), (30.0, 0.55)] {
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            tile.left_bottom() + vec2(0.0, dy),
+                            vec2(w * width, 10.0),
+                        ),
+                        4,
+                        fill,
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -323,10 +377,7 @@ pub fn video_grid(
     acts: &mut Vec<UiAction>,
 ) {
     let card_ctx = CardViewCtx::default();
-    let gap = 14.0;
-    let avail = ui.available_width().max(260.0);
-    let cols = ((avail + gap) / (280.0 + gap)).floor().clamp(1.0, 5.0) as usize;
-    let card_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(200.0);
+    let (gap, cols, card_w) = grid_layout(ui);
 
     for row in cards.chunks(cols) {
         ui.horizontal_top(|ui| {
@@ -352,13 +403,9 @@ pub fn video_grid_scrolled(
     mut thumbs: Option<&mut ThumbCache>,
     acts: &mut Vec<UiAction>,
 ) {
-    let gap = 14.0;
-    let row_gap = 10.0;
-    let avail = ui.available_width().max(260.0);
-    let cols = ((avail + gap) / (280.0 + gap)).floor().clamp(1.0, 5.0) as usize;
-    let card_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).max(200.0);
+    let (gap, cols, card_w) = grid_layout(ui);
     let thumb_h = (card_w * 9.0 / 16.0).round();
-    let card_h = thumb_h + 64.0;
+    let card_h = thumb_h + super::design::CARD_META;
     let total_rows = cards.len().div_ceil(cols);
 
     let mut scroll = egui::ScrollArea::vertical().id_salt(id_salt);
@@ -366,7 +413,6 @@ pub fn video_grid_scrolled(
         scroll = scroll.vertical_scroll_offset(y.max(0.0));
     }
     let out = scroll.show_rows(ui, card_h, total_rows, |ui, row_range| {
-        ui.spacing_mut().item_spacing.y = row_gap;
         for r in row_range {
             let start = r * cols;
             let end = (start + cols).min(cards.len());
@@ -402,7 +448,7 @@ fn paint_related_row(
         ui.painter().rect_filled(
             rect.expand(3.0),
             CornerRadius::same(6),
-            Color32::from_white_alpha(12),
+            ui.visuals().faint_bg_color,
         );
     }
 
@@ -410,8 +456,11 @@ fn paint_related_row(
     if let Some(cache) = thumbs {
         cache.paint(ui, thumb_rect, &card.thumbnail_url, 6.0);
     } else {
-        ui.painter()
-            .rect_filled(thumb_rect, CornerRadius::same(6), Color32::from_gray(28));
+        ui.painter().rect_filled(
+            thumb_rect,
+            CornerRadius::same(6),
+            ui.visuals().faint_bg_color,
+        );
     }
     draw_duration_badge(
         ui,
@@ -516,7 +565,7 @@ pub fn chapters_bar_with_source(
                 "Chapters (Description)"
             })
             .size(11.5)
-            .color(Color32::from_gray(155)),
+            .color(ui.visuals().weak_text_color()),
         );
         if ui.small_button("< Ch").clicked() {
             acts.push(UiAction::ChapterStep(false));
@@ -530,11 +579,11 @@ pub fn chapters_bar_with_source(
             let text = RichText::new(format!("{} {}", ch.label, ch.title)).size(12.0);
             let btn = egui::Button::new(text)
                 .fill(if active {
-                    Color32::from_rgb(45, 70, 110)
+                    ui.visuals().selection.bg_fill
                 } else {
-                    Color32::from_gray(34)
+                    ui.visuals().faint_bg_color
                 })
-                .stroke(Stroke::new(1.0, Color32::from_gray(55)));
+                .stroke(Stroke::new(1.0, ui.visuals().window_stroke.color));
             if ui.add(btn).clicked() {
                 acts.push(UiAction::Seek(ch.secs));
             }
@@ -553,7 +602,7 @@ pub fn paint_rich_text_interactive(ui: &mut Ui, text: &str, acts: &mut Vec<UiAct
                             ui.label(
                                 RichText::new(part)
                                     .size(12.5)
-                                    .color(Color32::from_gray(210)),
+                                    .color(ui.visuals().text_color()),
                             );
                         }
                     }

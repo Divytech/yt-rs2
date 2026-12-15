@@ -50,7 +50,8 @@ fn click_pos(ctx: &egui::Context, pos: Pos2, mut draw: impl FnMut(&mut egui::Ui)
         }],
     ] {
         let raw = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+            // The click uses coordinates measured in the preceding viewport.
+            screen_rect: Some(ctx.content_rect()),
             events,
             ..Default::default()
         };
@@ -221,6 +222,20 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
     app.go_back(&ctx);
     let back_out = run_app(&ctx, raw.clone(), &mut app);
     assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Music));
+    assert!(!app.presentation_mode(false).renders_video());
+    let show = center_for_label(&back_out, "Video").expect("mini video toggle");
+    click_pos(&ctx, show, |ui| app.draw_app(ui, None));
+    assert!(
+        app.global_cfg.mini_video,
+        "click at {show:?} should enable video"
+    );
+    assert!(app.presentation_mode(false).shows_main_video());
+    assert!(!app.presentation_mode(true).renders_video());
+    app.desktop.pip_open = true;
+    assert!(!app.presentation_mode(false).shows_main_video());
+    assert!(app.presentation_mode(false).shows_pip_video());
+    app.desktop.pip_open = false;
+    let back_out = run_app(&ctx, raw.clone(), &mut app);
     let ret_pos = center_for_label(&back_out, "Return to Watch")
         .expect("Mini-player Return to Watch missing");
     click_pos(&ctx, ret_pos, |ui| app.draw_app(ui, None));
@@ -1025,6 +1040,51 @@ fn isolates_profiles_and_private_session_writes_nothing() {
 }
 
 #[test]
+fn retry_failed_watch_keeps_route_and_rejects_stale_completion() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = YtApp::new_headless();
+    let id = "VID00000001";
+    app.navigate(Route::Watch(id.into()), &ctx);
+    let generation = app.watch_gen;
+    let history = app.history.clone();
+    let unavailable =
+        AppError::Unavailable("playabilityStatus ERROR: This video is unavailable".into());
+    assert_eq!(unavailable.user_message(), "This video is unavailable");
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: generation,
+        video_id: id.into(),
+        res: Err(unavailable),
+    });
+    let mut out = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 840.0))),
+            ..Default::default()
+        },
+        |ui| app.draw_app(ui, None),
+    );
+    out.textures_delta.clear();
+    assert_eq!(app.status.phase, PlaybackPhase::Error);
+    let retry = center_for_label(&out, "Retry playback").expect("retry button");
+    click_pos(&ctx, retry, |ui| app.draw_app(ui, None));
+    assert_eq!(app.history, history);
+    assert_eq!(app.watch_gen, generation + 1);
+    assert!(app.error.is_none() && app.loading_watch);
+    assert_eq!(app.status.phase, PlaybackPhase::Resolving);
+    app.apply_actions(vec![UiAction::RetryWatch], &ctx);
+    assert_eq!(app.watch_gen, generation + 1);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: generation,
+        video_id: id.into(),
+        res: Err(AppError::Network("old request".into())),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.error.is_none() && app.loading_watch);
+}
+
+#[test]
 fn playlist_queue_advances_and_offline_watch_uses_cached_meta() {
     let ctx = egui::Context::default();
     let mut app = YtApp::new_headless();
@@ -1086,6 +1146,10 @@ fn playlist_queue_advances_and_offline_watch_uses_cached_meta() {
         |s| s.contains("Offline") && s.contains("does not make video playback available")
     ));
 
+    let previous_gen = app.watch_gen;
+    app.apply_actions(vec![UiAction::RetryWatch], &ctx);
+    assert!(app.loading_watch && app.watch.is_none());
+    assert_eq!(app.watch_gen, previous_gen + 1);
     assert_eq!(app.next_queue_video().as_deref(), Some("VID00000002"));
     assert_eq!(app.next_queue_video(), None);
 }
@@ -1863,4 +1927,163 @@ fn phase8_safe_mode_preserves_saved_preferences_and_updater_is_honest() {
     assert_eq!(exported_count, 1);
     drop(app);
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn drag_reorders_queue_once_and_preserves_current_duplicate() {
+    use crate::storage::QueueEntry;
+    let mut app = YtApp::new_headless();
+    app.lib.queue = ["a", "b", "a", "d"]
+        .map(|id| QueueEntry {
+            video_id: id.into(),
+            ..Default::default()
+        })
+        .to_vec();
+    app.lib.queue_idx = Some(2);
+    app.reorder_queue(0, 3);
+    assert_eq!(app.lib.queue_idx, Some(1));
+    assert_eq!(
+        app.lib
+            .queue
+            .iter()
+            .map(|q| q.video_id.as_str())
+            .collect::<Vec<_>>(),
+        ["b", "a", "d", "a"]
+    );
+    app.reorder_queue(3, 0);
+    assert_eq!(app.lib.queue_idx, Some(2));
+    app.reorder_queue(2, 0);
+    app.reorder_queue(0, 99);
+    assert_eq!(app.lib.queue_idx, Some(0));
+}
+
+#[test]
+fn appearance_round_trips_and_reduced_motion_has_no_intermediate_frames() {
+    use crate::storage::{GlobalConfig, global::Scheme};
+    let old: GlobalConfig = serde_json::from_str(r#"{"sidebar_visible":false}"#).unwrap();
+    assert_eq!(old.appearance, Scheme::System);
+    let mut app = YtApp::new_headless_with_cfg(old);
+    let ctx = egui::Context::default();
+    app.apply_actions(
+        vec![
+            UiAction::ToggleSidebar,
+            UiAction::Appearance(Scheme::Black),
+            UiAction::SetReducedMotion(true),
+        ],
+        &ctx,
+    );
+    let saved: GlobalConfig =
+        serde_json::from_slice(&serde_json::to_vec(&app.global_cfg).unwrap()).unwrap();
+    assert!(saved.sidebar_visible);
+    assert_eq!(saved.appearance, Scheme::Black);
+    assert!(saved.desktop.reduced_motion);
+    assert_eq!(
+        ctx.style_of(egui::Theme::Dark).visuals.panel_fill,
+        egui::Color32::BLACK
+    );
+    ctx.run_ui(RawInput::default(), |ui| {
+        for active in [true, false, true] {
+            assert_eq!(
+                crate::ui::motion(ui, ui.scope_id(), active),
+                f32::from(active)
+            );
+        }
+    })
+    .textures_delta
+    .clear();
+}
+
+#[test]
+fn sidebar_keeps_named_destinations_available_at_small_and_large_sizes() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = YtApp::new_headless();
+    for (w, h) in [(480.0, 360.0), (1240.0, 800.0), (1920.0, 1080.0)] {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.draw_app(ui, None));
+        out.textures_delta.clear();
+        for label in [
+            "Home",
+            "Back",
+            "Search",
+            "Paste and open link",
+            "Subscriptions",
+        ] {
+            let center =
+                center_for_label(&out, label).unwrap_or_else(|| panic!("missing {label} at {w}"));
+            assert!(center.x < w && center.y < h, "{label} outside {w} x {h}");
+        }
+    }
+}
+
+#[test]
+fn search_keyboard_selects_suggestion_and_cancels_stale_results() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.search_input = "rust".into();
+    app.suggestions = vec!["rust compiler".into(), "rust book".into()];
+    app.desktop.focus_search_requested = true;
+    let start = app.suggestion_request;
+    for key in [None, Some(egui::Key::ArrowDown), Some(egui::Key::Enter)] {
+        let events = key
+            .into_iter()
+            .map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            })
+            .collect();
+        let input = RawInput {
+            events,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(880.0, 600.0))),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.draw_app(ui, None))
+            .textures_delta
+            .clear();
+    }
+    assert_eq!(app.current_route(), &Route::Search("rust compiler".into()));
+    assert!(app.suggestions.is_empty());
+    assert!(app.suggestion_request > start);
+}
+
+#[test]
+fn safe_private_session_survives_profile_load_and_does_not_persist_overrides() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless_safe_mode(Default::default());
+    app.apply_cli_launch(
+        crate::platform::cli::CliLaunch {
+            private: true,
+            ..Default::default()
+        },
+        &ctx,
+    );
+    let profile = crate::storage::models::ProfileSettings {
+        hwdec_enabled: true,
+        interpolation: true,
+        private_mode: false,
+        ..Default::default()
+    };
+    app.apply_loaded_profile_settings(&profile);
+    assert!(app.lib.private_mode && app.lib.private_route && app.lib.discard_watch_progress);
+    app.apply_actions(
+        vec![
+            UiAction::ToggleHwdec,
+            UiAction::ToggleInterpolation,
+            UiAction::SetVolume(55.0),
+        ],
+        &ctx,
+    );
+    assert!(!app.hwdec_on && !app.interpolation);
+    let saved = app.current_profile_settings();
+    assert!(saved.hwdec_enabled && saved.interpolation);
+    assert!(!saved.private_mode);
+    assert_eq!(saved.volume, 55.0);
+    app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+    assert!(!app.lib.private_mode);
 }

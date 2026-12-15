@@ -40,8 +40,8 @@ The discovery, playlist, queue, and Watch expansion is tracked in the [Phase 6 f
 1. Security & safety hardening: System32-pinned Windows DLL loading (`combase.dll`, `wtsapi32.dll`, `bcrypt.dll`), HTTPS-only redirect & `ytchunk://` stream enforcement, secret-sanitized rotating logs + panic crash reports + diagnostic export, and full unsafe/FFI & licensing audit ([docs/SECURITY.md](docs/SECURITY.md), [docs/LICENSING.md](docs/LICENSING.md)).
 2. Release identity, recovery & verified updates: dynamic `build.rs` metadata + `yt-rs.ico`, `--safe-mode` (preserves saved settings), `--portable` / `--portable-dir` + read-only fallback, `--cleanup-user-registrations`, and pure-Rust SHA-256 + Windows CNG ECDSA P-256 updater core (`src/platform/updater.rs`, unconfigured by default).
 3. Windows packaging & automation: Inno Setup per-user installer (`packaging/windows/yt-rs.iss`), `scripts/{build_release,audit_deps,smoke_test_package}.ps1`, `deny.toml`, upgraded CI + manual release workflows, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, and user/release docs (`docs/PHASE8_REPORT.md`).
-4. **Remaining before marking Phase 8 `PASS`:** Execute Windows `fmt`/`check`/`clippy`/`test`, `cargo-audit`/`cargo-deny`, pinned `libmpv-2.dll` packaging & clean-machine smoke tests on Windows hardware.
+4. Follow-up evidence and remaining distribution gates are recorded in [PROGRESS.md](PROGRESS.md) and [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
-## Phase 9 — Premium UI/UX Redesign (Blocked Until Phase 8 Verified `PASS`)
+## Phase 9 - Native UI, motion and release certification (in progress)
 
-- Visual hierarchy, design-system polish, animations, and layout refinements — strictly gated until Phase 8 Windows verification passes cleanly.
+The requested redesign started while Phase 8 distribution checks were still open. Neither stable release nor public redistribution is approved. See the [feature matrix and remaining work](docs/PHASE9.md).

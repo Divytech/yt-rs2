@@ -196,6 +196,15 @@ impl WindowGeometry {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+    Black,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GlobalConfig {
@@ -203,6 +212,8 @@ pub struct GlobalConfig {
     pub active_profile_id: i64,
     pub window: WindowGeometry,
     pub sidebar_visible: bool,
+    pub mini_video: bool,
+    pub appearance: Scheme,
     pub backup_retention: usize,
     pub auto_backup_on_migration: bool,
     pub disk_thumb_budget_mb: u64,
@@ -219,6 +230,8 @@ impl Default for GlobalConfig {
             active_profile_id: 1,
             window: WindowGeometry::default(),
             sidebar_visible: true,
+            mini_video: false,
+            appearance: Scheme::default(),
             backup_retention: 5,
             auto_backup_on_migration: true,
             disk_thumb_budget_mb: 64,

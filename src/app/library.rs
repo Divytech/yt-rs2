@@ -52,7 +52,7 @@ pub(super) struct LibraryState {
     pub saved_queue_idx: Option<usize>,
     pub queue_request: u64,
     append_queue: bool,
-    discard_watch_progress: bool,
+    pub(super) discard_watch_progress: bool,
     pub(super) private_route: bool,
     pub queue_idx: Option<usize>,
     pub repeat_mode: RepeatMode,
@@ -90,6 +90,10 @@ pub(super) struct LibraryState {
     pub auto_resume: bool,
     pub history_retention_days: Option<u32>,
     pub search_history_limit: usize,
+    // Session overrides must survive an async snapshot without being saved back.
+    pub(super) launch_private: Option<bool>,
+    saved_decode: Option<(bool, bool)>,
+    saved_quality: Option<crate::storage::models::QualityModeSetting>,
     pub private_mode: bool,
     pub bg_paused_by_minimize: bool,
 
@@ -173,6 +177,9 @@ impl LibraryState {
             auto_resume: def.auto_resume,
             history_retention_days: def.history_retention_days,
             search_history_limit: def.search_history_limit,
+            launch_private: None,
+            saved_decode: None,
+            saved_quality: None,
             private_mode: def.private_mode,
             bg_paused_by_minimize: false,
             hide_shorts: def.hide_shorts,
@@ -337,14 +344,21 @@ impl YtApp {
     }
 
     pub(super) fn current_profile_settings(&self) -> ProfileSettings {
+        let (hwdec_enabled, interpolation) = self
+            .lib
+            .saved_decode
+            .unwrap_or((self.hwdec_on, self.interpolation));
         ProfileSettings {
             volume: self.volume,
             muted: self.lib.muted_pref,
             speed: self.speed,
-            quality_mode: self.quality.into(),
+            quality_mode: self
+                .lib
+                .saved_quality
+                .unwrap_or_else(|| self.quality.into()),
             max_auto_height: self.lib.max_auto_height_pref.or(self.abr_max_height),
             preferred_codec: self.lib.preferred_codec_pref.clone(),
-            hwdec_enabled: self.hwdec_on,
+            hwdec_enabled,
             audio_lang: self.lib.audio_lang_pref.clone(),
             captions_enabled: self.lib.captions_enabled_pref,
             caption_lang: self.lib.caption_lang_pref.clone(),
@@ -360,7 +374,7 @@ impl YtApp {
             power_mode: self.power_mode.into(),
             background_playback: self.lib.background_playback,
             tone_mapping: self.tone_mapping.into(),
-            interpolation: self.interpolation,
+            interpolation,
             loudnorm: self.loudnorm,
             autoplay_next: self.autoplay_next,
             autoplay_policy: self.lib.autoplay_policy,
@@ -371,7 +385,7 @@ impl YtApp {
             auto_resume: self.lib.auto_resume,
             history_retention_days: self.lib.history_retention_days,
             search_history_limit: self.lib.search_history_limit,
-            private_mode: self.lib.private_mode,
+            private_mode: self.lib.launch_private.unwrap_or(self.lib.private_mode),
             hide_shorts: self.lib.hide_shorts,
             hide_watched: self.lib.hide_watched,
             hide_upcoming: self.lib.hide_upcoming,
@@ -385,9 +399,13 @@ impl YtApp {
         let s = raw.clone().sanitized();
         self.volume = s.volume;
         self.speed = s.speed;
-        self.quality = s.quality_mode.into();
+        self.lib.saved_quality = crate::diagnostics::quality_env_set().then_some(s.quality_mode);
+        if self.lib.saved_quality.is_none() {
+            self.quality = s.quality_mode.into();
+        }
         self.quality_user_pinned = self.quality != crate::streams::quality::QualityMode::Auto;
-        self.hwdec_on = s.hwdec_enabled;
+        self.lib.saved_decode = self.safe_mode.then_some((s.hwdec_enabled, s.interpolation));
+        self.hwdec_on = !self.safe_mode && s.hwdec_enabled;
         self.audio_lang = s.audio_lang.clone();
         self.lib.audio_lang_pref = s.audio_lang.clone();
         self.sponsor_skip = s.sponsor_skip;
@@ -398,7 +416,7 @@ impl YtApp {
         self.buffer_profile = s.buffer_profile.into();
         self.power_mode = s.power_mode.into();
         self.tone_mapping = s.tone_mapping.into();
-        self.interpolation = s.interpolation;
+        self.interpolation = !self.safe_mode && s.interpolation;
         self.loudnorm = s.loudnorm;
         self.autoplay_next = s.autoplay_next;
         self.lib.autoplay_policy = s.autoplay_policy;
@@ -419,15 +437,18 @@ impl YtApp {
         self.lib.auto_resume = s.auto_resume;
         self.lib.history_retention_days = s.history_retention_days;
         self.lib.search_history_limit = s.search_history_limit;
-        self.lib.private_mode = s.private_mode;
+        if let Some(pref) = &mut self.lib.launch_private {
+            *pref = s.private_mode;
+        }
+        self.lib.private_mode = self.lib.launch_private.is_some() || s.private_mode;
         self.lib.hide_shorts = s.hide_shorts;
         self.lib.hide_watched = s.hide_watched;
         self.lib.hide_upcoming = s.hide_upcoming;
         self.lib.blocked_channels = s.blocked_channels.clone();
         self.lib.blocked_keywords = s.blocked_keywords.clone();
         self.lib.sync_filter_cache();
-        self.lib.discard_watch_progress |= s.private_mode;
-        self.lib.private_route |= s.private_mode;
+        self.lib.discard_watch_progress |= self.lib.private_mode;
+        self.lib.private_route |= self.lib.private_mode;
 
         if s.max_auto_height.is_some() {
             self.abr_max_height = s.max_auto_height;
@@ -706,6 +727,7 @@ impl YtApp {
     ) {
         self.loading_watch = false;
         self.playback.mark_error();
+        self.status.phase = self.playback.phase;
         let ch_id = details.channel_id.clone();
         self.watch = Some(WatchLoad {
             streams: PlayerStreams {
@@ -986,15 +1008,22 @@ impl YtApp {
         } else {
             index.saturating_add(1)
         };
-        if index >= self.lib.queue.len() || target >= self.lib.queue.len() {
+        self.reorder_queue(index, target);
+    }
+
+    pub(super) fn reorder_queue(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.lib.queue.len() || to >= self.lib.queue.len() {
             return;
         }
-        self.lib.queue.swap(index, target);
+        let entry = self.lib.queue.remove(from);
+        self.lib.queue.insert(to, entry);
         self.lib.queue_idx = self.lib.queue_idx.map(|current| {
-            if current == index {
-                target
-            } else if current == target {
-                index
+            if current == from {
+                to
+            } else if from < current && current <= to {
+                current - 1
+            } else if to <= current && current < from {
+                current + 1
             } else {
                 current
             }
@@ -1196,7 +1225,6 @@ impl YtApp {
                             self.lib.watched_ids = snap.watched_ids;
                             self.lib.subscriptions = snap.subscriptions;
                             self.lib.sub_feed = snap.sub_feed;
-                            self.maybe_notify_new_sub_uploads();
                             self.lib.search_history = snap.search_history;
                             self.lib.saved_queue = snap.queue;
                             self.lib.saved_queue_idx = snap.queue_idx;
@@ -1209,6 +1237,7 @@ impl YtApp {
                             self.lib.stats = snap.stats;
                             self.lib.snapshot_ready = true;
                             self.apply_loaded_profile_settings(&snap.settings);
+                            self.maybe_notify_new_sub_uploads();
                             self.fetch_sponsor_for_current(ctx);
 
                             if self.global_cfg.active_profile_id != snap.profile_id {
@@ -1524,6 +1553,7 @@ impl YtApp {
         match act {
             UiAction::OpenLibrary(sec) => self.navigate(Route::Library(sec), ctx),
             UiAction::TogglePrivateSession => {
+                self.lib.launch_private = None;
                 self.lib.private_mode = !self.lib.private_mode;
                 self.lib.discard_watch_progress |= self.lib.private_mode;
                 self.lib.private_route |= self.lib.private_mode;
@@ -1758,14 +1788,14 @@ impl YtApp {
             UiAction::MoveCollectionItem {
                 collection_id,
                 video_id,
-                up,
+                destination,
             } => {
                 if let Some(st) = &self.storage {
                     st.send(StorageCmd::MoveCollectionItem {
                         epoch: ep,
                         collection_id,
                         video_id,
-                        up,
+                        destination,
                     });
                 }
             }

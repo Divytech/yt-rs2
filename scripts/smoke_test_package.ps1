@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
@@ -14,12 +14,11 @@ if (-not (Test-Path $PortableZipPath)) {
 
 $TempBase = Join-Path ([System.IO.Path]::GetTempPath()) ("yt-rs smoke 测试 " + [Guid]::NewGuid().ToString("N").Substring(0, 8))
 $ExtractDir = Join-Path $TempBase "app dir"
-$ReadOnlyDir = Join-Path $TempBase "readonly-portable"
 
 try {
     Write-Host "=== yt-rs Portable Package Smoke Test ===" -ForegroundColor Cyan
     Write-Host "Extract path (spaces + Unicode): $ExtractDir"
-    New-Item -ItemType Directory -Force -Path $ExtractDir, $ReadOnlyDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null
     Expand-Archive -Path $PortableZipPath -DestinationPath $ExtractDir -Force
 
     $Exe = Join-Path $ExtractDir "yt-rs.exe"
@@ -44,7 +43,7 @@ try {
     Write-Host "  $verOut"
 
     Write-Host "[2/4] Checking --help..."
-    $helpOut = & $Exe --help
+    $helpOut = (& $Exe --help) -join [Environment]::NewLine
     if ($LASTEXITCODE -ne 0 -or ($helpOut -notmatch "--safe-mode") -or ($helpOut -notmatch "--portable")) {
         throw "--help missing expected Phase 8 flags (exit=$LASTEXITCODE)"
     }
@@ -60,16 +59,26 @@ try {
         throw "Portable data directory was not created beside yt-rs.exe"
     }
 
+    $diagnostics = Get-ChildItem -LiteralPath (Join-Path $PortableDataDir "data\exports") -Filter "yt-rs-diagnostics-*.txt" -File
+    if (!$diagnostics -or $diagnostics.Length -eq 0) {
+        throw "Diagnostic export was not written to portable storage"
+    }
+
     Write-Host "[4/4] Checking invalid CLI flag rejection..."
-    & $Exe --definitely-unknown-flag 2>$null
-    if ($LASTEXITCODE -eq 0) {
-        throw "Expected non-zero exit code for unknown CLI flag"
+    $badFlag = Start-Process -FilePath $Exe -ArgumentList "--definitely-unknown-flag" -Wait -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $TempBase "invalid.txt")
+    if ($badFlag.ExitCode -ne 2 -or (Get-Content -LiteralPath (Join-Path $TempBase "invalid.txt") -Raw) -notmatch "Unknown option") {
+        throw "Expected unknown option diagnostic and exit code 2"
     }
 
     Write-Host "`nPortable package smoke test PASSED." -ForegroundColor Green
 }
 finally {
-    if (Test-Path $TempBase) {
-        Remove-Item -Recurse -Force $TempBase -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $TempBase) {
+        $resolved = (Resolve-Path -LiteralPath $TempBase).Path
+        $expectedParent = (Resolve-Path -LiteralPath ([System.IO.Path]::GetTempPath())).Path.TrimEnd('\')
+        if ((Split-Path -Parent $resolved) -ne $expectedParent -or (Split-Path -Leaf $resolved) -notmatch '^yt-rs smoke .+ [0-9a-f]{8}$') {
+            throw "Unexpected smoke test directory: $resolved"
+        }
+        Remove-Item -LiteralPath $resolved -Recurse -Force
     }
 }

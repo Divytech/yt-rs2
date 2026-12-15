@@ -1,4 +1,4 @@
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 
 use crate::api::{
     AccountActionKind, BrowsePage, CaptionCue, ChipOption, PlaylistAction, RemoteTarget,
@@ -86,7 +86,7 @@ pub fn transcript(
                 ui.label(
                     RichText::new(format!("{count} matches"))
                         .size(11.0)
-                        .color(Color32::from_gray(150)),
+                        .color(ui.visuals().weak_text_color()),
                 );
             }
             let row_height = ui.spacing().interact_size.y;
@@ -167,7 +167,7 @@ pub fn browse_controls(
     }
     if !page.links.is_empty() {
         egui::CollapsingHeader::new(tr!(phase6_channels_playlists))
-            .default_open(true)
+            .default_open(false)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("discovery_links")
@@ -278,14 +278,14 @@ pub fn remote_page(
                         RichText::new("[Verified]")
                             .size(11.5)
                             .strong()
-                            .color(Color32::from_rgb(125, 195, 250)),
+                            .color(ui.visuals().hyperlink_color),
                     );
                 }
                 if !page.privacy.is_empty() {
                     ui.label(
                         RichText::new(format!("[{}]", page.privacy))
                             .size(11.5)
-                            .color(Color32::from_gray(165)),
+                            .color(ui.visuals().weak_text_color()),
                     );
                 }
             });
@@ -321,7 +321,7 @@ pub fn remote_page(
                                     ui.label(
                                         RichText::new(field)
                                             .size(11.5)
-                                            .color(Color32::from_gray(170)),
+                                            .color(ui.visuals().weak_text_color()),
                                     );
                                 }
                             }
@@ -435,8 +435,8 @@ pub fn remote_page(
             .show(ui, |ui| {
                 for post in &page.posts {
                     egui::Frame::NONE
-                        .fill(Color32::from_gray(24))
-                        .stroke(egui::Stroke::new(1.0, Color32::from_gray(42)))
+                        .fill(ui.visuals().faint_bg_color)
+                        .stroke(egui::Stroke::new(1.0, ui.visuals().window_stroke.color))
                         .corner_radius(egui::CornerRadius::same(6))
                         .inner_margin(egui::Margin::symmetric(10, 8))
                         .show(ui, |ui| {
@@ -512,6 +512,11 @@ pub struct QueuePageProps<'a> {
     pub autoplay_queue: bool,
     pub persist_queue: bool,
     pub has_saved_queue: bool,
+}
+
+struct QueueDrag {
+    index: usize,
+    id: String,
 }
 
 pub fn queue_page(
@@ -604,51 +609,88 @@ pub fn queue_page(
                 } else {
                     entry.title.as_str()
                 };
-                ui.horizontal(|ui| {
-                    let (r, _) =
-                        ui.allocate_exact_size(egui::vec2(64.0, 36.0), egui::Sense::hover());
-                    if !entry.thumb_url.is_empty() {
-                        thumbs.paint(ui, r, &entry.thumb_url, 4.0);
-                    } else {
-                        ui.painter().rect_filled(r, 4.0, Color32::from_gray(28));
-                    }
-                    if ui
-                        .add_enabled(!entry.unavailable, egui::Button::selectable(active, label))
-                        .clicked()
-                    {
-                        acts.push(UiAction::PlayQueued(index));
-                    }
-                    if entry.manual {
-                        ui.weak("[Manual]");
-                    }
-                    if entry.unavailable {
-                        ui.colored_label(Color32::LIGHT_RED, "[Unavailable]");
-                    }
-                    if !entry.channel_name.is_empty() {
-                        ui.weak(&entry.channel_name);
-                    }
-                    if !entry.duration.is_empty() {
-                        ui.weak(&entry.duration);
-                    }
-                    if ui
-                        .add_enabled(index > 0, egui::Button::new(tr!(library_up)).small())
-                        .clicked()
-                    {
-                        acts.push(UiAction::MoveQueued { index, up: true });
-                    }
-                    if ui
-                        .add_enabled(
-                            index + 1 < props.queue.len(),
-                            egui::Button::new(tr!(library_down)).small(),
-                        )
-                        .clicked()
-                    {
-                        acts.push(UiAction::MoveQueued { index, up: false });
-                    }
-                    if ui.small_button(tr!(library_remove)).clicked() {
-                        acts.push(UiAction::RemoveQueued(index));
-                    }
-                });
+                let row = ui
+                    .horizontal(|ui| {
+                        let (r, handle) =
+                            ui.allocate_exact_size(egui::vec2(64.0, 36.0), egui::Sense::drag());
+                        if handle.drag_started() {
+                            handle.dnd_set_drag_payload(QueueDrag {
+                                index,
+                                id: entry.video_id.clone(),
+                            });
+                        }
+                        handle
+                            .on_hover_cursor(egui::CursorIcon::Grab)
+                            .on_hover_text("Drag to reorder");
+                        if !entry.thumb_url.is_empty() {
+                            thumbs.paint(ui, r, &entry.thumb_url, 4.0);
+                        } else {
+                            ui.painter()
+                                .rect_filled(r, 4.0, ui.visuals().faint_bg_color);
+                        }
+                        let text_width = (ui.available_width() - 176.0).max(60.0);
+                        let title = if active {
+                            format!("Current - {label}")
+                        } else if entry.unavailable {
+                            format!("Unavailable - {label}")
+                        } else {
+                            label.to_owned()
+                        };
+                        let info = format!(
+                            "{}  {}  {}  {}",
+                            label,
+                            entry.channel_name,
+                            entry.duration,
+                            if entry.manual { "Manual" } else { "" }
+                        );
+                        let button = egui::Button::selectable(active, title).truncate();
+                        let response = ui
+                            .add_enabled_ui(!entry.unavailable, |ui| {
+                                ui.add_sized([text_width, 32.0], button)
+                            })
+                            .inner;
+                        if response.on_hover_text(info).clicked() {
+                            acts.push(UiAction::PlayQueued(index));
+                        }
+                        if ui
+                            .add_enabled(index > 0, egui::Button::new(tr!(library_up)).small())
+                            .clicked()
+                        {
+                            acts.push(UiAction::MoveQueued { index, up: true });
+                        }
+                        if ui
+                            .add_enabled(
+                                index + 1 < props.queue.len(),
+                                egui::Button::new(tr!(library_down)).small(),
+                            )
+                            .clicked()
+                        {
+                            acts.push(UiAction::MoveQueued { index, up: false });
+                        }
+                        if ui.small_button(tr!(library_remove)).clicked() {
+                            acts.push(UiAction::RemoveQueued(index));
+                        }
+                    })
+                    .response;
+                if row.dnd_hover_payload::<QueueDrag>().is_some() {
+                    ui.painter().rect_stroke(
+                        row.rect,
+                        5,
+                        ui.visuals().selection.stroke,
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if let Some(source) = row.dnd_release_payload::<QueueDrag>()
+                    && props
+                        .queue
+                        .get(source.index)
+                        .is_some_and(|q| q.video_id == source.id)
+                {
+                    acts.push(UiAction::ReorderQueue {
+                        from: source.index,
+                        to: index,
+                    });
+                }
             }
         });
 }
