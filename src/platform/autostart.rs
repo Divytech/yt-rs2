@@ -23,6 +23,7 @@ pub fn is_launch_at_startup_enabled() -> bool {
 }
 
 #[cfg(windows)]
+#[allow(clippy::upper_case_acronyms)]
 mod win_run {
     use std::ffi::c_void;
     use std::ptr::null_mut;

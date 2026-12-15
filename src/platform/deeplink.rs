@@ -195,6 +195,7 @@ pub fn is_protocol_registered() -> bool {
 }
 
 #[cfg(windows)]
+#[allow(clippy::upper_case_acronyms)]
 mod win_reg {
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};

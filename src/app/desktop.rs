@@ -573,11 +573,19 @@ impl YtApp {
         for item in &self.lib.sub_feed {
             if self.desktop.seen_sub_videos.insert(item.video_id.clone()) && notified < 2 {
                 let route = format!("watch:{}", item.video_id);
+                let is_live_or_premiere = item.duration.eq_ignore_ascii_case("LIVE")
+                    || item.duration.eq_ignore_ascii_case("PREMIERE")
+                    || item.duration.eq_ignore_ascii_case("UPCOMING");
+                let (prefix, cat) = if is_live_or_premiere {
+                    ("Live / Premiere", NotificationCategory::LivePremiere)
+                } else {
+                    ("New upload", NotificationCategory::NewUpload)
+                };
                 let _ = self.desktop.bridge.notify(
-                    &format!("New upload: {}", item.channel_name),
+                    &format!("{prefix}: {}", item.channel_name),
                     &item.title,
                     &route,
-                    NotificationCategory::NewUpload,
+                    cat,
                     &self.global_cfg.desktop,
                     self.lib.private_mode,
                 );

@@ -36,6 +36,7 @@ impl WinShellHandle {
 }
 
 #[cfg(windows)]
+#[allow(clippy::upper_case_acronyms)]
 mod imp {
     use std::collections::HashMap;
     use std::ffi::c_void;

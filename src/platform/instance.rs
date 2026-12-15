@@ -149,6 +149,7 @@ impl Drop for InstanceServer {
 }
 
 #[cfg(windows)]
+#[allow(clippy::upper_case_acronyms)]
 mod win_pipe {
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
