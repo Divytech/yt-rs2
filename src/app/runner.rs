@@ -816,7 +816,12 @@ impl eframe::App for YtApp {
             }
         }
 
-        let tex_id = if video_visible {
+        let show_video_tex = video_visible
+            && !self.loading_watch
+            && self.watch.is_some()
+            && self.playback.file_loaded
+            && self.mpv.as_ref().is_some_and(|m| m.has_video_frame());
+        let tex_id = if show_video_tex {
             self.mpv.as_mut().and_then(|m| m.ensure_texture_id(frame))
         } else {
             None

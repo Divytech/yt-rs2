@@ -181,6 +181,18 @@ mod imp {
         d3: 0x42A6,
         d4: [0x90, 0x2E, 0x08, 0x7D, 0x41, 0xF9, 0x65, 0xEC],
     };
+    static IID_IURI_FACTORY: Guid = Guid {
+        d1: 0x44A9_796F,
+        d2: 0x723E,
+        d3: 0x4FDF,
+        d4: [0xA2, 0x18, 0x03, 0x3E, 0x75, 0xB0, 0xC0, 0x84],
+    };
+    static IID_RAS_REF_STATICS: Guid = Guid {
+        d1: 0x8573_09DC,
+        d2: 0x3FBF,
+        d3: 0x4E7D,
+        d4: [0x98, 0x6F, 0xEF, 0x3B, 0x1A, 0x07, 0xA9, 0x64],
+    };
     const IID_SMTC_BUTTON_HANDLER: Guid = Guid {
         d1: 0x0557_E996,
         d2: 0x7B23,
@@ -712,11 +724,14 @@ mod imp {
 
     struct WinSmtc {
         _combase: Library,
+        ro_get_factory:
+            unsafe extern "system" fn(HSTRING, *const Guid, *mut *mut c_void) -> HRESULT,
         create_hstr: unsafe extern "system" fn(*const u16, u32, *mut HSTRING) -> HRESULT,
         delete_hstr: unsafe extern "system" fn(HSTRING) -> HRESULT,
         smtc: *mut *const usize,
         updater: *mut *const usize,
         token: i64,
+        last_video_id: String,
         last_title: String,
         last_channel: String,
         last_status: i32,
@@ -835,11 +850,13 @@ mod imp {
 
             Some(Self {
                 _combase: combase,
+                ro_get_factory,
                 create_hstr,
                 delete_hstr,
                 smtc,
                 updater: updater_raw.cast::<*const usize>(),
                 token,
+                last_video_id: String::new(),
                 last_title: String::new(),
                 last_channel: String::new(),
                 last_status: -1,
@@ -874,6 +891,7 @@ mod imp {
             }
             self.last_enabled = false;
             self.last_status = 0;
+            self.last_video_id.clear();
             self.last_title.clear();
             self.last_channel.clear();
             // SAFETY: Calls `DisplayUpdater::ClearAll` (slot 16), `Update` (slot 17), `put_PlaybackStatus(0)` (slot 7), `put_IsEnabled(false)` (slot 11).
@@ -927,17 +945,36 @@ mod imp {
                 }
             }
 
-            if snap.title != self.last_title || snap.channel != self.last_channel {
+            if snap.video_id != self.last_video_id
+                || snap.title != self.last_title
+                || snap.channel != self.last_channel
+            {
+                let vid_changed = snap.video_id != self.last_video_id;
+                self.last_video_id.clone_from(&snap.video_id);
                 self.last_title.clone_from(&snap.title);
                 self.last_channel.clone_from(&snap.channel);
                 let title_w = to_wide(&snap.title);
                 let chan_w = to_wide(&snap.channel);
-                // SAFETY: Updates `DisplayUpdater` type=Video(2), `VideoProperties` Title/Subtitle, and calls `Update()`.
+                let app_id_w = to_wide("yt-rs");
+                // SAFETY: Updates `DisplayUpdater` type=Video(2), AppMediaId, `VideoProperties`, optional Thumbnail, and calls `Update()`.
                 unsafe {
                     let u_vtbl = *self.updater;
                     let put_type: unsafe extern "system" fn(*mut c_void, i32) -> HRESULT =
                         std::mem::transmute(*u_vtbl.add(7));
                     put_type(self.updater.cast(), 2);
+
+                    let put_app_id: unsafe extern "system" fn(*mut c_void, HSTRING) -> HRESULT =
+                        std::mem::transmute(*u_vtbl.add(9));
+                    let mut h_app: HSTRING = null_mut();
+                    if (self.create_hstr)(
+                        app_id_w.as_ptr(),
+                        (app_id_w.len() - 1) as u32,
+                        &raw mut h_app,
+                    ) >= 0
+                    {
+                        put_app_id(self.updater.cast(), h_app);
+                        (self.delete_hstr)(h_app);
+                    }
 
                     let get_vp: unsafe extern "system" fn(
                         *mut c_void,
@@ -973,10 +1010,110 @@ mod imp {
                         }
                         Self::com_release(vp);
                     }
+                    if vid_changed {
+                        let vid = &snap.video_id;
+                        let thumb_url = crate::api::is_video_id(vid)
+                            .then(|| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"));
+                        self.set_thumbnail_url(thumb_url.as_deref());
+                    }
                     let update: unsafe extern "system" fn(*mut c_void) -> HRESULT =
                         std::mem::transmute(*u_vtbl.add(17));
                     update(self.updater.cast());
                 }
+            }
+        }
+
+        unsafe fn set_thumbnail_url(&self, url: Option<&str>) {
+            let u_vtbl = unsafe { *self.updater };
+            let put_thumb: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT =
+                unsafe { std::mem::transmute(*u_vtbl.add(11)) };
+            let Some(url) = url else {
+                unsafe { put_thumb(self.updater.cast(), null_mut()) };
+                return;
+            };
+
+            let make_hstr = |s: &str| -> Option<HSTRING> {
+                let w = to_wide(s);
+                let mut h: HSTRING = null_mut();
+                let hr =
+                    unsafe { (self.create_hstr)(w.as_ptr(), (w.len() - 1) as u32, &raw mut h) };
+                (hr >= 0 && !h.is_null()).then_some(h)
+            };
+
+            let Some(h_uri_cls) = make_hstr("Windows.Foundation.Uri") else {
+                return;
+            };
+            let mut uri_fac_raw: *mut c_void = null_mut();
+            let hr_uf = unsafe {
+                let r = (self.ro_get_factory)(
+                    h_uri_cls,
+                    &raw const IID_IURI_FACTORY,
+                    &raw mut uri_fac_raw,
+                );
+                (self.delete_hstr)(h_uri_cls);
+                r
+            };
+            if hr_uf < 0 || uri_fac_raw.is_null() {
+                return;
+            }
+            let uri_fac = uri_fac_raw.cast::<*const usize>();
+
+            let mut uri_raw: *mut c_void = null_mut();
+            if let Some(h_url) = make_hstr(url) {
+                unsafe {
+                    let f_vtbl = *uri_fac;
+                    let create_uri: unsafe extern "system" fn(
+                        *mut c_void,
+                        HSTRING,
+                        *mut *mut c_void,
+                    ) -> HRESULT = std::mem::transmute(*f_vtbl.add(6));
+                    let _ = create_uri(uri_fac_raw, h_url, &raw mut uri_raw);
+                    (self.delete_hstr)(h_url);
+                }
+            }
+            unsafe { Self::com_release(uri_fac) };
+            if uri_raw.is_null() {
+                return;
+            }
+            let uri_obj = uri_raw.cast::<*const usize>();
+
+            let Some(h_ras_cls) = make_hstr("Windows.Storage.Streams.RandomAccessStreamReference")
+            else {
+                unsafe { Self::com_release(uri_obj) };
+                return;
+            };
+            let mut ras_fac_raw: *mut c_void = null_mut();
+            let hr_rf = unsafe {
+                let r = (self.ro_get_factory)(
+                    h_ras_cls,
+                    &raw const IID_RAS_REF_STATICS,
+                    &raw mut ras_fac_raw,
+                );
+                (self.delete_hstr)(h_ras_cls);
+                r
+            };
+            if hr_rf < 0 || ras_fac_raw.is_null() {
+                unsafe { Self::com_release(uri_obj) };
+                return;
+            }
+            let ras_fac = ras_fac_raw.cast::<*const usize>();
+
+            let mut stream_ref_raw: *mut c_void = null_mut();
+            unsafe {
+                let r_vtbl = *ras_fac;
+                let from_uri: unsafe extern "system" fn(
+                    *mut c_void,
+                    *mut c_void,
+                    *mut *mut c_void,
+                ) -> HRESULT = std::mem::transmute(*r_vtbl.add(7));
+                if from_uri(ras_fac_raw, uri_raw, &raw mut stream_ref_raw) >= 0
+                    && !stream_ref_raw.is_null()
+                {
+                    put_thumb(self.updater.cast(), stream_ref_raw);
+                    Self::com_release(stream_ref_raw.cast::<*const usize>());
+                }
+                Self::com_release(ras_fac);
+                Self::com_release(uri_obj);
             }
         }
     }
@@ -1391,7 +1528,8 @@ mod imp {
                     let com_ok =
                         unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED) >= 0 };
                     let class_name = to_wide("yt-rs-native-shell-v1");
-                    let title = to_wide("yt-rs-shell");
+                    let title = to_wide("yt-rs");
+                    let icon = create_app_icon();
                     // SAFETY: Registers window class and creates hidden top-level broadcast-receiving HWND.
                     let (hinst, hwnd) = unsafe {
                         let hinst = GetModuleHandleW(null());
@@ -1402,12 +1540,12 @@ mod imp {
                             cb_cls_extra: 0,
                             cb_wnd_extra: 0,
                             h_instance: hinst,
-                            h_icon: null_mut(),
+                            h_icon: icon,
                             h_cursor: null_mut(),
                             hbr_background: null_mut(),
                             lpsz_menu_name: null(),
                             lpsz_class_name: class_name.as_ptr(),
-                            h_icon_sm: null_mut(),
+                            h_icon_sm: icon,
                         };
                         RegisterClassExW(&raw const wc);
                         let hwnd = CreateWindowExW(
@@ -1427,6 +1565,10 @@ mod imp {
                         (hinst, hwnd)
                     };
                     if hwnd.is_null() {
+                        if !icon.is_null() {
+                            // SAFETY: Releases icon created above on early window creation failure.
+                            unsafe { DestroyIcon(icon) };
+                        }
                         let _ = ready_tx.send(0);
                         if com_ok {
                             // SAFETY: Balanced with `CoInitializeEx`.
@@ -1456,7 +1598,6 @@ mod imp {
                         }
                     };
 
-                    let icon = create_app_icon();
                     let taskbar = TaskbarProgress::create();
                     let mut state = Box::new(ShellState {
                         hwnd,

@@ -153,6 +153,7 @@ pub struct MpvPlayer {
     observed_meta_dirty: bool,
     observed_ranges_dirty: bool,
     wakeup_active: Arc<AtomicBool>,
+    has_video_frame: bool,
     pub last_render_ms: f32,
 }
 
@@ -359,8 +360,13 @@ impl MpvPlayer {
             observed_meta_dirty: false,
             observed_ranges_dirty: false,
             wakeup_active,
+            has_video_frame: false,
             last_render_ms: 0.0,
         })
+    }
+
+    pub fn has_video_frame(&self) -> bool {
+        self.has_video_frame
     }
 
     pub fn ensure_texture_id(&mut self, frame: &mut eframe::Frame) -> Option<egui::TextureId> {
@@ -401,9 +407,12 @@ impl MpvPlayer {
         is_live: bool,
     ) -> Result<(String, u64), String> {
         let stream_epoch = self.streams.bump_epoch();
+        self.has_video_frame = false;
         self.observed.buffered_ranges.clear();
         self.observed.time_pos = 0.0;
         self.observed.duration = 0.0;
+        self.observed.width = 0;
+        self.observed.height = 0;
         self.observed_ranges_dirty = true;
         self.observed_dirty = true;
         let video_uri = self.resolve_uri(video_url, video_size, true, video_bitrate, is_live);
@@ -505,6 +514,7 @@ impl MpvPlayer {
         is_live: bool,
     ) -> Result<(String, u64), String> {
         let stream_epoch = self.streams.bump_epoch();
+        self.has_video_frame = false;
         self.observed.buffered_ranges.clear();
         self.observed.time_pos = 0.0;
         self.observed.duration = 0.0;
@@ -642,9 +652,12 @@ impl MpvPlayer {
     pub fn stop(&mut self) {
         let _ = self.streams.bump_epoch();
         self.streams.set_paused(true);
+        self.has_video_frame = false;
         self.observed.buffered_ranges.clear();
         self.observed.time_pos = 0.0;
         self.observed.duration = 0.0;
+        self.observed.width = 0;
+        self.observed.height = 0;
         self.observed_ranges_dirty = true;
         self.observed_dirty = true;
         let args = [c"stop".as_ptr(), null()];
@@ -1192,6 +1205,9 @@ impl MpvPlayer {
             if let Some(surface) = &mut self.core.surface {
                 surface.end_gpu_timing(gl);
             }
+        }
+        if self.observed.width > 0 && self.observed.height > 0 {
+            self.has_video_frame = true;
         }
         self.last_render_ms = t0.elapsed().as_secs_f32() * 1000.0;
         true
