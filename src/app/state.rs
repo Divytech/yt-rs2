@@ -18,6 +18,8 @@ use crate::mpv::{
     AudioDeviceEntry, MpvPlayer, MpvSignal, PendingRestore, PlaybackState, PlaybackStatus,
     ToneMapping, TransitionOutcome,
 };
+use crate::platform::cli::CliLaunch;
+use crate::platform::events::NotificationCategory;
 use crate::render::gl_video::ProcAddrBox;
 use crate::storage::{AutoplayPolicy, GlobalConfig, RepeatMode, StoragePaths, StorageWorker};
 use crate::streams::abr::{AbrController, AbrDecision, AbrInputs};
@@ -29,6 +31,7 @@ use crate::streams::quality::{
 use crate::thumbs::ThumbCache;
 use crate::ui::LibrarySection;
 
+use super::desktop::DesktopState;
 use super::discovery::DiscoveryState;
 use super::library::LibraryState;
 
@@ -85,6 +88,7 @@ pub struct YtApp {
     pub(super) global_cfg: GlobalConfig,
     pub(super) private_mode_flag: Arc<AtomicBool>,
     pub(super) lib: LibraryState,
+    pub(super) desktop: DesktopState,
 
     pub(super) signing_in: bool,
     pub(super) account_name: Option<String>,
@@ -203,6 +207,7 @@ impl YtApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         initial: Route,
+        cli_launch: CliLaunch,
         paths: StoragePaths,
         global_cfg: GlobalConfig,
     ) -> Self {
@@ -218,6 +223,8 @@ impl YtApp {
         let thumbs = ThumbCache::new(rt_handle, backend.api.http.clone());
         let initial_profile_id = global_cfg.active_profile_id;
         let private_mode_flag = Arc::new(AtomicBool::new(false));
+        let desktop = DesktopState::new(&global_cfg.desktop, &cc.egui_ctx);
+        let selected_audio_device = global_cfg.desktop.preferred_audio_device.clone();
         let (mpv_init, error) = match (&cc.gl, &cc.get_proc_address) {
             (Some(gl), Some(proc_loader)) => (
                 Some(MpvInitContext {
@@ -271,6 +278,7 @@ impl YtApp {
             global_cfg,
             private_mode_flag,
             lib: LibraryState::new(initial_profile_id),
+            desktop,
             signing_in: false,
             account_name,
             account_epoch,
@@ -336,7 +344,7 @@ impl YtApp {
             tone_mapping: ToneMapping::Hable,
             interpolation,
             audio_devices,
-            selected_audio_device: "auto".to_owned(),
+            selected_audio_device,
             show_stats: diagnostics::stats_env(),
             buffer_profile,
             power_mode,
@@ -388,6 +396,7 @@ impl YtApp {
             app.backend.refresh_account_name(&cc.egui_ctx);
         }
         app.attach_storage(paths, Some(cc.egui_ctx.clone()));
+        app.apply_cli_launch(cli_launch, &cc.egui_ctx);
         app.activate_route(initial, &cc.egui_ctx);
         app
     }
@@ -404,6 +413,8 @@ impl YtApp {
         let thumbs = ThumbCache::new(backend.runtime_handle(), backend.api.http.clone());
         let initial_profile_id = global_cfg.active_profile_id;
         let private_mode_flag = Arc::new(AtomicBool::new(false));
+        let desktop = DesktopState::new_headless(&global_cfg.desktop);
+        let selected_audio_device = global_cfg.desktop.preferred_audio_device.clone();
         Self {
             backend,
             mpv: None,
@@ -413,6 +424,7 @@ impl YtApp {
             global_cfg,
             private_mode_flag,
             lib: LibraryState::new(initial_profile_id),
+            desktop,
             signing_in: false,
             account_name: None,
             account_epoch,
@@ -478,7 +490,7 @@ impl YtApp {
             tone_mapping: ToneMapping::Hable,
             interpolation: false,
             audio_devices: Vec::new(),
-            selected_audio_device: "auto".to_owned(),
+            selected_audio_device,
             show_stats: false,
             buffer_profile: BufferProfile::Balanced,
             power_mode: PowerMode::Balanced,
@@ -702,8 +714,13 @@ impl YtApp {
                     p.set_interpolation(true);
                 }
                 p.set_tone_mapping(self.tone_mapping);
+                if self.selected_audio_device != "auto" {
+                    p.set_audio_device(&self.selected_audio_device);
+                }
+                p.set_video_enabled(!self.desktop.audio_only);
                 self.audio_devices = p.audio_devices();
                 self.mpv = Some(p);
+                self.ensure_valid_audio_device();
                 if diagnostics::trace_enabled() {
                     println!("TRACE_MPV_INIT elapsed_ms={}", t0.elapsed().as_millis());
                 }
@@ -950,38 +967,34 @@ impl YtApp {
         let is_live = s.is_live;
         let audio = pick_audio_for_policy(s, mode, self.audio_lang.as_deref());
         let audio_bps = audio.map_or(0, |a| a.bitrate);
-        let result = match mode {
-            QualityMode::Hls => match s.hls_manifest_url.as_deref() {
-                Some(hls) => {
-                    self.stream_summary = "HLS stream".to_owned();
+        let result = if self.desktop.audio_only {
+            match audio {
+                Some(a) => {
+                    self.stream_summary = format!("Audio-Only {} kbps", a.bitrate / 1000);
                     self.video_bitrate = 0;
-                    self.audio_bitrate = 0;
+                    self.audio_bitrate = a.bitrate;
                     self.dynamic_range = DynamicRange::Sdr;
                     self.bit_depth = 8;
                     self.current_video_height = 0;
-                    mpv.load(hls, None, 0, None, None, 0, true)
+                    mpv.load_audio_only(&a.url, a.content_length, a.bitrate, is_live)
                 }
-                None => Err("no HLS manifest on this video".to_owned()),
-            },
-            _ => match pick_video_for_mode(s, mode, hw) {
-                Ok(Some(v)) => {
-                    self.stream_summary = format!("{} {}p{}", v.codec, v.height, v.fps);
-                    self.video_bitrate = v.bitrate;
-                    self.audio_bitrate = audio_bps;
-                    self.dynamic_range = v.dynamic_range;
-                    self.bit_depth = v.bit_depth;
-                    self.current_video_height = v.height;
-                    mpv.load(
-                        &v.url,
-                        v.content_length,
-                        v.bitrate,
-                        audio.map(|a| a.url.as_str()),
-                        audio.and_then(|a| a.content_length),
-                        audio_bps,
-                        is_live,
-                    )
-                }
-                Ok(None) => match s.hls_manifest_url.as_deref() {
+                None => match s.hls_manifest_url.as_deref() {
+                    Some(hls) => {
+                        self.stream_summary = "Audio-Only HLS".to_owned();
+                        self.video_bitrate = 0;
+                        self.audio_bitrate = 0;
+                        self.dynamic_range = DynamicRange::Sdr;
+                        self.bit_depth = 8;
+                        self.current_video_height = 0;
+                        mpv.load_audio_only(hls, None, 0, true)
+                    }
+                    None => Err("no playable audio stream found".to_owned()),
+                },
+            }
+        } else {
+            mpv.set_video_enabled(true);
+            match mode {
+                QualityMode::Hls => match s.hls_manifest_url.as_deref() {
                     Some(hls) => {
                         self.stream_summary = "HLS stream".to_owned();
                         self.video_bitrate = 0;
@@ -991,10 +1004,41 @@ impl YtApp {
                         self.current_video_height = 0;
                         mpv.load(hls, None, 0, None, None, 0, true)
                     }
-                    None => Err("no playable video stream found".to_owned()),
+                    None => Err("no HLS manifest on this video".to_owned()),
                 },
-                Err(e) => Err(e),
-            },
+                _ => match pick_video_for_mode(s, mode, hw) {
+                    Ok(Some(v)) => {
+                        self.stream_summary = format!("{} {}p{}", v.codec, v.height, v.fps);
+                        self.video_bitrate = v.bitrate;
+                        self.audio_bitrate = audio_bps;
+                        self.dynamic_range = v.dynamic_range;
+                        self.bit_depth = v.bit_depth;
+                        self.current_video_height = v.height;
+                        mpv.load(
+                            &v.url,
+                            v.content_length,
+                            v.bitrate,
+                            audio.map(|a| a.url.as_str()),
+                            audio.and_then(|a| a.content_length),
+                            audio_bps,
+                            is_live,
+                        )
+                    }
+                    Ok(None) => match s.hls_manifest_url.as_deref() {
+                        Some(hls) => {
+                            self.stream_summary = "HLS stream".to_owned();
+                            self.video_bitrate = 0;
+                            self.audio_bitrate = 0;
+                            self.dynamic_range = DynamicRange::Sdr;
+                            self.bit_depth = 8;
+                            self.current_video_height = 0;
+                            mpv.load(hls, None, 0, None, None, 0, true)
+                        }
+                        None => Err("no playable video stream found".to_owned()),
+                    },
+                    Err(e) => Err(e),
+                },
+            }
         };
         match result {
             Ok((uri, stream_epoch)) => {
@@ -1025,6 +1069,21 @@ impl YtApp {
         }
         if diagnostics::trace_enabled() && !self.lib.private_mode {
             eprintln!("[yt-rs error] {err}");
+        }
+        if (self.minimized_since.is_some() || self.desktop.hidden_to_tray)
+            && !self.lib.private_mode
+        {
+            let msg = err.user_message();
+            if !msg.is_empty() {
+                let _ = self.desktop.bridge.notify(
+                    "yt-rs Playback Error",
+                    &msg,
+                    "",
+                    NotificationCategory::BackgroundError,
+                    &self.global_cfg.desktop,
+                    self.lib.private_mode,
+                );
+            }
         }
         self.error = Some(err);
     }

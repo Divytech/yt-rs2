@@ -1,0 +1,1191 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use eframe::egui::{self, Color32, Key, PointerButton, RichText, Sense, Vec2, ViewportId, vec2};
+
+use crate::api::{YouTubeLink, is_video_id, parse_youtube_link};
+use crate::mpv::state::PlaybackPhase;
+use crate::platform::autostart;
+use crate::platform::cli::{CliLaunch, is_allowed_drop_file};
+use crate::platform::deeplink::{
+    DeepLinkTarget, is_protocol_registered, parse_deep_link, register_protocol,
+    unregister_protocol,
+};
+use crate::platform::events::{
+    DesktopBridge, MediaSnapshot, NotificationCategory, PlatformEvent,
+};
+use crate::platform::instance::IpcCommand;
+use crate::platform::power::AwakeMode;
+use crate::platform::window::{clamp_rect_to_monitors, visible_monitors};
+use crate::storage::{CloseBehavior, DesktopConfig};
+use crate::ui::{UiAction, fit_aspect, fmt_time};
+
+use super::shortcuts::{KeyCombo, REBINDABLE_KEYS, ShortcutAction, ShortcutMap};
+use super::state::{Route, YtApp};
+
+/// Authoritative playback presentation mode guaranteeing a single video surface at any moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresentationMode {
+    Main,
+    MiniPlayer,
+    PictureInPicture,
+    BackgroundAudio,
+    Fullscreen,
+}
+
+impl PresentationMode {
+    /// Whether the main window watch viewport should present video frames.
+    pub fn shows_main_video(self) -> bool {
+        matches!(self, Self::Main | Self::Fullscreen)
+    }
+
+    /// Whether the dedicated PiP OS window should present video frames.
+    pub fn shows_pip_video(self) -> bool {
+        matches!(self, Self::PictureInPicture)
+    }
+
+    /// Whether any visible video surface requires mpv GL frame rendering.
+    pub fn renders_video(self) -> bool {
+        self.shows_main_video() || self.shows_pip_video()
+    }
+}
+
+pub fn resolve_presentation_mode(
+    on_watch: bool,
+    fullscreen: bool,
+    pip_open: bool,
+    audio_only: bool,
+    minimized: bool,
+    hidden_to_tray: bool,
+) -> PresentationMode {
+    if audio_only {
+        return PresentationMode::BackgroundAudio;
+    }
+    if pip_open {
+        return PresentationMode::PictureInPicture;
+    }
+    if minimized || hidden_to_tray {
+        return PresentationMode::BackgroundAudio;
+    }
+    if fullscreen && on_watch {
+        return PresentationMode::Fullscreen;
+    }
+    if on_watch {
+        PresentationMode::Main
+    } else {
+        PresentationMode::MiniPlayer
+    }
+}
+
+pub fn desired_awake_mode(
+    mode: PresentationMode,
+    actively_playing: bool,
+    keep_display_awake: bool,
+    background_playback: bool,
+) -> AwakeMode {
+    if !actively_playing {
+        return AwakeMode::Off;
+    }
+    if mode.renders_video() && keep_display_awake {
+        AwakeMode::Display
+    } else if matches!(mode, PresentationMode::BackgroundAudio | PresentationMode::MiniPlayer)
+        && background_playback
+    {
+        AwakeMode::System
+    } else {
+        AwakeMode::Off
+    }
+}
+
+pub(super) struct DesktopState {
+    pub bridge: DesktopBridge,
+    pub shortcuts: ShortcutMap,
+    pub pip_open: bool,
+    pub audio_only: bool,
+    pub always_on_top: bool,
+    pub hidden_to_tray: bool,
+    pub close_dialog_open: bool,
+    pub allow_exit: bool,
+    pub focus_search_requested: bool,
+    pub paused_by_lock: bool,
+    pub paused_by_suspend: bool,
+    pub pending_profile_arg: Option<String>,
+    pub seen_sub_videos: HashSet<String>,
+    pub rebind_action: Option<ShortcutAction>,
+    pub last_window_title: String,
+    pub last_pip_on_top: Option<bool>,
+    pub startup_os_enabled: bool,
+    pub protocol_os_registered: bool,
+}
+
+impl DesktopState {
+    pub fn new(cfg: &DesktopConfig, ctx: &egui::Context) -> Self {
+        let wake_ctx = ctx.clone();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
+        let bridge = DesktopBridge::start(wake, cfg.single_instance, cfg);
+        let shortcuts = ShortcutMap::from_overrides(&cfg.custom_shortcuts);
+        bridge.sync_global_hotkeys(shortcuts.global_hotkey_specs(cfg.global_hotkeys_enabled));
+        Self {
+            bridge,
+            shortcuts,
+            pip_open: false,
+            audio_only: false,
+            always_on_top: cfg.always_on_top,
+            hidden_to_tray: false,
+            close_dialog_open: false,
+            allow_exit: false,
+            focus_search_requested: false,
+            paused_by_lock: false,
+            paused_by_suspend: false,
+            pending_profile_arg: None,
+            seen_sub_videos: HashSet::new(),
+            rebind_action: None,
+            last_window_title: String::new(),
+            last_pip_on_top: None,
+            startup_os_enabled: autostart::is_launch_at_startup_enabled(),
+            protocol_os_registered: is_protocol_registered(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn new_headless(cfg: &DesktopConfig) -> Self {
+        Self {
+            bridge: DesktopBridge::new_headless(),
+            shortcuts: ShortcutMap::from_overrides(&cfg.custom_shortcuts),
+            pip_open: false,
+            audio_only: false,
+            always_on_top: cfg.always_on_top,
+            hidden_to_tray: false,
+            close_dialog_open: false,
+            allow_exit: false,
+            focus_search_requested: false,
+            paused_by_lock: false,
+            paused_by_suspend: false,
+            pending_profile_arg: None,
+            seen_sub_videos: HashSet::new(),
+            rebind_action: None,
+            last_window_title: String::new(),
+            last_pip_on_top: None,
+            startup_os_enabled: false,
+            protocol_os_registered: false,
+        }
+    }
+}
+
+fn link_to_route(link: YouTubeLink) -> Route {
+    match link {
+        YouTubeLink::Video(v) if v.start.is_none() && v.playlist.is_none() => Route::Watch(v.id),
+        YouTubeLink::Video(v) => Route::WatchLink(v),
+        YouTubeLink::Remote(target) => Route::Remote(target, None),
+    }
+}
+
+impl YtApp {
+    pub(super) fn presentation_mode(&self, minimized: bool) -> PresentationMode {
+        resolve_presentation_mode(
+            self.current_route().watch_id().is_some(),
+            self.fullscreen,
+            self.desktop.pip_open,
+            self.desktop.audio_only,
+            minimized,
+            self.desktop.hidden_to_tray,
+        )
+    }
+
+    pub(super) fn apply_cli_launch(&mut self, launch: CliLaunch, ctx: &egui::Context) {
+        if launch.private {
+            self.lib.private_mode = true;
+            self.sync_privacy_and_global();
+        }
+        if let Some(prof) = launch.profile {
+            self.desktop.pending_profile_arg = Some(prof);
+        }
+        if launch.pip && !self.desktop.audio_only {
+            self.desktop.pip_open = true;
+        }
+        if (launch.minimized || (launch.autostart && self.global_cfg.desktop.start_minimized))
+            && self.global_cfg.desktop.tray_enabled
+        {
+            self.hide_to_tray(ctx);
+        } else if launch.minimized {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        if launch.enqueue
+            && let Some(target) = &launch.target
+        {
+            if let Some(DeepLinkTarget::EnqueueVideo(vid)) = parse_deep_link(target) {
+                self.enqueue(vid, false);
+            } else if let Some(YouTubeLink::Video(v)) = parse_youtube_link(target) {
+                self.enqueue(v.id, false);
+            }
+        }
+        if self.global_cfg.desktop.always_on_top {
+            self.apply_always_on_top(true, ctx);
+        }
+    }
+
+    pub(super) fn maybe_apply_pending_profile_cli(&mut self) {
+        let Some(wanted) = self.desktop.pending_profile_arg.clone() else {
+            return;
+        };
+        if !self.lib.snapshot_ready || self.lib.profiles.is_empty() {
+            return;
+        }
+        self.desktop.pending_profile_arg = None;
+        let target_id = wanted
+            .parse::<i64>()
+            .ok()
+            .filter(|id| self.lib.profiles.iter().any(|p| p.id == *id))
+            .or_else(|| {
+                self.lib
+                    .profiles
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(&wanted))
+                    .map(|p| p.id)
+            });
+        if let Some(id) = target_id
+            && id != self.lib.active_profile_id
+        {
+            self.switch_profile(id);
+        }
+    }
+
+    pub(super) fn save_global_config_now(&self) {
+        if let Some(st) = &self.storage {
+            let _ = self.global_cfg.save(&st.paths().global_config_path());
+        }
+    }
+
+    pub(super) fn restore_main_window(&mut self, ctx: &egui::Context) {
+        self.desktop.hidden_to_tray = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
+    pub(super) fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        if !self.global_cfg.desktop.tray_enabled {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            return;
+        }
+        self.desktop.hidden_to_tray = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    pub(super) fn apply_always_on_top(&mut self, on: bool, ctx: &egui::Context) {
+        self.desktop.always_on_top = on;
+        self.global_cfg.desktop.always_on_top = on;
+        let level = if on {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+        self.save_global_config_now();
+    }
+
+    pub(super) fn toggle_pip(&mut self, ctx: &egui::Context) {
+        if self.desktop.pip_open {
+            self.desktop.pip_open = false;
+            ctx.request_repaint();
+            return;
+        }
+        if self.watch.is_none() {
+            self.status_note = Some("Open a video first to use Picture-in-Picture.".into());
+            return;
+        }
+        if self.desktop.audio_only {
+            self.toggle_audio_only();
+        }
+        if self.fullscreen {
+            self.fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        self.desktop.pip_open = true;
+        ctx.request_repaint();
+    }
+
+    pub(super) fn toggle_audio_only(&mut self) {
+        self.desktop.audio_only = !self.desktop.audio_only;
+        if self.desktop.audio_only {
+            self.desktop.pip_open = false;
+        }
+        let keep_pos = (self.status.time_pos > 1.0).then_some(self.status.time_pos);
+        if self.watch.is_some() {
+            self.load_stream_quality(self.quality, keep_pos, true, false);
+        } else if let Some(mpv) = &self.mpv {
+            mpv.set_video_enabled(!self.desktop.audio_only);
+        }
+        self.status_note = Some(if self.desktop.audio_only {
+            "Audio-Only mode enabled (video stream stopped).".into()
+        } else {
+            "Video mode restored.".into()
+        });
+    }
+
+    pub(super) fn request_clean_exit(&mut self, ctx: &egui::Context) {
+        self.desktop.allow_exit = true;
+        self.desktop.close_dialog_open = false;
+        self.desktop.pip_open = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    pub(super) fn handle_close_request(&mut self, ctx: &egui::Context) {
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        if !close_requested || self.desktop.allow_exit {
+            return;
+        }
+        match self.global_cfg.desktop.close_behavior {
+            CloseBehavior::Exit => {
+                self.desktop.allow_exit = true;
+            }
+            CloseBehavior::MinimizeToTray => {
+                if self.global_cfg.desktop.tray_enabled && self.desktop.bridge.caps.tray {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    self.hide_to_tray(ctx);
+                } else {
+                    self.desktop.allow_exit = true;
+                }
+            }
+            CloseBehavior::Ask => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.desktop.close_dialog_open = true;
+            }
+        }
+    }
+
+    pub(super) fn open_target_string(
+        &mut self,
+        raw: &str,
+        start_secs: Option<u64>,
+        pip: bool,
+        ctx: &egui::Context,
+    ) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(dl) = parse_deep_link(trimmed) {
+            match dl {
+                DeepLinkTarget::Open(mut link) => {
+                    if let (Some(secs), YouTubeLink::Video(v)) = (start_secs, &mut link) {
+                        v.start = Some(secs);
+                    }
+                    self.navigate(link_to_route(link), ctx);
+                    if pip {
+                        self.desktop.pip_open = true;
+                        self.desktop.audio_only = false;
+                    }
+                }
+                DeepLinkTarget::EnqueueVideo(vid) => {
+                    self.enqueue(vid, false);
+                    self.status_note = Some("Added video to queue via yt-rs:// link.".into());
+                }
+            }
+            return;
+        }
+        if let Some(mut link) = parse_youtube_link(trimmed) {
+            if let (Some(secs), YouTubeLink::Video(v)) = (start_secs, &mut link) {
+                v.start = Some(secs);
+            }
+            self.navigate(link_to_route(link), ctx);
+            if pip {
+                self.desktop.pip_open = true;
+                self.desktop.audio_only = false;
+            }
+        } else if !trimmed.contains("://") {
+            self.navigate(Route::Search(trimmed.to_owned()), ctx);
+        } else {
+            self.record_error(crate::error::AppError::Parse(
+                "Unsupported or invalid link.".into(),
+            ));
+        }
+    }
+
+    pub(super) fn drain_platform_events(&mut self, ctx: &egui::Context) {
+        let events = self.desktop.bridge.drain_events();
+        if events.is_empty() {
+            return;
+        }
+        let mut acts = Vec::new();
+        for ev in events {
+            match ev {
+                PlatformEvent::MediaPlay => {
+                    if self.watch.is_some() && self.playback.user_paused {
+                        acts.push(UiAction::TogglePause);
+                    }
+                }
+                PlatformEvent::MediaPause => {
+                    if self.watch.is_some() && !self.playback.user_paused {
+                        acts.push(UiAction::TogglePause);
+                    }
+                }
+                PlatformEvent::MediaPlayPause => {
+                    if self.watch.is_some() {
+                        acts.push(UiAction::TogglePause);
+                    }
+                }
+                PlatformEvent::MediaStop => {
+                    if self.watch.is_some() {
+                        self.playback.user_paused = true;
+                        if let Some(mpv) = &mut self.mpv {
+                            mpv.stop();
+                        }
+                        self.desktop.pip_open = false;
+                    }
+                }
+                PlatformEvent::MediaNext => acts.push(UiAction::NextQueue),
+                PlatformEvent::MediaPrev => acts.push(UiAction::PrevQueue),
+                PlatformEvent::TrayRestore => self.restore_main_window(ctx),
+                PlatformEvent::TrayTogglePip => self.toggle_pip(ctx),
+                PlatformEvent::TrayToggleAlwaysOnTop => {
+                    self.apply_always_on_top(!self.desktop.always_on_top, ctx);
+                }
+                PlatformEvent::TrayQuit => self.request_clean_exit(ctx),
+                PlatformEvent::GlobalHotkey(id) => {
+                    if let Some(action) = ShortcutAction::from_id(&id) {
+                        self.push_shortcut_action(action, &mut acts);
+                    }
+                }
+                PlatformEvent::Ipc(cmd) => match cmd {
+                    IpcCommand::Activate => self.restore_main_window(ctx),
+                    IpcCommand::OpenTarget {
+                        target,
+                        start_secs,
+                        pip,
+                    } => {
+                        self.restore_main_window(ctx);
+                        self.open_target_string(&target, start_secs, pip, ctx);
+                    }
+                    IpcCommand::EnqueueVideo { video_id } => {
+                        if is_video_id(&video_id) {
+                            self.enqueue(video_id, false);
+                            self.status_note = Some("Enqueued video from second instance.".into());
+                        }
+                    }
+                    IpcCommand::TogglePip => self.toggle_pip(ctx),
+                },
+                PlatformEvent::SystemSuspend => {
+                    if self.watch.is_some()
+                        && !self.playback.user_paused
+                        && self.playback.phase == PlaybackPhase::Playing
+                        && let Some(mpv) = &self.mpv
+                    {
+                        mpv.set_paused(true);
+                        self.desktop.paused_by_suspend = true;
+                    }
+                }
+                PlatformEvent::SystemResume => {
+                    if self.desktop.paused_by_suspend {
+                        self.desktop.paused_by_suspend = false;
+                        // Keep paused after suspend so audio never blares unexpectedly; refresh audio devices.
+                        if let Some(mpv) = &self.mpv {
+                            self.audio_devices = mpv.audio_devices();
+                        }
+                        self.ensure_valid_audio_device();
+                    }
+                }
+                PlatformEvent::SessionLocked => {
+                    if self.global_cfg.desktop.pause_on_screen_lock
+                        && !self.desktop.audio_only
+                        && !self.lib.background_playback
+                        && self.watch.is_some()
+                        && !self.playback.user_paused
+                        && self.playback.phase == PlaybackPhase::Playing
+                        && let Some(mpv) = &self.mpv
+                    {
+                        mpv.set_paused(true);
+                        self.desktop.paused_by_lock = true;
+                    }
+                }
+                PlatformEvent::SessionUnlocked => {
+                    if self.desktop.paused_by_lock
+                        && !self.playback.user_paused
+                        && let Some(mpv) = &self.mpv
+                    {
+                        mpv.set_paused(false);
+                    }
+                    self.desktop.paused_by_lock = false;
+                }
+                PlatformEvent::DisplayChanged => {
+                    let mons = visible_monitors();
+                    let w = &mut self.global_cfg.window;
+                    let (nx, ny, nw, nh) =
+                        clamp_rect_to_monitors(w.x, w.y, w.width, w.height, 480.0, 360.0, &mons);
+                    w.x = nx;
+                    w.y = ny;
+                    w.width = nw;
+                    w.height = nh;
+                    let p = &mut self.global_cfg.desktop.pip_geometry;
+                    let (px, py, pw, ph) =
+                        clamp_rect_to_monitors(p.x, p.y, p.width, p.height, 260.0, 160.0, &mons);
+                    p.x = px;
+                    p.y = py;
+                    p.width = pw;
+                    p.height = ph;
+                }
+                PlatformEvent::NotificationClicked(route) => {
+                    self.restore_main_window(ctx);
+                    if let Some(vid) = route.strip_prefix("watch:")
+                        && is_video_id(vid)
+                    {
+                        self.navigate(Route::Watch(vid.to_owned()), ctx);
+                    }
+                }
+            }
+        }
+        if !acts.is_empty() {
+            self.apply_actions(acts, ctx);
+        }
+    }
+
+    pub(super) fn ensure_valid_audio_device(&mut self) {
+        if self.selected_audio_device == "auto" {
+            return;
+        }
+        if !self.audio_devices.is_empty()
+            && !self
+                .audio_devices
+                .iter()
+                .any(|d| d.name == self.selected_audio_device)
+        {
+            self.selected_audio_device = "auto".to_owned();
+            self.global_cfg.desktop.preferred_audio_device = "auto".to_owned();
+            if let Some(mpv) = &self.mpv {
+                mpv.set_audio_device("auto");
+            }
+            self.status_note =
+                Some("Previous audio device unavailable; switched to Autoselect.".into());
+        }
+    }
+
+    pub(super) fn maybe_notify_new_sub_uploads(&mut self) {
+        if self.lib.private_mode || !self.global_cfg.desktop.notifications_enabled {
+            return;
+        }
+        if self.desktop.seen_sub_videos.is_empty() {
+            for item in &self.lib.sub_feed {
+                self.desktop.seen_sub_videos.insert(item.video_id.clone());
+            }
+            return;
+        }
+        let mut notified = 0usize;
+        for item in &self.lib.sub_feed {
+            if self.desktop.seen_sub_videos.insert(item.video_id.clone()) && notified < 2 {
+                let route = format!("watch:{}", item.video_id);
+                let _ = self.desktop.bridge.notify(
+                    &format!("New upload: {}", item.channel_name),
+                    &item.title,
+                    &route,
+                    NotificationCategory::NewUpload,
+                    &self.global_cfg.desktop,
+                    self.lib.private_mode,
+                );
+                notified += 1;
+            }
+        }
+    }
+
+    pub(super) fn sync_desktop_outputs(&mut self, ctx: &egui::Context, minimized: bool) {
+        let mode = self.presentation_mode(minimized);
+        let title = if self.lib.private_mode {
+            "yt-rs (Private Session)".to_owned()
+        } else if let Some(w) = &self.watch {
+            let prefix = if self.desktop.audio_only {
+                "[Audio] "
+            } else {
+                ""
+            };
+            format!("{prefix}{} — yt-rs", w.details.title)
+        } else {
+            "yt-rs".to_owned()
+        };
+        if title != self.desktop.last_window_title {
+            self.desktop.last_window_title.clone_from(&title);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+
+        let actively_playing =
+            self.playback.phase == PlaybackPhase::Playing && !self.status.paused;
+        let awake = desired_awake_mode(
+            mode,
+            actively_playing,
+            self.global_cfg.desktop.keep_display_awake,
+            self.lib.background_playback || self.desktop.audio_only,
+        );
+        self.desktop.bridge.set_keep_awake(awake);
+
+        let snap = if let Some(w) = &self.watch {
+            let qlen = self.lib.queue.len();
+            let qidx = self.lib.queue_idx.unwrap_or(0);
+            MediaSnapshot {
+                video_id: w.streams.video_id.clone(),
+                title: w.details.title.clone(),
+                channel: w.details.channel.clone(),
+                playing: self.playback.phase == PlaybackPhase::Playing,
+                loading: matches!(
+                    self.playback.phase,
+                    PlaybackPhase::Resolving | PlaybackPhase::Loading | PlaybackPhase::Recovering
+                ),
+                paused: self.status.paused || self.playback.user_paused,
+                duration_secs: self.status.duration,
+                position_secs: self.status.time_pos,
+                can_next: qlen > 1 && qidx + 1 < qlen,
+                can_prev: qlen > 1 && qidx > 0,
+                has_media: true,
+                is_live: w.streams.is_live || w.details.is_live,
+                private_mode: self.lib.private_mode,
+                pip_active: self.desktop.pip_open,
+                always_on_top: self.desktop.always_on_top,
+            }
+        } else {
+            MediaSnapshot {
+                private_mode: self.lib.private_mode,
+                pip_active: self.desktop.pip_open,
+                always_on_top: self.desktop.always_on_top,
+                ..Default::default()
+            }
+        };
+        self.desktop
+            .bridge
+            .sync_media(&snap, &self.global_cfg.desktop);
+    }
+
+    pub(super) fn handle_mouse_and_drops(&mut self, ctx: &egui::Context, acts: &mut Vec<UiAction>) {
+        // Mouse Back / Forward buttons (Extra1 / Extra2) navigate routes cleanly.
+        ctx.input(|i| {
+            if i.pointer.button_pressed(PointerButton::Extra1) && self.hist_idx > 0 {
+                acts.push(UiAction::Back);
+            }
+            if i.pointer.button_pressed(PointerButton::Extra2)
+                && self.hist_idx + 1 < self.history.len()
+            {
+                acts.push(UiAction::Forward);
+            }
+        });
+
+        // Drag-and-drop file handling with strict allowlist (never executes unknown files).
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for file in dropped {
+            if let Some(path) = file.path {
+                if is_allowed_drop_file(&path) {
+                    if let Some(s) = path.to_str() {
+                        acts.push(UiAction::ImportLibraryFile(s.to_owned()));
+                        self.status_note =
+                            Some(format!("Importing dropped file: {}", path.display()));
+                    }
+                } else {
+                    self.record_error(crate::error::AppError::Parse(
+                        "Rejected unsupported dropped file type (allowed: .json, .csv, .db, .ytdb)."
+                            .into(),
+                    ));
+                }
+            }
+        }
+    }
+
+    pub(super) fn push_shortcut_action(
+        &self,
+        action: ShortcutAction,
+        acts: &mut Vec<UiAction>,
+    ) {
+        let has_watch = self.watch.is_some();
+        match action {
+            ShortcutAction::NavBack => acts.push(UiAction::Back),
+            ShortcutAction::NavForward => acts.push(UiAction::Forward),
+            ShortcutAction::NextQueue => acts.push(UiAction::NextQueue),
+            ShortcutAction::PrevQueue => acts.push(UiAction::PrevQueue),
+            ShortcutAction::FocusSearch => acts.push(UiAction::FocusSearchBar),
+            ShortcutAction::TogglePip => acts.push(UiAction::TogglePip),
+            ShortcutAction::ToggleAudioOnly => acts.push(UiAction::ToggleAudioOnly),
+            ShortcutAction::ToggleAlwaysOnTop => acts.push(UiAction::ToggleAlwaysOnTop),
+            ShortcutAction::ToggleFullscreen => {
+                if self.current_route().watch_id().is_some() {
+                    acts.push(UiAction::ToggleFullscreen);
+                }
+            }
+            ShortcutAction::PlayPause if has_watch => acts.push(UiAction::TogglePause),
+            ShortcutAction::SeekBack5 if has_watch => acts.push(UiAction::SeekRelative(-5.0)),
+            ShortcutAction::SeekForward5 if has_watch => acts.push(UiAction::SeekRelative(5.0)),
+            ShortcutAction::SeekBack10 if has_watch => acts.push(UiAction::SeekRelative(-10.0)),
+            ShortcutAction::SeekForward10 if has_watch => acts.push(UiAction::SeekRelative(10.0)),
+            ShortcutAction::SeekStart if has_watch && self.status.seekable => {
+                acts.push(UiAction::Seek(0.0));
+            }
+            ShortcutAction::SeekEnd
+                if has_watch && self.status.seekable && self.status.duration > 5.0 =>
+            {
+                acts.push(UiAction::Seek((self.status.duration - 2.0).max(0.0)));
+            }
+            ShortcutAction::VolumeUp if has_watch => {
+                acts.push(UiAction::SetVolume((self.volume + 5.0).min(100.0)));
+            }
+            ShortcutAction::VolumeDown if has_watch => {
+                acts.push(UiAction::SetVolume((self.volume - 5.0).max(0.0)));
+            }
+            ShortcutAction::ToggleMute if has_watch => acts.push(UiAction::ToggleMute),
+            ShortcutAction::ToggleCaptions => {
+                if let Some(w) = &self.watch
+                    && !w.streams.captions.is_empty()
+                {
+                    let next = if self.caption_track.is_some() {
+                        None
+                    } else {
+                        Some(0)
+                    };
+                    acts.push(UiAction::SelectCaption(next));
+                }
+            }
+            ShortcutAction::SpeedDown if has_watch => {
+                acts.push(UiAction::SetSpeed((self.speed - 0.25).max(0.25)));
+            }
+            ShortcutAction::SpeedUp if has_watch => {
+                acts.push(UiAction::SetSpeed((self.speed + 0.25).min(2.0)));
+            }
+            ShortcutAction::FrameBack if has_watch => acts.push(UiAction::FrameStep(false)),
+            ShortcutAction::FrameForward if has_watch => acts.push(UiAction::FrameStep(true)),
+            ShortcutAction::Screenshot if has_watch => acts.push(UiAction::TakeScreenshot),
+            ShortcutAction::PrevChapter if has_watch => acts.push(UiAction::ChapterStep(false)),
+            ShortcutAction::NextChapter if has_watch => acts.push(UiAction::ChapterStep(true)),
+            _ => {}
+        }
+    }
+
+    pub(super) fn capture_shortcut_rebind(&mut self, ctx: &egui::Context) -> bool {
+        let Some(action) = self.desktop.rebind_action else {
+            return false;
+        };
+        let mut captured = None;
+        let mut cancel = false;
+        ctx.input(|i| {
+            if i.key_pressed(Key::Escape) {
+                cancel = true;
+                return;
+            }
+            for &key in REBINDABLE_KEYS {
+                if i.key_pressed(key) {
+                    captured = Some(KeyCombo {
+                        key,
+                        ctrl: i.modifiers.ctrl || i.modifiers.command,
+                        alt: i.modifiers.alt,
+                        shift: i.modifiers.shift,
+                    });
+                    break;
+                }
+            }
+        });
+        if cancel {
+            self.desktop.rebind_action = None;
+            return true;
+        }
+        if let Some(combo) = captured {
+            self.desktop.shortcuts.set(action, combo);
+            self.global_cfg.desktop.custom_shortcuts = self.desktop.shortcuts.to_overrides();
+            self.desktop.bridge.sync_global_hotkeys(
+                self.desktop
+                    .shortcuts
+                    .global_hotkey_specs(self.global_cfg.desktop.global_hotkeys_enabled),
+            );
+            self.save_global_config_now();
+            self.desktop.rebind_action = None;
+        }
+        true
+    }
+
+    pub(super) fn draw_pip_viewport(
+        &mut self,
+        ctx: &egui::Context,
+        tex_id: Option<egui::TextureId>,
+        acts: &mut Vec<UiAction>,
+    ) {
+        if !self.desktop.pip_open || self.desktop.audio_only {
+            self.desktop.last_pip_on_top = None;
+            return;
+        }
+        let title = self
+            .watch
+            .as_ref()
+            .filter(|_| !self.lib.private_mode)
+            .map_or_else(
+                || "yt-rs PiP".to_owned(),
+                |w| format!("PiP — {}", w.details.title),
+            );
+        let mons = visible_monitors();
+        let geom = &self.global_cfg.desktop.pip_geometry;
+        let (cx, cy, cw, ch) =
+            clamp_rect_to_monitors(geom.x, geom.y, geom.width, geom.height, 260.0, 160.0, &mons);
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size([cw, ch])
+            .with_min_inner_size([260.0, 160.0])
+            .with_resizable(true);
+        if self.global_cfg.desktop.pip_always_on_top {
+            builder = builder.with_always_on_top();
+        }
+        if let (Some(x), Some(y)) = (cx, cy) {
+            builder = builder.with_position([x, y]);
+        }
+
+        let pip_id = ViewportId::from_hash_of("yt-rs-pip-window");
+        ctx.show_viewport_immediate(pip_id, builder, |pip_ui, _| {
+            let pip_ctx = pip_ui.ctx().clone();
+            let want_top = self.global_cfg.desktop.pip_always_on_top;
+            if self.desktop.last_pip_on_top != Some(want_top) {
+                self.desktop.last_pip_on_top = Some(want_top);
+                let pip_level = if want_top {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                };
+                pip_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(pip_level));
+            }
+            pip_ctx.input(|i| {
+                let v = i.viewport();
+                if v.close_requested() {
+                    self.desktop.pip_open = false;
+                }
+                if let Some(r) = v.inner_rect {
+                    self.global_cfg.desktop.pip_geometry.width = r.width();
+                    self.global_cfg.desktop.pip_geometry.height = r.height();
+                }
+                if let Some(o) = v.outer_rect {
+                    self.global_cfg.desktop.pip_geometry.x = Some(o.min.x);
+                    self.global_cfg.desktop.pip_geometry.y = Some(o.min.y);
+                }
+            });
+
+            egui::Panel::bottom("pip-controls").show(pip_ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(if self.status.paused { "Play" } else { "Pause" })
+                        .clicked()
+                    {
+                        acts.push(UiAction::TogglePause);
+                    }
+                    if ui
+                        .small_button(if self.status.muted { "Unmute" } else { "Mute" })
+                        .clicked()
+                    {
+                        acts.push(UiAction::ToggleMute);
+                    }
+                    if self.status.duration > 1.0 && self.status.seekable {
+                        let mut pos = self.status.time_pos.clamp(0.0, self.status.duration);
+                        let slider = ui.add(
+                            egui::Slider::new(&mut pos, 0.0..=self.status.duration)
+                                .show_value(false),
+                        );
+                        if slider.changed() {
+                            acts.push(UiAction::ScrubSeek(pos));
+                        }
+                        if slider.drag_stopped() {
+                            acts.push(UiAction::Seek(pos));
+                        }
+                    }
+                    ui.label(
+                        RichText::new(format!(
+                            "{} / {}",
+                            fmt_time(self.status.time_pos),
+                            fmt_time(self.status.duration)
+                        ))
+                        .size(11.0),
+                    );
+                    if ui
+                        .selectable_label(self.global_cfg.desktop.pip_always_on_top, "Pin")
+                        .on_hover_text("Keep PiP window always on top")
+                        .clicked()
+                    {
+                        acts.push(UiAction::SetPipAlwaysOnTop(
+                            !self.global_cfg.desktop.pip_always_on_top,
+                        ));
+                    }
+                    if ui.small_button("Return").clicked() {
+                        acts.push(UiAction::ReturnFromPip);
+                    }
+                    if ui.small_button("Close").clicked() {
+                        acts.push(UiAction::TogglePip);
+                    }
+                });
+            });
+
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(Color32::BLACK))
+                .show(pip_ui, |ui| {
+                    let avail = ui.available_size();
+                    let size = fit_aspect(avail, self.status.width, self.status.height);
+                    let ppp = ui.ctx().pixels_per_point();
+                    let px = [(size.x * ppp).round() as i32, (size.y * ppp).round() as i32];
+                    if px[0] > 0 && px[1] > 0 {
+                        self.video_size_px = px;
+                    }
+                    ui.centered_and_justified(|ui| {
+                        let (rect, resp) =
+                            ui.allocate_exact_size(size.max(Vec2::splat(16.0)), Sense::click());
+                        ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
+                        if let Some(id) = tex_id {
+                            let uv = egui::Rect::from_min_max(
+                                egui::pos2(0.0, 0.0),
+                                egui::pos2(1.0, 1.0),
+                            );
+                            ui.painter().image(id, rect, uv, Color32::WHITE);
+                        }
+                        if resp.clicked() {
+                            acts.push(UiAction::TogglePause);
+                        }
+                        if resp.double_clicked() {
+                            acts.push(UiAction::ReturnFromPip);
+                        }
+                        if self.global_cfg.desktop.scroll_wheel_volume && resp.hovered() {
+                            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+                            if scroll_y.abs() >= 1.0 {
+                                let step = if scroll_y > 0.0 { 5.0 } else { -5.0 };
+                                acts.push(UiAction::SetVolume(
+                                    (self.volume + step).clamp(0.0, 100.0),
+                                ));
+                            }
+                        }
+                    });
+                });
+        });
+    }
+
+    pub(super) fn draw_close_dialog(&mut self, ctx: &egui::Context, acts: &mut Vec<UiAction>) {
+        if !self.desktop.close_dialog_open {
+            return;
+        }
+        egui::Window::new("Close yt-rs?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label("Choose whether to minimize yt-rs to the system tray or exit completely.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if self.global_cfg.desktop.tray_enabled
+                        && ui.button("Minimize to Tray").clicked()
+                    {
+                        self.desktop.close_dialog_open = false;
+                        self.hide_to_tray(ctx);
+                    }
+                    if ui
+                        .button(RichText::new("Exit Completely").color(Color32::LIGHT_RED))
+                        .clicked()
+                    {
+                        acts.push(UiAction::ConfirmExitApp);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.desktop.close_dialog_open = false;
+                    }
+                });
+            });
+    }
+
+    pub(super) fn handle_desktop_action(
+        &mut self,
+        act: UiAction,
+        ctx: &egui::Context,
+    ) -> Option<UiAction> {
+        match act {
+            UiAction::TogglePip => self.toggle_pip(ctx),
+            UiAction::ReturnFromPip => {
+                self.desktop.pip_open = false;
+                self.restore_main_window(ctx);
+                if let Some(vid) = self.watch.as_ref().map(|w| w.streams.video_id.clone())
+                    && self.current_route().watch_id().is_none()
+                {
+                    self.navigate(Route::Watch(vid), ctx);
+                }
+            }
+            UiAction::ToggleAudioOnly => self.toggle_audio_only(),
+            UiAction::ToggleAlwaysOnTop => {
+                self.apply_always_on_top(!self.desktop.always_on_top, ctx);
+            }
+            UiAction::SetPipAlwaysOnTop(on) => {
+                self.global_cfg.desktop.pip_always_on_top = on;
+                self.save_global_config_now();
+            }
+            UiAction::FocusSearchBar => {
+                self.desktop.focus_search_requested = true;
+            }
+            UiAction::PasteAndOpenLink => {
+                if let Some(clip) = crate::platform::read_clipboard_text() {
+                    let trimmed = clip.trim();
+                    if parse_deep_link(trimmed).is_some() || parse_youtube_link(trimmed).is_some() {
+                        self.open_target_string(trimmed, None, false, ctx);
+                    } else {
+                        self.status_note = Some(
+                            "Clipboard does not contain a valid YouTube or yt-rs:// link.".into(),
+                        );
+                    }
+                } else {
+                    self.status_note = Some("Clipboard is empty or unavailable.".into());
+                }
+            }
+            UiAction::ConfirmExitApp => self.request_clean_exit(ctx),
+            UiAction::SetSmtcEnabled(on) => {
+                self.global_cfg.desktop.smtc_enabled = on;
+                self.desktop.bridge.apply_config(&self.global_cfg.desktop);
+                self.save_global_config_now();
+            }
+            UiAction::SetTrayEnabled(on) => {
+                self.global_cfg.desktop.tray_enabled = on;
+                if !on && self.global_cfg.desktop.close_behavior == CloseBehavior::MinimizeToTray {
+                    self.global_cfg.desktop.close_behavior = CloseBehavior::Exit;
+                }
+                self.desktop.bridge.apply_config(&self.global_cfg.desktop);
+                self.save_global_config_now();
+            }
+            UiAction::SetCloseBehavior(behavior) => {
+                self.global_cfg.desktop.close_behavior = behavior;
+                self.save_global_config_now();
+            }
+            UiAction::SetTaskbarProgress(on) => {
+                self.global_cfg.desktop.taskbar_progress = on;
+                self.desktop.bridge.apply_config(&self.global_cfg.desktop);
+                self.save_global_config_now();
+            }
+            UiAction::SetKeepDisplayAwake(on) => {
+                self.global_cfg.desktop.keep_display_awake = on;
+                self.save_global_config_now();
+            }
+            UiAction::SetPauseOnScreenLock(on) => {
+                self.global_cfg.desktop.pause_on_screen_lock = on;
+                self.save_global_config_now();
+            }
+            UiAction::SetScrollWheelVolume(on) => {
+                self.global_cfg.desktop.scroll_wheel_volume = on;
+                self.save_global_config_now();
+            }
+            UiAction::SetSingleInstance(on) => {
+                self.global_cfg.desktop.single_instance = on;
+                self.save_global_config_now();
+                self.lib.storage_notice =
+                    Some("Single-instance setting saved (applies fully on next launch).".into());
+            }
+            UiAction::SetGlobalHotkeysEnabled(on) => {
+                self.global_cfg.desktop.global_hotkeys_enabled = on;
+                self.desktop
+                    .bridge
+                    .sync_global_hotkeys(self.desktop.shortcuts.global_hotkey_specs(on));
+                self.save_global_config_now();
+            }
+            UiAction::BeginShortcutRebind(id) => {
+                self.desktop.rebind_action = ShortcutAction::from_id(&id);
+            }
+            UiAction::ResetShortcuts => {
+                self.desktop.shortcuts.reset_defaults();
+                self.desktop.rebind_action = None;
+                self.global_cfg.desktop.custom_shortcuts.clear();
+                self.desktop.bridge.sync_global_hotkeys(
+                    self.desktop
+                        .shortcuts
+                        .global_hotkey_specs(self.global_cfg.desktop.global_hotkeys_enabled),
+                );
+                self.save_global_config_now();
+            }
+            UiAction::SetNotificationsEnabled(on) => {
+                self.global_cfg.desktop.notifications_enabled = on;
+                self.save_global_config_now();
+            }
+            UiAction::SetNotifyNewUploads(on) => {
+                self.global_cfg.desktop.notify_new_uploads = on;
+                self.save_global_config_now();
+            }
+            UiAction::SetNotifyLivePremieres(on) => {
+                self.global_cfg.desktop.notify_live_premieres = on;
+                self.save_global_config_now();
+            }
+            UiAction::SetNotifyBackgroundErrors(on) => {
+                self.global_cfg.desktop.notify_background_errors = on;
+                self.save_global_config_now();
+            }
+            UiAction::SetLaunchAtStartup(on) => match autostart::set_launch_at_startup(on) {
+                Ok(()) => {
+                    self.global_cfg.desktop.launch_at_startup = on;
+                    self.desktop.startup_os_enabled = on;
+                    self.save_global_config_now();
+                    self.lib.storage_notice = Some(if on {
+                        "Launch at startup enabled (HKCU Run).".into()
+                    } else {
+                        "Launch at startup disabled.".into()
+                    });
+                }
+                Err(e) => self.lib.storage_notice = Some(format!("Startup setting failed: {e}")),
+            },
+            UiAction::SetStartMinimized(on) => {
+                self.global_cfg.desktop.start_minimized = on;
+                self.save_global_config_now();
+            }
+            UiAction::SetProtocolRegistered(on) => {
+                let res = if on {
+                    register_protocol()
+                } else {
+                    unregister_protocol()
+                };
+                match res {
+                    Ok(()) => {
+                        self.global_cfg.desktop.protocol_registered = on;
+                        self.desktop.protocol_os_registered = on;
+                        self.save_global_config_now();
+                        self.lib.storage_notice = Some(if on {
+                            "Registered yt-rs:// protocol handler (HKCU).".into()
+                        } else {
+                            "Unregistered yt-rs:// protocol handler.".into()
+                        });
+                    }
+                    Err(e) => {
+                        self.lib.storage_notice = Some(format!("Protocol handler error: {e}"));
+                    }
+                }
+            }
+            UiAction::SetDiscordRpcEnabled(on) => {
+                self.global_cfg.desktop.discord_rpc_enabled = on;
+                self.desktop.bridge.apply_config(&self.global_cfg.desktop);
+                self.save_global_config_now();
+            }
+            UiAction::SetReducedMotion(on) => {
+                self.global_cfg.desktop.reduced_motion = on;
+                self.save_global_config_now();
+            }
+            other => return Some(other),
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presentation_mode_enforces_single_video_surface_and_awake_rules() {
+        let main = resolve_presentation_mode(true, false, false, false, false, false);
+        assert_eq!(main, PresentationMode::Main);
+        assert!(main.shows_main_video() && !main.shows_pip_video());
+
+        let pip = resolve_presentation_mode(true, false, true, false, false, false);
+        assert_eq!(pip, PresentationMode::PictureInPicture);
+        assert!(!pip.shows_main_video() && pip.shows_pip_video());
+
+        let audio = resolve_presentation_mode(true, false, true, true, false, false);
+        assert_eq!(audio, PresentationMode::BackgroundAudio);
+        assert!(!audio.renders_video());
+
+        assert_eq!(
+            desired_awake_mode(PresentationMode::Main, true, true, true),
+            AwakeMode::Display
+        );
+        assert_eq!(
+            desired_awake_mode(PresentationMode::Main, false, true, true),
+            AwakeMode::Off
+        );
+        assert_eq!(
+            desired_awake_mode(PresentationMode::BackgroundAudio, true, true, true),
+            AwakeMode::System
+        );
+        assert_eq!(
+            desired_awake_mode(PresentationMode::PictureInPicture, true, false, false),
+            AwakeMode::Off
+        );
+    }
+}

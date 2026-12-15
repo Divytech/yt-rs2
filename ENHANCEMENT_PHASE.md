@@ -15,7 +15,8 @@ For shared project context and user engineering workflow, see [CONTEXT.md](CONTE
 | Phase 4 | Comprehensive Resource and Performance Optimization | `PARTIAL` *(Host IP `LOGIN_REQUIRED` block on `/player`)* | `57 passed` | `11,068,416` B (`fat` LTO) |
 | Phase 5 | Persistent Storage, Local Library and Intelligent Caching | `PASS` *(Storage + signed-in playback follow-up)* | `74 passed` | `14,268,928` B |
 | Phase 6 | Comprehensive YouTube Feature Expansion | `PASS` | `91 passed` | `15,844,864` B |
-| Phase 7+ | Upcoming Enhancement Phases | Pending | — | — |
+| Phase 7 | Native Desktop Integrations | `PENDING CI / WINDOWS RUNTIME` *(Code & unit tests implemented)* | Pending CI | Pending CI |
+| Phase 8+ | Upcoming Enhancement Phases | Pending | — | — |
 
 ---
 
@@ -3318,7 +3319,885 @@ Do not proceed to Phase 7 automatically.
 
 ---
 
-## Future Enhancement Phases (Phase 7+)
+## Phase 7 — Native Desktop Integrations
+
+### Original Prompt (As-Is)
+
+````markdown
+# Phase 7 — Native Desktop Integrations
+
+Act as a senior Rust systems engineer, native desktop application developer, multimedia integration specialist, and Windows platform engineer.
+
+Continue developing yt-rs from its current state.
+
+Phases 0–6 have been completed according to the current development roadmap. Verify their actual implementation and regression-test status before making changes.
+
+The complete parent ytm-rs project is available locally as a read-only reference. All development, modifications, builds, tests, and documentation must remain inside yt-rs.
+
+The objective is to make yt-rs behave like a fully integrated native desktop multimedia application while preserving its lightweight architecture, playback quality, security, and resource efficiency.
+
+Prioritize Windows support while maintaining sensible cross-platform boundaries.
+
+The complete UI/UX redesign remains reserved for Phase 9.
+
+## 1. Preparation
+
+- Read all relevant project documentation.
+- Inspect the current platform-specific functionality.
+- Study the local ytm-rs media controls, tray, window management, keyboard shortcuts, notifications, and platform integration implementations.
+- Identify already implemented, partially implemented, missing, and unsupported capabilities.
+- Establish a clean build, test, runtime, and performance baseline.
+- Inspect the exact versions of egui, eframe, libmpv, and platform libraries currently used.
+
+Do not duplicate existing working functionality.
+
+## 2. Platform integration architecture
+
+Create or improve a dedicated platform integration subsystem.
+
+Separate responsibilities for:
+
+- System media controls.
+- Native keyboard shortcuts.
+- Window management.
+- System tray.
+- Native notifications.
+- Power management.
+- Single-instance handling.
+- External URL handling.
+- Platform-specific lifecycle events.
+
+Keep platform-specific code isolated using appropriate conditional compilation.
+
+Use narrow, well-defined interfaces.
+
+Route platform events through the existing application action and playback coordination architecture.
+
+Do not allow platform integrations to directly manipulate unrelated UI state or create independent playback state.
+
+Avoid unnecessary traits, service locators, event buses, or speculative abstractions.
+
+Unsupported platform capabilities must degrade gracefully.
+
+## 3. System media controls
+
+Implement Windows System Media Transport Controls integration using the appropriate supported desktop APIs.
+
+Evaluate the media integration already present in the local ytm-rs reference.
+
+Expose available:
+
+- Video title.
+- Channel name.
+- Thumbnail artwork.
+- Playback position.
+- Media duration.
+- Playing or paused state.
+- Previous and next availability.
+- Playback rate where supported.
+
+Handle system commands for:
+
+- Play.
+- Pause.
+- Play or pause.
+- Stop.
+- Next.
+- Previous.
+- Seek where supported.
+
+Synchronize system media information with the authoritative playback state.
+
+Ensure stale media events cannot affect a newer video.
+
+Do not create an additional multimedia playback engine solely for system media integration.
+
+Clear or disable the system media session when appropriate.
+
+Avoid unnecessary periodic metadata updates.
+
+Use cached artwork and asynchronous image retrieval where necessary.
+
+Respect private-session preferences.
+
+Evaluate equivalent MPRIS support on Linux and native media integration on macOS only where practical and testable.
+
+## 4. Media keyboard support
+
+Support standard hardware multimedia keys, including:
+
+- Play and pause.
+- Stop.
+- Next track.
+- Previous track.
+
+Integrate with the operating system's media session mechanisms rather than unnecessarily intercepting every global key.
+
+Ensure multimedia commands respect the existing queue and playback lifecycle.
+
+Avoid conflicts with other media applications.
+
+Do not intercept system-wide volume controls unnecessarily.
+
+Handle repeated media-key events safely.
+
+## 5. Picture-in-picture
+
+Implement a genuinely useful native picture-in-picture window.
+
+Requirements:
+
+- Always-on-top option.
+- Resizable window.
+- Movable window.
+- Aspect-ratio preservation.
+- Minimal playback controls.
+- Play and pause.
+- Mute.
+- Seek controls where appropriate.
+- Return to the main player.
+- Close PiP.
+- Remember window position and size.
+- Multi-monitor support.
+
+Use the existing video playback engine.
+
+Do not start a second decoder, duplicate network stream, or create a second independent audio output.
+
+Investigate the correct multi-window OpenGL and egui integration before implementation.
+
+Handle:
+
+- OpenGL context affinity.
+- Texture sharing limitations.
+- Framebuffer ownership.
+- Window creation and destruction.
+- Main-window visibility.
+- Render callbacks.
+- Fullscreen transitions.
+- Monitor changes.
+- DPI changes.
+
+Prefer transferring the active video presentation surface or sharing compatible GPU resources.
+
+Do not introduce CPU frame readbacks or full-frame copies unless required and supported by measured results.
+
+If the current rendering architecture cannot safely support separate native video windows, document the limitation and implement the most appropriate reliable alternative.
+
+Do not claim an embedded mini-player is true picture-in-picture.
+
+Keep visual styling minimal during this phase.
+
+## 6. Mini-player coordination
+
+Improve the existing embedded mini-player where necessary.
+
+Distinguish:
+
+- Main video player.
+- Embedded mini-player.
+- External picture-in-picture.
+- Background audio.
+- Fullscreen playback.
+
+Maintain one authoritative playback state and one active decoder.
+
+Prevent simultaneous unnecessary rendering of the same video into multiple surfaces.
+
+Ensure seamless transitions between supported presentation modes without restarting playback.
+
+Preserve playback position, selected quality, subtitles, volume, and playback speed.
+
+## 7. Background playback
+
+Support continued playback while:
+
+- Browsing other pages.
+- Minimizing the main window.
+- Using picture-in-picture.
+- Hiding the main window.
+- Using the system tray.
+
+Provide configurable background behavior.
+
+Evaluate a dedicated audio-only presentation mode that avoids unnecessary invisible video rendering and, where technically supported, unnecessary video decoding and downloads.
+
+Do not confuse hiding a video texture with actually stopping video decoding.
+
+Ensure switching between audio-only and normal video playback preserves position and playback settings where possible.
+
+Do not create duplicate streams.
+
+Respect applicable content-access and service restrictions.
+
+Measure actual resource savings.
+
+## 8. System tray integration
+
+Implement optional system tray support.
+
+Provide appropriate actions for:
+
+- Open or restore application.
+- Play or pause.
+- Next video.
+- Previous video.
+- Show picture-in-picture.
+- Toggle always-on-top where applicable.
+- Stop playback.
+- Exit application.
+
+Reflect actual playback state in menu actions.
+
+Support configurable close behavior:
+
+- Exit immediately.
+- Minimize to tray.
+- Ask when appropriate.
+
+Make minimize-to-tray behavior opt-in or clearly communicated.
+
+Do not leave a hidden process running unexpectedly.
+
+Ensure the Exit action performs a complete application shutdown.
+
+Release all player, network, database, media-session, graphics, and platform resources.
+
+Do not require a system tray implementation for basic application functionality.
+
+## 9. Windows taskbar integration
+
+Evaluate supported Windows taskbar capabilities.
+
+Implement useful functionality where practical:
+
+- Playback progress indicator.
+- Play and pause thumbnail buttons.
+- Previous and next thumbnail buttons.
+- Appropriate window title.
+- Application icon.
+- Taskbar visibility management.
+
+Keep taskbar controls synchronized with the existing playback controller.
+
+Avoid updating progress indicators every rendered frame.
+
+Respect operating-system limitations.
+
+Do not implement unsupported taskbar features through fragile undocumented shell hacks.
+
+Jump Lists and installer-dependent integrations may be prepared now and finalized in Phase 8.
+
+## 10. Keyboard shortcuts
+
+Create a centralized, configurable shortcut system.
+
+Provide sensible YouTube-compatible defaults.
+
+Suggested shortcuts:
+
+- Space or K: play or pause.
+- J: seek backward 10 seconds.
+- L: seek forward 10 seconds.
+- Left and Right: seek backward or forward 5 seconds.
+- Up and Down: volume adjustment.
+- M: mute.
+- F: fullscreen.
+- C: captions.
+- 0–9: seek to corresponding percentage.
+- Home and End: beginning and end where applicable.
+- Escape: exit fullscreen or dismiss the active overlay.
+- Ctrl+F: focus search.
+- Alt+Left: navigate backward.
+- Alt+Right: navigate forward.
+- Ctrl+Shift+P: toggle picture-in-picture.
+
+Support:
+
+- Shortcut customization.
+- Conflict detection.
+- Reset to defaults.
+- Shortcut persistence.
+- Context-specific shortcuts.
+- Optional global shortcuts for selected actions.
+
+Do not trigger playback shortcuts while the user is typing into search fields, comment fields, or other text inputs.
+
+Avoid interfering with standard operating-system shortcuts.
+
+Ensure key-repeat behavior is appropriate.
+
+Do not install a global keyboard hook when ordinary application input or registered hotkeys are sufficient.
+
+## 11. Mouse and input integration
+
+Improve desktop mouse functionality.
+
+Support where appropriate:
+
+- Mouse back and forward buttons.
+- Double-click video to toggle fullscreen.
+- Configurable scroll-wheel volume adjustment over the player.
+- Right-click context actions.
+- Dragging the playback timeline.
+- Dragging picture-in-picture.
+- Keyboard and mouse input coexistence.
+
+Prevent accidental actions caused by scrolling comments or other page content.
+
+Keep gestures configurable where they may conflict with accessibility requirements.
+
+Reserve final interaction animations for Phase 9.
+
+## 12. Single-instance application
+
+Implement reliable single-instance behavior.
+
+When yt-rs is already running, a second launch should optionally forward its request to the existing instance.
+
+Support forwarding:
+
+- YouTube video URLs.
+- Playlist URLs.
+- Channel URLs.
+- Timestamped video URLs.
+- Application activation requests.
+- Supported command-line arguments.
+
+Use appropriate operating-system synchronization and local IPC mechanisms.
+
+Ensure IPC is restricted to the appropriate local user.
+
+Validate received data.
+
+Apply message-size limits.
+
+Do not execute arbitrary commands received through IPC.
+
+Handle stale instance locks, crashed processes, simultaneous startup, and application shutdown.
+
+Do not expose unnecessary localhost network ports.
+
+Allow existing diagnostic CLI commands to function independently when required.
+
+## 13. Command-line interface
+
+Extend or improve the existing CLI.
+
+Support useful commands or options for:
+
+- Opening a YouTube URL.
+- Opening a playlist.
+- Opening a video at a specific timestamp.
+- Adding a video to the queue.
+- Starting in picture-in-picture mode.
+- Starting minimized when explicitly requested.
+- Starting with an existing local profile.
+- Private sessions.
+- Existing diagnostics.
+- Version information.
+- Help.
+
+Clearly document supported arguments.
+
+Validate every argument.
+
+Do not interpret untrusted arguments as shell commands.
+
+Preserve existing diagnostic and benchmark functionality.
+
+Do not include credentials or signed media URLs in ordinary command-line usage.
+
+## 14. Deep links and protocol handling
+
+Evaluate registering an application-specific URL scheme such as yt-rs://.
+
+Support opening recognized application links and forwarding them to the existing instance.
+
+Validate all URI components and supported actions.
+
+Reject malformed input and unexpected command-like content.
+
+Do not register yt-rs as the default handler for all HTTPS links.
+
+Do not modify browser defaults or hijack existing YouTube link associations.
+
+Provide optional browser-to-application integration through explicitly supported mechanisms.
+
+Prepare installer-dependent protocol registration for Phase 8.
+
+Do not build a full browser extension unless separately approved.
+
+## 15. Drag-and-drop and clipboard integration
+
+Support opening recognized YouTube links through drag-and-drop where the platform and window framework permit it.
+
+Handle appropriate:
+
+- URL drops.
+- Text drops.
+- Supported playlist import files.
+- Supported user-data import files.
+
+Provide an explicit Paste and Open Link action.
+
+Reuse the existing validated URL parser.
+
+Do not continuously monitor clipboard contents.
+
+Do not automatically read clipboard data without user interaction.
+
+Do not open arbitrary dropped executables, scripts, or unsupported file types.
+
+Handle invalid content safely.
+
+## 16. Audio output integration
+
+Expose existing libmpv audio-device capabilities through native application functionality.
+
+Support:
+
+- Default system audio output.
+- Available audio output devices.
+- Explicit device selection.
+- Output device changes.
+- Bluetooth audio connections.
+- Audio device removal.
+- Default device changes.
+- Audio recovery after device disconnection.
+
+Persist appropriate device preferences.
+
+Avoid binding permanently to a device that is no longer available.
+
+Handle fallback to a valid output device gracefully.
+
+Do not introduce unnecessary custom audio processing.
+
+Do not change the user's system-wide default audio device without explicit intent.
+
+## 17. Native notifications
+
+Implement optional native desktop notifications.
+
+Useful notification categories may include:
+
+- New uploads from subscribed channels.
+- Upcoming live streams or premieres.
+- Important background operation failures.
+- Application update availability when the update subsystem is implemented.
+
+Provide per-category preferences.
+
+Do not enable intrusive notifications by default.
+
+Avoid duplicate notifications and excessive polling.
+
+Use the existing subscription refresh infrastructure.
+
+Ensure notification actions open the correct application destination.
+
+Avoid exposing sensitive viewing activity on the lock screen or in notifications when private-session settings prohibit it.
+
+Do not add notifications for routine playback actions.
+
+## 18. Power management
+
+Implement appropriate operating-system power integration.
+
+While actively displaying video, prevent unwanted display sleep where permitted and enabled.
+
+For background audio playback, do not keep the display awake unnecessarily.
+
+Respect explicit system sleep, lock, shutdown, and user power settings.
+
+Release power-management requests when:
+
+- Playback pauses or stops.
+- Video ends.
+- The active presentation mode changes.
+- The application exits.
+- The user disables the relevant setting.
+
+Handle application errors without leaving unnecessary sleep-prevention requests active.
+
+Integrate with existing Phase 4 performance and battery-saving profiles.
+
+Do not modify system-wide power plans.
+
+Do not prevent the user from manually putting the computer to sleep.
+
+## 19. Suspend and resume handling
+
+Handle operating-system lifecycle events, including:
+
+- System sleep.
+- System wake.
+- Session lock.
+- Session unlock.
+- Display sleep.
+- Display reconnection.
+- Network reconnection.
+
+Ensure playback resources remain valid or recover safely.
+
+Refresh expired stream URLs when necessary using existing recovery infrastructure.
+
+Restore the correct playback position.
+
+Handle audio-device and graphics-context changes.
+
+Do not automatically resume playback after system wake unless the previous playback state and user preferences justify it.
+
+Avoid duplicate background tasks after resume.
+
+## 20. Window management
+
+Improve native window behavior.
+
+Support:
+
+- Normal window mode.
+- Maximized mode.
+- Fullscreen mode.
+- Always-on-top option.
+- Restoring previous window geometry.
+- Safe minimum window size.
+- Multi-monitor movement.
+- DPI-aware scaling.
+- Display hotplug handling.
+- Restoring windows that were positioned on disconnected monitors.
+
+Prevent windows from becoming inaccessible or appearing entirely outside the visible display area.
+
+Handle different monitor refresh rates.
+
+Avoid unnecessary player recreation during window resizing.
+
+Use native window features where appropriate.
+
+Do not implement the final custom title bar, window chrome, or visual redesign during this phase.
+
+## 21. Drag, resize, and rendering correctness
+
+Test native window operations against the existing OpenGL rendering pipeline.
+
+Verify:
+
+- Stable rendering during window movement.
+- Rapid resizing.
+- Maximizing and restoring.
+- Fullscreen transitions.
+- Moving between monitors.
+- Picture-in-picture transitions.
+- Changes in display DPI.
+- Changes in refresh rate.
+- Minimize and restore.
+
+Ensure no graphics-resource leaks, crashes, or repeated decoder initialization.
+
+Preserve hardware acceleration.
+
+Do not introduce continuous repainting when all windows are idle.
+
+## 22. Launch at startup
+
+Evaluate an optional launch-at-login feature.
+
+If implemented:
+
+- Make it explicitly opt-in.
+- Allow users to disable it easily.
+- Respect minimized-start preferences.
+- Avoid requesting administrative privileges unnecessarily.
+- Use supported platform mechanisms.
+- Avoid hidden background playback on startup.
+
+Do not silently add startup entries.
+
+Ensure uninstalling the application removes any startup registration created by it.
+
+Installer-related cleanup may be finalized during Phase 8.
+
+## 23. Discord Rich Presence
+
+Evaluate optional Discord Rich Presence integration only after essential desktop features are complete.
+
+If implemented:
+
+- Make it disabled by default.
+- Display the current video title and appropriate channel information.
+- Support playback state where practical.
+- Avoid exposing private-session activity.
+- Clear presence when disabled or playback ends.
+- Handle Discord not being installed or running.
+- Avoid aggressive polling.
+- Isolate external integration failures.
+
+Do not introduce heavyweight dependencies for this optional feature.
+
+Do not transmit sensitive viewing information without user consent.
+
+## 24. Accessibility foundations
+
+Establish functional accessibility requirements before Phase 9.
+
+Ensure:
+
+- Keyboard navigation.
+- Visible keyboard focus.
+- Logical tab order.
+- Meaningful accessible names.
+- Keyboard operation of playback controls.
+- Accessible system tray and native menus where supported.
+- Compatibility with display scaling.
+- Support for reduced-motion preferences where practical.
+
+Investigate accessibility support available through the current egui and platform integration.
+
+Do not claim full screen-reader compatibility without testing.
+
+Document limitations.
+
+Reserve comprehensive visual accessibility refinement for Phase 9.
+
+## 25. Persistent desktop preferences
+
+Integrate new desktop settings with the existing Phase 5 storage infrastructure.
+
+Persist appropriate preferences for:
+
+- Media control integration.
+- System tray behavior.
+- Close and minimize behavior.
+- Background playback.
+- Picture-in-picture geometry.
+- Always-on-top behavior.
+- Keyboard shortcuts.
+- Audio output devices.
+- Notifications.
+- Power management.
+- Startup behavior.
+- Discord integration.
+- Window placement.
+
+Validate stored settings.
+
+Separate global and profile-specific preferences appropriately.
+
+Use batched or debounced writes.
+
+Do not create a separate redundant configuration database.
+
+## 26. Security and privacy
+
+Preserve all previous security improvements.
+
+Audit:
+
+- Native callback lifetimes.
+- Platform FFI safety.
+- Local IPC.
+- Global shortcut registration.
+- Protocol handlers.
+- External URL parsing.
+- Notification actions.
+- Clipboard operations.
+- Startup registration.
+- System media metadata.
+- External service integrations.
+
+Do not expose authentication credentials, signed media URLs, or private data.
+
+Do not introduce unrestricted command execution through deep links, IPC, or command-line arguments.
+
+Ensure private sessions suppress externally published playback activity when required.
+
+Release registered callbacks, hooks, timers, and operating-system handles on shutdown.
+
+Do not weaken operating-system security settings.
+
+## 27. Performance preservation
+
+Ensure platform integrations do not compromise Phase 4 optimizations.
+
+Measure:
+
+- Idle CPU consumption.
+- Background CPU consumption.
+- RAM usage.
+- Thread count.
+- Handle count.
+- GPU utilization.
+- GPU memory usage.
+- Startup time.
+- Picture-in-picture resource consumption.
+- Background audio resource consumption.
+- Application shutdown latency.
+
+Avoid permanent polling loops.
+
+Prefer operating-system events and existing application notifications.
+
+Do not initialize optional integrations before they are enabled or required.
+
+Do not create additional active decoders for secondary windows.
+
+Ensure native integrations do not introduce noticeable playback stuttering.
+
+## 28. Cross-platform boundaries
+
+Windows is the primary implementation and verification target.
+
+Keep platform-independent application logic separate from Windows-specific functionality.
+
+Evaluate suitable platform equivalents for future support:
+
+- Windows SMTC.
+- Linux MPRIS.
+- macOS media-session and remote-command APIs.
+- Native tray mechanisms.
+- Platform-specific notification systems.
+- Platform-specific power-management APIs.
+
+Implement only features that can be verified or reasonably supported in the current environment.
+
+Do not fabricate Linux or macOS compatibility claims.
+
+Provide safe unsupported-platform behavior.
+
+Do not introduce empty implementations merely to claim cross-platform support.
+
+## 29. Functional UI integration
+
+Add only the necessary functional interfaces for desktop features.
+
+Include relevant settings for:
+
+- Background playback.
+- System tray.
+- Picture-in-picture.
+- Keyboard shortcuts.
+- Notifications.
+- Audio devices.
+- Power management.
+- Native media controls.
+
+Reuse existing UI components.
+
+Ensure every visible control actually works.
+
+Do not create placeholder settings or nonfunctional toggles.
+
+Do not introduce the final visual redesign, animation system, premium styling, or complete layout changes.
+
+All major UI/UX improvements remain reserved for Phase 9.
+
+## 30. Runtime verification
+
+Perform actual testing of:
+
+- System media keys.
+- Windows media controls.
+- Media metadata synchronization.
+- Rapid video switching.
+- Picture-in-picture creation and destruction.
+- PiP resizing and movement.
+- Fullscreen transitions.
+- Background playback.
+- Minimize and restore.
+- System tray controls.
+- Complete application shutdown.
+- Keyboard shortcut conflicts.
+- Text input focus.
+- Multiple application launches.
+- URL forwarding.
+- Malformed IPC messages.
+- Command-line arguments.
+- Drag-and-drop.
+- Audio device changes.
+- System sleep and wake.
+- Display changes.
+- Multi-monitor operation where available.
+- Notifications.
+- Private-session isolation.
+- Optional integration failures.
+
+Add targeted automated tests where possible.
+
+Use real runtime verification for features that cannot be adequately tested through unit tests.
+
+Do not fabricate test results.
+
+Clearly mark hardware-dependent or platform-dependent scenarios that could not be tested.
+
+## 31. Engineering constraints
+
+- Preserve every existing functional feature.
+- Preserve previous architecture and security improvements.
+- Preserve playback and networking reliability.
+- Preserve Phase 4 performance improvements.
+- Reuse Phase 5 persistence and Phase 6 feature infrastructure.
+- Retain the existing technology stack.
+- Keep modules small and cohesive.
+- Minimize new dependencies.
+- Avoid additional playback engines.
+- Avoid unnecessary GPU copies.
+- Avoid speculative abstractions.
+- Keep local ytm-rs reference files unmodified.
+- Do not implement unrelated features.
+- Do not redesign the complete UI.
+- Do not prematurely implement the updater or installer pipeline reserved for Phase 8.
+
+## 32. Completion report
+
+Run all required formatting, compilation, linting, testing, integration testing, and release-build checks.
+
+Update relevant project documentation.
+
+Report:
+
+- Implemented native desktop features.
+- Existing integrations that were improved.
+- Platform-specific architecture.
+- Supported keyboard shortcuts.
+- Picture-in-picture rendering architecture.
+- Background playback behavior.
+- Security and privacy considerations.
+- Resource consumption before and after implementation.
+- Runtime verification results.
+- Windows compatibility.
+- Untested Linux and macOS functionality.
+- Remaining platform limitations.
+- Installer-dependent integrations.
+- Recommended Phase 8 production readiness and distribution plan.
+
+Do not proceed to Phase 8 automatically.
+````
+
+### Work Done & Verified Outcomes
+
+- **Verdict:** `PENDING CI / WINDOWS RUNTIME` *(All Phase 7 code, unit tests, and documentation implemented with zero `Cargo.toml` / `Cargo.lock` edits; automated `cargo fmt`/`check`/`clippy`/`test`/`build` and live Windows desktop validation must run via GitHub Actions `windows-build.yml` and local Windows execution).*
+- **Platform Architecture (`src/platform/`):**
+  - Replaced monolithic `src/platform.rs` with 9 focused modules (`mod.rs`, `cli.rs`, `deeplink.rs`, `instance.rs`, `power.rs`, `autostart.rs`, `window.rs`, `discord.rs`, `win_shell.rs`, `events.rs`) keeping all Win32/WinRT/COM FFI strictly under `#[cfg(windows)]` with graceful non-Windows degradation.
+  - `win_shell.rs` runs a hidden event-driven `GetMessageW` window thread (`0%` idle CPU) hosting Windows 10/11 SMTC (`combase.dll` WinRT ABI + `AssertUnwindSafe` button handler), programmatic 32×32 RGBA tray icon (`Shell_NotifyIconW` + dynamic menu + `NIM_DELETE`), Win32 balloon notifications (`NIF_INFO` + click routing), `ITaskbarList3` progress bar, `WM_POWERBROADCAST`/`WM_WTSSESSION_CHANGE`/`WM_DISPLAYCHANGE`/`WM_APPCOMMAND`, optional `RegisterHotKey` global hotkeys (never global keyboard hooks), and explicit `read_clipboard_text()`.
+  - `power.rs` owns a thread-affine `SetThreadExecutionState` keep-awake worker (`Off` / `System` / `Display`), auto-clearing on pause/stop/exit; `window.rs` clamps saved window & PiP geometry onto current monitor work areas (`EnumDisplayMonitors`); `autostart.rs` and `deeplink.rs` manage opt-in per-user `HKCU` startup (`--autostart`) and `yt-rs://` protocol registration without touching browser `https://` defaults; `instance.rs` enforces local single-instance IPC (`\\.\pipe\yt-rs-v1-<16hex>` with `PIPE_REJECT_REMOTE_CLIENTS` on Windows; `0o700` Unix socket elsewhere; `2048`-byte bounded payload); `discord.rs` implements opt-in, disabled-by-default Discord Rich Presence over local IPC.
+- **Playback, PiP, Background Audio & Shortcuts (`src/mpv/player.rs`, `src/app/{desktop,shortcuts,state,actions,runner,library}.rs`, `src/storage/global.rs`, `src/ui/`, `src/main.rs`):**
+  - Single-decoder `PresentationMode` (`Main`, `MiniPlayer`, `PictureInPicture`, `BackgroundAudio`, `Fullscreen`) routes the single `GlVideoSurface` texture cleanly between Main and a native `eframe` immediate PiP viewport (`show_viewport_immediate`), supporting always-on-top, saved PiP geometry, and PiP playback while the main window is minimized/hidden.
+  - Background/audio-only mode calls `MpvPlayer::load_audio_only` / `set_video_enabled(false)` (`vid=no`, audio stream only) to avoid video download and decode when listening in the background.
+  - Centralized `ShortcutMap` (`src/app/shortcuts.rs`, 27 actions) handles defaults, conflict detection, text-input focus suppression, custom rebinding in `Library -> Desktop`, and optional global media hotkey specs; added right-click video context menu, hover scroll-wheel volume, back/forward mouse buttons, allowlisted drag-and-drop (`.json`, `.csv`, `.db`, `.ytdb`), and explicit `Paste Link` action.
+  - Persisted backward-compatible `DesktopConfig`, `CloseBehavior`, and `PipGeometry` inside `GlobalConfig` (`#[serde(default)]` + sanitized bounds) and added `Library -> Desktop` settings controls & close-behavior prompt.
+- **Security & Privacy Guarantees:**
+  - Private Session suppresses SMTC title/channel metadata, clears/blocks Discord Rich Presence, and suppresses non-critical notifications.
+  - No background clipboard polling (reads only on explicit `Paste Link`), no global keyboard hooks (`RegisterHotKey` only when opted in), strict `yt-rs://` / YouTube URL / IPC payload validation, and no modification of browser `https://` associations.
+- **Untested / Deferred Boundaries:**
+  - **Pending CI & Windows runtime checks:** `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, `cargo build --release --locked`, and interactive Windows validation (SMTC flyout, tray icon/menu, taskbar progress, multi-viewport PiP WGL rendering, suspend/resume, multi-monitor DPI, single-instance forwarding, HKCU autostart & `yt-rs://`).
+  - **Untested non-Windows platforms:** Linux/macOS compile paths degrade OS shell features cleanly by design and remain unbuilt/untested.
+  - **Deferred to Phase 8 / Phase 9:** Installer/MSIX/WiX packaging, signed `AppUserModelID` toast identity, auto-updater, and full visual redesign.
+
+---
+
+## Future Enhancement Phases (Phase 8+)
 
 Append each new phase below in the exact same format:
 
@@ -3333,5 +4212,5 @@ Append each new phase below in the exact same format:
 ```
 
 Planned upcoming milestones tracked in [ROADMAP.md](ROADMAP.md) & [PHASE6.md](PHASE6.md):
-- **Phase 7 — Native Desktop Integration:** OS media controls (SMTC), URL/file associations, single-instance routing, event-driven tray/power behavior.
+- **Phase 8 — Production Readiness, Packaging & Distribution:** Installer/uninstaller integration (Jump Lists, protocol & startup cleanup), updater pipeline, release packaging.
 - **Phase 9 — Full Native UI/UX Redesign:** Deferred until earlier platform/functionality phases conclude.

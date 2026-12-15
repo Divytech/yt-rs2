@@ -4,10 +4,12 @@ use std::path::PathBuf;
 use eframe::egui::{self, Color32, RichText, ScrollArea, Ui};
 
 use crate::api::{VideoCard, is_channel_id};
+use crate::mpv::AudioDeviceEntry;
+use crate::platform::events::PlatformCapabilities;
 use crate::storage::{
-    AutoplayPolicy, BackupSummary, COLLECTION_PAGE_SIZE, CollectionItem, CollectionKind,
-    CollectionSummary, GlobalConfig, HistoryEntry, LocalSubscription, ProfileSummary,
-    SearchHistoryItem, StorageStats, SubFeedItem, SubscriptionSort,
+    AutoplayPolicy, BackupSummary, COLLECTION_PAGE_SIZE, CloseBehavior, CollectionItem,
+    CollectionKind, CollectionSummary, GlobalConfig, HistoryEntry, LocalSubscription,
+    ProfileSummary, SearchHistoryItem, StorageStats, SubFeedItem, SubscriptionSort,
 };
 use crate::thumbs::ThumbCache;
 
@@ -53,6 +55,16 @@ pub struct LibraryPageProps<'a> {
     pub backups: &'a [BackupSummary],
     pub exports_dir: Option<&'a PathBuf>,
     pub storage_notice: Option<&'a str>,
+    pub desktop_caps: PlatformCapabilities,
+    pub shortcuts: &'a [(String, String, String)],
+    pub shortcut_conflicts: &'a [(String, String, String)],
+    pub rebinding_action_id: Option<&'a str>,
+    pub audio_devices: &'a [AudioDeviceEntry],
+    pub selected_audio_device: &'a str,
+    pub always_on_top: bool,
+    pub audio_only: bool,
+    pub startup_os_enabled: bool,
+    pub protocol_os_registered: bool,
 }
 
 pub fn library_page(
@@ -106,6 +118,7 @@ pub fn library_page(
             draw_collections_section(ui, props, form, acts);
         }
         LibrarySection::Storage => draw_storage_section(ui, props, form, acts),
+        LibrarySection::Desktop => draw_desktop_section(ui, props, acts),
     }
 }
 
@@ -1158,5 +1171,373 @@ fn draw_storage_section(
                     }
                 });
             }
+        });
+}
+
+fn draw_desktop_section(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    let d = &props.global_cfg.desktop;
+    let caps = props.desktop_caps;
+
+    ScrollArea::vertical()
+        .id_salt("lib-desktop-scroll")
+        .show(ui, |ui| {
+            ui.heading("Desktop Integrations & Window Behavior");
+            ui.label(
+                RichText::new(if caps.windows_shell {
+                    "Platform: Windows native shell active (SMTC, Tray, Taskbar, Power Keep-Awake, HKCU Startup/Protocol, Named-Pipe IPC)."
+                } else {
+                    "Platform: Non-Windows build — in-app PiP, Audio-Only, Shortcuts, Drag-Drop, and Unix IPC active; Windows shell features degrade cleanly."
+                })
+                .size(11.5)
+                .color(Color32::from_gray(165)),
+            );
+            ui.add_space(6.0);
+
+            ui.horizontal_wrapped(|ui| {
+                let mut smtc = d.smtc_enabled;
+                if ui
+                    .add_enabled(
+                        caps.smtc,
+                        egui::Checkbox::new(&mut smtc, "OS Media Controls (Windows SMTC)"),
+                    )
+                    .on_hover_text(
+                        "Expose title/channel/play-pause/next/prev to Windows media flyout & headset keys; suppressed in Private Session",
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetSmtcEnabled(smtc));
+                }
+
+                let mut tb = d.taskbar_progress;
+                if ui
+                    .add_enabled(
+                        caps.taskbar,
+                        egui::Checkbox::new(&mut tb, "Taskbar Playback Progress"),
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetTaskbarProgress(tb));
+                }
+
+                let mut tray = d.tray_enabled;
+                if ui
+                    .add_enabled(
+                        caps.tray,
+                        egui::Checkbox::new(&mut tray, "System Tray Icon"),
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetTrayEnabled(tray));
+                }
+            });
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label("When clicking main window Close (X):");
+                for behavior in CloseBehavior::ALL {
+                    let enabled =
+                        behavior != CloseBehavior::MinimizeToTray || (d.tray_enabled && caps.tray);
+                    ui.add_enabled_ui(enabled, |ui| {
+                        if ui
+                            .selectable_label(d.close_behavior == behavior, behavior.label())
+                            .clicked()
+                        {
+                            acts.push(UiAction::SetCloseBehavior(behavior));
+                        }
+                    });
+                }
+            });
+
+            ui.horizontal_wrapped(|ui| {
+                let mut on_top = props.always_on_top;
+                if ui.checkbox(&mut on_top, "Main Window Always on Top").changed() {
+                    acts.push(UiAction::ToggleAlwaysOnTop);
+                }
+                let mut pip_top = d.pip_always_on_top;
+                if ui
+                    .checkbox(&mut pip_top, "Picture-in-Picture Always on Top")
+                    .changed()
+                {
+                    acts.push(UiAction::SetPipAlwaysOnTop(pip_top));
+                }
+                let mut wheel = d.scroll_wheel_volume;
+                if ui
+                    .checkbox(&mut wheel, "Mouse Wheel Adjusts Volume Over Video")
+                    .changed()
+                {
+                    acts.push(UiAction::SetScrollWheelVolume(wheel));
+                }
+                let mut reduced = d.reduced_motion;
+                if ui.checkbox(&mut reduced, "Reduced Motion").changed() {
+                    acts.push(UiAction::SetReducedMotion(reduced));
+                }
+            });
+
+            ui.separator();
+            ui.heading("Audio, Background Playback & Power Management");
+            ui.horizontal_wrapped(|ui| {
+                let mut audio_only = props.audio_only;
+                if ui
+                    .checkbox(
+                        &mut audio_only,
+                        "Audio-Only Mode (downloads audio stream only; vid=no)",
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::ToggleAudioOnly);
+                }
+                let mut bg = props.background_playback;
+                if ui
+                    .checkbox(&mut bg, "Continue Audio When Minimized / Hidden")
+                    .changed()
+                {
+                    acts.push(UiAction::SetBackgroundPlayback(bg));
+                }
+            });
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Preferred Audio Output Device:");
+                ui.menu_button(
+                    props
+                        .audio_devices
+                        .iter()
+                        .find(|dev| dev.name == props.selected_audio_device)
+                        .map_or(props.selected_audio_device, |dev| dev.description.as_str()),
+                    |ui| {
+                        if ui
+                            .selectable_label(
+                                props.selected_audio_device == "auto",
+                                "Autoselect (OS Default)",
+                            )
+                            .clicked()
+                        {
+                            acts.push(UiAction::SelectAudioDevice("auto".into()));
+                            ui.close();
+                        }
+                        for dev in props.audio_devices {
+                            if ui
+                                .selectable_label(
+                                    props.selected_audio_device == dev.name,
+                                    &dev.description,
+                                )
+                                .clicked()
+                            {
+                                acts.push(UiAction::SelectAudioDevice(dev.name.clone()));
+                                ui.close();
+                            }
+                        }
+                    },
+                );
+                if ui.button("Refresh Audio Devices").clicked() {
+                    acts.push(UiAction::RefreshAudioDevices);
+                }
+            });
+
+            ui.horizontal_wrapped(|ui| {
+                let mut awake = d.keep_display_awake;
+                if ui
+                    .add_enabled(
+                        caps.keep_awake,
+                        egui::Checkbox::new(&mut awake, "Keep Display Awake During Video Playback"),
+                    )
+                    .on_hover_text(
+                        "Automatically released when paused, stopped, or in audio-only mode",
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetKeepDisplayAwake(awake));
+                }
+                let mut lock_pause = d.pause_on_screen_lock;
+                if ui
+                    .add_enabled(
+                        caps.windows_shell,
+                        egui::Checkbox::new(&mut lock_pause, "Pause Video on Screen Lock"),
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetPauseOnScreenLock(lock_pause));
+                }
+            });
+
+            ui.separator();
+            ui.heading("Opt-In Notifications (Disabled by Default)");
+            ui.label(
+                RichText::new(
+                    "All notifications are suppressed automatically during Private Session.",
+                )
+                .size(11.5)
+                .color(Color32::from_gray(155)),
+            );
+            ui.horizontal_wrapped(|ui| {
+                let mut notif = d.notifications_enabled;
+                if ui
+                    .add_enabled(
+                        caps.notifications,
+                        egui::Checkbox::new(&mut notif, "Enable Desktop Notifications"),
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetNotificationsEnabled(notif));
+                }
+                let mut up = d.notify_new_uploads;
+                if ui
+                    .add_enabled(
+                        caps.notifications && d.notifications_enabled,
+                        egui::Checkbox::new(&mut up, "New Subscription Uploads"),
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetNotifyNewUploads(up));
+                }
+                let mut live = d.notify_live_premieres;
+                if ui
+                    .add_enabled(
+                        caps.notifications && d.notifications_enabled,
+                        egui::Checkbox::new(&mut live, "Live / Premieres"),
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetNotifyLivePremieres(live));
+                }
+                let mut err = d.notify_background_errors;
+                if ui
+                    .add_enabled(
+                        caps.notifications && d.notifications_enabled,
+                        egui::Checkbox::new(&mut err, "Background Playback Errors"),
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetNotifyBackgroundErrors(err));
+                }
+            });
+
+            ui.separator();
+            ui.heading("System Integration & Optional Extras (Opt-In, User-Scoped)");
+            ui.horizontal_wrapped(|ui| {
+                let mut single = d.single_instance;
+                if ui
+                    .checkbox(
+                        &mut single,
+                        "Single-Instance Mode (forward CLI/links to running window)",
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetSingleInstance(single));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let mut startup = props.startup_os_enabled;
+                if ui
+                    .add_enabled(
+                        caps.startup,
+                        egui::Checkbox::new(&mut startup, "Launch yt-rs at User Login (HKCU Run)"),
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetLaunchAtStartup(startup));
+                }
+                let mut start_min = d.start_minimized;
+                if ui
+                    .add_enabled(
+                        caps.startup && props.startup_os_enabled,
+                        egui::Checkbox::new(&mut start_min, "Start Minimized / Tray on Auto-Start"),
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetStartMinimized(start_min));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let mut proto = props.protocol_os_registered;
+                if ui
+                    .add_enabled(
+                        caps.protocol,
+                        egui::Checkbox::new(&mut proto, "Register yt-rs:// Custom Protocol (HKCU)"),
+                    )
+                    .on_hover_text(
+                        "Registers only yt-rs:// for the current user; never modifies https:// or browser defaults",
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetProtocolRegistered(proto));
+                }
+                let mut rpc = d.discord_rpc_enabled;
+                if ui
+                    .add_enabled(
+                        caps.discord_ipc,
+                        egui::Checkbox::new(
+                            &mut rpc,
+                            "Discord Rich Presence (Local IPC, Off Default)",
+                        ),
+                    )
+                    .on_hover_text(
+                        "Disabled by default; automatically cleared during Private Session",
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetDiscordRpcEnabled(rpc));
+                }
+            });
+
+            ui.separator();
+            ui.heading("Keyboard Shortcuts");
+            ui.horizontal_wrapped(|ui| {
+                let mut global_hk = d.global_hotkeys_enabled;
+                if ui
+                    .add_enabled(
+                        caps.global_hotkeys,
+                        egui::Checkbox::new(
+                            &mut global_hk,
+                            "Enable Optional OS Global Hotkeys (Ctrl+Alt+K/N/P, Ctrl+Shift+P/A/T)",
+                        ),
+                    )
+                    .on_hover_text(
+                        "Uses Win32 RegisterHotKey (never installs keyboard hooks); media keys work via SMTC without this",
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetGlobalHotkeysEnabled(global_hk));
+                }
+                if ui.button("Reset Shortcuts to Defaults").clicked() {
+                    acts.push(UiAction::ResetShortcuts);
+                }
+            });
+            if !props.shortcut_conflicts.is_empty() {
+                for (a, b, combo) in props.shortcut_conflicts {
+                    ui.colored_label(
+                        Color32::from_rgb(240, 170, 95),
+                        format!("Shortcut conflict on [{combo}]: {a} and {b}"),
+                    );
+                }
+            }
+            if let Some(reb) = props.rebinding_action_id {
+                ui.colored_label(
+                    Color32::from_rgb(130, 200, 245),
+                    format!(
+                        "Listening for new key combination for '{reb}'... (Press Esc to cancel)"
+                    ),
+                );
+            }
+            egui::Grid::new("shortcuts-grid")
+                .striped(true)
+                .num_columns(3)
+                .spacing([14.0, 4.0])
+                .show(ui, |ui| {
+                    ui.strong("Action");
+                    ui.strong("Shortcut");
+                    ui.strong("");
+                    ui.end_row();
+                    for (id, label, combo) in props.shortcuts {
+                        ui.label(label);
+                        ui.monospace(combo);
+                        let is_rebinding = props.rebinding_action_id == Some(id.as_str());
+                        if ui
+                            .small_button(if is_rebinding { "Press key..." } else { "Rebind" })
+                            .clicked()
+                        {
+                            acts.push(UiAction::BeginShortcutRebind(id.clone()));
+                        }
+                        ui.end_row();
+                    }
+                });
         });
 }

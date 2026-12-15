@@ -1,3 +1,13 @@
+pub mod autostart;
+pub mod cli;
+pub mod deeplink;
+pub mod discord;
+pub mod events;
+pub mod instance;
+pub mod power;
+pub mod win_shell;
+pub mod window;
+
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -302,4 +312,22 @@ pub fn read_youtube_cookies(
         })
         .map(|c| format!("{}={}", c.name(), c.value()))
         .collect())
+}
+
+/// Reads plain UTF-8 text from the OS clipboard strictly on explicit user action (never polled).
+pub fn read_clipboard_text() -> Option<String> {
+    #[cfg(windows)]
+    {
+        win_shell::read_clipboard_text()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Encodes a Rust string as a NUL-terminated UTF-16 buffer for Win32 wide APIs.
+#[cfg(windows)]
+pub(crate) fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
 }

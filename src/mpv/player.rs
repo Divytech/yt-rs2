@@ -486,6 +486,72 @@ impl MpvPlayer {
         }
     }
 
+    /// Enables or disables video decoding in libmpv (`vid=auto` vs `vid=no`).
+    pub fn set_video_enabled(&self, enabled: bool) {
+        let val = if enabled { c"auto" } else { c"no" };
+        // SAFETY: Static NUL-terminated property strings copied synchronously by mpv.
+        unsafe {
+            (self.core.api.set_property_string)(self.core.mpv, c"vid".as_ptr(), val.as_ptr());
+        }
+    }
+
+    /// Loads only an audio stream with video decoding disabled (`vid=no`) so no video bytes are
+    /// downloaded or decoded in dedicated Audio-Only mode.
+    pub fn load_audio_only(
+        &mut self,
+        audio_url: &str,
+        audio_size: Option<u64>,
+        audio_bitrate: u64,
+        is_live: bool,
+    ) -> Result<(String, u64), String> {
+        let stream_epoch = self.streams.bump_epoch();
+        self.observed.buffered_ranges.clear();
+        self.observed.time_pos = 0.0;
+        self.observed.duration = 0.0;
+        self.observed.width = 0;
+        self.observed.height = 0;
+        self.observed_ranges_dirty = true;
+        self.observed_dirty = true;
+        self.set_video_enabled(false);
+
+        let mut list = MpvNodeList {
+            num: 0,
+            values: null_mut(),
+            keys: null_mut(),
+        };
+        let mut arr = MpvNode {
+            u: MpvNodeValue {
+                list: &raw mut list,
+            },
+            format: MPV_FORMAT_NODE_ARRAY,
+        };
+        // SAFETY: Empty node array clears any previous external `audio-files` list.
+        let _ = unsafe {
+            (self.core.api.set_property)(
+                self.core.mpv,
+                c"audio-files".as_ptr(),
+                MPV_FORMAT_NODE,
+                (&raw mut arr).cast(),
+            )
+        };
+
+        let audio_uri = self.resolve_uri(audio_url, audio_size, false, audio_bitrate, is_live);
+        let c_url = CString::new(audio_uri.as_str()).map_err(|e| e.to_string())?;
+        let args = [
+            c"loadfile".as_ptr(),
+            c_url.as_ptr(),
+            c"replace".as_ptr(),
+            null(),
+        ];
+        // SAFETY: `args` is NULL-terminated and valid for the duration of `mpv_command`.
+        let rc = unsafe { (self.core.api.command)(self.core.mpv, args.as_ptr()) };
+        if rc < 0 {
+            Err(format!("mpv audio-only loadfile: {}", self.core.api.err(rc)))
+        } else {
+            Ok((audio_uri, stream_epoch))
+        }
+    }
+
     pub fn set_paused(&self, paused: bool) {
         self.streams.set_paused(paused);
         let mut flag: c_int = i32::from(paused);

@@ -8,7 +8,9 @@ use crate::api::{
 };
 use crate::backend::BrowseTab;
 use crate::mpv::{AudioDeviceEntry, PlaybackStatus, ToneMapping};
-use crate::storage::{AutoplayPolicy, CollectionKind, RepeatMode, SubscriptionSort};
+use crate::storage::{
+    AutoplayPolicy, CloseBehavior, CollectionKind, RepeatMode, SubscriptionSort,
+};
 use crate::streams::net::{BufferProfile, PowerMode};
 use crate::streams::quality::{AudioTrackChoice, QualityMode};
 
@@ -20,6 +22,7 @@ pub enum LibrarySection {
     WatchLater,
     Favorites,
     Storage,
+    Desktop,
 }
 
 impl LibrarySection {
@@ -32,13 +35,14 @@ impl LibrarySection {
         }
     }
 
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::History,
         Self::Subscriptions,
         Self::Playlists,
         Self::WatchLater,
         Self::Favorites,
         Self::Storage,
+        Self::Desktop,
     ];
 
     pub fn label(self) -> &'static str {
@@ -49,6 +53,7 @@ impl LibrarySection {
             Self::WatchLater => tr!(library_watch_later_2),
             Self::Favorites => tr!(library_favorites_2),
             Self::Storage => tr!(library_storage_data),
+            Self::Desktop => "Desktop & Shortcuts",
         }
     }
 }
@@ -353,6 +358,36 @@ pub enum UiAction {
     CreateBackupNow,
     RestoreBackupFile(PathBuf),
     DeleteBackupFile(String),
+
+    // Phase 7: Native desktop integrations
+    TogglePip,
+    ReturnFromPip,
+    ToggleAudioOnly,
+    ToggleAlwaysOnTop,
+    SetPipAlwaysOnTop(bool),
+    FocusSearchBar,
+    PasteAndOpenLink,
+    ConfirmExitApp,
+    SetSmtcEnabled(bool),
+    SetTrayEnabled(bool),
+    SetCloseBehavior(CloseBehavior),
+    SetTaskbarProgress(bool),
+    SetKeepDisplayAwake(bool),
+    SetPauseOnScreenLock(bool),
+    SetScrollWheelVolume(bool),
+    SetSingleInstance(bool),
+    SetGlobalHotkeysEnabled(bool),
+    BeginShortcutRebind(String),
+    ResetShortcuts,
+    SetNotificationsEnabled(bool),
+    SetNotifyNewUploads(bool),
+    SetNotifyLivePremieres(bool),
+    SetNotifyBackgroundErrors(bool),
+    SetLaunchAtStartup(bool),
+    SetStartMinimized(bool),
+    SetProtocolRegistered(bool),
+    SetDiscordRpcEnabled(bool),
+    SetReducedMotion(bool),
 }
 
 impl UiAction {
@@ -427,6 +462,8 @@ pub struct WatchControls<'a> {
     pub repeat_mode: RepeatMode,
     pub autoplay_policy: AutoplayPolicy,
     pub fullscreen: bool,
+    pub pip_open: bool,
+    pub audio_only: bool,
     pub volume: f64,
     pub speed: f64,
     pub loudnorm: bool,

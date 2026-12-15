@@ -29,8 +29,15 @@ Phase 5 adds the local library and persistent storage on top of the existing pla
 
 The discovery, playlist, queue, and Watch expansion is tracked in the [Phase 6 feature audit](PHASE6.md). The matrix records verified behavior, backend constraints, and incomplete capabilities. Windows runtime measurements are in [BENCHMARKS.md](BENCHMARKS.md).
 
-## Phase 7 — Native Desktop Integration (recommended plan)
+## Phase 7 — Native Desktop Integrations (`Implemented — Pending CI & Windows Runtime Verification`)
 
-1. Register platform media controls through the existing playback lifecycle and verify play, pause, seek, and video metadata.
-2. Add optional YouTube URL associations and single-instance delivery using typed navigation targets.
-3. Evaluate native tray and power behavior with explicit preferences and compare idle resource use before enabling periodic work.
+- Modularized `src/platform/` (`cli`, `deeplink`, `instance`, `power`, `autostart`, `window`, `discord`, `win_shell`, `events`) with zero dependency changes (`Cargo.toml`/`Cargo.lock` untouched).
+- Added Windows SMTC & hardware media keys, event-driven system tray & taskbar progress, Win32 balloon notifications, thread-affine keep-awake & suspend/lock/display handling, opt-in `HKCU` autostart and `yt-rs://` deep links, local single-instance IPC, multi-monitor window clamping, opt-in Discord Rich Presence, centralized `ShortcutMap` + rebind UI, single-decoder `PresentationMode` + native PiP viewport, audio-only playback (`MpvPlayer::load_audio_only`), drag-and-drop / explicit `Paste Link`, and persistent `DesktopConfig` in `Library -> Desktop`.
+- Pending GitHub Actions `windows-build.yml` (`fmt`, `clippy`, `test`, release build) and live Windows desktop verification.
+
+## Phase 8 — Packaging, Distribution, Auto-Updates & Production Readiness (Recommended Next)
+
+1. Bundle signed Windows installer / portable release layout (`yt-rs.exe` + verified `libmpv-2.dll`, Start Menu shortcut with stable `AppUserModelID` for modern Windows Toast notifications, clean uninstall removing `HKCU` autostart & `yt-rs://` keys).
+2. Add opt-in release update checker (signed manifest / checksum verification, never silent auto-execution) and crash-report / diagnostic bundle export.
+3. Expand CI release pipeline with versioned tags, SHA-256 checksums, and repeatable Windows smoke tests before Phase 9 UI polish.
+

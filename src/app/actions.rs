@@ -5,6 +5,7 @@ use crate::api::{
     parse_youtube_link, sanitize_external_https_url,
 };
 use crate::backend::BrowseTab;
+use crate::platform::deeplink::{DeepLinkTarget, parse_deep_link};
 use crate::storage::{AutoplayPolicy, QueueEntry, RepeatMode};
 use crate::streams::net::PowerMode;
 use crate::streams::quality::QualityMode;
@@ -22,6 +23,7 @@ pub fn parse_initial_route(args: &[String]) -> Route {
                 "watchlater" => Some(LibrarySection::WatchLater),
                 "favorites" => Some(LibrarySection::Favorites),
                 "storage" => Some(LibrarySection::Storage),
+                "desktop" => Some(LibrarySection::Desktop),
                 _ => None,
             };
             if let Some(section) = section {
@@ -30,6 +32,9 @@ pub fn parse_initial_route(args: &[String]) -> Route {
         }
         if let Some(q) = env_route.strip_prefix("search:") {
             return Route::Search(q.to_owned());
+        }
+        if let Some(DeepLinkTarget::Open(link)) = parse_deep_link(&env_route) {
+            return link_route(link);
         }
         if let Some(link) = env_route
             .strip_prefix("watch:")
@@ -57,6 +62,11 @@ pub fn parse_initial_route(args: &[String]) -> Route {
     let trimmed = joined.trim();
     if trimmed.is_empty() {
         Route::Feed(BrowseTab::Home)
+    } else if let Some(dl) = parse_deep_link(trimmed) {
+        match dl {
+            DeepLinkTarget::Open(link) => link_route(link),
+            DeepLinkTarget::EnqueueVideo(_) => Route::Queue,
+        }
     } else if let Some(link) = parse_youtube_link(trimmed) {
         link_route(link)
     } else {
@@ -361,15 +371,18 @@ impl YtApp {
                 }
                 UiAction::SelectAudioDevice(dev) => {
                     self.selected_audio_device = dev.clone();
+                    self.global_cfg.desktop.preferred_audio_device = dev.clone();
                     if let Some(mpv) = &self.mpv {
                         mpv.set_audio_device(&dev);
                     }
+                    self.save_global_config_now();
                 }
                 UiAction::RefreshAudioDevices => {
                     self.ensure_mpv();
                     if let Some(mpv) = &self.mpv {
                         self.audio_devices = mpv.audio_devices();
                     }
+                    self.ensure_valid_audio_device();
                 }
                 UiAction::FrameStep(forward) => {
                     if self.watch.is_some() {
@@ -681,111 +694,70 @@ impl YtApp {
                     let route = self.current_route().clone();
                     self.activate_route(route, ctx);
                 }
-                other => self.handle_library_action(other, ctx),
+                other => {
+                    if let Some(unhandled) = self.handle_desktop_action(other, ctx) {
+                        self.handle_library_action(unhandled, ctx);
+                    }
+                }
             }
         }
     }
 
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context, acts: &mut Vec<UiAction>) {
+        if self.capture_shortcut_rebind(ctx) {
+            return;
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        let mut close_dialog = false;
+        let mut matched_actions = Vec::new();
+        let mut seek_pct = None;
+        let mut exit_fullscreen = false;
         ctx.input(|i| {
-            if i.modifiers.alt && i.key_pressed(Key::ArrowLeft) {
-                acts.push(UiAction::Back);
+            if i.key_pressed(Key::Escape) {
+                if self.desktop.close_dialog_open {
+                    close_dialog = true;
+                } else if self.fullscreen {
+                    exit_fullscreen = true;
+                }
+                return;
             }
-            if i.modifiers.alt && i.key_pressed(Key::ArrowRight) {
-                acts.push(UiAction::Forward);
-            }
-            if i.modifiers.shift && i.key_pressed(Key::N) {
-                acts.push(UiAction::NextQueue);
-            }
-            if i.modifiers.shift && i.key_pressed(Key::P) {
-                acts.push(UiAction::PrevQueue);
-            }
-            if self.watch.is_some() {
-                if i.key_pressed(Key::Space) || i.key_pressed(Key::K) {
-                    acts.push(UiAction::TogglePause);
-                }
-                if i.modifiers.shift && i.key_pressed(Key::ArrowLeft) {
-                    acts.push(UiAction::ChapterStep(false));
-                } else if i.key_pressed(Key::ArrowLeft) && !i.modifiers.alt {
-                    acts.push(UiAction::SeekRelative(-5.0));
-                }
-                if i.modifiers.shift && i.key_pressed(Key::ArrowRight) {
-                    acts.push(UiAction::ChapterStep(true));
-                } else if i.key_pressed(Key::ArrowRight) && !i.modifiers.alt {
-                    acts.push(UiAction::SeekRelative(5.0));
-                }
-                if i.key_pressed(Key::ArrowUp) && !i.modifiers.alt {
-                    acts.push(UiAction::SetVolume((self.volume + 5.0).min(100.0)));
-                }
-                if i.key_pressed(Key::ArrowDown) && !i.modifiers.alt {
-                    acts.push(UiAction::SetVolume((self.volume - 5.0).max(0.0)));
-                }
-                if i.key_pressed(Key::J) {
-                    acts.push(UiAction::SeekRelative(-10.0));
-                }
-                if i.key_pressed(Key::L) {
-                    acts.push(UiAction::SeekRelative(10.0));
-                }
-                if i.key_pressed(Key::M) {
-                    acts.push(UiAction::ToggleMute);
-                }
-                if i.key_pressed(Key::C)
-                    && let Some(w) = &self.watch
-                    && !w.streams.captions.is_empty()
-                {
-                    let next = if self.caption_track.is_some() {
-                        None
-                    } else {
-                        Some(0)
-                    };
-                    acts.push(UiAction::SelectCaption(next));
-                }
-                if self.status.seekable
-                    && self.status.duration > 1.0
-                    && !self.watch.as_ref().is_some_and(|w| w.streams.is_live)
-                {
-                    for (key, pct) in [
-                        (Key::Num0, 0.0),
-                        (Key::Num1, 0.1),
-                        (Key::Num2, 0.2),
-                        (Key::Num3, 0.3),
-                        (Key::Num4, 0.4),
-                        (Key::Num5, 0.5),
-                        (Key::Num6, 0.6),
-                        (Key::Num7, 0.7),
-                        (Key::Num8, 0.8),
-                        (Key::Num9, 0.9),
-                    ] {
-                        if i.key_pressed(key) && !i.modifiers.ctrl && !i.modifiers.alt {
-                            acts.push(UiAction::Seek(self.status.duration * pct));
-                        }
+            matched_actions = self.desktop.shortcuts.match_pressed(i);
+            if self.watch.is_some()
+                && self.status.seekable
+                && self.status.duration > 1.0
+                && !self.watch.as_ref().is_some_and(|w| w.streams.is_live)
+            {
+                for (key, pct) in [
+                    (Key::Num0, 0.0),
+                    (Key::Num1, 0.1),
+                    (Key::Num2, 0.2),
+                    (Key::Num3, 0.3),
+                    (Key::Num4, 0.4),
+                    (Key::Num5, 0.5),
+                    (Key::Num6, 0.6),
+                    (Key::Num7, 0.7),
+                    (Key::Num8, 0.8),
+                    (Key::Num9, 0.9),
+                ] {
+                    if i.key_pressed(key) && !i.modifiers.ctrl && !i.modifiers.alt {
+                        seek_pct = Some(pct);
                     }
                 }
-                if i.key_pressed(Key::OpenBracket) {
-                    acts.push(UiAction::SetSpeed((self.speed - 0.25).max(0.25)));
-                }
-                if i.key_pressed(Key::CloseBracket) {
-                    acts.push(UiAction::SetSpeed((self.speed + 0.25).min(2.0)));
-                }
-                if i.key_pressed(Key::Comma) {
-                    acts.push(UiAction::FrameStep(false));
-                }
-                if i.key_pressed(Key::Period) {
-                    acts.push(UiAction::FrameStep(true));
-                }
-                if i.key_pressed(Key::S) && !i.modifiers.ctrl && !i.modifiers.alt {
-                    acts.push(UiAction::TakeScreenshot);
-                }
-            }
-            if i.key_pressed(Key::F) && self.current_route().watch_id().is_some() {
-                acts.push(UiAction::ToggleFullscreen);
-            }
-            if i.key_pressed(Key::Escape) && self.fullscreen {
-                acts.push(UiAction::ToggleFullscreen);
             }
         });
+        if close_dialog {
+            self.desktop.close_dialog_open = false;
+        }
+        if exit_fullscreen {
+            acts.push(UiAction::ToggleFullscreen);
+        }
+        for action in matched_actions {
+            self.push_shortcut_action(action, acts);
+        }
+        if let Some(pct) = seek_pct {
+            acts.push(UiAction::Seek(self.status.duration * pct));
+        }
     }
 }

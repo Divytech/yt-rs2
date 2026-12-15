@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -6,6 +7,150 @@ use crate::error::AppError;
 use crate::platform;
 
 pub const GLOBAL_CONFIG_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseBehavior {
+    #[default]
+    Exit,
+    MinimizeToTray,
+    Ask,
+}
+
+impl CloseBehavior {
+    pub const ALL: [Self; 3] = [Self::Exit, Self::MinimizeToTray, Self::Ask];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Exit => "Exit completely",
+            Self::MinimizeToTray => "Minimize to system tray",
+            Self::Ask => "Ask every time",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PipGeometry {
+    pub width: f32,
+    pub height: f32,
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+}
+
+impl Default for PipGeometry {
+    fn default() -> Self {
+        Self {
+            width: 480.0,
+            height: 270.0,
+            x: None,
+            y: None,
+        }
+    }
+}
+
+impl PipGeometry {
+    pub fn sanitized(mut self) -> Self {
+        if !self.width.is_finite() || self.width < 260.0 || self.width > 1920.0 {
+            self.width = 480.0;
+        }
+        if !self.height.is_finite() || self.height < 160.0 || self.height > 1080.0 {
+            self.height = 270.0;
+        }
+        if let (Some(x), Some(y)) = (self.x, self.y)
+            && (!x.is_finite()
+                || !y.is_finite()
+                || !(-4000.0..=7680.0).contains(&x)
+                || !(-2000.0..=4320.0).contains(&y))
+        {
+            self.x = None;
+            self.y = None;
+        }
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DesktopConfig {
+    pub smtc_enabled: bool,
+    pub tray_enabled: bool,
+    pub close_behavior: CloseBehavior,
+    pub taskbar_progress: bool,
+    pub keep_display_awake: bool,
+    pub pause_on_screen_lock: bool,
+    pub always_on_top: bool,
+    pub pip_always_on_top: bool,
+    pub pip_geometry: PipGeometry,
+    pub scroll_wheel_volume: bool,
+    pub single_instance: bool,
+    pub global_hotkeys_enabled: bool,
+    pub custom_shortcuts: BTreeMap<String, String>,
+    pub preferred_audio_device: String,
+    pub notifications_enabled: bool,
+    pub notify_new_uploads: bool,
+    pub notify_live_premieres: bool,
+    pub notify_background_errors: bool,
+    pub launch_at_startup: bool,
+    pub start_minimized: bool,
+    pub protocol_registered: bool,
+    pub discord_rpc_enabled: bool,
+    pub reduced_motion: bool,
+}
+
+impl Default for DesktopConfig {
+    fn default() -> Self {
+        Self {
+            smtc_enabled: true,
+            tray_enabled: true,
+            close_behavior: CloseBehavior::Exit,
+            taskbar_progress: true,
+            keep_display_awake: true,
+            pause_on_screen_lock: true,
+            always_on_top: false,
+            pip_always_on_top: true,
+            pip_geometry: PipGeometry::default(),
+            scroll_wheel_volume: true,
+            single_instance: true,
+            global_hotkeys_enabled: false,
+            custom_shortcuts: BTreeMap::new(),
+            preferred_audio_device: "auto".to_owned(),
+            notifications_enabled: false,
+            notify_new_uploads: true,
+            notify_live_premieres: true,
+            notify_background_errors: true,
+            launch_at_startup: false,
+            start_minimized: false,
+            protocol_registered: false,
+            discord_rpc_enabled: false,
+            reduced_motion: false,
+        }
+    }
+}
+
+impl DesktopConfig {
+    pub fn sanitized(mut self) -> Self {
+        self.pip_geometry = self.pip_geometry.sanitized();
+        if self.preferred_audio_device.trim().is_empty()
+            || self.preferred_audio_device.len() > 256
+            || self.preferred_audio_device.chars().any(char::is_control)
+        {
+            self.preferred_audio_device = "auto".to_owned();
+        }
+        self.custom_shortcuts.retain(|k, v| {
+            !k.is_empty()
+                && k.len() <= 40
+                && !v.is_empty()
+                && v.len() <= 40
+                && !k.chars().any(char::is_control)
+                && !v.chars().any(char::is_control)
+        });
+        if !self.tray_enabled && self.close_behavior == CloseBehavior::MinimizeToTray {
+            self.close_behavior = CloseBehavior::Exit;
+        }
+        self
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowGeometry {
@@ -62,6 +207,7 @@ pub struct GlobalConfig {
     pub disk_thumb_budget_mb: u64,
     pub meta_cache_enabled: bool,
     pub auto_offline_fallback: bool,
+    pub desktop: DesktopConfig,
 }
 
 impl Default for GlobalConfig {
@@ -76,6 +222,7 @@ impl Default for GlobalConfig {
             disk_thumb_budget_mb: 64,
             meta_cache_enabled: true,
             auto_offline_fallback: true,
+            desktop: DesktopConfig::default(),
         }
     }
 }
@@ -91,6 +238,7 @@ impl GlobalConfig {
         self.window = self.window.sanitized();
         self.backup_retention = self.backup_retention.clamp(1, 30);
         self.disk_thumb_budget_mb = self.disk_thumb_budget_mb.clamp(8, 512);
+        self.desktop = self.desktop.sanitized();
         self
     }
 
@@ -132,6 +280,17 @@ mod tests {
             },
             backup_retention: 999,
             disk_thumb_budget_mb: 0,
+            desktop: DesktopConfig {
+                tray_enabled: false,
+                close_behavior: CloseBehavior::MinimizeToTray,
+                pip_geometry: PipGeometry {
+                    width: 10.0,
+                    height: 9999.0,
+                    x: Some(f32::INFINITY),
+                    y: Some(20.0),
+                },
+                ..Default::default()
+            },
             ..Default::default()
         };
         cfg = cfg.sanitized();
@@ -141,11 +300,16 @@ mod tests {
         assert!(cfg.window.x.is_none());
         assert_eq!(cfg.backup_retention, 30);
         assert_eq!(cfg.disk_thumb_budget_mb, 8);
+        assert_eq!(cfg.desktop.close_behavior, CloseBehavior::Exit);
+        assert_eq!(cfg.desktop.pip_geometry.width, 480.0);
+        assert!(cfg.desktop.pip_geometry.x.is_none());
 
         let tmp = std::env::temp_dir().join(format!("yt-rs-cfg-{}.json", std::process::id()));
         cfg.save(&tmp).unwrap();
         let loaded = GlobalConfig::load(&tmp);
         assert!(loaded.window.maximized);
+        assert!(!loaded.desktop.notifications_enabled);
+        assert!(!loaded.desktop.discord_rpc_enabled);
         let _ = std::fs::remove_file(&tmp);
     }
 }

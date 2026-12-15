@@ -36,6 +36,8 @@ pub struct NavBarProps<'a> {
     pub signing_in: bool,
     pub account_name: Option<&'a str>,
     pub suggestions: &'a [String],
+    pub focus_search: bool,
+    pub always_on_top: bool,
 }
 
 pub struct WatchPageProps<'a> {
@@ -106,6 +108,10 @@ pub struct WatchPageProps<'a> {
     pub abr_note: Option<&'a str>,
     pub recovery_attempts: u32,
     pub status_note: Option<&'a str>,
+    pub pip_open: bool,
+    pub audio_only: bool,
+    pub always_on_top: bool,
+    pub scroll_wheel_volume: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -119,20 +125,46 @@ pub fn video_viewport(
     sub_margin: f32,
     sub_alpha: u8,
     video_size_px: &mut [i32; 2],
+    volume: f64,
+    scroll_wheel_volume: bool,
+    paused: bool,
+    muted: bool,
+    pip_open: bool,
+    audio_only: bool,
+    always_on_top: bool,
+    video_id: Option<&str>,
     acts: &mut Vec<UiAction>,
 ) {
     let ppp = ui.ctx().pixels_per_point();
     let target_px = [(size.x * ppp).round() as i32, (size.y * ppp).round() as i32];
-    if target_px[0] > 0 && target_px[1] > 0 {
+    if target_px[0] > 0 && target_px[1] > 0 && !pip_open && !audio_only {
         *video_size_px = target_px;
     }
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
-    if let Some(id) = tex_id {
+    if audio_only {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Audio-Only Mode — Video stream disabled",
+            egui::FontId::proportional(15.0),
+            Color32::from_gray(200),
+        );
+    } else if pip_open {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Playing in Picture-in-Picture window (click to return)",
+            egui::FontId::proportional(15.0),
+            Color32::from_gray(200),
+        );
+    } else if let Some(id) = tex_id {
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         ui.painter().image(id, rect, uv, Color32::WHITE);
     }
-    if !caption_cues.is_empty()
+    if !audio_only
+        && !pip_open
+        && !caption_cues.is_empty()
         && let Some(sub) = active_caption(caption_cues, (time_pos.max(0.0) * 1000.0) as u64)
     {
         paint_caption_overlay_styled(ui, rect, &sub, sub_scale, sub_margin, sub_alpha);
@@ -140,8 +172,93 @@ pub fn video_viewport(
     if resp.double_clicked() {
         acts.push(UiAction::ToggleFullscreen);
     } else if resp.clicked() {
-        acts.push(UiAction::TogglePause);
+        if pip_open {
+            acts.push(UiAction::ReturnFromPip);
+        } else {
+            acts.push(UiAction::TogglePause);
+        }
     }
+    if scroll_wheel_volume && !pip_open && resp.hovered() {
+        let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+        if scroll_y.abs() >= 1.0 {
+            let step = if scroll_y > 0.0 { 5.0 } else { -5.0 };
+            acts.push(UiAction::SetVolume((volume + step).clamp(0.0, 100.0)));
+        }
+    }
+    resp.context_menu(|ui| {
+        if ui.button(if paused { "Play" } else { "Pause" }).clicked() {
+            acts.push(UiAction::TogglePause);
+            ui.close();
+        }
+        if ui.button(if muted { "Unmute" } else { "Mute" }).clicked() {
+            acts.push(UiAction::ToggleMute);
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .button(if pip_open {
+                "Return from Picture-in-Picture"
+            } else {
+                "Picture-in-Picture"
+            })
+            .clicked()
+        {
+            acts.push(if pip_open {
+                UiAction::ReturnFromPip
+            } else {
+                UiAction::TogglePip
+            });
+            ui.close();
+        }
+        if ui
+            .button(if audio_only {
+                "Switch to Video Mode"
+            } else {
+                "Audio-Only Mode"
+            })
+            .clicked()
+        {
+            acts.push(UiAction::ToggleAudioOnly);
+            ui.close();
+        }
+        if ui.button("Toggle Fullscreen").clicked() {
+            acts.push(UiAction::ToggleFullscreen);
+            ui.close();
+        }
+        if ui
+            .selectable_label(always_on_top, "Always on Top")
+            .clicked()
+        {
+            acts.push(UiAction::ToggleAlwaysOnTop);
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Capture Screenshot").clicked() {
+            acts.push(UiAction::TakeScreenshot);
+            ui.close();
+        }
+        if ui.button("Stats for Nerds").clicked() {
+            acts.push(UiAction::ToggleStats);
+            ui.close();
+        }
+        if let Some(vid) = video_id {
+            ui.separator();
+            if ui.button(tr!(phase6_copy_link)).clicked() {
+                acts.push(UiAction::CopyVideoLink {
+                    video_id: vid.to_owned(),
+                    start: None,
+                });
+                ui.close();
+            }
+            if ui.button(tr!(phase6_copy_timestamp)).clicked() {
+                acts.push(UiAction::CopyVideoLink {
+                    video_id: vid.to_owned(),
+                    start: Some(time_pos.max(0.0) as u64),
+                });
+                ui.close();
+            }
+        }
+    });
 }
 
 pub fn nav_bar(
@@ -173,7 +290,10 @@ pub fn nav_bar(
             if ui
                 .selectable_label(
                     props.active_library.is_some()
-                        && props.active_library != Some(LibrarySection::Storage),
+                        && !matches!(
+                            props.active_library,
+                            Some(LibrarySection::Storage | LibrarySection::Desktop)
+                        ),
                     tr!(library_library),
                 )
                 .clicked()
@@ -189,6 +309,16 @@ pub fn nav_bar(
             {
                 acts.push(UiAction::OpenLibrary(LibrarySection::Storage));
             }
+            if ui
+                .selectable_label(
+                    props.active_library == Some(LibrarySection::Desktop),
+                    "Desktop",
+                )
+                .on_hover_text("Desktop integration, tray, SMTC, PiP & keyboard shortcuts")
+                .clicked()
+            {
+                acts.push(UiAction::OpenLibrary(LibrarySection::Desktop));
+            }
 
             if ui.button(tr!(phase6_queue)).clicked() {
                 acts.push(UiAction::OpenQueue);
@@ -197,8 +327,11 @@ pub fn nav_bar(
             let edit = ui.add(
                 egui::TextEdit::singleline(search_input)
                     .desired_width(190.0)
-                    .hint_text("Search YouTube or paste link / ID"),
+                    .hint_text("Search YouTube or paste link / ID (Ctrl+F)"),
             );
+            if props.focus_search {
+                edit.request_focus();
+            }
             if edit.changed() {
                 acts.push(UiAction::EditSearch);
             }
@@ -206,6 +339,20 @@ pub fn nav_bar(
                 || (edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
             if submit && !search_input.trim().is_empty() {
                 acts.push(UiAction::SubmitSearch(search_input.trim().to_owned()));
+            }
+            if ui
+                .small_button("Paste Link")
+                .on_hover_text("Explicitly read clipboard and open a YouTube or yt-rs:// link")
+                .clicked()
+            {
+                acts.push(UiAction::PasteAndOpenLink);
+            }
+            if ui
+                .selectable_label(props.always_on_top, "Pin")
+                .on_hover_text("Keep main window Always on Top (Ctrl+Shift+T)")
+                .clicked()
+            {
+                acts.push(UiAction::ToggleAlwaysOnTop);
             }
 
             let hw_label = if props.hwdec_on {
@@ -284,6 +431,8 @@ pub fn mini_player_bar(
     video_id: String,
     title: &str,
     status: &PlaybackStatus,
+    pip_open: bool,
+    audio_only: bool,
     acts: &mut Vec<UiAction>,
 ) {
     egui::Panel::bottom("mini-bar").show(ui, |ui| {
@@ -302,6 +451,20 @@ pub fn mini_player_bar(
             }
             if ui.small_button("Next >").clicked() {
                 acts.push(UiAction::NextQueue);
+            }
+            if ui
+                .selectable_label(pip_open, "PiP")
+                .on_hover_text("Toggle Picture-in-Picture window")
+                .clicked()
+            {
+                acts.push(UiAction::TogglePip);
+            }
+            if ui
+                .selectable_label(audio_only, "Audio")
+                .on_hover_text("Toggle Audio-Only mode")
+                .clicked()
+            {
+                acts.push(UiAction::ToggleAudioOnly);
             }
             ui.label(RichText::new(title).strong());
             ui.label(format!(
@@ -480,6 +643,8 @@ fn build_watch_controls<'a>(props: &'a WatchPageProps<'a>) -> WatchControls<'a> 
         repeat_mode: props.repeat_mode,
         autoplay_policy: props.autoplay_policy,
         fullscreen: false,
+        pip_open: props.pip_open,
+        audio_only: props.audio_only,
         volume: props.volume,
         speed: props.speed,
         loudnorm: props.loudnorm,
@@ -519,6 +684,14 @@ pub fn fullscreen_watch_page(
                     props.sub_bottom_margin,
                     props.sub_bg_alpha,
                     video_size_px,
+                    props.volume,
+                    props.scroll_wheel_volume,
+                    props.status.paused,
+                    props.status.muted,
+                    props.pip_open,
+                    props.audio_only,
+                    props.always_on_top,
+                    props.watch.map(|w| w.streams.video_id.as_str()),
                     acts,
                 )
             });
@@ -784,6 +957,14 @@ pub fn watch_page(
                 props.sub_bottom_margin,
                 props.sub_bg_alpha,
                 video_size_px,
+                props.volume,
+                props.scroll_wheel_volume,
+                props.status.paused,
+                props.status.muted,
+                props.pip_open,
+                props.audio_only,
+                props.always_on_top,
+                props.watch.map(|w| w.streams.video_id.as_str()),
                 acts,
             );
             ui.add_space(6.0);

@@ -503,6 +503,20 @@ pub fn watch_controls(ui: &mut Ui, ctrl: &WatchControls<'_>, acts: &mut Vec<UiAc
         });
 
         if ui
+            .selectable_label(ctrl.audio_only, "Audio")
+            .on_hover_text("Toggle Audio-Only mode (stops video stream)")
+            .clicked()
+        {
+            acts.push(UiAction::ToggleAudioOnly);
+        }
+        if ui
+            .selectable_label(ctrl.pip_open, "PiP")
+            .on_hover_text("Toggle Picture-in-Picture window (Ctrl+Shift+P)")
+            .clicked()
+        {
+            acts.push(UiAction::TogglePip);
+        }
+        if ui
             .button(if ctrl.fullscreen {
                 "Exit Full"
             } else {

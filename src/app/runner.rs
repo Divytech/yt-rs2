@@ -13,6 +13,7 @@ use crate::ui::{
 };
 
 use super::library::CardFilter;
+use super::shortcuts::ShortcutAction;
 use super::state::{Route, YtApp};
 
 fn filter_cards<'a>(
@@ -37,6 +38,7 @@ impl YtApp {
         }
         let mut acts = Vec::new();
         self.handle_shortcuts(&ctx, &mut acts);
+        self.handle_mouse_and_drops(&ctx, &mut acts);
         while self.bench_idx < self.bench_steps.len() {
             let step = &self.bench_steps[self.bench_idx];
             if self.started_at.elapsed().as_secs_f64() < step.at_secs {
@@ -167,6 +169,8 @@ impl YtApp {
                 signing_in: self.signing_in,
                 account_name: self.account_name.as_deref(),
                 suggestions: &self.suggestions,
+                focus_search: std::mem::take(&mut self.desktop.focus_search_requested),
+                always_on_top: self.desktop.always_on_top,
             };
             nav_bar(ui, &nav, &mut self.search_input, &mut acts);
         }
@@ -181,6 +185,8 @@ impl YtApp {
                 w.streams.video_id.clone(),
                 &w.details.title,
                 &self.status,
+                self.desktop.pip_open,
+                self.desktop.audio_only,
                 &mut acts,
             );
         }
@@ -266,6 +272,10 @@ impl YtApp {
             abr_note: self.abr_note.as_deref(),
             recovery_attempts: self.playback.recovery_attempts,
             status_note: self.status_note.as_deref(),
+            pip_open: self.desktop.pip_open,
+            audio_only: self.desktop.audio_only,
+            always_on_top: self.desktop.always_on_top,
+            scroll_wheel_volume: self.global_cfg.desktop.scroll_wheel_volume,
         };
 
         if self.fullscreen && route.watch_id().is_some() {
@@ -500,6 +510,31 @@ impl YtApp {
                         );
                     }
                     Route::Library(sec) => {
+                        let (shortcuts_rows, conflicts_rows) =
+                            if *sec == crate::ui::LibrarySection::Desktop {
+                                let rows: Vec<(String, String, String)> = ShortcutAction::ALL
+                                    .into_iter()
+                                    .map(|a| {
+                                        (
+                                            a.id().to_owned(),
+                                            a.label().to_owned(),
+                                            self.desktop.shortcuts.get(a).format(),
+                                        )
+                                    })
+                                    .collect();
+                                let conflicts: Vec<(String, String, String)> = self
+                                    .desktop
+                                    .shortcuts
+                                    .conflicts()
+                                    .into_iter()
+                                    .map(|(a, b, combo)| {
+                                        (a.label().to_owned(), b.label().to_owned(), combo)
+                                    })
+                                    .collect();
+                                (rows, conflicts)
+                            } else {
+                                (Vec::new(), Vec::new())
+                            };
                         let lib_props = LibraryPageProps {
                             section: *sec,
                             ready: self.lib.snapshot_ready,
@@ -539,6 +574,16 @@ impl YtApp {
                             backups: &self.lib.backups,
                             exports_dir: self.storage.as_ref().map(|s| &s.paths().exports_dir),
                             storage_notice: self.lib.storage_notice.as_deref(),
+                            desktop_caps: self.desktop.bridge.caps,
+                            shortcuts: &shortcuts_rows,
+                            shortcut_conflicts: &conflicts_rows,
+                            rebinding_action_id: self.desktop.rebind_action.map(|a| a.id()),
+                            audio_devices: &self.audio_devices,
+                            selected_audio_device: &self.selected_audio_device,
+                            always_on_top: self.desktop.always_on_top,
+                            audio_only: self.desktop.audio_only,
+                            startup_os_enabled: self.desktop.startup_os_enabled,
+                            protocol_os_registered: self.desktop.protocol_os_registered,
                         };
                         library_page(
                             ui,
@@ -553,6 +598,7 @@ impl YtApp {
             });
         }
 
+        self.draw_close_dialog(&ctx, &mut acts);
         self.apply_actions(acts, &ctx);
     }
 }
@@ -564,10 +610,14 @@ impl eframe::App for YtApp {
         self.thumbs.begin_frame();
         self.thumbs.poll(&ctx);
 
+        self.handle_close_request(&ctx);
+        self.drain_platform_events(&ctx);
+        self.maybe_apply_pending_profile_cli();
+
         let minimized = ctx.input(|i| {
             let v = i.viewport();
             let min = v.minimized.unwrap_or(false);
-            if !min {
+            if !min && !self.desktop.hidden_to_tray {
                 self.global_cfg.window.maximized = v.maximized.unwrap_or(false);
                 if !self.global_cfg.window.maximized {
                     if let Some(r) = v.inner_rect {
@@ -582,8 +632,11 @@ impl eframe::App for YtApp {
             }
             min
         });
-        if minimized {
-            if !self.lib.background_playback
+        let hidden_or_min = minimized || self.desktop.hidden_to_tray;
+        if hidden_or_min {
+            let allow_bg =
+                self.lib.background_playback || self.desktop.audio_only || self.desktop.pip_open;
+            if !allow_bg
                 && !self.playback.user_paused
                 && !self.lib.bg_paused_by_minimize
                 && self.playback.phase == crate::mpv::state::PlaybackPhase::Playing
@@ -612,7 +665,8 @@ impl eframe::App for YtApp {
         self.flush_dirty_settings(false);
         self.flush_dirty_queue(false);
         self.flush_playback_progress(false);
-        let video_visible = !minimized && self.current_route().watch_id().is_some();
+        let mode = self.presentation_mode(minimized);
+        let video_visible = mode.renders_video();
 
         if self.live_chat_open
             && !minimized
@@ -641,7 +695,7 @@ impl eframe::App for YtApp {
         let mut signals = Vec::new();
         let mut timings = None;
         if let Some(mpv) = &mut self.mpv {
-            mpv.set_visibility(!minimized, video_visible);
+            mpv.set_visibility(!hidden_or_min || mode.shows_pip_video(), video_visible);
             signals = mpv.drain_events();
             mpv.sync_status_into(&mut self.status);
             self.ui_window_frames += 1;
@@ -762,7 +816,12 @@ impl eframe::App for YtApp {
             }
         }
 
-        if minimized {
+        let tex_id = if video_visible {
+            self.mpv.as_mut().and_then(|m| m.ensure_texture_id(frame))
+        } else {
+            None
+        };
+        if hidden_or_min {
             self.drain_messages(&ctx);
             while self.bench_idx < self.bench_steps.len() {
                 let step = &self.bench_steps[self.bench_idx];
@@ -772,7 +831,7 @@ impl eframe::App for YtApp {
                 let op = step.op.clone();
                 self.bench_idx += 1;
                 if op == "close" {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.request_clean_exit(&ctx);
                 }
             }
             if let Some(next_step) = self.bench_steps.get(self.bench_idx) {
@@ -780,13 +839,23 @@ impl eframe::App for YtApp {
                 ctx.request_repaint_after(Duration::from_secs_f64(rem));
             }
         } else {
-            let tex_id = if video_visible {
-                self.mpv.as_mut().and_then(|m| m.ensure_texture_id(frame))
+            let main_tex = if mode.shows_main_video() {
+                tex_id
             } else {
                 None
             };
-            self.draw_app(ui, tex_id);
+            self.draw_app(ui, main_tex);
         }
+
+        if mode.shows_pip_video() {
+            let mut pip_acts = Vec::new();
+            self.draw_pip_viewport(&ctx, tex_id, &mut pip_acts);
+            if !pip_acts.is_empty() {
+                self.apply_actions(pip_acts, &ctx);
+            }
+        }
+
+        self.sync_desktop_outputs(&ctx, minimized);
 
         let err_msg = self.error.as_ref().map(|e| e.user_message());
         let shot_ctx = diagnostics::ShotContext {
@@ -863,6 +932,7 @@ impl eframe::App for YtApp {
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
         self.frame_stats.print_summary();
+        self.desktop.bridge.shutdown();
         self.global_cfg = self.global_cfg.clone().sanitized();
         let config_path = self
             .storage

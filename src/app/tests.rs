@@ -1695,3 +1695,97 @@ fn private_session_account_actions_content_filters_and_remote_playlist_play() {
     assert_eq!(app.lib.queue.len(), 2);
     assert_eq!(app.lib.queue_idx, Some(1));
 }
+
+#[test]
+fn phase7_desktop_actions_deeplinks_audio_only_shortcuts_and_privacy() {
+    use crate::app::shortcuts::{KeyCombo, ShortcutAction};
+    use crate::storage::CloseBehavior;
+
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+
+    // Deep-link parsing via parse_initial_route and open_target_string.
+    assert_eq!(
+        parse_initial_route(&["yt-rs://watch/5C_HPTJg5ek?t=45".to_owned()]),
+        Route::WatchLink(crate::api::VideoLink {
+            id: "5C_HPTJg5ek".to_owned(),
+            start: Some(45),
+            playlist: None,
+            is_short: false,
+        })
+    );
+    assert_eq!(
+        parse_initial_route(&["yt-rs://enqueue/5C_HPTJg5ek".to_owned()]),
+        Route::Queue
+    );
+
+    // Desktop settings actions update GlobalConfig.desktop safely.
+    app.apply_actions(
+        vec![
+            UiAction::SetSmtcEnabled(false),
+            UiAction::SetTaskbarProgress(false),
+            UiAction::SetCloseBehavior(CloseBehavior::MinimizeToTray),
+            UiAction::SetTrayEnabled(false),
+            UiAction::SetKeepDisplayAwake(false),
+            UiAction::SetPauseOnScreenLock(false),
+            UiAction::SetScrollWheelVolume(false),
+            UiAction::SetSingleInstance(false),
+            UiAction::SetNotificationsEnabled(true),
+            UiAction::SetNotifyNewUploads(true),
+            UiAction::SetNotifyLivePremieres(true),
+            UiAction::SetNotifyBackgroundErrors(true),
+            UiAction::SetDiscordRpcEnabled(true),
+            UiAction::SetReducedMotion(true),
+            UiAction::ToggleAlwaysOnTop,
+            UiAction::SetPipAlwaysOnTop(false),
+        ],
+        &ctx,
+    );
+    assert!(!app.global_cfg.desktop.smtc_enabled);
+    assert!(!app.global_cfg.desktop.taskbar_progress);
+    // Disabling tray automatically resets MinimizeToTray -> Exit so app cannot become unreachable.
+    assert_eq!(app.global_cfg.desktop.close_behavior, CloseBehavior::Exit);
+    assert!(!app.global_cfg.desktop.keep_display_awake);
+    assert!(!app.global_cfg.desktop.pause_on_screen_lock);
+    assert!(!app.global_cfg.desktop.scroll_wheel_volume);
+    assert!(!app.global_cfg.desktop.single_instance);
+    assert!(app.global_cfg.desktop.notifications_enabled);
+    assert!(app.global_cfg.desktop.discord_rpc_enabled);
+    assert!(app.global_cfg.desktop.reduced_motion);
+    assert!(app.desktop.always_on_top);
+    assert!(!app.global_cfg.desktop.pip_always_on_top);
+
+    // Audio-only mode and PiP mutual exclusion (single presentation surface).
+    app.apply_actions(vec![UiAction::ToggleAudioOnly], &ctx);
+    assert!(app.desktop.audio_only);
+    assert!(!app.desktop.pip_open);
+    assert_eq!(
+        app.presentation_mode(false),
+        crate::app::desktop::PresentationMode::BackgroundAudio
+    );
+
+    // PiP without active watch stays closed with user-facing notice.
+    app.apply_actions(vec![UiAction::TogglePip], &ctx);
+    assert!(!app.desktop.pip_open);
+
+    // Open target via yt-rs://enqueue adds video to queue.
+    app.open_target_string("yt-rs://enqueue/aqz-KE-bpKQ", None, false, &ctx);
+    assert!(app.lib.queue.iter().any(|q| q.video_id == "aqz-KE-bpKQ"));
+
+    // Shortcut customization, conflict detection, and reset.
+    let space = KeyCombo {
+        key: egui::Key::Space,
+        ctrl: false,
+        alt: false,
+        shift: false,
+    };
+    app.desktop.shortcuts.set(ShortcutAction::ToggleMute, space);
+    assert!(!app.desktop.shortcuts.conflicts().is_empty());
+    app.apply_actions(vec![UiAction::ResetShortcuts], &ctx);
+    assert!(app.desktop.shortcuts.conflicts().is_empty());
+
+    // Private Session suppresses notifications and window title video leaks.
+    app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+    app.sync_desktop_outputs(&ctx, false);
+    assert_eq!(app.desktop.last_window_title, "yt-rs (Private Session)");
+}

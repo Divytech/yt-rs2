@@ -42,24 +42,129 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
-    let initial_route = app::parse_initial_route(&args);
+    let cli_launch = match platform::cli::parse_cli(&args) {
+        platform::cli::CliAction::PrintHelp(text) => {
+            println!("{text}");
+            return Ok(());
+        }
+        platform::cli::CliAction::PrintVersion(ver) => {
+            println!("{ver}");
+            return Ok(());
+        }
+        platform::cli::CliAction::RegisterProtocol => {
+            if let Err(e) = platform::deeplink::register_protocol() {
+                eprintln!("Failed to register yt-rs:// protocol: {e}");
+                std::process::exit(1);
+            }
+            println!("Registered yt-rs:// protocol handler.");
+            return Ok(());
+        }
+        platform::cli::CliAction::UnregisterProtocol => {
+            if let Err(e) = platform::deeplink::unregister_protocol() {
+                eprintln!("Failed to unregister yt-rs:// protocol: {e}");
+                std::process::exit(1);
+            }
+            println!("Unregistered yt-rs:// protocol handler.");
+            return Ok(());
+        }
+        platform::cli::CliAction::Error(msg) => {
+            eprintln!("Error: {msg}\nRun `yt-rs --help` for usage.");
+            std::process::exit(2);
+        }
+        platform::cli::CliAction::Run(launch) => launch,
+    };
+
     let paths = storage::StoragePaths::resolve();
     let settings_start = std::time::Instant::now();
-    let global_cfg = storage::GlobalConfig::load(&paths.global_config_path());
+    let mut global_cfg = storage::GlobalConfig::load(&paths.global_config_path());
     if diagnostics::trace_enabled() {
         println!(
             "TRACE_GLOBAL_SETTINGS elapsed_ms={:.3}",
             settings_start.elapsed().as_secs_f64() * 1000.0
         );
     }
+
+    if global_cfg.desktop.single_instance && !cli_launch.new_instance {
+        let cmd = if let Some(target) = &cli_launch.target {
+            if cli_launch.enqueue {
+                if let Some(platform::deeplink::DeepLinkTarget::EnqueueVideo(id)) =
+                    platform::deeplink::parse_deep_link(target)
+                {
+                    platform::instance::IpcCommand::EnqueueVideo { video_id: id }
+                } else if let Some(api::YouTubeLink::Video(v)) = api::parse_youtube_link(target) {
+                    platform::instance::IpcCommand::EnqueueVideo { video_id: v.id }
+                } else {
+                    platform::instance::IpcCommand::OpenTarget {
+                        target: target.clone(),
+                        start_secs: cli_launch.start_secs,
+                        pip: cli_launch.pip,
+                    }
+                }
+            } else {
+                platform::instance::IpcCommand::OpenTarget {
+                    target: target.clone(),
+                    start_secs: cli_launch.start_secs,
+                    pip: cli_launch.pip,
+                }
+            }
+        } else if cli_launch.pip {
+            platform::instance::IpcCommand::TogglePip
+        } else {
+            platform::instance::IpcCommand::Activate
+        };
+        if matches!(platform::instance::try_forward_to_existing(&cmd), Ok(true)) {
+            return Ok(());
+        }
+    }
+
+    let route_args: Vec<String> = match (&cli_launch.target, cli_launch.enqueue) {
+        (Some(t), false) => vec![t.clone()],
+        _ => Vec::new(),
+    };
+    let mut initial_route = app::parse_initial_route(&route_args);
+    if let Some(secs) = cli_launch.start_secs {
+        initial_route = match initial_route {
+            app::Route::Watch(id) => app::Route::WatchLink(api::VideoLink {
+                id,
+                start: Some(secs),
+                playlist: None,
+                is_short: false,
+            }),
+            app::Route::WatchLink(mut link) => {
+                link.start = Some(secs);
+                app::Route::WatchLink(link)
+            }
+            other => other,
+        };
+    }
+
+    let monitors = platform::window::visible_monitors();
+    let (clamped_x, clamped_y, clamped_w, clamped_h) = platform::window::clamp_rect_to_monitors(
+        global_cfg.window.x,
+        global_cfg.window.y,
+        global_cfg.window.width,
+        global_cfg.window.height,
+        480.0,
+        360.0,
+        &monitors,
+    );
+    global_cfg.window.x = clamped_x;
+    global_cfg.window.y = clamped_y;
+    global_cfg.window.width = clamped_w;
+    global_cfg.window.height = clamped_h;
+
     let mut vp = egui::ViewportBuilder::default()
-        .with_inner_size([global_cfg.window.width, global_cfg.window.height])
+        .with_inner_size([clamped_w, clamped_h])
+        .with_min_inner_size([480.0, 360.0])
         .with_title("yt-rs");
-    if let (Some(x), Some(y)) = (global_cfg.window.x, global_cfg.window.y) {
+    if let (Some(x), Some(y)) = (clamped_x, clamped_y) {
         vp = vp.with_position([x, y]);
     }
     if global_cfg.window.maximized {
         vp = vp.with_maximized(true);
+    }
+    if global_cfg.desktop.always_on_top {
+        vp = vp.with_always_on_top();
     }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
@@ -80,6 +185,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(app::YtApp::new(
                 cc,
                 initial_route,
+                cli_launch,
                 paths,
                 global_cfg,
             )))

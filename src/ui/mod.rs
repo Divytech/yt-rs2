@@ -8,7 +8,7 @@ mod pages;
 pub use components::CardViewCtx;
 pub use controls::RepliesView;
 pub use discovery::{QueuePageProps, browse_controls, queue_page, remote_page, search_filter};
-pub use helpers::{LibraryFormState, LibrarySection, UiAction, fmt_time};
+pub use helpers::{LibraryFormState, LibrarySection, UiAction, fit_aspect, fmt_time};
 pub use library_views::{LibraryPageProps, library_page};
 pub use pages::{
     NavBarProps, SearchPageProps, WatchPageProps, feed_page, fullscreen_watch_page,
@@ -175,6 +175,8 @@ mod tests {
             show_stats: false,
             buffer_profile: BufferProfile::Balanced,
             power_mode: PowerMode::Balanced,
+            pip_open: false,
+            audio_only: false,
         };
         let mut out = ctx.run_ui(raw, |ui| {
             watch_controls(ui, &ctrl, &mut acts);

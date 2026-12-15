@@ -1119,6 +1119,7 @@ impl YtApp {
                             self.lib.watched_ids = snap.watched_ids;
                             self.lib.subscriptions = snap.subscriptions;
                             self.lib.sub_feed = snap.sub_feed;
+                            self.maybe_notify_new_sub_uploads();
                             self.lib.search_history = snap.search_history;
                             self.lib.saved_queue = snap.queue;
                             self.lib.saved_queue_idx = snap.queue_idx;
@@ -1220,6 +1221,7 @@ impl YtApp {
                     {
                         self.lib.subscriptions = subs;
                         self.lib.sub_feed = feed;
+                        self.maybe_notify_new_sub_uploads();
                     }
                 }
                 StorageEvent::SubscriptionsChanged(epoch) if epoch == self.lib.profile_epoch => {
@@ -1435,6 +1437,7 @@ impl YtApp {
                     });
                 }
             }
+            LibrarySection::Desktop => {}
         }
     }
 
