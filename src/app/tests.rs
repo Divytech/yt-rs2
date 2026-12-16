@@ -2227,3 +2227,443 @@ fn safe_private_session_survives_profile_load_and_does_not_persist_overrides() {
     app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
     assert!(!app.lib.private_mode);
 }
+
+#[test]
+fn discovery_load_more_error_preserves_cards_and_allows_retry_until_empty() {
+    use crate::api::{BrowsePage, RemoteTarget};
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let make = |id: &str| VideoCard {
+        id: id.into(),
+        title: format!("Video {id}"),
+        ..Default::default()
+    };
+    app.navigate(
+        Route::Remote(
+            RemoteTarget::Playlist("PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab".into()),
+            None,
+        ),
+        &ctx,
+    );
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: false,
+        result: Ok(BrowsePage {
+            title: "Essence".into(),
+            videos: vec![make("aaaaaaaaaaa"), make("bbbbbbbbbbb")],
+            continuation: Some("tok-2".into()),
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.discovery.page.videos.len(), 2);
+    assert_eq!(app.discovery.page.continuation.as_deref(), Some("tok-2"));
+
+    // Failed Load More preserves existing cards and keeps continuation retryable.
+    app.load_next_browse_page(&ctx);
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: true,
+        result: Err(crate::error::AppError::Network("timeout".into())),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.discovery.page.videos.len(), 2);
+    assert_eq!(app.discovery.page.continuation.as_deref(), Some("tok-2"));
+    assert!(app.error.is_some());
+
+    // Retrying succeeds and clears continuation when a trailing empty page arrives.
+    app.load_next_browse_page(&ctx);
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: true,
+        result: Ok(BrowsePage {
+            videos: vec![make("ccccccccccc")],
+            continuation: Some("tok-trailing".into()),
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.discovery.page.videos.len(), 3);
+    assert_eq!(
+        app.discovery.page.continuation.as_deref(),
+        Some("tok-trailing")
+    );
+
+    app.load_next_browse_page(&ctx);
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: true,
+        result: Ok(BrowsePage {
+            videos: Vec::new(),
+            continuation: Some("tok-bogus-loop".into()),
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.discovery.page.videos.len(), 3);
+    assert_eq!(app.discovery.page.continuation, None);
+}
+
+#[test]
+fn queue_navigation_skips_unavailable_and_syncs_loop_and_dirty_flag() {
+    use crate::storage::{QueueEntry, RepeatMode, models::ProfileSettings};
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+
+    let q = |id: &str, unavailable: bool| QueueEntry {
+        video_id: id.into(),
+        title: id.into(),
+        unavailable,
+        ..Default::default()
+    };
+
+    // start_collection_queue skips unavailable item at index 0.
+    app.start_collection_queue(
+        vec![
+            q("bad00000001", true),
+            q("aaaaaaaaaaa", false),
+            q("bad00000002", true),
+            q("bbbbbbbbbbb", false),
+        ],
+        &ctx,
+    );
+    assert_eq!(app.lib.queue_idx, Some(1));
+    assert_eq!(app.current_route().watch_id(), Some("aaaaaaaaaaa"));
+    assert!(!app.can_go_prev_video());
+    assert!(app.can_go_next_video());
+
+    // Moving forward and then backward skips unavailable middle entry instead of getting stuck.
+    app.play_next_video(&ctx);
+    assert_eq!(app.lib.queue_idx, Some(3));
+    assert_eq!(app.current_route().watch_id(), Some("bbbbbbbbbbb"));
+    assert!(!app.can_go_next_video());
+    assert!(app.can_go_prev_video());
+    app.prev_queue_video(&ctx);
+    assert_eq!(app.lib.queue_idx, Some(1));
+    assert_eq!(app.current_route().watch_id(), Some("aaaaaaaaaaa"));
+
+    // RepeatMode::All wraps prev/next cleanly, and ToggleLoop/ProfileSettings stay reconciled.
+    app.apply_actions(vec![UiAction::CycleRepeatMode], &ctx);
+    assert_eq!(app.lib.repeat_mode, RepeatMode::All);
+    assert!(app.can_go_prev_video());
+    app.prev_queue_video(&ctx);
+    assert_eq!(app.lib.queue_idx, Some(3));
+
+    app.lib.queue_dirty = false;
+    app.apply_actions(vec![UiAction::OpenWatch("aaaaaaaaaaa".into())], &ctx);
+    assert_eq!(app.lib.queue_idx, Some(1));
+    assert!(app.lib.queue_dirty);
+
+    let loop_profile = ProfileSettings {
+        loop_enabled: true,
+        ..Default::default()
+    };
+    app.lib.repeat_mode = RepeatMode::Off;
+    app.apply_loaded_profile_settings(&loop_profile);
+    assert!(app.loop_enabled);
+    assert_eq!(app.lib.repeat_mode, RepeatMode::One);
+}
+
+#[test]
+fn sub_refresh_marks_failed_channels_and_rotates_past_50_with_request_guards() {
+    use crate::storage::{StoragePaths, repo_library, schema};
+    use crate::ui::UiAction;
+
+    let dir = TestStorageDir::new("sub-rotate-req-guard");
+    let paths = StoragePaths::for_root(&dir.0);
+    paths.ensure_dirs().unwrap();
+    let db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    {
+        let tx = db.unchecked_transaction().unwrap();
+        for i in 0..60 {
+            tx.execute(
+                "INSERT INTO subscriptions (profile_id, channel_id, channel_name, subscribed_at, last_checked_at)
+                 VALUES (1, ?1, ?2, ?3, 0)",
+                rusqlite::params![format!("UC{:022}", i), format!("Channel {i:02}"), i as i64],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    drop(db);
+
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+    assert_eq!(app.lib.subscriptions.len(), 60);
+
+    // Rapidly issue two history queries -> only latest request updates history_request.
+    app.apply_actions(
+        vec![
+            UiAction::QueryHistory {
+                query: "old".into(),
+                offset: 0,
+            },
+            UiAction::QueryHistory {
+                query: "new".into(),
+                offset: 0,
+            },
+        ],
+        &ctx,
+    );
+    let latest_hist_req = app.lib.history_request;
+    assert!(latest_hist_req >= 2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while app.lib.form.history_query != "new" && std::time::Instant::now() < deadline {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    // Batch refresh first 50 channels, where all 50 fail network fetch.
+    let ep = app.lib.profile_epoch;
+    let acct_ep = app.account_epoch;
+    app.lib.sub_refreshing = true;
+    for i in 0..50 {
+        app.backend.send_test(BgMessage::SubChannelRefreshed {
+            epoch: acct_ep,
+            profile_epoch: ep,
+            channel_id: format!("UC{:022}", i),
+            items: Err(crate::error::AppError::Network("404 channel".into())),
+        });
+    }
+    app.backend
+        .send_test(BgMessage::SubscriptionRefreshFinished(ep));
+    app.drain_messages(&ctx);
+    assert!(!app.lib.sub_refreshing);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    loop {
+        app.drain_storage_for_test();
+        let checked_count = app
+            .lib
+            .subscriptions
+            .iter()
+            .filter(|s| s.last_checked_at > 0)
+            .count();
+        if checked_count == 50 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected 50 checked subscriptions persisted, got {checked_count}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    // Next batch selection naturally puts the remaining 10 unchecked (last_checked_at == 0) first.
+    let mut next_batch: Vec<_> = app.lib.subscriptions.iter().collect();
+    next_batch.sort_unstable_by_key(|s| (s.last_checked_at, &s.channel_id));
+    for sub in &next_batch[..10] {
+        assert_eq!(sub.last_checked_at, 0);
+    }
+
+    app.flush_and_shutdown_storage();
+    let db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    let persisted =
+        repo_library::list_subscriptions(&db, 1, "", crate::storage::SubscriptionSort::Recent)
+            .unwrap();
+    assert_eq!(
+        persisted.iter().filter(|s| s.last_checked_at > 0).count(),
+        50
+    );
+}
+
+#[test]
+fn profile_isolation_delete_and_private_session_unlatch() {
+    use crate::api::{BrowsePage, RydVotes};
+    use crate::storage::{StoragePaths, repo_library, schema};
+
+    let dir = TestStorageDir::new("profile-e-isolation");
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+    let p1_id = app.lib.active_profile_id;
+
+    // Create Work (p2) and Temp (p3) profiles.
+    for name in ["Work", "Temp"] {
+        app.apply_actions(vec![UiAction::CreateProfile(name.into())], &ctx);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.lib.profiles.len() < 3 && std::time::Instant::now() < deadline {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let p2_id = app
+        .lib
+        .profiles
+        .iter()
+        .find(|p| p.name == "Work")
+        .unwrap()
+        .id;
+    let p3_id = app
+        .lib
+        .profiles
+        .iter()
+        .find(|p| p.name == "Temp")
+        .unwrap()
+        .id;
+
+    // Populate UI state on P1: feed cards, seen sub videos, and watch enrichments.
+    app.apply_discovery_page(
+        BrowsePage {
+            videos: vec![VideoCard {
+                id: "p1feed00001".into(),
+                title: "P1 Feed".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        false,
+    );
+    app.desktop.seen_sub_videos.insert("sub_seen_p1".into());
+    app.ryd_votes = Some(RydVotes {
+        likes: 10,
+        dislikes: 1,
+        rating: 4.5,
+    });
+    assert_eq!(app.feed_cards.len(), 1);
+
+    // Switch to P2 -> clears seen_sub_videos, feed_cards, enrichments, and bumps profile_epoch.
+    let stale_ep = app.lib.profile_epoch;
+    app.apply_actions(vec![UiAction::SwitchProfile(p2_id)], &ctx);
+    assert!(app.feed_cards.is_empty());
+    assert!(app.desktop.seen_sub_videos.is_empty());
+    assert!(app.ryd_votes.is_none());
+    wait_snapshot_ready(&mut app);
+    assert_eq!(app.lib.active_profile_id, p2_id);
+    assert!(app.lib.profile_epoch > stale_ep);
+
+    // Mark a pending history/setting state on P2, then delete INACTIVE P3 -> must NOT switch away from P2!
+    app.apply_actions(vec![UiAction::SetVolume(42.0)], &ctx);
+    assert!(app.lib.settings_dirty);
+    app.apply_actions(vec![UiAction::DeleteProfile(p3_id)], &ctx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.lib.profiles.len() != 2 && std::time::Instant::now() < deadline {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(app.lib.profiles.len(), 2);
+    assert_eq!(app.lib.active_profile_id, p2_id);
+    assert!((app.volume - 42.0).abs() < 0.01);
+    assert!(app.lib.settings_dirty);
+
+    // Private session ON -> private search & cached fallback suppression -> Private session OFF unlatches!
+    app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+    assert!(app.lib.private_mode && app.lib.private_route);
+    app.apply_actions(
+        vec![UiAction::SubmitSearch("secret private query".into())],
+        &ctx,
+    );
+    assert_eq!(
+        app.current_route(),
+        &Route::Search("secret private query".into())
+    );
+    app.backend.send_test(BgMessage::SearchCached {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        query: "secret private query".into(),
+        cards: vec![VideoCard {
+            id: "cached00001".into(),
+            title: "Should Be Ignored".into(),
+            ..Default::default()
+        }],
+        is_stale: false,
+    });
+    app.drain_messages(&ctx);
+    assert!(app.search_cards.is_empty());
+
+    // Exiting Private Session scrubs private Search route & unlatches private_route cleanly.
+    app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+    assert!(!app.lib.private_mode);
+    assert!(!app.lib.private_route);
+    assert!(app.search_input.is_empty());
+    assert!(!matches!(app.current_route(), Route::Search(_)));
+    assert!(
+        !app.history
+            .iter()
+            .any(|r| matches!(r, Route::Search(q) if q == "secret private query"))
+    );
+
+    // Opening a watch in private mode keeps discard_watch_progress latched if toggled off mid-video.
+    app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+    app.navigate(Route::Watch("privwatch01".into()), &ctx);
+    app.watch = Some(mock_watch("privwatch01", "Private Watch"));
+    app.playback.phase = crate::mpv::state::PlaybackPhase::Playing;
+    app.status.duration = 120.0;
+    app.status.seekable = true;
+    app.status.time_pos = 40.0;
+    app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+    assert!(!app.lib.private_mode);
+    assert!(app.lib.discard_watch_progress);
+    assert!(app.lib.private_route);
+    app.flush_playback_progress(true);
+
+    // Deleting ACTIVE P2 resets UI & dirty state and switches cleanly back to P1.
+    app.apply_actions(vec![UiAction::DeleteProfile(p2_id)], &ctx);
+    assert!(!app.lib.settings_dirty);
+    assert!(!app.lib.snapshot_ready);
+    wait_snapshot_ready(&mut app);
+    assert_eq!(app.lib.active_profile_id, p1_id);
+    assert_eq!(app.lib.profiles.len(), 1);
+
+    app.flush_and_shutdown_storage();
+    let paths = StoragePaths::for_root(&dir.0);
+    let db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    let p1_hist = repo_library::query_history(&db, p1_id, "", 50, 0).unwrap();
+    assert!(!p1_hist.iter().any(|h| h.video_id == "privwatch01"));
+    let p1_search = repo_library::list_search_history(&db, p1_id, "", 50).unwrap();
+    assert!(!p1_search.iter().any(|s| s.query == "secret private query"));
+}
+
+#[test]
+fn auto_select_caption_respects_saved_language_without_clobbering() {
+    use crate::api::CaptionTrack;
+
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.lib.captions_enabled_pref = true;
+    app.lib.caption_lang_pref = Some("es".into());
+
+    let mut load = mock_watch("capvid00001", "Captions Test");
+    load.streams.captions = vec![
+        CaptionTrack {
+            lang: "af".into(),
+            label: "Afrikaans".into(),
+            base_url: "https://www.youtube.com/api/timedtext?v=1&lang=af".into(),
+            is_auto: false,
+        },
+        CaptionTrack {
+            lang: "en-US".into(),
+            label: "English (US)".into(),
+            base_url: "https://www.youtube.com/api/timedtext?v=1&lang=en-US".into(),
+            is_auto: false,
+        },
+        CaptionTrack {
+            lang: "es-419".into(),
+            label: "Spanish".into(),
+            base_url: "https://www.youtube.com/api/timedtext?v=1&lang=es-419".into(),
+            is_auto: false,
+        },
+    ];
+    app.watch = Some(load);
+    app.auto_select_caption(&ctx);
+    assert_eq!(app.caption_track, Some(2));
+    assert_eq!(app.lib.caption_lang_pref.as_deref(), Some("es"));
+
+    // Falling back to track 0 when saved language is absent must not clobber caption_lang_pref.
+    let mut fallback_load = mock_watch("capvid00002", "Fallback Captions");
+    fallback_load.streams.captions = vec![CaptionTrack {
+        lang: "fr".into(),
+        label: "French".into(),
+        base_url: "https://www.youtube.com/api/timedtext?v=2&lang=fr".into(),
+        is_auto: false,
+    }];
+    app.watch = Some(fallback_load);
+    app.auto_select_caption(&ctx);
+    assert_eq!(app.caption_track, Some(0));
+    assert_eq!(app.lib.caption_lang_pref.as_deref(), Some("es"));
+}

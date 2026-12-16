@@ -22,7 +22,7 @@ pub(super) struct DiscoveryState {
     owner: Option<Route>,
     loaded: bool,
     consumed: HashSet<String>,
-    in_flight: Option<String>,
+    pub(super) in_flight: Option<String>,
     snapshots: Vec<DiscoverySnapshot>,
 }
 
@@ -348,6 +348,7 @@ impl YtApp {
         } else {
             videos.iter().map(|card| card.id.clone()).collect()
         };
+        let prev_videos = videos.len();
         let remaining = MAX_BROWSE_ITEMS.saturating_sub(videos.len());
         videos.extend(
             page.videos
@@ -355,6 +356,8 @@ impl YtApp {
                 .filter(|card| playlist || seen.insert(card.id.clone()))
                 .take(remaining),
         );
+        let added_videos = videos.len().saturating_sub(prev_videos);
+        let mut added_extras = 0usize;
         if !append {
             self.discovery.consumed.clear();
             let prev_title = std::mem::take(&mut self.discovery.page.title);
@@ -395,17 +398,20 @@ impl YtApp {
                         .any(|existing| existing.target == link.target)
                 {
                     self.discovery.page.links.push(link);
+                    added_extras += 1;
                 }
             }
             for post in page.posts {
                 if self.discovery.page.posts.len() < 100 {
                     self.discovery.page.posts.push(post);
+                    added_extras += 1;
                 }
             }
             self.discovery.page.continuation = page.continuation;
         }
         self.discovery.loaded = true;
-        if videos.len() >= MAX_BROWSE_ITEMS
+        if (append && added_videos == 0 && (playlist || added_extras == 0))
+            || videos.len() >= MAX_BROWSE_ITEMS
             || self.discovery.consumed.len() >= 64
             || self
                 .discovery

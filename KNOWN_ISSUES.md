@@ -28,17 +28,17 @@ Verification and resolved issues are logged in [PROGRESS.md](PROGRESS.md). Upcom
 - Live interactive GUI authentication (`--login` WebView2 flow), signed-in `Subscriptions`/`History`/`WatchLater`, live `yt-dlp` fallback, multi-device WASAPI hotplug audition, and hardware loudspeaker audio audition remain manually verified rather than automated.
 ## 5. Phase 5 storage limits
 
-- Subscription refresh is manual. It processes at most 50 channels in the current filter, with a maximum of three concurrent requests. The local upload list displays cached results.
+- Subscription refresh is manual. It processes up to 50 channels per click in `last_checked_at` LRU order (`<= 3` concurrent requests), rotating across >50 subscriptions cleanly across refreshes. The local upload list displays cached results.
 - Subscription lists and playlist summaries load as profile-wide arrays. History and playlist items are paged, and a playback queue holds up to 50,000 IDs.
 - Resume and completion use fixed thresholds. Window geometry is validated against broad coordinate bounds. Actual multi-monitor and DPI-change behavior still needs desktop testing.
-- Text exports have size and record limits. SQLite backups cover the library database only. Portable JSON carries history positions and omits the independent resume table and account state.
-- Crash recovery and disk-full behavior need dedicated process-level fault injection. Database migration rollback, corruption recovery, interrupted thumbnail writes, and clean restart persistence are covered in the suite.
+- Text exports have size and record limits. SQLite backups cover the library database only (`restore_from_backup` validates backups, runs schema migrations such as `v1 -> v2`, and rolls back cleanly on failure). Portable JSON exports paginated search history alongside watch history/resume entries and omits OS keyring account credentials.
+- Crash recovery and disk-full behavior need dedicated OS/process-level fault injection; in-process lock contention, interrupted transactions, WAL corruption recovery, migration rollback, interrupted thumbnail writes, and clean restart persistence are covered in the suite.
 - Phase 5 native runtime results are recorded in [BENCHMARKS.md](BENCHMARKS.md). Live playback performance depends on usable YouTube streams for the test host.
 
 ## 6. Phase 6 feature & upstream limits
 
 - **Google account comment mutations disabled by design:** Comment posting, replying, editing, deleting, and liking are not exposed because YouTube web writes require OAuth2 / Data API credentials or interactive anti-bot/PO-token challenges that should not be spoofed or faked. Supported `SAPISIDHASH` account operations (`Like`, `RemoveLike`, `Dislike`, `SubscribeChannel`, `UnsubscribeChannel`, `AddToPlaylist` to `WL`) verify HTTP/JSON confirmation before updating UI state.
-- **Trailing continuation on finite short playlists (`PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab`):** Short playlists that have loaded all playlist items can carry a trailing recommendation-shelf continuation token from InnerTube (`more=true`); clicking Load More on that token returns `"YouTube returned an unrecognized continuation"` cleanly as a recoverable UI error while keeping all 16 playlist entries intact.
+- **Finite short playlist continuations (Fixed in FixPhase 2):** Playlist parsing in `src/api/discovery.rs` now scopes continuation extraction strictly to `playlistVideoListRenderer` so trailing recommendation-shelf continuations on finite playlists (`PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab`) no longer emit false `Load More` tokens.
 - **Offline public search fallback constraints:** Anonymized SHA-1 `"search:<hex>"` caching applies only to signed-out, non-private browsing so private or account-personalized queries never hit disk caches.
 - **External APIs remain opt-in & rate-limited:** Return YouTube Dislike, DeArrow, and SponsorBlock are cached in memory per account epoch (max `128` entries) and suppressed automatically under `PrivateSession`, rather than persisted across sessions unless explicitly saved via settings.
 

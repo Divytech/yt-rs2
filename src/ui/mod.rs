@@ -47,7 +47,28 @@ mod tests {
         })
     }
 
-    fn click_pos(ctx: &egui::Context, pos: Pos2, mut draw: impl FnMut(&mut egui::Ui)) {
+    fn collect_labels(out: &egui::FullOutput, map: &mut std::collections::HashMap<String, Pos2>) {
+        if let Some(u) = &out.platform_output.accesskit_update {
+            for (_, n) in &u.nodes {
+                if let (Some(label), Some(b)) = (n.label(), n.bounds()) {
+                    map.insert(
+                        label.to_owned(),
+                        pos2(
+                            (b.x0 as f32 + b.x1 as f32) * 0.5,
+                            (b.y0 as f32 + b.y1 as f32) * 0.5,
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    fn click_pos_map(
+        ctx: &egui::Context,
+        pos: Pos2,
+        mut draw: impl FnMut(&mut egui::Ui),
+    ) -> std::collections::HashMap<String, Pos2> {
+        let mut labels = std::collections::HashMap::new();
         for events in [
             vec![
                 Event::PointerMoved(pos),
@@ -64,14 +85,22 @@ mod tests {
                 pressed: false,
                 modifiers: Modifiers::NONE,
             }],
+            vec![Event::PointerMoved(pos)],
         ] {
             let raw = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
                 events,
                 ..Default::default()
             };
-            ctx.run_ui(raw, &mut draw).textures_delta.clear();
+            let mut out = ctx.run_ui(raw, &mut draw);
+            out.textures_delta.clear();
+            collect_labels(&out, &mut labels);
         }
+        labels
+    }
+
+    fn click_pos(ctx: &egui::Context, pos: Pos2, draw: impl FnMut(&mut egui::Ui)) {
+        let _ = click_pos_map(ctx, pos, draw);
     }
 
     #[test]
@@ -215,5 +244,135 @@ mod tests {
         assert!(acts.contains(&UiAction::ToggleFullscreen));
         assert!(acts.contains(&UiAction::Seek(65.0)));
         assert!(acts.contains(&UiAction::ToggleSponsorBlock));
+    }
+
+    #[test]
+    fn playback_quality_audio_and_caption_submenus_stay_open() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let status = PlaybackStatus {
+            duration: 150.0,
+            time_pos: 10.0,
+            ..Default::default()
+        };
+        let audio_tracks = vec![
+            crate::streams::quality::AudioTrackChoice {
+                lang: "en".into(),
+                label: "English".into(),
+                is_default: true,
+            },
+            crate::streams::quality::AudioTrackChoice {
+                lang: "ja".into(),
+                label: "Japanese".into(),
+                is_default: false,
+            },
+        ];
+        let caps = vec![CaptionTrack {
+            lang: "en".into(),
+            label: "English".into(),
+            base_url: "https://ex/c".into(),
+            is_auto: false,
+        }];
+        let mut acts = Vec::new();
+        let ctrl = WatchControls {
+            status: &status,
+            is_live: false,
+            quality: QualityMode::Auto,
+            variants: &[(2160, vec![60, 30]), (1080, vec![30])],
+            has_hls: true,
+            audio_tracks: &audio_tracks,
+            selected_audio_lang: None,
+            captions: &caps,
+            translation_languages: &[],
+            selected_caption: Some(0),
+            selected_tlang: None,
+            sub_font_scale: 1.0,
+            sub_bottom_margin: 20.0,
+            sub_bg_alpha: 205,
+            chapters: &[],
+            sponsor_segments: &[],
+            sponsor_skip: false,
+            sb_categories: "sponsor",
+            ryd_enabled: false,
+            dearrow_enabled: false,
+            repeat_mode: crate::storage::RepeatMode::Off,
+            autoplay_policy: crate::storage::AutoplayPolicy::Off,
+            fullscreen: false,
+            volume: 100.0,
+            speed: 1.0,
+            loudnorm: false,
+            tone_mapping: ToneMapping::Hable,
+            safe_mode: false,
+            interpolation: false,
+            audio_devices: &[],
+            selected_audio_device: "auto",
+            show_stats: false,
+            buffer_profile: BufferProfile::Balanced,
+            power_mode: PowerMode::Balanced,
+            pip_open: false,
+            audio_only: false,
+        };
+
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| watch_controls(ui, &ctrl, &mut acts));
+        out.textures_delta.clear();
+
+        let playback_pos = center_for_label(&out, "Playback").expect("Playback menu missing");
+        let labels = click_pos_map(&ctx, playback_pos, |ui| {
+            watch_controls(ui, &ctrl, &mut acts);
+        });
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "Playback menu did not stay open"
+        );
+        let quality_pos = *labels.get("Quality: Auto").unwrap_or_else(|| {
+            panic!(
+                "Quality submenu missing; labels={:?}",
+                labels.keys().collect::<Vec<_>>()
+            )
+        });
+        let audio_pos = *labels.get("Audio: Auto").expect("Audio submenu missing");
+        let cc_pos = *labels.get("CC: en").expect("CC submenu missing");
+
+        // Clicking each submenu opens its options inside Playback without dismissing Playback.
+        let labels = click_pos_map(&ctx, audio_pos, |ui| {
+            watch_controls(ui, &ctrl, &mut acts);
+        });
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "Audio submenu closed Playback"
+        );
+        assert!(labels.contains_key("Japanese"));
+
+        let labels = click_pos_map(&ctx, cc_pos, |ui| {
+            watch_controls(ui, &ctrl, &mut acts);
+        });
+        assert!(egui::Popup::is_any_open(&ctx), "CC submenu closed Playback");
+        assert!(labels.contains_key("English"));
+
+        let labels = click_pos_map(&ctx, quality_pos, |ui| {
+            watch_controls(ui, &ctrl, &mut acts);
+        });
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "Quality submenu closed Playback"
+        );
+        let p2160_pos = *labels.get("2160p60").unwrap_or_else(|| {
+            panic!(
+                "2160p60 option missing; labels={:?}",
+                labels.keys().collect::<Vec<_>>()
+            )
+        });
+
+        click_pos(&ctx, p2160_pos, |ui| {
+            watch_controls(ui, &ctrl, &mut acts);
+        });
+        assert!(acts.contains(&UiAction::SelectQuality(QualityMode::Manual {
+            height: 2160,
+            fps: Some(60),
+        })));
     }
 }

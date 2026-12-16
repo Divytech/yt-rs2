@@ -170,10 +170,21 @@ fn collect_links(value: &Value, page: &mut BrowsePage) {
     }
 }
 
+fn find_key<'a>(value: &'a Value, target: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(map) => map
+            .get(target)
+            .or_else(|| map.values().find_map(|child| find_key(child, target))),
+        Value::Array(items) => items.iter().find_map(|child| find_key(child, target)),
+        _ => None,
+    }
+}
+
 fn continuation(value: &Value, depth: usize) -> Option<(usize, &str)> {
     if let Some(token) = value
         .pointer("/continuationItemRenderer/continuationEndpoint/continuationCommand/token")
         .or_else(|| value.pointer("/continuationItemViewModel/continuationCommand/innertubeCommand/continuationCommand/token"))
+        .or_else(|| value.pointer("/nextContinuationData/continuation"))
         .and_then(Value::as_str)
         .filter(|t| !t.is_empty() && t.len() <= 8192)
     {
@@ -534,8 +545,13 @@ fn parse_page_with_mode(
         })
         .and_then(Value::as_str)
         .and_then(sanitize_image_url);
+    // When a playlist includes a playlistVideoListRenderer, scope both videos and continuation
+    // to that container so YouTube's trailing recommendation shelves do not leak a bogus Load More token.
+    let playlist_scope = allow_unavailable
+        .then(|| find_key(content, "playlistVideoListRenderer"))
+        .flatten();
     let videos = if allow_unavailable {
-        parse_playlist_cards(content, MAX_BROWSE_ITEMS)
+        parse_playlist_cards(playlist_scope.unwrap_or(content), MAX_BROWSE_ITEMS)
     } else {
         parse_cards(content, MAX_BROWSE_ITEMS)
     };
@@ -549,7 +565,7 @@ fn parse_page_with_mode(
     let about = find_channel_about(content).or_else(|| find_channel_about(response));
     let mut page = BrowsePage {
         videos,
-        continuation: continuation_token(content),
+        continuation: continuation_token(playlist_scope.unwrap_or(content)),
         title: channel["title"]
             .as_str()
             .or(playlist["title"].as_str())
@@ -734,18 +750,36 @@ impl InnerTubeSession {
             "onResponseReceivedEndpoints",
             "onResponseReceivedCommands",
         ];
-        if let Some(items) = actions.iter().find_map(|key| {
-            response[key].as_array()?.iter().find_map(|value| {
-                value
-                    .pointer("/appendContinuationItemsAction/continuationItems")
-                    .or_else(|| value.pointer("/reloadContinuationItemsCommand/continuationItems"))
-            })
-        }) {
-            return Ok(parse_page_with_mode(items, None, endpoint == "browse"));
+        let mut saw_action_array = false;
+        let mut merged_items = Vec::new();
+        for key in actions {
+            if let Some(arr) = response[key].as_array() {
+                saw_action_array = true;
+                for value in arr {
+                    let items = value
+                        .pointer("/appendContinuationItemsAction/continuationItems")
+                        .or_else(|| {
+                            value.pointer("/reloadContinuationItemsCommand/continuationItems")
+                        });
+                    if let Some(list) = items.and_then(Value::as_array) {
+                        merged_items.extend(list.iter().cloned());
+                    }
+                }
+            }
+        }
+        if !merged_items.is_empty() {
+            return Ok(parse_page_with_mode(
+                &Value::Array(merged_items),
+                None,
+                endpoint == "browse",
+            ));
+        }
+        if saw_action_array {
+            return Ok(BrowsePage::default());
         }
         let contents = &response["continuationContents"];
         if contents.is_object() {
-            return Ok(parse_page(contents, None));
+            return Ok(parse_page_with_mode(contents, None, endpoint == "browse"));
         }
         Err(AppError::Parse(
             "YouTube returned an unrecognized continuation".into(),
@@ -767,6 +801,9 @@ impl InnerTubeSession {
                 ));
             }
             let page = self.discover_next(false, &token).await?;
+            if page.videos.is_empty() {
+                break;
+            }
             if playlist.videos.len() + page.videos.len() > MAX_BROWSE_ITEMS {
                 return Err(AppError::Unavailable(
                     "playlist exceeded the video limit".into(),
@@ -936,5 +973,86 @@ mod tests {
                 matches!(&l.target, RemoteTarget::Playlist(id) if id == "RDaqz-KE-bpKQ")
             })
         );
+    }
+
+    #[test]
+    fn finite_playlist_ignores_recommendation_shelf_and_trailing_continuation() {
+        let mut playlist_items: Vec<Value> = (0..16)
+            .map(|i| {
+                json!({
+                    "playlistVideoRenderer": {
+                        "videoId": format!("vid000000{i:02}"),
+                        "title": {"simpleText": format!("Essence {i}")},
+                        "isPlayable": true
+                    }
+                })
+            })
+            .collect();
+        playlist_items.push(json!({
+            "playlistVideoRenderer": {
+                "title": {"simpleText": "[Private video]"},
+                "isPlayable": false
+            }
+        }));
+        let response = json!({
+            "metadata": {"playlistMetadataRenderer": {"title": "Essence of linear algebra"}},
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "selected": true,
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "itemSectionRenderer": {
+                                                "contents": [{
+                                                    "playlistVideoListRenderer": {
+                                                        "contents": playlist_items
+                                                    }
+                                                }]
+                                            }
+                                        },
+                                        {
+                                            "itemSectionRenderer": {
+                                                "contents": [{
+                                                    "shelfRenderer": {
+                                                        "title": {"simpleText": "Recommended videos"},
+                                                        "content": {
+                                                            "horizontalListRenderer": {
+                                                                "items": [{
+                                                                    "gridVideoRenderer": {
+                                                                        "videoId": "rec99999999",
+                                                                        "title": {"simpleText": "Unrelated Recommendation"}
+                                                                    }
+                                                                }]
+                                                            }
+                                                        }
+                                                    }
+                                                }]
+                                            }
+                                        },
+                                        {
+                                            "continuationItemRenderer": {
+                                                "continuationEndpoint": {
+                                                    "continuationCommand": {
+                                                        "token": "trailing-recommendation-shelf-token"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let page = parse_page_with_mode(&response, None, true);
+        assert_eq!(page.videos.len(), 17);
+        assert!(page.videos[16].unavailable);
+        assert!(!page.videos.iter().any(|v| v.id == "rec99999999"));
+        assert_eq!(page.continuation, None);
     }
 }

@@ -43,6 +43,7 @@ pub enum StorageCmd {
     DeleteProfile {
         epoch: u64,
         profile_id: i64,
+        active_profile_id: i64,
     },
     SaveSettings {
         profile_id: i64,
@@ -68,6 +69,7 @@ pub enum StorageCmd {
     },
     QueryHistory {
         epoch: u64,
+        request: u64,
         profile_id: i64,
         query: String,
         limit: usize,
@@ -111,6 +113,7 @@ pub enum StorageCmd {
     },
     QuerySubscriptions {
         epoch: u64,
+        request: u64,
         profile_id: i64,
         query: String,
         sort: SubscriptionSort,
@@ -120,6 +123,13 @@ pub enum StorageCmd {
         profile_id: i64,
         channel_id: String,
         items: Vec<SubFeedItem>,
+        quiet: bool,
+    },
+    MarkSubscriptionChecked {
+        epoch: u64,
+        profile_id: i64,
+        channel_id: String,
+        quiet: bool,
     },
     CreatePlaylist {
         epoch: u64,
@@ -177,6 +187,7 @@ pub enum StorageCmd {
     },
     QueryCollectionItems {
         epoch: u64,
+        request: u64,
         collection_id: i64,
         query: String,
         offset: usize,
@@ -304,6 +315,7 @@ pub enum StorageEvent {
     },
     HistoryLoaded {
         epoch: u64,
+        request: u64,
         query: String,
         offset: usize,
         items: Vec<HistoryEntry>,
@@ -319,6 +331,7 @@ pub enum StorageEvent {
     },
     SubscriptionsLoaded {
         epoch: u64,
+        request: u64,
         query: String,
         sort: SubscriptionSort,
         subs: Vec<LocalSubscription>,
@@ -327,6 +340,7 @@ pub enum StorageEvent {
     SubscriptionsChanged(u64),
     CollectionItemsLoaded {
         epoch: u64,
+        request: u64,
         collection_id: i64,
         query: String,
         offset: usize,
@@ -481,6 +495,15 @@ impl StorageWorker {
         ok
     }
 
+    /// Blocks until enqueued (unless worker exited) so shutdown/switch flushes never drop writes.
+    pub fn send_blocking(&self, cmd: StorageCmd) -> bool {
+        let ok = self.tx.send(cmd).is_ok();
+        if !ok {
+            self.send_failed.set(true);
+        }
+        ok
+    }
+
     pub fn take_send_failure(&self) -> bool {
         self.send_failed.replace(false)
     }
@@ -558,7 +581,8 @@ fn build_snapshot(
     }
     let collections = repo_library::list_collections(lib, profile_id)?;
     let history = repo_library::query_history(lib, profile_id, "", 100, 0)?;
-    let watched_ids = repo_library::list_watched_ids(lib, profile_id, 5000)?;
+    // ponytail: Track up to 50,000 watched video IDs in memory; upgrade when DB-side filtering replaces HashSet.
+    let watched_ids = repo_library::list_watched_ids(lib, profile_id, 50_000)?;
     let subscriptions =
         repo_library::list_subscriptions(lib, profile_id, "", SubscriptionSort::Recent)?;
     let sub_feed = repo_library::list_subscription_feed(lib, profile_id, 100)?;
@@ -670,11 +694,19 @@ fn run_loop(
                 });
                 wake();
             }
-            StorageCmd::DeleteProfile { epoch, profile_id } => {
+            StorageCmd::DeleteProfile {
+                epoch,
+                profile_id,
+                active_profile_id,
+            } => {
                 match repo_library::delete_profile(lib, profile_id) {
-                    Ok(next_id) => {
-                        let res = build_snapshot(paths, lib, cache, next_id).map(Box::new);
-                        let _ = tx.send(StorageEvent::Snapshot { epoch, res });
+                    Ok(fallback_id) => {
+                        if profile_id == active_profile_id {
+                            let res = build_snapshot(paths, lib, cache, fallback_id).map(Box::new);
+                            let _ = tx.send(StorageEvent::Snapshot { epoch, res });
+                        } else if let Ok(profiles) = repo_library::list_profiles(lib) {
+                            let _ = tx.send(StorageEvent::ProfilesListed(profiles));
+                        }
                     }
                     Err(e) => {
                         let _ = tx.send(StorageEvent::Error(e));
@@ -713,7 +745,7 @@ fn run_loop(
                 match repo_library::set_video_watched(lib, profile_id, &input, watched) {
                     Ok(()) => {
                         if let Ok(watched_ids) =
-                            repo_library::list_watched_ids(lib, profile_id, 5000)
+                            repo_library::list_watched_ids(lib, profile_id, 50_000)
                         {
                             let _ = tx.send(StorageEvent::WatchedIdsUpdated { epoch, watched_ids });
                         }
@@ -731,20 +763,8 @@ fn run_loop(
                 save_resume,
                 input,
             } => {
-                if save_history
-                    && let Err(e) = repo_library::upsert_history(lib, profile_id, &input)
-                {
-                    let _ = tx.send(StorageEvent::Error(e));
-                    wake();
-                }
-                if save_resume
-                    && let Err(e) = repo_library::upsert_resume(
-                        lib,
-                        profile_id,
-                        &input.video_id,
-                        input.position_secs,
-                        input.duration_secs,
-                    )
+                if let Err(e) =
+                    repo_library::record_watch(lib, profile_id, save_history, save_resume, &input)
                 {
                     let _ = tx.send(StorageEvent::Error(e));
                     wake();
@@ -752,6 +772,7 @@ fn run_loop(
             }
             StorageCmd::QueryHistory {
                 epoch,
+                request,
                 profile_id,
                 query,
                 limit,
@@ -761,6 +782,7 @@ fn run_loop(
                     match repo_library::query_history(lib, profile_id, &query, limit + 1, offset) {
                         Ok(items) => StorageEvent::HistoryLoaded {
                             epoch,
+                            request,
                             query,
                             offset,
                             items,
@@ -857,6 +879,7 @@ fn run_loop(
             }
             StorageCmd::QuerySubscriptions {
                 epoch,
+                request,
                 profile_id,
                 query,
                 sort,
@@ -869,6 +892,7 @@ fn run_loop(
                 let _ = tx.send(match result {
                     Ok((subs, feed)) => StorageEvent::SubscriptionsLoaded {
                         epoch,
+                        request,
                         query,
                         sort,
                         subs,
@@ -883,13 +907,32 @@ fn run_loop(
                 profile_id,
                 channel_id,
                 items,
+                quiet,
             } => {
-                send_invalidation(
-                    &tx,
-                    repo_library::upsert_subscription_feed(lib, profile_id, &channel_id, &items),
-                    StorageEvent::SubscriptionsChanged(epoch),
-                );
-                wake();
+                let res =
+                    repo_library::upsert_subscription_feed(lib, profile_id, &channel_id, &items);
+                if let Err(e) = res {
+                    let _ = tx.send(StorageEvent::Error(e));
+                    wake();
+                } else if !quiet {
+                    let _ = tx.send(StorageEvent::SubscriptionsChanged(epoch));
+                    wake();
+                }
+            }
+            StorageCmd::MarkSubscriptionChecked {
+                epoch,
+                profile_id,
+                channel_id,
+                quiet,
+            } => {
+                let res = repo_library::mark_subscription_checked(lib, profile_id, &channel_id);
+                if let Err(e) = res {
+                    let _ = tx.send(StorageEvent::Error(e));
+                    wake();
+                } else if !quiet {
+                    let _ = tx.send(StorageEvent::SubscriptionsChanged(epoch));
+                    wake();
+                }
             }
             StorageCmd::CreatePlaylist {
                 epoch,
@@ -1060,6 +1103,7 @@ fn run_loop(
             }
             StorageCmd::QueryCollectionItems {
                 epoch,
+                request,
                 collection_id,
                 query,
                 offset,
@@ -1073,6 +1117,7 @@ fn run_loop(
                 ) {
                     Ok(items) => StorageEvent::CollectionItemsLoaded {
                         epoch,
+                        request,
                         collection_id,
                         query,
                         offset,
@@ -1360,15 +1405,19 @@ fn run_loop(
                     Ok(summary) => {
                         let res = build_snapshot(paths, lib, cache, profile_id).map(Box::new);
                         let _ = tx.send(StorageEvent::Snapshot { epoch, res });
-                        let _ = tx.send(StorageEvent::Notice(epoch, format!(
-                            "Imported {} ({} subs, {} playlists, {} items, {} history, {} searches)",
-                            summary.format_label,
-                            summary.subscriptions_added,
-                            summary.playlists_created,
-                            summary.playlist_items_added,
-                            summary.history_added,
-                            summary.searches_added,
-                        )));
+                        let _ = tx.send(StorageEvent::Notice(
+                            epoch,
+                            format!(
+                                "Imported {} ({} subs, {} playlists, {} items, {} history, {} resume, {} searches)",
+                                summary.format_label,
+                                summary.subscriptions_added,
+                                summary.playlists_created,
+                                summary.playlist_items_added,
+                                summary.history_added,
+                                summary.resume_added,
+                                summary.searches_added,
+                            ),
+                        ));
                     }
                     Err(e) => {
                         let _ = tx.send(StorageEvent::Error(e));
@@ -1654,6 +1703,175 @@ mod tests {
         assert!(!snap.settings.record_watch_history);
         assert!(snap.history.is_empty());
         worker.shutdown_and_flush();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shutdown_flushes_concurrent_playback_and_library_updates_cleanly() {
+        let root = temp_root("shutdown-flush");
+        let paths = StoragePaths::for_root(&root);
+        let mut worker = StorageWorker::spawn(paths.clone(), 1, None).unwrap();
+        let StorageEvent::Snapshot { epoch: 1, res } = worker
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap()
+        else {
+            panic!("expected initial snapshot");
+        };
+        assert!(res.is_ok());
+
+        let pid = repo_library::create_playlist(
+            &super::super::schema::open_library_db(&paths.library_db_path(), None).unwrap(),
+            1,
+            "Concurrent Batch",
+        )
+        .unwrap();
+
+        // Interleave heavy playlist mutations, queue saves, settings updates, and atomic RecordWatch.
+        for i in 0..40 {
+            assert!(worker.send_blocking(StorageCmd::AddToCollection {
+                epoch: 1,
+                collection_id: pid,
+                video_id: format!("vid{i:08}"),
+                title: format!("Item {i}"),
+                channel_name: "Chan".into(),
+                duration: "1:00".into(),
+                thumb_url: String::new(),
+            }));
+        }
+        assert!(worker.send_blocking(StorageCmd::RecordWatch {
+            profile_id: 1,
+            save_history: true,
+            save_resume: true,
+            input: WatchRecordInput {
+                video_id: "5C_HPTJg5ek".into(),
+                channel_id: "UC_TEST".into(),
+                title: "Atomic Watch".into(),
+                channel_name: "Test".into(),
+                thumb_url: String::new(),
+                duration_secs: 300.0,
+                position_secs: 125.0,
+                last_watched_at: None,
+                retention_days: None,
+            },
+        }));
+        assert!(worker.send_blocking(StorageCmd::SaveQueue {
+            profile_id: 1,
+            queue: vec![QueueEntry {
+                video_id: "5C_HPTJg5ek".into(),
+                title: "Atomic Watch".into(),
+                ..Default::default()
+            }],
+            active_idx: Some(0),
+            repeat: RepeatMode::All,
+        }));
+        worker.shutdown_and_flush();
+
+        let conn = super::super::schema::open_library_db(&paths.library_db_path(), None).unwrap();
+        let snap = build_snapshot(
+            &paths,
+            &conn,
+            &open_cache_db(&paths.cache_db_path()).unwrap(),
+            1,
+        )
+        .unwrap();
+        assert_eq!(snap.history.len(), 1);
+        assert!((snap.history[0].position_secs - 125.0).abs() < 0.01);
+        let resume = repo_library::get_resume(&conn, 1, "5C_HPTJg5ek")
+            .unwrap()
+            .expect("atomic resume persisted");
+        assert!((resume.position_secs - 125.0).abs() < 0.01);
+        assert_eq!(snap.queue.len(), 1);
+        assert_eq!(snap.queue_repeat, RepeatMode::All);
+        assert_eq!(
+            repo_library::query_collection_items(&conn, pid, "", 100, 0)
+                .unwrap()
+                .len(),
+            40
+        );
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn worker_reports_unwritable_dir_error_without_panicking() {
+        let root = temp_root("unwritable-worker");
+        std::fs::create_dir_all(&root).unwrap();
+        // Blocking data dir with a regular file forces ensure_dirs to fail inside worker thread.
+        std::fs::write(root.join("data"), b"blocker").unwrap();
+        let paths = StoragePaths::for_root(&root);
+        let worker = StorageWorker::spawn(paths, 1, None).unwrap();
+        let ev = worker
+            .rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        let StorageEvent::Snapshot { res: Err(err), .. } = ev else {
+            panic!("expected Snapshot error on blocked dir");
+        };
+        assert!(matches!(err, AppError::Storage(_)));
+        drop(worker);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn persists_6000_item_queue_and_reorders_across_page_boundary_on_12k_playlist() {
+        use crate::storage::models::CollectionMove;
+
+        let root = temp_root("large-ops");
+        let paths = StoragePaths::for_root(&root);
+        paths.ensure_dirs().unwrap();
+        let mut conn =
+            super::super::schema::open_library_db(&paths.library_db_path(), None).unwrap();
+
+        // 1. Queue > 5,000 items (6,000 items) persists & restores active_idx > 5,000.
+        let large_queue: Vec<QueueEntry> = (0..6_000)
+            .map(|i| QueueEntry {
+                video_id: format!("qvid{i:07}"),
+                title: format!("Queue {i}"),
+                ..Default::default()
+            })
+            .collect();
+        repo_library::save_queue_state(&mut conn, 1, &large_queue, Some(5_555), RepeatMode::All)
+            .unwrap();
+        let (loaded_q, loaded_idx, loaded_repeat) =
+            repo_library::load_queue_state(&conn, 1).unwrap();
+        assert_eq!(loaded_q.len(), 6_000);
+        assert_eq!(loaded_idx, Some(5_555));
+        assert_eq!(loaded_repeat, RepeatMode::All);
+        assert_eq!(loaded_q[5_555].video_id, "qvid0005555");
+
+        // 2. 12,000-item playlist cross-page move (pos 100 Up -> 99) and fast removal.
+        let pid = repo_library::create_playlist(&conn, 1, "Twelve K").unwrap();
+        {
+            let tx = conn.transaction().unwrap();
+            tx.execute(
+                "WITH RECURSIVE seq(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM seq WHERE n < 11999)
+                 INSERT INTO collection_items(collection_id, video_id, position, title, added_at)
+                 SELECT ?1, printf('pv%09d', n), n, printf('Title %d', n), 1 FROM seq",
+                [pid],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        repo_library::move_collection_item(&mut conn, pid, "pv000000100", CollectionMove::Up)
+            .unwrap();
+        let page1_tail = repo_library::query_collection_items(&conn, pid, "", 2, 98).unwrap();
+        assert_eq!(page1_tail[0].video_id, "pv000000098");
+        assert_eq!(page1_tail[1].video_id, "pv000000100");
+        assert_eq!(page1_tail[1].position, 99);
+        let page2_head = repo_library::query_collection_items(&conn, pid, "", 2, 100).unwrap();
+        assert_eq!(page2_head[0].video_id, "pv000000099");
+        assert_eq!(page2_head[0].position, 100);
+
+        let remove_start = std::time::Instant::now();
+        repo_library::remove_item_from_collection(&mut conn, pid, "pv000000050").unwrap();
+        let remove_ms = remove_start.elapsed().as_secs_f64() * 1000.0;
+        let tail = repo_library::query_collection_items(&conn, pid, "", 10, 11_990).unwrap();
+        assert_eq!(tail.len(), 9);
+        assert_eq!(tail.last().unwrap().position, 11_998);
+        assert!(remove_ms < 500.0, "slow 12k remove: {remove_ms:.2}ms");
+
+        drop(conn);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -174,6 +174,8 @@ CREATE TABLE IF NOT EXISTS playback_queue (
 );
 "#;
 
+pub const LIBRARY_MIGRATION_STEPS: &[(i32, &str)] = &[(1, LIBRARY_V1_SQL), (2, LIBRARY_V2_SQL)];
+
 const CACHE_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS thumb_cache_index (
     key_sha1       TEXT    PRIMARY KEY,
@@ -253,17 +255,23 @@ fn open_checked(path: &Path, cache_kib: i64, durable: bool) -> Result<Connection
             let ts = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |time| time.as_millis());
-            let quarantine = path.with_extension(format!("db.corrupt-{ts}"));
-            std::fs::rename(path, &quarantine)
-                .map_err(|e| AppError::Storage(format!("quarantine damaged database: {e}")))?;
-            for suffix in ["wal", "shm"] {
-                let sidecar = path.with_extension(format!("db-{suffix}"));
+            let mut q_os = path.as_os_str().to_os_string();
+            q_os.push(format!(".corrupt-{ts}"));
+            let quarantine = std::path::PathBuf::from(&q_os);
+            if path.exists() {
+                std::fs::rename(path, &quarantine)
+                    .map_err(|e| AppError::Storage(format!("quarantine damaged database: {e}")))?;
+            }
+            for suffix in ["wal", "shm", "journal"] {
+                let mut sidecar_os = path.as_os_str().to_os_string();
+                sidecar_os.push(format!("-{suffix}"));
+                let sidecar = std::path::PathBuf::from(sidecar_os);
                 if sidecar.exists() {
-                    std::fs::rename(
-                        &sidecar,
-                        quarantine.with_extension(format!("corrupt-{ts}-{suffix}")),
-                    )
-                    .map_err(|e| AppError::Storage(format!("quarantine database sidecar: {e}")))?;
+                    let mut q_sidecar_os = q_os.clone();
+                    q_sidecar_os.push(format!("-{suffix}"));
+                    std::fs::rename(&sidecar, std::path::PathBuf::from(q_sidecar_os)).map_err(
+                        |e| AppError::Storage(format!("quarantine database sidecar: {e}")),
+                    )?;
                 }
             }
             open().map_err(|e| AppError::Storage(format!("rebuild damaged database: {e}")))
@@ -320,14 +328,30 @@ pub fn migrate_library_to(
         && cur < target_version
         && let Some(bdir) = pre_migration_backup_dir
     {
-        let _ = crate::platform::create_private_dir(bdir);
-        let bak_path = bdir.join(format!("pre-migrate-v{cur}-{}.ytdb", now_unix()));
-        let mut dst = Connection::open(&bak_path)
-            .map_err(|e| AppError::Storage(format!("open pre-migration backup: {e}")))?;
-        let bk = rusqlite::backup::Backup::new(conn, &mut dst)
-            .map_err(|e| AppError::Storage(format!("init pre-migration backup: {e}")))?;
-        bk.run_to_completion(32, std::time::Duration::from_millis(5), None)
-            .map_err(|e| AppError::Storage(format!("run pre-migration backup: {e}")))?;
+        crate::platform::create_private_dir(bdir)
+            .map_err(|e| AppError::Storage(format!("create pre-migration backup dir: {e}")))?;
+        let pid = std::process::id();
+        let ts = now_unix();
+        let bak_path = bdir.join(format!("pre-migrate-v{cur}-{ts}.ytdb"));
+        let tmp_path = bdir.join(format!("pre-migrate-v{cur}-{ts}-{pid}.ytdb.tmp"));
+        let _ = std::fs::remove_file(&tmp_path);
+        let backup_res = (|| -> Result<(), AppError> {
+            let mut dst = Connection::open(&tmp_path)
+                .map_err(|e| AppError::Storage(format!("open pre-migration backup: {e}")))?;
+            let bk = rusqlite::backup::Backup::new(conn, &mut dst)
+                .map_err(|e| AppError::Storage(format!("init pre-migration backup: {e}")))?;
+            bk.run_to_completion(32, std::time::Duration::from_millis(5), None)
+                .map_err(|e| AppError::Storage(format!("run pre-migration backup: {e}")))?;
+            drop(bk);
+            drop(dst);
+            let _ = crate::platform::restrict_file_permissions(&tmp_path);
+            std::fs::rename(&tmp_path, &bak_path)
+                .map_err(|e| AppError::Storage(format!("finalize pre-migration backup: {e}")))
+        })();
+        if let Err(e) = backup_res {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e);
+        }
     }
     if cur < target_version {
         let tx = conn
@@ -357,7 +381,7 @@ pub fn open_library_db(path: &Path, backup_dir: Option<&Path>) -> Result<Connect
         &mut conn,
         LIBRARY_SCHEMA_VERSION,
         backup_dir,
-        &[(1, LIBRARY_V1_SQL), (2, LIBRARY_V2_SQL)],
+        LIBRARY_MIGRATION_STEPS,
     )?;
     ensure_default_profile(&conn)?;
     Ok(conn)
@@ -500,6 +524,104 @@ mod tests {
             .unwrap();
         assert_eq!(queue_count, 1);
         drop(migrated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handles_db_lock_contention_interrupted_tx_unwritable_path_and_wal_corruption() {
+        let dir = temp_dir("faults");
+        let db_path = dir.join("library.db");
+        let mut conn = open_library_db(&db_path, Some(&dir.join("backups"))).unwrap();
+
+        // 1. Dropped/interrupted immediate transaction rolls back without partial writes.
+        {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            tx.execute(
+                "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at) VALUES (1, 'uncommitted1', 'Partial', 100)",
+                [],
+            )
+            .unwrap();
+            // Dropped without commit simulates crash/interruption before commit.
+        }
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM watch_history WHERE video_id='uncommitted1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+
+        // 2. Concurrent writer holding EXCLUSIVE lock triggers deterministic SQLITE_BUSY error
+        // without corrupting existing committed rows.
+        let mut blocker = Connection::open(&db_path).unwrap();
+        blocker
+            .busy_timeout(std::time::Duration::from_millis(50))
+            .unwrap();
+        conn.busy_timeout(std::time::Duration::from_millis(50))
+            .unwrap();
+        let lock_tx = blocker
+            .transaction_with_behavior(TransactionBehavior::Exclusive)
+            .unwrap();
+        let busy_err = conn.execute(
+            "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at) VALUES (1, 'busyvid00001', 'Busy', 101)",
+            [],
+        );
+        assert!(busy_err.is_err());
+        drop(lock_tx);
+        drop(blocker);
+
+        // Once lock clears, writes succeed again.
+        conn.execute(
+            "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at) VALUES (1, 'healthyvid01', 'OK', 102)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        // 3. Corrupt DB + WAL/SHM/journal sidecars recover cleanly without leaving stale damage.
+        let wal_path = db_path.with_extension("db-wal");
+        let shm_path = db_path.with_extension("db-shm");
+        let journal_path = db_path.with_extension("db-journal");
+        std::fs::write(&db_path, b"corrupt main db").unwrap();
+        std::fs::write(&wal_path, b"corrupt wal sidecar").unwrap();
+        std::fs::write(&shm_path, b"corrupt shm sidecar").unwrap();
+        std::fs::write(&journal_path, b"corrupt journal sidecar").unwrap();
+        let rebuilt = open_library_db(&db_path, None).unwrap();
+        assert!(quick_integrity_ok(&rebuilt).unwrap());
+        let quarantined_files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("corrupt-"))
+            .collect();
+        assert!(
+            quarantined_files
+                .iter()
+                .any(|name| name.contains("library.db.corrupt-")),
+            "expected quarantined main db, got: {quarantined_files:?}"
+        );
+        assert!(!journal_path.exists());
+        let old_row_count: i64 = rebuilt
+            .query_row("SELECT COUNT(*) FROM watch_history", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(old_row_count, 0);
+        rebuilt
+            .execute(
+                "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at) VALUES (1, 'recovered001', 'Recovered', 103)",
+                [],
+            )
+            .unwrap();
+        drop(rebuilt);
+
+        // 4. Unwritable file blocking database parent directory returns AppError::Storage cleanly.
+        let blocker_file = dir.join("not_a_directory");
+        std::fs::write(&blocker_file, b"file").unwrap();
+        let bad_open = open_library_db(&blocker_file.join("library.db"), None);
+        assert!(matches!(bad_open, Err(AppError::Storage(_))));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -32,10 +32,13 @@ pub(super) struct LibraryState {
 
     pub history_items: Vec<HistoryEntry>,
     pub history_has_next: bool,
+    pub history_request: u64,
     pub watched_ids: HashSet<String>,
 
     pub subscriptions: Vec<LocalSubscription>,
     pub sub_feed: Vec<SubFeedItem>,
+    pub subs_request: u64,
+    pub collection_request: u64,
     pub sub_refreshing: bool,
 
     pub search_history: Vec<SearchHistoryItem>,
@@ -126,9 +129,12 @@ impl LibraryState {
             collection_has_next: false,
             history_items: Vec::new(),
             history_has_next: false,
+            history_request: 0,
             watched_ids: HashSet::new(),
             subscriptions: Vec::new(),
             sub_feed: Vec::new(),
+            subs_request: 0,
+            collection_request: 0,
             sub_refreshing: false,
             search_history: Vec::new(),
             current_flags: VideoLibraryFlags::default(),
@@ -421,7 +427,10 @@ impl YtApp {
         self.autoplay_next = s.autoplay_next;
         self.lib.autoplay_policy = s.autoplay_policy;
         self.lib.persist_queue = s.persist_queue;
-        self.loop_enabled = s.loop_enabled;
+        self.loop_enabled = s.loop_enabled || self.lib.repeat_mode == RepeatMode::One;
+        if self.loop_enabled && self.lib.repeat_mode != RepeatMode::One {
+            self.lib.repeat_mode = RepeatMode::One;
+        }
 
         self.lib.muted_pref = s.muted;
         self.lib.captions_enabled_pref = s.captions_enabled;
@@ -483,10 +492,15 @@ impl YtApp {
         }
         let settings = self.current_profile_settings();
         self.lib.settings_dirty = self.storage.as_ref().is_some_and(|st| {
-            !st.try_send(StorageCmd::SaveSettings {
+            let cmd = StorageCmd::SaveSettings {
                 profile_id: self.lib.active_profile_id,
                 settings,
-            })
+            };
+            if force {
+                !st.send_blocking(cmd)
+            } else {
+                !st.try_send(cmd)
+            }
         });
     }
 
@@ -573,12 +587,17 @@ impl YtApp {
         self.lib.last_flushed_video = Some(vid);
 
         if let Some(st) = &self.storage {
-            st.send(StorageCmd::RecordWatch {
+            let cmd = StorageCmd::RecordWatch {
                 profile_id: self.lib.active_profile_id,
                 save_history: write_history,
                 save_resume: write_resume,
                 input,
-            });
+            };
+            if force {
+                st.send_blocking(cmd);
+            } else {
+                st.send(cmd);
+            }
         }
     }
 
@@ -673,10 +692,8 @@ impl YtApp {
         self.global_cfg.active_profile_id = target_profile_id;
 
         self.clear_profile_search();
+        self.reset_discovery();
         self.clear_profile_view();
-        self.list_gen = self.list_gen.wrapping_add(1);
-        self.backend.abort_list();
-        self.loading_list = false;
 
         if let Some(st) = &self.storage {
             st.send(StorageCmd::SaveGlobalConfig(self.global_cfg.clone()));
@@ -692,16 +709,21 @@ impl YtApp {
         self.lib.form = LibraryFormState::default();
         self.lib.history_has_next = false;
         self.lib.collection_has_next = false;
+        self.lib.history_request = self.lib.history_request.wrapping_add(1);
+        self.lib.subs_request = self.lib.subs_request.wrapping_add(1);
+        self.lib.collection_request = self.lib.collection_request.wrapping_add(1);
         self.lib.sub_refreshing = false;
         self.lib.pending_resume_seek = None;
         self.lib.discard_watch_progress = true;
         self.lib.last_flushed_video = None;
         self.lib.last_flushed_pos = -1.0;
         self.lib.storage_notice = None;
+        self.lib.offline_notice = None;
         self.lib.history_items.clear();
         self.lib.watched_ids.clear();
         self.lib.hidden_videos.clear();
         self.lib.last_hidden_video = None;
+        self.lib.bypass_filters = false;
         self.lib.unavailable_skipped.clear();
         self.lib.subscriptions.clear();
         self.lib.sub_feed.clear();
@@ -717,6 +739,15 @@ impl YtApp {
         self.lib.queue_dirty = false;
         self.lib.autoplay_queue = true;
         self.lib.current_flags = VideoLibraryFlags::default();
+        self.desktop.seen_sub_videos.clear();
+        self.backend.api.clear_enrichment_cache();
+        self.sponsor_segments.clear();
+        self.skipped_segments.clear();
+        self.last_sponsor_skip = None;
+        self.sb_undo_span = None;
+        self.ryd_votes = None;
+        self.dearrow_info = None;
+        self.dearrow_show_original = false;
     }
 
     pub(super) fn handle_offline_watch_fallback(
@@ -786,12 +817,17 @@ impl YtApp {
             return;
         }
         if let Some(st) = &self.storage {
-            let sent = st.try_send(StorageCmd::SaveQueue {
+            let cmd = StorageCmd::SaveQueue {
                 profile_id: self.lib.active_profile_id,
                 queue: self.lib.queue.clone(),
                 active_idx: self.lib.queue_idx,
                 repeat: self.lib.repeat_mode,
-            });
+            };
+            let sent = if force {
+                st.send_blocking(cmd)
+            } else {
+                st.try_send(cmd)
+            };
             if sent {
                 self.lib.queue_dirty = false;
             }
@@ -801,10 +837,13 @@ impl YtApp {
     }
 
     pub(super) fn start_collection_queue(&mut self, items: Vec<QueueEntry>, ctx: &egui::Context) {
-        if let Some(first) = items.first().cloned() {
-            let first_id = first.video_id;
+        if let Some(first_idx) = items
+            .iter()
+            .position(|e| !e.unavailable && !self.lib.unavailable_skipped.contains(&e.video_id))
+        {
+            let first_id = items[first_idx].video_id.clone();
             self.lib.queue = items;
-            self.lib.queue_idx = Some(0);
+            self.lib.queue_idx = Some(first_idx);
             self.mark_queue_dirty();
             self.navigate(Route::Watch(first_id), ctx);
         }
@@ -937,11 +976,35 @@ impl YtApp {
             .map(|c| c.id.clone())
     }
 
+    fn is_queue_entry_playable(&self, entry: &QueueEntry) -> bool {
+        !entry.unavailable && !self.lib.unavailable_skipped.contains(&entry.video_id)
+    }
+
+    fn prev_playable_queue_idx(&self) -> Option<usize> {
+        let cur = self.lib.queue_idx?;
+        if let Some(prev) = (0..cur).rev().find(|&i| {
+            self.lib
+                .queue
+                .get(i)
+                .is_some_and(|e| self.is_queue_entry_playable(e))
+        }) {
+            return Some(prev);
+        }
+        if self.lib.repeat_mode == RepeatMode::All {
+            return (cur + 1..self.lib.queue.len()).rev().find(|&i| {
+                self.lib
+                    .queue
+                    .get(i)
+                    .is_some_and(|e| self.is_queue_entry_playable(e))
+            });
+        }
+        None
+    }
+
     pub(super) fn can_go_prev_video(&self) -> bool {
-        let has_prev_q = self.lib.queue_idx.is_some_and(|cur| {
-            cur > 0 || (self.lib.repeat_mode == RepeatMode::All && self.lib.queue.len() > 1)
-        });
-        has_prev_q || self.prev_watch_hist_idx().is_some() || self.status.time_pos > 3.0
+        self.prev_playable_queue_idx().is_some()
+            || self.prev_watch_hist_idx().is_some()
+            || self.status.time_pos > 3.0
     }
 
     pub(super) fn can_go_next_video(&self) -> bool {
@@ -949,9 +1012,19 @@ impl YtApp {
         let has_next_q = if qlen == 0 {
             false
         } else if self.lib.repeat_mode == RepeatMode::All {
-            qlen > 1
+            self.lib
+                .queue
+                .iter()
+                .enumerate()
+                .any(|(i, e)| Some(i) != self.lib.queue_idx && self.is_queue_entry_playable(e))
         } else {
-            self.lib.queue_idx.is_none_or(|idx| idx + 1 < qlen)
+            let start = self.lib.queue_idx.map_or(0, |idx| idx + 1);
+            (start..qlen).any(|i| {
+                self.lib
+                    .queue
+                    .get(i)
+                    .is_some_and(|e| self.is_queue_entry_playable(e))
+            })
         };
         let has_fallback =
             self.next_watch_hist_idx().is_some() || self.next_related_video_id().is_some();
@@ -959,15 +1032,9 @@ impl YtApp {
     }
 
     pub(super) fn prev_queue_video(&mut self, ctx: &egui::Context) {
-        if let Some(cur) = self.lib.queue_idx {
-            if let Some(prev) = cur.checked_sub(1) {
-                self.play_queued(prev, ctx);
-                return;
-            }
-            if self.lib.repeat_mode == RepeatMode::All && self.lib.queue.len() > 1 {
-                self.play_queued(self.lib.queue.len() - 1, ctx);
-                return;
-            }
+        if let Some(prev) = self.prev_playable_queue_idx() {
+            self.play_queued(prev, ctx);
+            return;
         }
         if let Some(prev_idx) = self.prev_watch_hist_idx() {
             self.hist_idx = prev_idx;
@@ -1228,10 +1295,12 @@ impl YtApp {
                             self.lib.search_history = snap.search_history;
                             self.lib.saved_queue = snap.queue;
                             self.lib.saved_queue_idx = snap.queue_idx;
-                            if self.lib.queue.is_empty() && !self.lib.saved_queue.is_empty() {
-                                self.lib.queue = self.lib.saved_queue.clone();
-                                self.lib.queue_idx = self.lib.saved_queue_idx;
+                            if self.lib.queue.is_empty() {
                                 self.lib.repeat_mode = snap.queue_repeat;
+                                if !self.lib.saved_queue.is_empty() {
+                                    self.lib.queue = self.lib.saved_queue.clone();
+                                    self.lib.queue_idx = self.lib.saved_queue_idx;
+                                }
                                 self.loop_enabled = self.lib.repeat_mode == RepeatMode::One;
                             }
                             self.lib.stats = snap.stats;
@@ -1239,6 +1308,7 @@ impl YtApp {
                             self.apply_loaded_profile_settings(&snap.settings);
                             self.maybe_notify_new_sub_uploads();
                             self.fetch_sponsor_for_current(ctx);
+                            self.fetch_enrichments_for_current(ctx);
 
                             if self.global_cfg.active_profile_id != snap.profile_id {
                                 self.global_cfg.active_profile_id = snap.profile_id;
@@ -1259,7 +1329,7 @@ impl YtApp {
                                 && let Some(w) = &self.watch
                                 && !w.streams.captions.is_empty()
                             {
-                                self.select_caption(Some(0), ctx);
+                                self.auto_select_caption(ctx);
                             }
                         }
                         Err(e) => self.record_error(e),
@@ -1267,11 +1337,13 @@ impl YtApp {
                 }
                 StorageEvent::HistoryLoaded {
                     epoch,
+                    request,
                     query,
                     offset,
                     mut items,
                 } => {
                     if epoch == self.lib.profile_epoch
+                        && request == self.lib.history_request
                         && self.lib.form.history_query == query
                         && self.lib.form.history_offset == offset
                     {
@@ -1316,12 +1388,14 @@ impl YtApp {
                 }
                 StorageEvent::SubscriptionsLoaded {
                     epoch,
+                    request,
                     query,
                     sort,
                     subs,
                     feed,
                 } => {
                     if epoch == self.lib.profile_epoch
+                        && request == self.lib.subs_request
                         && self.lib.form.sub_filter == query
                         && self.lib.form.sub_sort == sort
                     {
@@ -1336,12 +1410,14 @@ impl YtApp {
                 StorageEvent::SubscriptionsChanged(_) => {}
                 StorageEvent::CollectionItemsLoaded {
                     epoch,
+                    request,
                     collection_id,
                     query,
                     offset,
                     mut items,
                 } => {
                     if epoch == self.lib.profile_epoch
+                        && request == self.lib.collection_request
                         && self.lib.active_collection_id == Some(collection_id)
                         && self.lib.form.collection_search == query
                         && self.lib.form.collection_offset == offset
@@ -1383,6 +1459,7 @@ impl YtApp {
                                     self.lib.storage_notice =
                                         Some(format!(tr!(library_queued_videos), items.len()));
                                     self.lib.queue.extend(items);
+                                    self.mark_queue_dirty();
                                 }
                             }
                             Ok(items) => self.start_collection_queue(items, ctx),
@@ -1442,7 +1519,15 @@ impl YtApp {
         if self.lib.private_mode {
             return;
         }
-        let now = crate::storage::schema::now_unix();
+        let now = crate::storage::schema::now_unix().max(1);
+        if let Some(sub) = self
+            .lib
+            .subscriptions
+            .iter_mut()
+            .find(|s| s.channel_id == channel_id)
+        {
+            sub.last_checked_at = now;
+        }
         let items: Vec<SubFeedItem> = cards
             .iter()
             .take(15)
@@ -1463,14 +1548,40 @@ impl YtApp {
                 profile_id: self.lib.active_profile_id,
                 channel_id: channel_id.to_owned(),
                 items,
+                quiet: self.lib.sub_refreshing,
             });
         }
     }
 
-    fn refresh_history(&self) {
+    pub(super) fn mark_sub_channel_checked(&mut self, channel_id: &str) {
+        if self.lib.private_mode {
+            return;
+        }
+        let now = crate::storage::schema::now_unix().max(1);
+        if let Some(sub) = self
+            .lib
+            .subscriptions
+            .iter_mut()
+            .find(|s| s.channel_id == channel_id)
+        {
+            sub.last_checked_at = now;
+        }
         if let Some(st) = &self.storage {
+            st.send(StorageCmd::MarkSubscriptionChecked {
+                epoch: self.lib.profile_epoch,
+                profile_id: self.lib.active_profile_id,
+                channel_id: channel_id.to_owned(),
+                quiet: self.lib.sub_refreshing,
+            });
+        }
+    }
+
+    fn refresh_history(&mut self) {
+        if let Some(st) = &self.storage {
+            self.lib.history_request = self.lib.history_request.wrapping_add(1);
             st.send(StorageCmd::QueryHistory {
                 epoch: self.lib.profile_epoch,
+                request: self.lib.history_request,
                 profile_id: self.lib.active_profile_id,
                 query: self.lib.form.history_query.clone(),
                 limit: self.lib.form.history_limit,
@@ -1479,10 +1590,12 @@ impl YtApp {
         }
     }
 
-    fn refresh_subscriptions(&self) {
+    pub(super) fn refresh_subscriptions(&mut self) {
         if let Some(st) = &self.storage {
+            self.lib.subs_request = self.lib.subs_request.wrapping_add(1);
             st.send(StorageCmd::QuerySubscriptions {
                 epoch: self.lib.profile_epoch,
+                request: self.lib.subs_request,
                 profile_id: self.lib.active_profile_id,
                 query: self.lib.form.sub_filter.clone(),
                 sort: self.lib.form.sub_sort,
@@ -1490,12 +1603,14 @@ impl YtApp {
         }
     }
 
-    fn refresh_collection_items(&self) {
+    fn refresh_collection_items(&mut self) {
         if let Some(st) = &self.storage
             && let Some(collection_id) = self.lib.active_collection_id
         {
+            self.lib.collection_request = self.lib.collection_request.wrapping_add(1);
             st.send(StorageCmd::QueryCollectionItems {
                 epoch: self.lib.profile_epoch,
+                request: self.lib.collection_request,
                 collection_id,
                 query: self.lib.form.collection_search.clone(),
                 offset: self.lib.form.collection_offset,
@@ -1556,15 +1671,26 @@ impl YtApp {
                 self.lib.launch_private = None;
                 self.lib.private_mode = !self.lib.private_mode;
                 self.lib.discard_watch_progress |= self.lib.private_mode;
-                self.lib.private_route |= self.lib.private_mode;
                 self.lib.pending_resume_seek = None;
                 self.thumbs.clear();
                 self.backend.api.clear_enrichment_cache();
                 self.clear_suggestions();
+                let mut exited_search = false;
                 if self.lib.private_mode {
+                    self.lib.private_route = true;
                     self.backend.cancel_sponsor_segments();
+                } else {
+                    exited_search = matches!(self.current_route(), Route::Search(_));
+                    self.clear_profile_search();
+                    // Keep private_route latched only if still on a watch route opened while private.
+                    self.lib.private_route =
+                        self.lib.private_route && self.current_route().watch_id().is_some();
                 }
                 self.sync_privacy_and_global();
+                if exited_search {
+                    let route = self.current_route().clone();
+                    self.activate_route(route, ctx);
+                }
                 self.lib.storage_notice = Some(if self.lib.private_mode {
                     tr!(library_private_session_enabled_history_resume_search_disk_cache).into()
                 } else {
@@ -1842,10 +1968,30 @@ impl YtApp {
                 }
             }
             UiAction::DeleteProfile(id) => {
-                if let Some(st) = &self.storage {
+                if id == pid && self.lib.profiles.len() > 1 {
+                    self.lib.settings_dirty = false;
+                    self.lib.queue_dirty = false;
+                    self.lib.profile_epoch = self.lib.profile_epoch.wrapping_add(1);
+                    let next_ep = self.lib.profile_epoch;
+                    self.lib.snapshot_ready = false;
+                    self.private_mode_flag.store(true, Ordering::Relaxed);
+                    self.backend.set_private_mode(true);
+                    self.thumbs.clear();
+                    self.clear_profile_search();
+                    self.reset_discovery();
+                    self.clear_profile_view();
+                    if let Some(st) = &self.storage {
+                        st.send(StorageCmd::DeleteProfile {
+                            epoch: next_ep,
+                            profile_id: id,
+                            active_profile_id: pid,
+                        });
+                    }
+                } else if let Some(st) = &self.storage {
                     st.send(StorageCmd::DeleteProfile {
                         epoch: ep,
                         profile_id: id,
+                        active_profile_id: pid,
                     });
                 }
             }

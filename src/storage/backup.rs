@@ -9,7 +9,9 @@ use crate::error::AppError;
 use crate::platform;
 
 use super::dirs::StoragePaths;
-use super::schema::{LIBRARY_SCHEMA_VERSION, migrate_library_to, now_unix};
+use super::schema::{
+    LIBRARY_MIGRATION_STEPS, LIBRARY_SCHEMA_VERSION, migrate_library_to, now_unix,
+};
 
 pub const BACKUP_FORMAT: &str = "yt-rs-backup";
 pub const BACKUP_VERSION: u32 = 1;
@@ -44,7 +46,7 @@ pub fn create_backup(
     auto_created: bool,
     retention: usize,
 ) -> Result<BackupSummary, AppError> {
-    fs::create_dir_all(&paths.backups_dir)
+    platform::create_private_dir(&paths.backups_dir)
         .map_err(|e| AppError::Storage(format!("create backups dir: {e}")))?;
 
     let now = now_unix();
@@ -211,9 +213,9 @@ pub fn restore_from_backup(
     // Validate first before touching either backups or live DB.
     let backup_ver = validate_backup_file(backup_path)?;
 
-    // Safety pre-restore snapshot so restore mistakes are reversible.
+    // Safety pre-restore snapshot so restore mistakes or mid-restore failures are reversible.
     // Retain the selected source until copying is complete, even at retention = 1.
-    create_backup(
+    let prerestore = create_backup(
         active_lib,
         paths,
         "prerestore",
@@ -223,37 +225,57 @@ pub fn restore_from_backup(
             .max(list_backups(&paths.backups_dir).len() + 1),
     )?;
 
-    {
-        let src = Connection::open_with_flags(
-            backup_path,
+    let apply_restore = (|| -> Result<(), AppError> {
+        {
+            let src = Connection::open_with_flags(
+                backup_path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(|e| AppError::Storage(format!("open validated backup: {e}")))?;
+            let backup = Backup::new(&src, active_lib)
+                .map_err(|e| AppError::Storage(format!("init restore backup: {e}")))?;
+            backup
+                .run_to_completion(256, Duration::from_millis(2), None)
+                .map_err(|e| AppError::Storage(format!("restore backup data: {e}")))?;
+        }
+
+        if backup_ver < LIBRARY_SCHEMA_VERSION {
+            migrate_library_to(
+                active_lib,
+                LIBRARY_SCHEMA_VERSION,
+                None,
+                LIBRARY_MIGRATION_STEPS,
+            )?;
+        }
+
+        // Ensure foreign keys & integrity remain valid on restored DB.
+        let tx = active_lib
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| AppError::Storage(format!("verify restored tx: {e}")))?;
+        let profiles: i64 = tx
+            .query_row("SELECT COUNT(*) FROM profiles", [], |r| r.get(0))
+            .unwrap_or(0);
+        if profiles == 0 {
+            return Err(AppError::Storage(
+                "restored database contains no profiles".into(),
+            ));
+        }
+        tx.commit()
+            .map_err(|e| AppError::Storage(format!("commit restore verify: {e}")))?;
+        Ok(())
+    })();
+
+    if let Err(err) = apply_restore {
+        // Best-effort rollback from the pre-restore snapshot if copying/migrating left partial state.
+        if let Ok(src) = Connection::open_with_flags(
+            &prerestore.path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| AppError::Storage(format!("open validated backup: {e}")))?;
-        let backup = Backup::new(&src, active_lib)
-            .map_err(|e| AppError::Storage(format!("init restore backup: {e}")))?;
-        backup
-            .run_to_completion(256, Duration::from_millis(2), None)
-            .map_err(|e| AppError::Storage(format!("restore backup data: {e}")))?;
+        ) && let Ok(rb) = Backup::new(&src, active_lib)
+        {
+            let _ = rb.run_to_completion(256, Duration::from_millis(2), None);
+        }
+        return Err(err);
     }
-
-    if backup_ver < LIBRARY_SCHEMA_VERSION {
-        migrate_library_to(active_lib, LIBRARY_SCHEMA_VERSION, None, &[])?;
-    }
-
-    // Ensure foreign keys & integrity remain valid on restored DB.
-    let tx = active_lib
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| AppError::Storage(format!("verify restored tx: {e}")))?;
-    let profiles: i64 = tx
-        .query_row("SELECT COUNT(*) FROM profiles", [], |r| r.get(0))
-        .unwrap_or(0);
-    if profiles == 0 {
-        return Err(AppError::Storage(
-            "restored database contains no profiles".into(),
-        ));
-    }
-    tx.commit()
-        .map_err(|e| AppError::Storage(format!("commit restore verify: {e}")))?;
 
     prune_backups(&paths.backups_dir, retention.max(1));
     Ok(())
@@ -407,5 +429,41 @@ mod tests {
         }
         assert!(list_backups(&paths.backups_dir).len() <= 3);
         assert!(delete_backup(&paths.backups_dir, "../escape.ytdb").is_err());
+    }
+
+    #[test]
+    fn restores_v1_backup_and_runs_v2_migration_cleanly() {
+        let dir = TempDir::new("v1-restore");
+        let paths = StoragePaths::for_root(&dir.0);
+        paths.ensure_dirs().unwrap();
+        let mut live = open_library_db(&paths.library_db_path(), None).unwrap();
+
+        let v1_path = paths.backups_dir.join("legacy_v1.ytdb");
+        {
+            let mut v1 = Connection::open(&v1_path).unwrap();
+            migrate_library_to(&mut v1, 1, None, LIBRARY_MIGRATION_STEPS).unwrap();
+            let now = now_unix();
+            v1.execute(
+                "INSERT INTO profiles (name, created_at, updated_at) VALUES ('Default', ?1, ?1)",
+                [now],
+            )
+            .unwrap();
+            v1.execute(
+                "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at) VALUES (1, '5C_HPTJg5ek', 'Legacy Entry', ?1)",
+                [now],
+            )
+            .unwrap();
+        }
+
+        restore_from_backup(&mut live, &paths, &v1_path, 5).unwrap();
+        let ver: i32 = live
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, LIBRARY_SCHEMA_VERSION);
+        let settings = repo_library::load_profile_settings(&live, 1).unwrap();
+        assert!(settings.persist_queue);
+        let hist = repo_library::query_history(&live, 1, "", 10, 0).unwrap();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].title, "Legacy Entry");
     }
 }

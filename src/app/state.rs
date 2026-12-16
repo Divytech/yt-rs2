@@ -981,6 +981,48 @@ impl YtApp {
             .fetch_comments(self.comments_gen, vid, token, None, ctx);
     }
 
+    pub(super) fn preferred_caption_index(
+        &self,
+        captions: &[crate::api::CaptionTrack],
+    ) -> Option<usize> {
+        if captions.is_empty() {
+            return None;
+        }
+        if let Some(pref) = self.lib.caption_lang_pref.as_deref() {
+            if let Some(idx) = captions
+                .iter()
+                .position(|c| c.lang.eq_ignore_ascii_case(pref))
+            {
+                return Some(idx);
+            }
+            let base = pref.split(['-', '_']).next().unwrap_or(pref);
+            if let Some(idx) = captions.iter().position(|c| {
+                c.lang
+                    .split(['-', '_'])
+                    .next()
+                    .is_some_and(|l| l.eq_ignore_ascii_case(base))
+            }) {
+                return Some(idx);
+            }
+        }
+        Some(0)
+    }
+
+    pub(super) fn auto_select_caption(&mut self, ctx: &egui::Context) {
+        let Some(idx) = self
+            .watch
+            .as_ref()
+            .and_then(|w| self.preferred_caption_index(&w.streams.captions))
+        else {
+            return;
+        };
+        let saved_lang = self.lib.caption_lang_pref.clone();
+        self.select_caption_translated(Some(idx), None, ctx);
+        if saved_lang.is_some() {
+            self.lib.caption_lang_pref = saved_lang;
+        }
+    }
+
     pub(super) fn select_caption(&mut self, choice: Option<usize>, ctx: &egui::Context) {
         self.select_caption_translated(choice, None, ctx);
     }
@@ -1486,6 +1528,8 @@ impl YtApp {
                 } => {
                     if epoch == self.account_epoch
                         && gen_id == self.list_gen
+                        && !self.lib.private_mode
+                        && !self.lib.private_route
                         && *self.current_route() == Route::Feed(tab)
                     {
                         self.feed_cards = cards;
@@ -1524,6 +1568,8 @@ impl YtApp {
                 } => {
                     if epoch == self.account_epoch
                         && gen_id == self.list_gen
+                        && !self.lib.private_mode
+                        && !self.lib.private_route
                         && *self.current_route() == Route::Search(query)
                     {
                         self.loading_list = false;
@@ -1589,7 +1635,10 @@ impl YtApp {
                         self.loading_list = false;
                         match result {
                             Ok(page) => self.apply_discovery_page(page, append),
-                            Err(error) => self.record_error(error),
+                            Err(error) => {
+                                self.discovery.in_flight = None;
+                                self.record_error(error);
+                            }
                         }
                     }
                 }
@@ -1667,7 +1716,7 @@ impl YtApp {
                                     && (self.lib.captions_enabled_pref
                                         || diagnostics::auto_captions_env())
                                 {
-                                    self.select_caption(Some(0), ctx);
+                                    self.auto_select_caption(ctx);
                                 }
                                 if has_comments {
                                     self.fetch_more_comments(ctx);
@@ -2019,6 +2068,8 @@ impl YtApp {
                 } => {
                     if epoch == self.account_epoch
                         && gen_id == self.watch_gen
+                        && !self.lib.private_mode
+                        && !self.lib.private_route
                         && self.current_route().watch_id() == Some(video_id.as_str())
                     {
                         self.handle_offline_watch_fallback(video_id, *details, reason);
@@ -2030,16 +2081,17 @@ impl YtApp {
                     channel_id,
                     items,
                 } => {
-                    if epoch == self.account_epoch
-                        && profile_epoch == self.lib.profile_epoch
-                        && let Ok(cards) = items
-                    {
-                        self.save_sub_channel_feed(&channel_id, &cards);
+                    if epoch == self.account_epoch && profile_epoch == self.lib.profile_epoch {
+                        match items {
+                            Ok(cards) => self.save_sub_channel_feed(&channel_id, &cards),
+                            Err(_) => self.mark_sub_channel_checked(&channel_id),
+                        }
                     }
                 }
                 BgMessage::SubscriptionRefreshFinished(profile_epoch) => {
                     if profile_epoch == self.lib.profile_epoch {
                         self.lib.sub_refreshing = false;
+                        self.refresh_subscriptions();
                     }
                 }
                 BgMessage::UpdateCheckDone(res) => {

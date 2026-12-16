@@ -303,11 +303,15 @@ impl YtApp {
                     }
                 }
                 UiAction::OpenWatch(id) => {
-                    self.lib.queue_idx = self
+                    let next_idx = self
                         .lib
                         .queue
                         .iter()
                         .position(|queued| queued.video_id == id);
+                    if self.lib.queue_idx != next_idx {
+                        self.lib.queue_idx = next_idx;
+                        self.mark_queue_dirty();
+                    }
                     self.navigate(Route::Watch(id), ctx);
                 }
                 UiAction::TogglePause => {

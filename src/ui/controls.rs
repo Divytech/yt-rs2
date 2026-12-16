@@ -136,95 +136,99 @@ pub fn watch_controls(ui: &mut Ui, ctrl: &WatchControls<'_>, acts: &mut Vec<UiAc
 
         ui.menu_button("Playback", |ui| {
             ui.set_min_width(205.0);
-            ui.label("Quality");
-            egui::ComboBox::from_id_salt("quality-picker")
-                .width(96.0)
-                .selected_text(ctrl.quality.label())
-                .show_ui(ui, |ui| {
-                    for preset in [
-                        QualityMode::Auto,
-                        QualityMode::BestAvailable,
-                        QualityMode::BatterySaver,
-                        QualityMode::DataSaver,
-                    ] {
-                        if ui
-                            .selectable_label(ctrl.quality == preset, preset.label())
-                            .clicked()
-                        {
-                            acts.push(UiAction::SelectQuality(preset));
+            ui.menu_button(format!("Quality: {}", ctrl.quality.label()), |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("quality-scroll")
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        for preset in [
+                            QualityMode::Auto,
+                            QualityMode::BestAvailable,
+                            QualityMode::BatterySaver,
+                            QualityMode::DataSaver,
+                        ] {
+                            if ui
+                                .selectable_label(ctrl.quality == preset, preset.label())
+                                .clicked()
+                            {
+                                acts.push(UiAction::SelectQuality(preset));
+                                ui.close();
+                            }
                         }
-                    }
-                    if !ctrl.variants.is_empty() {
-                        ui.separator();
-                    }
-                    for (h, fps_list) in ctrl.variants {
-                        if fps_list.len() > 1 {
-                            for &fps in fps_list {
+                        if !ctrl.variants.is_empty() {
+                            ui.separator();
+                        }
+                        for (h, fps_list) in ctrl.variants {
+                            if fps_list.len() > 1 {
+                                for &fps in fps_list {
+                                    let opt = QualityMode::Manual {
+                                        height: *h,
+                                        fps: Some(fps),
+                                    };
+                                    if ui
+                                        .selectable_label(ctrl.quality == opt, opt.label())
+                                        .clicked()
+                                    {
+                                        acts.push(UiAction::SelectQuality(opt));
+                                        ui.close();
+                                    }
+                                }
+                            } else {
                                 let opt = QualityMode::Manual {
                                     height: *h,
-                                    fps: Some(fps),
+                                    fps: None,
                                 };
                                 if ui
                                     .selectable_label(ctrl.quality == opt, opt.label())
                                     .clicked()
                                 {
                                     acts.push(UiAction::SelectQuality(opt));
+                                    ui.close();
                                 }
                             }
-                        } else {
-                            let opt = QualityMode::Manual {
-                                height: *h,
-                                fps: None,
-                            };
-                            if ui
-                                .selectable_label(ctrl.quality == opt, opt.label())
-                                .clicked()
-                            {
-                                acts.push(UiAction::SelectQuality(opt));
-                            }
                         }
-                    }
-                    if ctrl.has_hls
-                        && ui
-                            .selectable_label(ctrl.quality == QualityMode::Hls, "HLS")
-                            .clicked()
-                    {
-                        acts.push(UiAction::SelectQuality(QualityMode::Hls));
-                    }
-                });
+                        if ctrl.has_hls
+                            && ui
+                                .selectable_label(ctrl.quality == QualityMode::Hls, "HLS")
+                                .clicked()
+                        {
+                            acts.push(UiAction::SelectQuality(QualityMode::Hls));
+                            ui.close();
+                        }
+                    });
+            });
 
             if ctrl.audio_tracks.len() > 1 {
                 let cur_label = ctrl
                     .selected_audio_lang
                     .and_then(|l| ctrl.audio_tracks.iter().find(|t| t.lang == l))
                     .map_or_else(|| "Audio: Auto".to_owned(), |t| format!("Aud: {}", t.lang));
-                egui::ComboBox::from_id_salt("audio-lang-picker")
-                    .width(76.0)
-                    .selected_text(cur_label)
-                    .show_ui(ui, |ui| {
+                ui.menu_button(cur_label, |ui| {
+                    if ui
+                        .selectable_label(ctrl.selected_audio_lang.is_none(), "Default")
+                        .clicked()
+                    {
+                        acts.push(UiAction::SelectAudioLang(None));
+                        ui.close();
+                    }
+                    for tr in ctrl.audio_tracks {
                         if ui
-                            .selectable_label(ctrl.selected_audio_lang.is_none(), "Default")
+                            .selectable_label(
+                                ctrl.selected_audio_lang == Some(tr.lang.as_str()),
+                                &tr.label,
+                            )
                             .clicked()
                         {
-                            acts.push(UiAction::SelectAudioLang(None));
-                        }
-                        for tr in ctrl.audio_tracks {
-                            if ui
-                                .selectable_label(
-                                    ctrl.selected_audio_lang == Some(tr.lang.as_str()),
-                                    &tr.label,
-                                )
-                                .clicked()
-                            {
-                                acts.push(UiAction::SelectAudioLang(Some(tr.lang.clone())));
-                            }
-                        }
-                        ui.separator();
-                        if ui.button(tr!(phase6_save_audio)).clicked() {
-                            acts.push(UiAction::SaveAudioPreference);
+                            acts.push(UiAction::SelectAudioLang(Some(tr.lang.clone())));
                             ui.close();
                         }
-                    });
+                    }
+                    ui.separator();
+                    if ui.button(tr!(phase6_save_audio)).clicked() {
+                        acts.push(UiAction::SaveAudioPreference);
+                        ui.close();
+                    }
+                });
             }
 
             if !ctrl.captions.is_empty() {
@@ -238,83 +242,81 @@ pub fn watch_controls(ui: &mut Ui, ctrl: &WatchControls<'_>, acts: &mut Vec<UiAc
                             None => format!("CC: {}", c.lang),
                         },
                     );
-                egui::ComboBox::from_id_salt("caption-picker")
-                    .width(86.0)
-                    .selected_text(cc_label)
-                    .show_ui(ui, |ui| {
+                ui.menu_button(cc_label, |ui| {
+                    if ui
+                        .selectable_label(ctrl.selected_caption.is_none(), "Off")
+                        .clicked()
+                    {
+                        acts.push(UiAction::SelectCaption(None));
+                        ui.close();
+                    }
+                    for (idx, tr) in ctrl.captions.iter().enumerate() {
+                        let txt = if tr.is_auto {
+                            format!("{} (auto)", tr.label)
+                        } else {
+                            tr.label.clone()
+                        };
                         if ui
-                            .selectable_label(ctrl.selected_caption.is_none(), "Off")
+                            .selectable_label(
+                                ctrl.selected_caption == Some(idx) && ctrl.selected_tlang.is_none(),
+                                txt,
+                            )
                             .clicked()
                         {
-                            acts.push(UiAction::SelectCaption(None));
+                            acts.push(UiAction::SelectCaption(Some(idx)));
+                            ui.close();
                         }
-                        for (idx, tr) in ctrl.captions.iter().enumerate() {
-                            let txt = if tr.is_auto {
-                                format!("{} (auto)", tr.label)
-                            } else {
-                                tr.label.clone()
-                            };
-                            if ui
-                                .selectable_label(
-                                    ctrl.selected_caption == Some(idx)
-                                        && ctrl.selected_tlang.is_none(),
-                                    txt,
-                                )
-                                .clicked()
-                            {
-                                acts.push(UiAction::SelectCaption(Some(idx)));
-                            }
-                        }
-                        if let Some(sel_idx) = ctrl.selected_caption
-                            && !ctrl.translation_languages.is_empty()
-                        {
-                            ui.separator();
-                            ui.menu_button("Translate captions", |ui| {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("tlang-scroll")
-                                    .max_height(240.0)
-                                    .show(ui, |ui| {
-                                        for tl in ctrl.translation_languages {
-                                            if ui
-                                                .selectable_label(
-                                                    ctrl.selected_tlang == Some(tl.code.as_str()),
-                                                    &tl.name,
-                                                )
-                                                .clicked()
-                                            {
-                                                acts.push(UiAction::SelectCaptionTranslated {
-                                                    track: sel_idx,
-                                                    tlang: Some(tl.code.clone()),
-                                                });
-                                                ui.close();
-                                            }
-                                        }
-                                    });
-                            });
-                        }
+                    }
+                    if let Some(sel_idx) = ctrl.selected_caption
+                        && !ctrl.translation_languages.is_empty()
+                    {
                         ui.separator();
-                        let mut sc = ctrl.sub_font_scale;
-                        if ui
-                            .add(egui::Slider::new(&mut sc, 0.6..=2.0).text("Scale"))
-                            .changed()
-                        {
-                            acts.push(UiAction::SetSubFontScale(sc));
-                        }
-                        let mut bm = ctrl.sub_bottom_margin;
-                        if ui
-                            .add(egui::Slider::new(&mut bm, 4.0..=160.0).text("Bottom"))
-                            .changed()
-                        {
-                            acts.push(UiAction::SetSubBottomMargin(bm));
-                        }
-                        let mut alpha = ctrl.sub_bg_alpha;
-                        if ui
-                            .add(egui::Slider::new(&mut alpha, 0..=255).text("BG"))
-                            .changed()
-                        {
-                            acts.push(UiAction::SetSubBgAlpha(alpha));
-                        }
-                    });
+                        ui.menu_button("Translate captions", |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("tlang-scroll")
+                                .max_height(240.0)
+                                .show(ui, |ui| {
+                                    for tl in ctrl.translation_languages {
+                                        if ui
+                                            .selectable_label(
+                                                ctrl.selected_tlang == Some(tl.code.as_str()),
+                                                &tl.name,
+                                            )
+                                            .clicked()
+                                        {
+                                            acts.push(UiAction::SelectCaptionTranslated {
+                                                track: sel_idx,
+                                                tlang: Some(tl.code.clone()),
+                                            });
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                        });
+                    }
+                    ui.separator();
+                    let mut sc = ctrl.sub_font_scale;
+                    if ui
+                        .add(egui::Slider::new(&mut sc, 0.6..=2.0).text("Scale"))
+                        .changed()
+                    {
+                        acts.push(UiAction::SetSubFontScale(sc));
+                    }
+                    let mut bm = ctrl.sub_bottom_margin;
+                    if ui
+                        .add(egui::Slider::new(&mut bm, 4.0..=160.0).text("Bottom"))
+                        .changed()
+                    {
+                        acts.push(UiAction::SetSubBottomMargin(bm));
+                    }
+                    let mut alpha = ctrl.sub_bg_alpha;
+                    if ui
+                        .add(egui::Slider::new(&mut alpha, 0..=255).text("BG"))
+                        .changed()
+                    {
+                        acts.push(UiAction::SetSubBgAlpha(alpha));
+                    }
+                });
             }
             ui.separator();
             let mut vol = ctrl.volume;

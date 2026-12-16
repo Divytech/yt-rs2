@@ -501,6 +501,34 @@ pub fn upsert_resume(
     Ok(())
 }
 
+pub fn record_watch(
+    conn: &mut Connection,
+    profile_id: i64,
+    save_history: bool,
+    save_resume: bool,
+    input: &WatchRecordInput,
+) -> Result<(), AppError> {
+    if !save_history && !save_resume {
+        return Ok(());
+    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| map_err("begin record_watch", e))?;
+    if save_history {
+        upsert_history(&tx, profile_id, input)?;
+    }
+    if save_resume {
+        upsert_resume(
+            &tx,
+            profile_id,
+            &input.video_id,
+            input.position_secs,
+            input.duration_secs,
+        )?;
+    }
+    tx.commit().map_err(|e| map_err("commit record_watch", e))
+}
+
 pub fn get_resume(
     conn: &Connection,
     profile_id: i64,
@@ -522,6 +550,37 @@ pub fn get_resume(
     )
     .optional()
     .map_err(|e| map_err("get_resume", e))
+}
+
+pub fn list_resume_entries(
+    conn: &Connection,
+    profile_id: i64,
+    limit: usize,
+    offset: usize,
+) -> Result<Vec<ResumeEntry>, AppError> {
+    let lim = i64::try_from(limit.min(500)).unwrap_or(500);
+    let off = i64::try_from(offset).unwrap_or(0);
+    let mut stmt = conn
+        .prepare(
+            "SELECT video_id, position_secs, duration_secs, completed, updated_at
+             FROM playback_resume
+             WHERE profile_id = ?1
+             ORDER BY updated_at DESC, video_id ASC
+             LIMIT ?2 OFFSET ?3",
+        )
+        .map_err(|e| map_err("prepare list_resume_entries", e))?;
+    stmt.query_map(params![profile_id, lim, off], |r| {
+        Ok(ResumeEntry {
+            video_id: r.get(0)?,
+            position_secs: r.get(1)?,
+            duration_secs: r.get(2)?,
+            completed: r.get::<_, i64>(3)? != 0,
+            updated_at: r.get(4)?,
+        })
+    })
+    .map_err(|e| map_err("query list_resume_entries", e))?
+    .collect::<Result<Vec<_>, _>>()
+    .map_err(|e| map_err("collect list_resume_entries", e))
 }
 
 pub fn clear_resume_entry(
@@ -695,6 +754,19 @@ pub fn upsert_subscription_feed(
         .map_err(|e| map_err("insert sub_feed", e))?;
     }
     tx.commit().map_err(|e| map_err("commit sub_feed", e))
+}
+
+pub fn mark_subscription_checked(
+    conn: &Connection,
+    profile_id: i64,
+    channel_id: &str,
+) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE subscriptions SET last_checked_at = ?1 WHERE profile_id = ?2 AND channel_id = ?3",
+        params![now_unix().max(1), profile_id, channel_id],
+    )
+    .map_err(|e| map_err("mark_subscription_checked", e))?;
+    Ok(())
 }
 
 pub fn list_subscription_feed(
@@ -892,35 +964,48 @@ pub fn remove_item_from_collection(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| map_err("begin remove_item", e))?;
-    tx.execute(
-        "DELETE FROM collection_items WHERE collection_id = ?1 AND video_id = ?2",
-        params![collection_id, video_id],
-    )
-    .map_err(|e| map_err("delete collection item", e))?;
-    renumber_positions(&tx, collection_id)?;
-    tx.execute(
-        "UPDATE collections SET updated_at = ?1 WHERE id = ?2",
-        params![now_unix(), collection_id],
-    )
-    .map_err(|e| map_err("touch collection remove", e))?;
+    let removed_pos: Option<i64> = tx
+        .query_row(
+            "DELETE FROM collection_items WHERE collection_id = ?1 AND video_id = ?2 RETURNING position",
+            params![collection_id, video_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| map_err("delete collection item", e))?;
+    if let Some(pos) = removed_pos {
+        tx.execute(
+            "UPDATE collection_items SET position = position - 1 WHERE collection_id = ?1 AND position > ?2",
+            params![collection_id, pos],
+        )
+        .map_err(|e| map_err("compact collection positions", e))?;
+        tx.execute(
+            "UPDATE collections SET updated_at = ?1 WHERE id = ?2",
+            params![now_unix(), collection_id],
+        )
+        .map_err(|e| map_err("touch collection remove", e))?;
+    }
     tx.commit().map_err(|e| map_err("commit remove_item", e))
 }
 
+#[allow(dead_code)]
 fn renumber_positions(conn: &Connection, collection_id: i64) -> Result<(), AppError> {
     let mut stmt = conn
-        .prepare("SELECT id FROM collection_items WHERE collection_id = ?1 ORDER BY position ASC, id ASC")
+        .prepare("SELECT id, position FROM collection_items WHERE collection_id = ?1 ORDER BY position ASC, id ASC")
         .map_err(|e| map_err("prepare renumber", e))?;
-    let ids: Vec<i64> = stmt
-        .query_map(params![collection_id], |r| r.get(0))
+    let rows: Vec<(i64, i64)> = stmt
+        .query_map(params![collection_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(|e| map_err("query renumber", e))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| map_err("collect renumber", e))?;
-    for (idx, item_id) in ids.into_iter().enumerate() {
-        conn.execute(
-            "UPDATE collection_items SET position = ?1 WHERE id = ?2",
-            params![idx as i64, item_id],
-        )
-        .map_err(|e| map_err("update position", e))?;
+    let mut upd = conn
+        .prepare("UPDATE collection_items SET position = ?1 WHERE id = ?2")
+        .map_err(|e| map_err("prepare update position", e))?;
+    for (idx, (item_id, cur_pos)) in rows.into_iter().enumerate() {
+        let target = idx as i64;
+        if cur_pos != target {
+            upd.execute(params![target, item_id])
+                .map_err(|e| map_err("update position", e))?;
+        }
     }
     Ok(())
 }
@@ -937,19 +1022,25 @@ pub fn move_collection_item(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| map_err("begin move item", e))?;
     // Resolve both rows inside the transaction so a stale drop cannot move a replacement.
-    let (offset, target) = match destination {
-        CollectionMove::Up => (-1, None),
-        CollectionMove::Down => (1, None),
-        CollectionMove::Onto(id) => (0, Some(id)),
+    let (dir, target) = match destination {
+        CollectionMove::Up => (-1i64, None),
+        CollectionMove::Down => (1i64, None),
+        CollectionMove::Onto(id) => (0i64, Some(id)),
     };
     let positions = tx
         .query_row(
             "SELECT a.position, b.position FROM collection_items a
          JOIN collection_items b ON b.collection_id = a.collection_id
          WHERE a.collection_id = ?1 AND a.video_id = ?2
-         AND b.position = CASE WHEN ?4 IS NULL THEN a.position + ?3 ELSE
-            (SELECT position FROM collection_items WHERE collection_id = ?1 AND video_id = ?4) END",
-            params![collection_id, video_id, offset, target],
+         AND b.position = CASE
+            WHEN ?4 IS NOT NULL THEN
+                (SELECT position FROM collection_items WHERE collection_id = ?1 AND video_id = ?4)
+            WHEN ?3 < 0 THEN
+                (SELECT MAX(position) FROM collection_items WHERE collection_id = ?1 AND position < a.position)
+            ELSE
+                (SELECT MIN(position) FROM collection_items WHERE collection_id = ?1 AND position > a.position)
+         END",
+            params![collection_id, video_id, dir, target],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
         )
         .optional()
@@ -1021,12 +1112,21 @@ pub fn transfer_collection_item(
     )
     .map_err(|e| map_err("insert transfer dst", e))?;
     if remove_from_src {
-        tx.execute(
-            "DELETE FROM collection_items WHERE collection_id = ?1 AND video_id = ?2",
-            params![src_collection_id, video_id],
-        )
-        .map_err(|e| map_err("delete transfer src", e))?;
-        renumber_positions(&tx, src_collection_id)?;
+        let removed_pos: Option<i64> = tx
+            .query_row(
+                "DELETE FROM collection_items WHERE collection_id = ?1 AND video_id = ?2 RETURNING position",
+                params![src_collection_id, video_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| map_err("delete transfer src", e))?;
+        if let Some(pos) = removed_pos {
+            tx.execute(
+                "UPDATE collection_items SET position = position - 1 WHERE collection_id = ?1 AND position > ?2",
+                params![src_collection_id, pos],
+            )
+            .map_err(|e| map_err("compact transfer src positions", e))?;
+        }
     }
     tx.execute(
         "UPDATE collections SET updated_at = ?1 WHERE id IN (?2, ?3)",
@@ -1292,7 +1392,9 @@ pub fn save_queue_state(
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )
             .map_err(|e| map_err("prepare insert playback_queue", e))?;
-        for (pos, entry) in entries.iter().take(5000).enumerate() {
+        // ponytail: Persist up to 50,000 queue entries matching load_queue_state; upgrade when incremental queue delta writes are needed.
+        const MAX_SAVED_QUEUE: usize = 50_000;
+        for (pos, entry) in entries.iter().take(MAX_SAVED_QUEUE).enumerate() {
             stmt.execute(params![
                 profile_id,
                 pos as i64,
@@ -1307,7 +1409,7 @@ pub fn save_queue_state(
         }
     }
     let idx_val = active_idx
-        .filter(|&i| i < entries.len().min(5000))
+        .filter(|&i| i < entries.len().min(50_000))
         .map(|i| i as i64);
     tx.execute(
         "UPDATE profiles SET queue_active_idx = ?1, queue_repeat_mode = ?2 WHERE id = ?3",
@@ -1404,7 +1506,7 @@ pub fn list_search_history(
     prefix: &str,
     limit: usize,
 ) -> Result<Vec<SearchHistoryItem>, AppError> {
-    let lim = i64::try_from(limit.min(500)).unwrap_or(50);
+    let lim = i64::try_from(limit.min(1000)).unwrap_or(50);
     let q = prefix.trim();
     if q.is_empty() {
         let mut stmt = conn
