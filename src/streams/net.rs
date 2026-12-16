@@ -195,13 +195,14 @@ impl NetMetrics {
     }
 
     pub fn begin_transfer(&self) {
-        self.active_downloads.fetch_add(1, Ordering::Relaxed);
         let mut g = self.bw.lock().unwrap_or_else(|e| e.into_inner());
         if g.active_transfers == 0 {
             g.window_start = Some(Instant::now());
             g.window_bytes = 0;
         }
         g.active_transfers = g.active_transfers.saturating_add(1);
+        self.active_downloads
+            .store(g.active_transfers, Ordering::Release);
     }
 
     pub fn record_ttfb(&self, ttfb: Duration) {
@@ -233,9 +234,10 @@ impl NetMetrics {
     }
 
     pub fn end_transfer(&self) {
-        self.active_downloads.fetch_sub(1, Ordering::Relaxed);
         let mut g = self.bw.lock().unwrap_or_else(|e| e.into_inner());
         g.active_transfers = g.active_transfers.saturating_sub(1);
+        self.active_downloads
+            .store(g.active_transfers, Ordering::Release);
         if g.active_transfers == 0
             && let Some(start) = g.window_start.take()
         {

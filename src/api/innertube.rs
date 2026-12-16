@@ -42,19 +42,36 @@ struct AccountState {
 
 pub struct InnerTubeSession {
     pub http: Client,
+    api_http: Client,
     pub(crate) player_http: Client,
     base_url: String,
     epoch: AtomicU64,
     state: Mutex<AccountState>,
 }
 
-pub fn build_http_client() -> Client {
-    let redirect = reqwest::redirect::Policy::custom(|attempt| {
+fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn build_http_client_with(block_cross_origin: bool) -> Client {
+    let redirect = reqwest::redirect::Policy::custom(move |attempt| {
         if attempt.previous().len() >= 5 {
             return attempt.error("too many redirects");
         }
-        if !cfg!(test) && attempt.url().scheme() != "https" {
+        let target = attempt.url();
+        if !cfg!(test) && target.scheme() != "https" {
             return attempt.error("blocked insecure non-HTTPS redirect");
+        }
+        if !target.username().is_empty() || target.password().is_some() {
+            return attempt.error("blocked redirect containing URL credentials");
+        }
+        if block_cross_origin
+            && let Some(origin) = attempt.previous().first()
+            && !same_origin(origin, target)
+        {
+            return attempt.error("blocked cross-origin redirect on authenticated API client");
         }
         attempt.follow()
     });
@@ -69,11 +86,23 @@ pub fn build_http_client() -> Client {
         .unwrap_or_else(|_| Client::new())
 }
 
+pub fn build_http_client() -> Client {
+    build_http_client_with(false)
+}
+
 fn is_trusted_youtube_https_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(url) else {
         return false;
     };
-    let host = rest.split(['/', '?', ':']).next().unwrap_or("");
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
     let lower = host.to_ascii_lowercase();
     lower == "youtube.com"
         || lower.ends_with(".youtube.com")
@@ -118,8 +147,10 @@ impl InnerTubeSession {
     pub(crate) fn with_base_url(base_url: String, account: Option<Session>) -> Self {
         let initial_epoch = 1;
         let client = build_http_client();
+        let api_http = build_http_client_with(true);
         Self {
             http: client.clone(),
+            api_http,
             player_http: client,
             base_url,
             epoch: AtomicU64::new(initial_epoch),
@@ -303,7 +334,7 @@ impl InnerTubeSession {
         body["context"] = json!({"client": client_ctx});
 
         let mut req = self
-            .http
+            .api_http
             .post(format!(
                 "{}/youtubei/v1/{endpoint}?prettyPrint=false",
                 self.base_url
@@ -584,5 +615,63 @@ mod tests {
             .block_on(api.fetch_captions("http://127.0.0.1:8080/timedtext"))
             .unwrap_err();
         assert!(matches!(err, AppError::Playback(_)));
+        assert!(!is_trusted_youtube_https_url(
+            "https://evil.example@www.youtube.com/api/timedtext"
+        ));
+        assert!(!is_trusted_youtube_https_url(
+            "https://notyoutube.com/api/timedtext"
+        ));
+    }
+
+    #[test]
+    fn post_web_blocks_cross_origin_redirect_without_leaking_auth() {
+        use std::sync::atomic::AtomicUsize;
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let target_hits_srv = Arc::clone(&target_hits);
+
+        let (trap_url, trap_srv) = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    target_hits_srv.fetch_add(1, Ordering::Relaxed);
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        )
+                        .await;
+                }
+            });
+            (format!("http://{addr}/steal"), task)
+        });
+
+        let trap_for_redir = trap_url.clone();
+        let (base_url, redir_srv) = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 307 Temporary Redirect\r\nLocation: {trap_for_redir}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+            (format!("http://{addr}"), task)
+        });
+
+        let sess = Session::new("SAPISID=secret_sapisid".into(), Some("@alice".into()));
+        let api = InnerTubeSession::with_base_url(base_url, Some(sess));
+        let err = rt.block_on(api.post_web("browse", json!({}))).unwrap_err();
+        assert!(matches!(err, AppError::Network(_)));
+        assert_eq!(target_hits.load(Ordering::Relaxed), 0);
+        trap_srv.abort();
+        redir_srv.abort();
     }
 }

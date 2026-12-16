@@ -140,39 +140,92 @@ fn redact_inline_urls(input: &str) -> String {
     out
 }
 
-fn redact_secret_tokens(input: &str) -> String {
-    const MARKERS: [&str; 9] = [
-        "SAPISID=",
-        "__Secure-1PAPISID=",
-        "__Secure-3PAPISID=",
-        "HSID=",
-        "SSID=",
-        "APISID=",
-        "Authorization:",
-        "Cookie:",
-        "Set-Cookie:",
-    ];
+fn redact_marker_group(
+    input: &str,
+    markers: &[&str],
+    check_boundary: bool,
+    stop_chars: &[char],
+) -> String {
     let mut cur = input.to_owned();
-    for marker in MARKERS {
+    for &marker in markers {
         let lower_marker = marker.to_ascii_lowercase();
         let mut out = String::with_capacity(cur.len());
         let mut offset = 0;
         let lower = cur.to_ascii_lowercase();
         while let Some(rel) = lower[offset..].find(&lower_marker) {
             let start = offset + rel;
+            if check_boundary && start > 0 {
+                let prev = cur.as_bytes()[start - 1];
+                if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'-' {
+                    out.push_str(&cur[offset..start + marker.len()]);
+                    offset = start + marker.len();
+                    continue;
+                }
+            }
             out.push_str(&cur[offset..start]);
             out.push_str(marker);
             out.push_str("[redacted]");
             let after = start + marker.len();
-            let stop_rel = cur[after..]
-                .find([';', '\n', '\r', '"', '\''])
-                .unwrap_or(cur.len() - after);
+            let stop_rel = cur[after..].find(stop_chars).unwrap_or(cur.len() - after);
             offset = after + stop_rel;
         }
         out.push_str(&cur[offset..]);
         cur = out;
     }
     cur
+}
+
+fn redact_secret_tokens(input: &str) -> String {
+    const HEADER_MARKERS: [&str; 5] = [
+        "Authorization:",
+        "Cookie:",
+        "Set-Cookie:",
+        "X-Goog-Visitor-Id:",
+        "X-Goog-AuthUser:",
+    ];
+    const SCHEME_MARKERS: [&str; 4] = [
+        "SAPISID1PHASH ",
+        "SAPISID3PHASH ",
+        "SAPISIDHASH ",
+        "Bearer ",
+    ];
+    const TOKEN_MARKERS: [&str; 22] = [
+        "__Secure-1PAPISID=",
+        "__Secure-3PAPISID=",
+        "__Secure-1PSIDCC=",
+        "__Secure-3PSIDCC=",
+        "__Secure-1PSIDTS=",
+        "__Secure-3PSIDTS=",
+        "__Secure-1PSID=",
+        "__Secure-3PSID=",
+        "VISITOR_INFO1_LIVE=",
+        "LOGIN_INFO=",
+        "SAPISID=",
+        "APISID=",
+        "SIDCC=",
+        "HSID=",
+        "SSID=",
+        "LSID=",
+        "OSID=",
+        "SID=",
+        "signature=",
+        "lsig=",
+        "sig=",
+        "key=",
+    ];
+    let step1 = redact_marker_group(input, &HEADER_MARKERS, true, &[';', '\n', '\r', '"', '\'']);
+    let step2 = redact_marker_group(
+        &step1,
+        &SCHEME_MARKERS,
+        true,
+        &[' ', '\t', ';', '&', '\n', '\r', '"', '\''],
+    );
+    redact_marker_group(
+        &step2,
+        &TOKEN_MARKERS,
+        true,
+        &[' ', '\t', ';', '&', '\n', '\r', '"', '\'', ',', ')'],
+    )
 }
 
 #[cfg(test)]
@@ -195,9 +248,29 @@ mod tests {
         let clean = sanitize_log_text(raw, 512);
         assert!(!clean.contains("TOPSECRET"));
         assert!(!clean.contains("abc123"));
+        assert!(!clean.contains("xyz"));
         assert!(!clean.contains("googlevideo.com"));
         assert!(clean.contains("[redacted-url]"));
         assert!(clean.contains("[redacted]"));
+    }
+
+    #[test]
+    fn redacts_extended_google_cookies_headers_and_query_tokens_without_prefix_mangling() {
+        let raw = "err X-Goog-Visitor-Id: CgtVIS123; Bearer TOK999; __Secure-1PSIDTS=TSSEC&LOGIN_INFO=LISEC&sig=SIGSEC&lsig=LSIGSEC&key=AIzaSEC&ok=normal";
+        let clean = sanitize_log_text(raw, 512);
+        for leaked in [
+            "CgtVIS123",
+            "TOK999",
+            "TSSEC",
+            "LISEC",
+            "SIGSEC",
+            "LSIGSEC",
+            "AIzaSEC",
+        ] {
+            assert!(!clean.contains(leaked), "leaked secret {leaked} in {clean}");
+        }
+        assert!(clean.contains("ok=normal"));
+        assert!(!clean.contains("[redacted][redacted]"));
     }
 
     #[test]

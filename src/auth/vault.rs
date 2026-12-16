@@ -19,7 +19,7 @@ pub(super) fn current_auth_epoch() -> u64 {
     CURRENT_AUTH_EPOCH.load(Ordering::Acquire)
 }
 
-pub(super) fn scrub_bytes(bytes: &mut [u8]) {
+pub(crate) fn scrub_bytes(bytes: &mut [u8]) {
     for b in bytes {
         // SAFETY: Valid mutable reference element; volatile write prevents dead-store elimination.
         unsafe { std::ptr::write_volatile(b, 0) };

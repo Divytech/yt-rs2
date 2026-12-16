@@ -128,7 +128,10 @@ impl Session {
             };
             let name = name.trim();
             let value = value.trim();
-            if name.is_empty() {
+            if name.is_empty()
+                || name.chars().any(char::is_whitespace)
+                || value.chars().any(char::is_control)
+            {
                 continue;
             }
             let attr = |key: &str| {
@@ -139,13 +142,36 @@ impl Session {
                         .map(|(_, v)| v.trim())
                 })
             };
-            let wide = attr("domain").is_some_and(|d| {
-                d.trim_start_matches('.')
-                    .eq_ignore_ascii_case("youtube.com")
+            let domain_ok = match attr("domain") {
+                None => true,
+                Some(d) => {
+                    let clean = d.trim_start_matches('.').to_ascii_lowercase();
+                    clean == "youtube.com" || clean.ends_with(".youtube.com")
+                }
+            };
+            if !domain_ok {
+                continue;
+            }
+            // ponytail: treats Max-Age<=0, empty/deleted value, or pre-2020 Expires year as removal without an HTTP-date crate.
+            let expires_past = attr("expires").is_some_and(|exp| {
+                exp.split_whitespace()
+                    .find_map(|tok| {
+                        tok.parse::<u32>()
+                            .ok()
+                            .filter(|&y| (1900..=9999).contains(&y))
+                    })
+                    .is_some_and(|year| year < 2020)
             });
             let gone = value.is_empty()
-                || attr("max-age").is_some_and(|a| a.parse::<i64>().is_ok_and(|n| n <= 0));
-            if !wide || gone {
+                || value.eq_ignore_ascii_case("deleted")
+                || attr("max-age").is_some_and(|a| a.parse::<i64>().is_ok_and(|n| n <= 0))
+                || expires_past;
+            if gone {
+                let prev = jar.len();
+                jar.retain(|(k, _)| k != name);
+                if jar.len() != prev {
+                    changed = true;
+                }
                 continue;
             }
             match jar.iter_mut().find(|(k, _)| k == name) {
@@ -279,14 +305,24 @@ mod tests {
 
     #[test]
     fn rotates_youtube_cookies_and_chunks_windows_secrets() {
-        let mut sess = Session::new("SAPISID=abc; SIDCC=old".into(), None);
+        let mut sess = Session::new("SAPISID=abc; SIDCC=old; PREF=oldp; DELME=bye".into(), None);
         assert!(sess.apply_set_cookies([
             "SIDCC=newtok; Path=/; Domain=.youtube.com",
+            "LOGIN_INFO=host_only_ok; Path=/",
+            "SUB=ok; Domain=www.youtube.com",
+            "PREF=; Max-Age=0; Domain=.youtube.com",
+            "DELME=expired; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=.youtube.com",
             "IGNORED=x; Domain=.google.com",
+            "EVIL_SUFFIX=x; Domain=notyoutube.com",
             "BAD=x\n; Path=/; Domain=.youtube.com",
         ]));
         assert_eq!(sess.get_cookie("SIDCC"), Some("newtok"));
+        assert_eq!(sess.get_cookie("LOGIN_INFO"), Some("host_only_ok"));
+        assert_eq!(sess.get_cookie("SUB"), Some("ok"));
+        assert_eq!(sess.get_cookie("PREF"), None);
+        assert_eq!(sess.get_cookie("DELME"), None);
         assert_eq!(sess.get_cookie("IGNORED"), None);
+        assert_eq!(sess.get_cookie("EVIL_SUFFIX"), None);
         assert_eq!(sess.get_cookie("BAD"), None);
 
         let chunk = platform::keyring_chunk_size();

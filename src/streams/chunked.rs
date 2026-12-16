@@ -268,12 +268,27 @@ impl FetchError {
     }
 }
 
+fn is_valid_cdn_label(label: &str, max_len: usize) -> bool {
+    !label.is_empty()
+        && label.len() <= max_len
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// Derives an alternate `*.googlevideo.com` CDN host from `mn`/`fvip` query parameters so stalled
 /// range requests can fail over without re-resolving the whole video.
 pub(crate) fn alternate_cdn_host(url: &str) -> Option<String> {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
     let rest = url.strip_prefix("https://")?;
     let (host, path_q) = rest.split_once('/')?;
+    if host.contains('@') || host.contains(':') || host.contains('#') {
+        return None;
+    }
     let (_, query) = path_q.split_once('?')?;
+    let query = query.split('#').next().unwrap_or(query);
     if !host.ends_with(".googlevideo.com") {
         return None;
     }
@@ -283,7 +298,11 @@ pub(crate) fn alternate_cdn_host(url: &str) -> Option<String> {
         if let Some((k, v)) = pair.split_once('=') {
             if k == "mn" {
                 mn_val = Some(v);
-            } else if k == "fvip" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+            } else if k == "fvip"
+                && !v.is_empty()
+                && v.len() <= 8
+                && v.bytes().all(|b| b.is_ascii_digit())
+            {
                 fvip = Some(v);
             }
         }
@@ -293,7 +312,7 @@ pub(crate) fn alternate_cdn_host(url: &str) -> Option<String> {
     let mut nodes = decoded.split(',').filter(|s| !s.is_empty());
     let first = nodes.next()?;
     let second = nodes.next()?;
-    if first == second {
+    if first == second || !is_valid_cdn_label(first, 64) || !is_valid_cdn_label(second, 64) {
         return None;
     }
     let current_node = host
@@ -308,6 +327,9 @@ pub(crate) fn alternate_cdn_host(url: &str) -> Option<String> {
         || host.split("---").next().unwrap_or("rr5").to_owned(),
         |n| format!("rr{n}"),
     );
+    if !is_valid_cdn_label(&prefix, 16) {
+        return None;
+    }
     Some(format!(
         "https://{prefix}---{alt_node}.googlevideo.com/{path_q}"
     ))
@@ -375,8 +397,14 @@ fn validate_range_headers(
         status if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN => {
             return Err(FetchError::Fatal(StreamFailure::Forbidden));
         }
+        status if status == StatusCode::TOO_MANY_REQUESTS => {
+            return Err(FetchError::Retryable {
+                failure: StreamFailure::Io,
+                retry_after: Some(retry_after.unwrap_or_else(|| Duration::from_secs(1))),
+            });
+        }
         status if status.is_client_error() => {
-            if status == StatusCode::REQUEST_TIMEOUT || status == StatusCode::TOO_MANY_REQUESTS {
+            if status == StatusCode::REQUEST_TIMEOUT {
                 return Err(FetchError::Retryable {
                     failure: StreamFailure::Io,
                     retry_after,
@@ -384,7 +412,7 @@ fn validate_range_headers(
             }
             return Err(FetchError::Fatal(StreamFailure::Io));
         }
-        status if status == StatusCode::SERVICE_UNAVAILABLE => {
+        status if status.is_server_error() => {
             return Err(FetchError::Retryable {
                 failure: StreamFailure::Io,
                 retry_after,
@@ -521,6 +549,14 @@ async fn read_exact_bounded_body(
     Ok(buf)
 }
 
+struct TransferGuard<'a>(&'a NetMetrics);
+
+impl Drop for TransferGuard<'_> {
+    fn drop(&mut self) {
+        self.0.end_transfer();
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn fetch_range_once(
     http: &Client,
@@ -540,9 +576,10 @@ async fn fetch_range_once(
     }
 
     let t0 = StdInstant::now();
-    if let Some(m) = metrics {
+    let _transfer_guard = metrics.map(|m| {
         m.begin_transfer();
-    }
+        TransferGuard(m)
+    });
 
     let mut req = http
         .get(url)
@@ -571,20 +608,12 @@ async fn fetch_range_once(
             }
             r
         }
-        Err(e) => {
-            if let Some(m) = metrics {
-                m.end_transfer();
-            }
-            return Err(e);
-        }
+        Err(e) => return Err(e),
     };
 
     let expected_len = match validate_range_headers(&resp, spec) {
         Ok(n) => n,
         Err(e) => {
-            if let Some(m) = metrics {
-                m.end_transfer();
-            }
             if crate::diagnostics::trace_enabled() {
                 let cr = resp
                     .headers()
@@ -604,11 +633,7 @@ async fn fetch_range_once(
         }
     };
 
-    let res = read_exact_bounded_body(resp, expected_len, signal, metrics, progress).await;
-    if let Some(m) = metrics {
-        m.end_transfer();
-    }
-    res
+    read_exact_bounded_body(resp, expected_len, signal, metrics, progress).await
 }
 
 async fn fetch_range_chunk(
@@ -1153,32 +1178,34 @@ impl ChunkReader {
         let old_pos = self.pos;
         self.pos = new_pos;
 
-        let jumped_far = new_pos < old_pos.saturating_sub(256 * 1024)
-            || new_pos > old_pos.saturating_add(2 * 1024 * 1024);
-        if new_pos != old_pos && jumped_far {
-            self.recent_seek = true;
-            self.sequential_chunks = 0;
+        if new_pos != old_pos {
+            let jumped_far = new_pos < old_pos.saturating_sub(256 * 1024)
+                || new_pos > old_pos.saturating_add(2 * 1024 * 1024);
             let cfg = self.shared.reg.current_config();
             let budgets = cfg.profile.budgets();
             let mut store = self.shared.store.lock().unwrap_or_else(|e| e.into_inner());
             store.last_cursor = new_pos;
-            let keep_back = new_pos.saturating_sub(256 * 1024);
-            let keep_ahead = new_pos.saturating_add(budgets.video_ahead_cap);
-            let obsolete: Vec<u64> = store
-                .in_flight
-                .iter()
-                .filter(|(_, t)| {
-                    !(t.start <= new_pos && new_pos <= t.end)
-                        && (t.end < keep_back || t.start > keep_ahead)
-                })
-                .map(|(&s, _)| s)
-                .collect();
-            for k in obsolete {
-                if let Some(t) = store.in_flight.remove(&k) {
-                    t.abort_and_account(&self.shared.reg.metrics);
+            if jumped_far {
+                self.recent_seek = true;
+                self.sequential_chunks = 0;
+                let keep_back = new_pos.saturating_sub(256 * 1024);
+                let keep_ahead = new_pos.saturating_add(budgets.video_ahead_cap);
+                let obsolete: Vec<u64> = store
+                    .in_flight
+                    .iter()
+                    .filter(|(_, t)| {
+                        !(t.start <= new_pos && new_pos <= t.end)
+                            && (t.end < keep_back || t.start > keep_ahead)
+                    })
+                    .map(|(&s, _)| s)
+                    .collect();
+                for k in obsolete {
+                    if let Some(t) = store.in_flight.remove(&k) {
+                        t.abort_and_account(&self.shared.reg.metrics);
+                    }
                 }
+                store.sync_buf_metric(&self.shared.reg.metrics);
             }
-            store.sync_buf_metric(&self.shared.reg.metrics);
         }
         i64::try_from(self.pos).unwrap_or(i64::from(MPV_ERROR_GENERIC))
     }
@@ -1345,8 +1372,13 @@ pub(crate) unsafe extern "C" fn ytchunk_open(
         let Ok(size_i64) = i64::try_from(src.size) else {
             return MPV_ERROR_LOADING_FAILED;
         };
-        let scheme_ok =
-            src.url.starts_with("https://") || (cfg!(test) && src.url.starts_with("http://"));
+        let scheme_ok = !src.url.chars().any(|c| c.is_control() || c.is_whitespace())
+            && reqwest::Url::parse(&src.url).is_ok_and(|u| {
+                (u.scheme() == "https" || (cfg!(test) && u.scheme() == "http"))
+                    && u.host_str().is_some()
+                    && u.username().is_empty()
+                    && u.password().is_none()
+            });
         if src.size == 0 || !scheme_ok {
             return MPV_ERROR_LOADING_FAILED;
         }
@@ -2175,5 +2207,226 @@ mod tests {
             drop(Box::from_raw(reg_ptr));
         }
         srv.abort();
+    }
+
+    #[test]
+    fn transfer_guard_releases_active_downloads_on_abort_and_reset() {
+        let rt = test_runtime();
+        let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/stall.mp4");
+        let srv = rt.spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut req = [0u8; 1024];
+                    let _ = sock.read(&mut req).await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-1023/10000\r\nContent-Length: 1024\r\n\r\n")
+                        .await;
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                });
+            }
+        });
+
+        let metrics = Arc::new(NetMetrics::default());
+        let metrics_bg = Arc::clone(&metrics);
+        let client = test_client();
+        let sig = Arc::new(CancelSignal::new());
+        let jh = rt.spawn(async move {
+            fetch_range_once(
+                &client,
+                "ua",
+                &url,
+                RangeRequestSpec {
+                    start: 0,
+                    end: 1023,
+                    total_size: 10_000,
+                    max_chunk_bytes: 2048,
+                },
+                &sig,
+                Some(&metrics_bg),
+                None,
+                false,
+            )
+            .await
+        });
+        // Wait for begin_transfer to increment active_downloads before aborting the task.
+        for _ in 0..50 {
+            if metrics.active_downloads.load(Ordering::Acquire) > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(metrics.active_downloads.load(Ordering::Acquire), 1);
+        jh.abort();
+        let _ = rt.block_on(jh);
+        assert_eq!(
+            metrics.active_downloads.load(Ordering::Acquire),
+            0,
+            "aborted fetch_range_once must still release active_downloads via Drop"
+        );
+
+        // Resetting session mid-transfer followed by late TransferGuard drop must never underflow.
+        metrics.begin_transfer();
+        metrics.reset_stream_session();
+        metrics.end_transfer();
+        assert_eq!(metrics.active_downloads.load(Ordering::Acquire), 0);
+        srv.abort();
+    }
+
+    #[test]
+    fn retries_429_without_retry_after_and_502_server_errors() {
+        let rt = test_runtime();
+        let client = test_client();
+        let hit = Arc::new(AtomicUsize::new(0));
+        let hit_srv = Arc::clone(&hit);
+        let (url, srv) = rt.block_on(spawn_mock_http(move |_| {
+            let hit_srv = Arc::clone(&hit_srv);
+            async move {
+                match hit_srv.fetch_add(1, Ordering::Relaxed) {
+                    0 => b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_vec(),
+                    1 => b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_vec(),
+                    _ => {
+                        let mut ok = b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-127/1000\r\nContent-Length: 128\r\nConnection: close\r\n\r\n".to_vec();
+                        ok.extend_from_slice(&[9u8; 128]);
+                        ok
+                    }
+                }
+            }
+        }));
+        let t0 = std::time::Instant::now();
+        let metrics = Arc::new(NetMetrics::default());
+        let res = rt.block_on(fetch_range_chunk(
+            client,
+            "ua".into(),
+            url,
+            RangeRequestSpec {
+                start: 0,
+                end: 127,
+                total_size: 1000,
+                max_chunk_bytes: 2048,
+            },
+            Arc::new(CancelSignal::new()),
+            Some(Arc::clone(&metrics)),
+            None,
+        ));
+        assert_eq!(res.unwrap(), vec![9u8; 128]);
+        assert!(
+            t0.elapsed() >= Duration::from_millis(900),
+            "429 without Retry-After should wait >=1s instead of tight-looping"
+        );
+        assert_eq!(metrics.retry_count.load(Ordering::Relaxed), 2);
+        srv.abort();
+    }
+
+    #[test]
+    fn paused_stream_freezes_prefetch_and_small_seek_updates_cursor() {
+        let rt = test_runtime();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let payload: Vec<u8> = (0u8..=255).cycle().take(512 * 1024).collect();
+        let body = Arc::new(payload.clone());
+        let (url, srv) = rt.block_on(spawn_mock_http(move |req| {
+            let hits_srv = Arc::clone(&hits_srv);
+            let body = Arc::clone(&body);
+            async move {
+                hits_srv.fetch_add(1, Ordering::Relaxed);
+                let range_line = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                    .unwrap();
+                let (s, e) = range_line
+                    .split("bytes=")
+                    .nth(1)
+                    .unwrap()
+                    .trim()
+                    .split_once('-')
+                    .unwrap();
+                let start: usize = s.parse().unwrap();
+                let end: usize = e.parse::<usize>().unwrap().min(body.len() - 1);
+                let slice = &body[start..=end];
+                let mut hdr = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len(),
+                    slice.len()
+                )
+                .into_bytes();
+                hdr.extend_from_slice(slice);
+                hdr
+            }
+        }));
+
+        let reg = Arc::new(StreamRegistry::new(
+            rt.handle().clone(),
+            test_client(),
+            "ua",
+        ));
+        reg.set_paused(true);
+        let uri = reg.register_media(url, payload.len() as u64, true, 1_000_000, Some(65_536));
+        let c_uri = CString::new(uri).unwrap();
+        let reg_ptr = Box::into_raw(Box::new(Arc::clone(&reg)));
+        let mut info = MpvStreamCbInfo {
+            cookie: std::ptr::null_mut(),
+            read_fn: None,
+            seek_fn: None,
+            size_fn: None,
+            close_fn: None,
+            cancel_fn: None,
+        };
+        assert_eq!(
+            unsafe { ytchunk_open(reg_ptr.cast(), c_uri.as_ptr().cast_mut(), &raw mut info) },
+            0
+        );
+
+        let mut buf = [0i8; 64];
+        assert_eq!(
+            unsafe { ytchunk_read(info.cookie, buf.as_mut_ptr(), 64) },
+            64
+        );
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(
+            hits.load(Ordering::Relaxed),
+            1,
+            "paused stream must fetch only the demanded chunk and skip background prefetch"
+        );
+
+        // Non-far seek inside [old-256K, old+2M] still reads accurately and updates cursor.
+        assert_eq!(unsafe { ytchunk_seek(info.cookie, 16_384) }, 16_384);
+        assert_eq!(
+            unsafe { ytchunk_read(info.cookie, buf.as_mut_ptr(), 64) },
+            64
+        );
+        let got: Vec<u8> = buf.iter().map(|&b| b as u8).collect();
+        assert_eq!(got, payload[16_384..16_448]);
+
+        unsafe {
+            ytchunk_close(info.cookie);
+            drop(Box::from_raw(reg_ptr));
+        }
+        srv.abort();
+    }
+
+    #[test]
+    fn alternate_cdn_host_rejects_spoofed_mn_or_userinfo_urls() {
+        let ok = alternate_cdn_host(
+            "https://rr1---sn-a5mlrn7z.googlevideo.com/videoplayback?mn=sn-a5mlrn7z%2Csn-p5qs7ner&fvip=3",
+        )
+        .unwrap();
+        assert!(ok.starts_with("https://rr3---sn-p5qs7ner.googlevideo.com/"));
+
+        assert_eq!(
+            alternate_cdn_host(
+                "https://rr1---sn-a.googlevideo.com/videoplayback?mn=evil.com%2Cbad.host&fvip=2"
+            ),
+            None
+        );
+        assert_eq!(
+            alternate_cdn_host(
+                "https://evil@rr1---sn-a.googlevideo.com/videoplayback?mn=sn-a,sn-b&fvip=2"
+            ),
+            None
+        );
     }
 }

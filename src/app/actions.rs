@@ -725,12 +725,7 @@ impl YtApp {
                 UiAction::SignOut => {
                     self.account_epoch = self.backend.sign_out();
                     self.account_name = None;
-                    self.reset_discovery();
-                    self.feed_note = None;
-                    self.thumbs.clear();
-                    self.watch_gen = self.watch_gen.wrapping_add(1);
-                    self.comments_gen = self.comments_gen.wrapping_add(1);
-                    self.captions_gen = self.captions_gen.wrapping_add(1);
+                    self.reset_account_session_ui();
                     let route = self.current_route().clone();
                     self.activate_route(route, ctx);
                 }

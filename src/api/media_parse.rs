@@ -10,6 +10,23 @@ use super::models::{
 // HLS manifests without needing JS signature deciphering.
 pub const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
+fn is_safe_media_url(raw: &str) -> bool {
+    if raw.is_empty()
+        || raw.len() > 8192
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    let scheme_ok = parsed.scheme() == "https" || (cfg!(test) && parsed.scheme() == "http");
+    scheme_ok
+        && parsed.host_str().is_some()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+}
+
 fn short_codec(mime: &str) -> String {
     let codecs = mime
         .split("codecs=\"")
@@ -76,7 +93,7 @@ pub fn parse_captions(resp: &Value) -> Vec<CaptionTrack> {
                     if label.is_empty() {
                         label = lang.clone();
                     }
-                    (!base_url.is_empty()).then(|| CaptionTrack {
+                    is_safe_media_url(base_url).then(|| CaptionTrack {
                         lang,
                         label,
                         base_url: base_url.to_owned(),
@@ -211,7 +228,7 @@ pub fn parse_player(video_id: &str, resp: &Value) -> Result<PlayerStreams, Strin
     let mut audios: Vec<(u8, MediaFormat)> = Vec::new();
 
     for f in formats {
-        let Some(url) = f["url"].as_str().filter(|u| !u.is_empty()) else {
+        let Some(url) = f["url"].as_str().filter(|u| is_safe_media_url(u)) else {
             continue;
         };
         let mime = f["mimeType"].as_str().unwrap_or_default();
@@ -284,7 +301,7 @@ pub fn parse_player(video_id: &str, resp: &Value) -> Result<PlayerStreams, Strin
 
     let hls_manifest_url = resp["streamingData"]["hlsManifestUrl"]
         .as_str()
-        .filter(|u| !u.is_empty())
+        .filter(|u| is_safe_media_url(u))
         .map(str::to_owned);
     if videos.is_empty() && audios.is_empty() && hls_manifest_url.is_none() {
         return Err("no direct adaptive stream URLs or HLS manifest found".to_owned());
@@ -326,12 +343,16 @@ pub fn parse_yt_dlp_json(
         .map(Vec::as_slice)
         .unwrap_or_default()
     {
-        let Some(url) = f["url"].as_str().filter(|u| !u.is_empty()) else {
+        let Some(url) = f["url"].as_str().filter(|u| is_safe_media_url(u)) else {
             continue;
         };
         if f["protocol"].as_str().is_some_and(|p| p.contains("m3u8")) {
             if hls_manifest_url.is_none() {
-                hls_manifest_url = f["manifest_url"].as_str().or(Some(url)).map(str::to_owned);
+                hls_manifest_url = f["manifest_url"]
+                    .as_str()
+                    .filter(|u| is_safe_media_url(u))
+                    .or(Some(url))
+                    .map(str::to_owned);
             }
             continue;
         }
@@ -539,5 +560,25 @@ mod tests {
         });
         let p_orig = parse_player("vid12345678", &dubbed).unwrap();
         assert_eq!(pick_audio(&p_orig).unwrap().url, "https://ex/orig");
+    }
+
+    #[test]
+    fn rejects_unsafe_media_and_caption_urls() {
+        let bad = json!({
+            "playabilityStatus": {"status": "OK"},
+            "streamingData": {
+                "hlsManifestUrl": "file:///etc/passwd",
+                "adaptiveFormats": [
+                    {"itag": 137, "mimeType": "video/mp4; codecs=\"avc1\"", "url": "javascript:alert(1)"},
+                    {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "https://user:pass@evil.example/a"},
+                    {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "url": "https://ex/bad\nline"}
+                ]
+            },
+            "captions": {"playerCaptionsTracklistRenderer": {"captionTracks": [
+                {"languageCode": "en", "name": {"simpleText": "Bad"}, "baseUrl": "https://user@youtube.com/api/timedtext"}
+            ]}}
+        });
+        assert!(parse_player("vid12345678", &bad).is_err());
+        assert!(parse_captions(&bad).is_empty());
     }
 }

@@ -181,6 +181,7 @@ pub struct YtApp {
     pub(super) url_refresh_count: u32,
     pub(super) quick_recoveries: u32,
     pub(super) last_recovery_at: Option<Instant>,
+    pub(super) streams_clock_sane: bool,
     pub(super) last_abr_eval: Instant,
     pub(super) status_note: Option<String>,
     pub(super) pending_autoplay: Option<String>,
@@ -384,6 +385,7 @@ impl YtApp {
             url_refresh_count: 0,
             quick_recoveries: 0,
             last_recovery_at: None,
+            streams_clock_sane: false,
             last_abr_eval: Instant::now(),
             status_note: None,
             pending_autoplay: None,
@@ -566,6 +568,7 @@ impl YtApp {
             url_refresh_count: 0,
             quick_recoveries: 0,
             last_recovery_at: None,
+            streams_clock_sane: false,
             last_abr_eval: Instant::now(),
             status_note: None,
             pending_autoplay: None,
@@ -720,6 +723,7 @@ impl YtApp {
                 self.url_refresh_count = 0;
                 self.quick_recoveries = 0;
                 self.last_recovery_at = None;
+                self.streams_clock_sane = false;
                 self.playback.begin_resolving();
                 self.status.phase = self.playback.phase;
                 self.backend
@@ -734,6 +738,46 @@ impl YtApp {
                 self.on_enter_library_section(sec);
             }
         }
+    }
+
+    pub(super) fn reset_account_session_ui(&mut self) {
+        if let Some(mpv) = &mut self.mpv {
+            mpv.stop();
+        }
+        self.playback.mark_stop();
+        self.status.phase = self.playback.phase;
+        self.status.time_pos = 0.0;
+        self.status.duration = 0.0;
+        self.status.buffered_ranges.clear();
+        self.desktop.pip_open = false;
+        self.streams_clock_sane = false;
+        self.watch_gen = self.watch_gen.wrapping_add(1);
+        self.comments_gen = self.comments_gen.wrapping_add(1);
+        self.captions_gen = self.captions_gen.wrapping_add(1);
+        self.loading_watch = false;
+        self.loading_related = false;
+        self.loading_comments = false;
+        self.related_consumed.clear();
+        self.watch = None;
+        self.cached_variants.clear();
+        self.cached_audio_tracks.clear();
+        self.comments.clear();
+        self.comment_heights.clear();
+        self.comments_token = None;
+        self.comments_consumed.clear();
+        self.hide_replies();
+        self.caption_track = None;
+        self.caption_tlang = None;
+        self.caption_cues.clear();
+        self.account_liked_state = None;
+        self.live_chat_open = false;
+        self.live_chat_messages.clear();
+        self.live_chat_token = None;
+        self.live_chat_due = None;
+        self.pending_autoplay = None;
+        self.feed_note = None;
+        self.reset_discovery();
+        self.thumbs.clear();
     }
 
     pub(super) fn sync_watch_caches(&mut self) {
@@ -982,8 +1026,25 @@ impl YtApp {
     ) {
         self.quality = mode;
         self.status_note = None;
-        if self.watch.is_none() {
+        let Some(w) = &self.watch else {
             return;
+        };
+        if !is_recovery
+            && self.streams_clock_sane
+            && crate::streams::resolver::now_unix_secs().is_some_and(|now| {
+                crate::streams::resolver::streams_expiring_soon(&w.streams, now, 60)
+            })
+            && !self.playback.recovery_in_flight
+            && self.playback.recovery_attempts < crate::mpv::state::MAX_RECOVERIES
+        {
+            let resume_pos = seek_pos
+                .or(self.playback.recovery_pos)
+                .unwrap_or(self.status.time_pos);
+            if self.playback.begin_recovery(resume_pos).is_some() {
+                self.playback.recovery_due = Some(Instant::now());
+                self.status.phase = self.playback.phase;
+                return;
+            }
         }
         self.ensure_mpv();
         let Some(w) = &self.watch else {
@@ -1198,7 +1259,12 @@ impl YtApp {
         let inputs = AbrInputs {
             mode: self.quality,
             is_live: w.streams.is_live,
-            paused: self.playback.user_paused || self.status.paused,
+            paused: self.playback.user_paused
+                || self.status.paused
+                || !matches!(
+                    self.playback.phase,
+                    PlaybackPhase::Playing | PlaybackPhase::Buffering
+                ),
             hw: if self.hwdec_on {
                 HwProfile::HwSupported
             } else {
@@ -1577,6 +1643,13 @@ impl YtApp {
                                         self.lib.queue_dirty = true;
                                     }
                                 }
+                                self.streams_clock_sane = crate::streams::resolver::now_unix_secs()
+                                    .is_some_and(|now| {
+                                        crate::streams::resolver::stream_clock_looks_sane(
+                                            &load.streams,
+                                            now,
+                                        )
+                                    });
                                 self.watch = Some(*load);
                                 self.sync_watch_caches();
                                 self.fetch_sponsor_for_current(ctx);
@@ -1664,6 +1737,12 @@ impl YtApp {
                         self.playback.recovery_in_flight = false;
                         match res {
                             Ok(streams) => {
+                                self.streams_clock_sane = crate::streams::resolver::now_unix_secs()
+                                    .is_some_and(|now| {
+                                        crate::streams::resolver::stream_clock_looks_sane(
+                                            &streams, now,
+                                        )
+                                    });
                                 if let Some(w) = &mut self.watch {
                                     w.streams = *streams;
                                 }
@@ -1904,9 +1983,9 @@ impl YtApp {
                                 .backend
                                 .api
                                 .set_account_with_vault_epoch(Some(sess.clone()), vault_ep);
+                            self.backend.abort_all();
                             self.account_name = sess.account_name.clone();
-                            self.reset_discovery();
-                            self.thumbs.clear();
+                            self.reset_account_session_ui();
                             self.backend.save_session_for_epoch(sess, vault_ep, ctx);
                             self.backend.refresh_account_name(ctx);
                             let route = self.current_route().clone();

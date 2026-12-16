@@ -652,7 +652,7 @@ fn buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly() {
     assert_eq!(app.playback.phase, PlaybackPhase::Playing);
     assert!(app.rebuffer_ms >= 5);
 
-    // 3. Sustained low throughput triggers ABR downgrade from 2160p -> 1080p in Auto mode.
+    // Sustained low throughput must NOT trigger ABR during Seeking phase, only during Playing.
     app.current_video_height = 2160;
     app.video_bitrate = 18_000_000;
     app.audio_bitrate = 128_000;
@@ -662,6 +662,14 @@ fn buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly() {
     app.net_telemetry.est_bps = 7_000_000.0;
     app.net_telemetry.downloaded_bytes = 2_000_000;
     let t0 = std::time::Instant::now();
+    app.playback.phase = PlaybackPhase::Seeking;
+    app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
+    app.evaluate_abr(t0);
+    app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
+    app.evaluate_abr(t0 + std::time::Duration::from_secs(3));
+    assert_eq!(app.abr_max_height, None);
+
+    app.playback.phase = PlaybackPhase::Playing;
     app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
     app.evaluate_abr(t0);
     app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
@@ -799,6 +807,135 @@ fn stops_quick_recovery_loop_after_brief_restarts() {
     }]);
     assert_eq!(app.playback.phase, PlaybackPhase::Error);
     assert!(app.error.is_some());
+}
+
+#[test]
+fn expiring_stream_url_triggers_immediate_recovery_instead_of_stale_load() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+
+    let now = crate::streams::resolver::now_unix_secs().unwrap();
+    let mut load = mock_watch("5C_HPTJg5ek", "Expiry Check");
+    load.streams.videos = vec![MediaFormat {
+        itag: 399,
+        is_video: true,
+        codec: "av01".into(),
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        bitrate: 2_000_000,
+        content_length: Some(1_000_000),
+        dynamic_range: DynamicRange::Sdr,
+        bit_depth: 8,
+        audio_lang: None,
+        audio_label: None,
+        is_default_audio: false,
+        url: format!(
+            "https://rr1---sn.googlevideo.com/videoplayback?expire={}",
+            now + 3600
+        ),
+    }];
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(load)),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.streams_clock_sane);
+    assert_ne!(app.playback.phase, PlaybackPhase::Recovering);
+
+    // Simulate an expired cached video URL before a quality switch.
+    app.watch.as_mut().unwrap().streams.videos[0].url = format!(
+        "https://rr1---sn.googlevideo.com/videoplayback?expire={}",
+        now + 10
+    );
+    app.status.time_pos = 18.0;
+    app.load_stream_quality(QualityMode::BestAvailable, None, true, false);
+    assert_eq!(app.playback.phase, PlaybackPhase::Recovering);
+    assert!(app.playback.recovery_due.is_some());
+    assert_eq!(app.playback.recovery_pos, Some(18.0));
+}
+
+#[test]
+fn sign_out_and_login_reset_watch_playback_and_reject_stale_account_watch() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+
+    // 1. SignOut while on Watch clears active watch/streams/likes and re-resolves under new epoch.
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    let old_epoch = app.account_epoch;
+    let old_gen = app.watch_gen;
+    app.backend.send_test(BgMessage::Watch {
+        epoch: old_epoch,
+        gen_id: old_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Signed-in Watch"))),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.watch.is_some());
+    app.account_liked_state = Some(true);
+    app.playback.phase = PlaybackPhase::Playing;
+
+    app.apply_actions(vec![UiAction::SignOut], &ctx);
+    assert!(app.account_epoch > old_epoch);
+    assert_eq!(app.account_name, None);
+    assert!(app.watch.is_none());
+    assert_eq!(app.account_liked_state, None);
+    assert_eq!(app.playback.phase, PlaybackPhase::Resolving);
+
+    // Late completion from the pre-sign-out epoch must be ignored.
+    app.backend.send_test(BgMessage::Watch {
+        epoch: old_epoch,
+        gen_id: old_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Stale Watch"))),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.watch.is_none());
+
+    // 2. SignOut on Home while a Mini-player Watch is loaded stops playback and clears watch.
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Mini Watch"))),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.watch.is_some());
+    app.playback.phase = PlaybackPhase::Playing;
+    app.navigate(Route::Feed(BrowseTab::Home), &ctx);
+    app.apply_actions(vec![UiAction::SignOut], &ctx);
+    assert!(app.watch.is_none());
+    assert_eq!(app.playback.phase, PlaybackPhase::Idle);
+
+    // 3. LoginResult with stale vault epoch 0 clears prior watch state cleanly and bumps epoch.
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    let ep_before_login = app.account_epoch;
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Anon Watch"))),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.watch.is_some());
+    let _ = Session::bump_epoch();
+    app.backend
+        .send_test(BgMessage::LoginResult(Ok(Session::new(
+            "SAPISID=tok".into(),
+            Some("@alice".into()),
+        ))));
+    // Force stale vault epoch so LoginResult test does not write host credential store.
+    let _ = Session::bump_epoch();
+    app.drain_messages(&ctx);
+    assert!(app.account_epoch > ep_before_login);
+    assert_eq!(app.account_name.as_deref(), Some("@alice"));
+    assert!(app.watch.is_none());
+    assert_eq!(app.playback.phase, PlaybackPhase::Resolving);
+    // Clean up test account from backend so drop does not affect anything.
+    let _ = app.backend.api.set_account_with_vault_epoch(None, 0);
 }
 
 #[test]
