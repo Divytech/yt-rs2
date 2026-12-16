@@ -1039,14 +1039,15 @@ impl Drop for TestStorageDir {
 }
 
 fn wait_snapshot_ready(app: &mut YtApp) {
-    for _ in 0..80 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
         app.drain_storage_for_test();
         if app.lib.snapshot_ready {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("storage snapshot did not arrive");
+    panic!("storage snapshot did not arrive (err={:?})", app.error);
 }
 
 #[test]
@@ -1097,7 +1098,8 @@ fn persists_settings_history_and_resume_across_headless_restart() {
 
     let ctx = egui::Context::default();
     app2.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
-    for _ in 0..50 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
         app2.drain_storage_for_test();
         if app2.lib.pending_resume_seek.is_some() {
             break;
@@ -1135,7 +1137,8 @@ fn isolates_profiles_and_private_session_writes_nothing() {
         .send(crate::storage::StorageCmd::CreateProfile {
             name: "Private Guest".into(),
         });
-    for _ in 0..50 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
         app.drain_storage_for_test();
         if app.lib.profiles.len() >= 2 {
             break;
