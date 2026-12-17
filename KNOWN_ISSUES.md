@@ -38,7 +38,7 @@ Verification and resolved issues are logged in [PROGRESS.md](PROGRESS.md). Upcom
 ## 6. Phase 6 feature & upstream limits
 
 - **Google account comment mutations disabled by design:** Comment posting, replying, editing, deleting, and liking are not exposed because YouTube web writes require OAuth2 / Data API credentials or interactive anti-bot/PO-token challenges that should not be spoofed or faked. Supported `SAPISIDHASH` account operations (`Like`, `RemoveLike`, `Dislike`, `SubscribeChannel`, `UnsubscribeChannel`, `AddToPlaylist` to `WL`) verify HTTP/JSON confirmation before updating UI state.
-- **Finite short playlist continuations (Fixed in FixPhase 2):** Playlist parsing in `src/api/discovery.rs` now scopes continuation extraction strictly to `playlistVideoListRenderer` so trailing recommendation-shelf continuations on finite playlists (`PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab`) no longer emit false `Load More` tokens.
+- **Finite short playlist continuations (`WIN-FP2-001`):** FixPhase 2 narrowed continuation extraction to `playlistVideoListRenderer` and added fixture coverage. The live finite playlist still emitted a false continuation on the tested Windows release. See the validation findings below.
 - **Offline public search fallback constraints:** Anonymized SHA-1 `"search:<hex>"` caching applies only to signed-out, non-private browsing so private or account-personalized queries never hit disk caches.
 - **External APIs remain opt-in & rate-limited:** Return YouTube Dislike, DeArrow, and SponsorBlock are cached in memory per account epoch (max `128` entries) and suppressed automatically under `PrivateSession`, rather than persisted across sessions unless explicitly saved via settings.
 
@@ -62,3 +62,16 @@ Verification and resolved issues are logged in [PROGRESS.md](PROGRESS.md). Upcom
 
 - **Frame pacing.** On the Radeon 680M with a 1920x1200 60 Hz display and Balanced power plan, both the pre-redesign and first redesigned builds sometimes rendered roughly 50 fps for 60 fps AV1. The separate no-vsync experiment approached 60 fps with higher CPU consumption. A later run reproduced the default pacing without a concurrent release build during playback. See [measurements](BENCHMARKS.md).
 - **Release evidence.** Packaging and hardware playback were exercised on one Windows system. The clean-machine lifecycle, account changes and accessibility review remain open. The pinned DLL matched a GPL-enabled upstream build. The release is unsigned and public distribution is on hold. See [the remaining checks](docs/PHASE9.md).
+
+## FP1 and FP2 Windows validation findings
+
+Tested release `bd95013c4d038379bd77eefbcc0bc94b78bcc594`, 2026-12-17. Reproduction and case evidence are in [WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md).
+
+| ID | Severity | Evidence and current status |
+| --- | --- | --- |
+| `WIN-FP1-001` | Medium | **Confirmed in one controlled runtime case.** During a 13s CDN outage with fast connection refusal, a 440s seek finished paused at 48.05s. The relay refused 181 tunnel attempts and the app reported 37 retries and zero URL refreshes. A held-connection variant recovered to 445.05s before the second seek. Which transport or player event loses the first seek remains undetermined. |
+| `WIN-FP1-002` | Medium | **Inherited upstream limitation.** Previous records document intermittent CDN HTTP 403 and anonymous `LOGIN_REQUIRED`. Current public and signed-in samples worked and controlled HTTP tests passed. Live 403 refresh and upstream throttling remain unconfirmed on this build. |
+| `WIN-FP1-003` | Low | **Inherited startup frame drops observed again.** Two public A/V runs reported 12 renderer drops and zero decoder drops in early playback. The capture still reported 59.9 render fps at 15s. The previously recorded WASAPI underrun and physical audio quality were unverified in this run. |
+| `WIN-FP1-004` | Low | **Confirmed documentation mismatch.** The dependency matrix in [docs/RELEASE.md](docs/RELEASE.md) still describes ambient PATH lookup for Windows `yt-dlp.exe`. The resolver's Windows policy and passing tests require a validated absolute override or an executable sibling. Live fallback was unexecuted. |
+| `WIN-FP2-001` | Medium | **Confirmed twice against YouTube.** The finite 16-item playlist `PLZHQObOWTQDPD3MizzM2xVFitgF8hE_ab` advertised more results and Load More produced an unrecognized-continuation error. It reproduced in the stock browse suite and an empty portable store. The existing parser regression passed. The source of the live continuation is undetermined. |
+| `WIN-FP2-002` | Medium | **Inherited coverage gap.** The SQLite suite passed lock contention, interrupted transactions, malformed input and WAL recovery. Windows disk-full, process termination during real writes, and native restore UI still need end-to-end evidence. |
