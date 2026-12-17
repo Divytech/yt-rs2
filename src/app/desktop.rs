@@ -832,6 +832,21 @@ impl YtApp {
             .watch_id()
             .map(str::to_owned)
             .or_else(|| self.watch.as_ref().map(|w| w.streams.video_id.clone()));
+        // Prefer an already-cached thumbnail (morph seed / queue entry) over a
+        // fresh `hqdefault.jpg` fetch so the PiP placeholder is instant.
+        let pip_placeholder = self
+            .morph_seed
+            .as_ref()
+            .filter(|m| Some(&m.video_id) == active_vid.as_ref())
+            .map(|m| m.thumb_url.clone())
+            .filter(|u| !u.is_empty())
+            .or_else(|| {
+                self.lib
+                    .queue_idx
+                    .and_then(|idx| self.lib.queue.get(idx))
+                    .map(|e| e.thumb_url.clone())
+                    .filter(|u| !u.is_empty())
+            });
         let mons = visible_monitors();
         let geom = &self.global_cfg.desktop.pip_geometry;
         let (cx, cy, cw, ch) =
@@ -897,7 +912,9 @@ impl YtApp {
                             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                         ui.painter().image(id, video_rect, uv, Color32::WHITE);
                     } else if let Some(vid) = active_vid.as_deref().filter(|v| is_video_id(v)) {
-                        let url = format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg");
+                        let url = pip_placeholder.clone().unwrap_or_else(|| {
+                            format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
+                        });
                         self.thumbs.paint(ui, video_rect, &url, 0.0);
                     }
 
@@ -1107,7 +1124,20 @@ impl YtApp {
     ) -> Option<UiAction> {
         match act {
             UiAction::TogglePip => self.toggle_pip(ctx),
-            UiAction::ReturnToWatch => {
+            UiAction::ReturnToWatch | UiAction::ReturnToWatchMorph { .. } => {
+                if let UiAction::ReturnToWatchMorph { from } = &act
+                    && !self.global_cfg.desktop.reduced_motion
+                    && let Some(vid) = self.watch.as_ref().map(|w| w.streams.video_id.clone())
+                {
+                    // mini-player -> watch shared-element morph (video texture
+                    // already exists; no thumbnail needed).
+                    self.morph_seed = Some(super::state::MorphSeed {
+                        video_id: vid,
+                        thumb_url: String::new(),
+                        from: *from,
+                        started: std::time::Instant::now(),
+                    });
+                }
                 self.desktop.pip_open = false;
                 self.restore_main_window(ctx);
                 if let Some(vid) = self.watch.as_ref().map(|w| w.streams.video_id.clone())

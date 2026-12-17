@@ -79,6 +79,17 @@ pub(super) struct Replies {
     consumed: std::collections::HashSet<String>,
 }
 
+/// Shared-element morph seed captured at click time (`card -> watch`,
+/// `mini -> watch`). Consumed by the runner while the watch viewport renders
+/// the first ~`MORPH_SECS` frames, then discarded.
+#[derive(Clone)]
+pub(super) struct MorphSeed {
+    pub(super) video_id: String,
+    pub(super) thumb_url: String,
+    pub(super) from: egui::Rect,
+    pub(super) started: Instant,
+}
+
 pub struct YtApp {
     pub(super) backend: Backend,
     pub(super) mpv: Option<MpvPlayer>,
@@ -201,6 +212,9 @@ pub struct YtApp {
     pub(super) first_frame_logged: bool,
     pub(super) frame_stats: diagnostics::FrameStats,
     pub(super) shot_requested: bool,
+    pub(super) morph_seed: Option<MorphSeed>,
+    /// Increments on every fullscreen enter/exit; keys the fullscreen fade.
+    pub(super) fullscreen_seq: u64,
     pub(super) bench_steps: Vec<diagnostics::BenchStep>,
     pub(super) bench_idx: usize,
     pub(super) bench_pending: Option<(String, Instant)>,
@@ -405,6 +419,8 @@ impl YtApp {
             first_frame_logged: false,
             frame_stats: diagnostics::FrameStats::default(),
             shot_requested: false,
+            morph_seed: None,
+            fullscreen_seq: 0,
             bench_steps: diagnostics::bench_steps_env(),
             bench_idx: 0,
             bench_pending: None,
@@ -588,6 +604,8 @@ impl YtApp {
             first_frame_logged: false,
             frame_stats: diagnostics::FrameStats::default(),
             shot_requested: false,
+            morph_seed: None,
+            fullscreen_seq: 0,
             bench_steps: Vec::new(),
             bench_idx: 0,
             bench_pending: None,

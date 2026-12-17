@@ -58,6 +58,7 @@ impl IpcCommand {
 
 /// Stable user-scoped endpoint ID derived from the active local data directory so portable
 /// installs and multi-user sessions never collide.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn endpoint_token() -> String {
     let dir = crate::platform::data_dir();
     let mut h = Sha1::new();
@@ -392,7 +393,7 @@ mod unix_sock {
                     if stop.load(Ordering::SeqCst) {
                         break;
                     }
-                    let Ok(mut stream) = conn else { continue };
+                    let Ok(stream) = conn else { continue };
                     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                     let mut buf = Vec::new();
                     if stream

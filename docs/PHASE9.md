@@ -2,6 +2,14 @@
 
 **2026-12-15 · In progress · Windows x64 · 0.1.0 alpha**
 
+**2026-12-17 update:** FixPhase 4 (UI/UX, Morph Animations & Accessibility) completed the
+unfinished motion system and accessibility defects on a Linux sandbox: card→watch and
+mini→watch shared-element morphs, cached-thumbnail carry-over (thumbnail-delay fix),
+theater/layout animation, route/fullscreen/skeleton fades, and focus-driven
+scroll-into-view. See [PROGRESS.md](../PROGRESS.md) and the
+[Windows handoff checklist](FIXPHASE4_WINDOWS.md). Windows-only verification items
+below remain open.
+
 The redesign is available in the standalone checkout. Public release remains on hold. This handoff summarizes the development chat, tracks what ran on Windows and lists the remaining work. The original 45-section brief is preserved in [ENHANCEMENT_PHASE.md](../ENHANCEMENT_PHASE.md).
 
 ## Chat and implementation history

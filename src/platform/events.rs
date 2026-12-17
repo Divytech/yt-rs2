@@ -8,6 +8,7 @@ use crate::platform::win_shell::{ShellCommand, WinShellHandle};
 use crate::storage::DesktopConfig;
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum PlatformEvent {
     MediaPlay,
     MediaPause,

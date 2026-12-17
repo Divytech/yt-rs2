@@ -263,7 +263,7 @@ pub async fn check_for_updates(
 /// reporting, bounded size enforcement, and strict SHA-256 verification before atomic rename.
 /// Never executes the downloaded artifact automatically.
 #[allow(clippy::too_many_arguments)]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(all(windows, test)), allow(dead_code))]
 pub async fn stage_verified_artifact(
     http: &Client,
     url: &str,
@@ -374,6 +374,7 @@ pub async fn stage_verified_artifact(
     Ok(final_path)
 }
 
+#[cfg_attr(not(all(windows, test)), allow(dead_code))]
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;

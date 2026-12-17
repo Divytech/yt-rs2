@@ -267,7 +267,7 @@ fn paint_card(
     thumbs: Option<&mut ThumbCache>,
     width: f32,
     acts: &mut Vec<UiAction>,
-) -> bool {
+) -> Option<UiAction> {
     let thumb_h = (width * 9.0 / 16.0).round();
     let card_h = thumb_h + super::design::CARD_META;
     let sense = if card.unavailable {
@@ -277,7 +277,7 @@ fn paint_card(
     };
     let (card_rect, resp) = ui.allocate_exact_size(vec2(width, card_h), sense);
     if !ui.is_rect_visible(card_rect) {
-        return false;
+        return None;
     }
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, !card.unavailable, &card.title)
@@ -298,6 +298,8 @@ fn paint_card(
             ui.visuals().selection.stroke,
             egui::StrokeKind::Inside,
         );
+        // Bring focused cards into view (keyboard navigation accessibility).
+        super::design::scroll_focused_into_view(ui, &resp);
     }
     let thumb_rect = Rect::from_min_size(card_rect.min, vec2(width, thumb_h));
     if card.unavailable || card.thumbnail_url.is_empty() {
@@ -329,7 +331,20 @@ fn paint_card(
     paint_card_text(ui, text_rect, card, 15.0, false);
 
     video_context_menu(&resp, card, card_ctx, acts);
-    !card.unavailable && resp.on_hover_text(&card.title).clicked()
+    let clicked = !card.unavailable && resp.on_hover_text(&card.title).clicked();
+    if !clicked {
+        return None;
+    }
+    // Card clicks carry the thumbnail rect + already-cached URL for the
+    // shared-element morph into the watch viewport (FixPhase 4).
+    Some(match card_click_action(card, card_ctx) {
+        UiAction::OpenWatch(id) if !card.thumbnail_url.is_empty() => UiAction::OpenWatchMorph {
+            id,
+            thumb_url: card.thumbnail_url.clone(),
+            from: thumb_rect,
+        },
+        act => act,
+    })
 }
 
 fn grid_layout(ui: &Ui) -> (f32, usize, f32) {
@@ -383,8 +398,10 @@ pub fn video_grid(
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for card in row {
-                if paint_card(ui, card, &card_ctx, thumbs.as_deref_mut(), card_w, acts) {
-                    acts.push(card_click_action(card, &card_ctx));
+                if let Some(act) =
+                    paint_card(ui, card, &card_ctx, thumbs.as_deref_mut(), card_w, acts)
+                {
+                    acts.push(act);
                 }
             }
         });
@@ -419,8 +436,10 @@ pub fn video_grid_scrolled(
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for card in &cards[start..end] {
-                    if paint_card(ui, card, card_ctx, thumbs.as_deref_mut(), card_w, acts) {
-                        acts.push(card_click_action(card, card_ctx));
+                    if let Some(act) =
+                        paint_card(ui, card, card_ctx, thumbs.as_deref_mut(), card_w, acts)
+                    {
+                        acts.push(act);
                     }
                 }
             });
@@ -437,11 +456,11 @@ fn paint_related_row(
     thumb_w: f32,
     thumb_h: f32,
     acts: &mut Vec<UiAction>,
-) -> bool {
+) -> Option<UiAction> {
     let row_w = ui.available_width().max(220.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(row_w, thumb_h + 12.0), Sense::click());
     if !ui.is_rect_visible(rect) {
-        return false;
+        return None;
     }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -472,7 +491,18 @@ fn paint_related_row(
     let text_rect = Rect::from_min_max(Pos2::new(thumb_rect.max.x + 8.0, rect.min.y), rect.max);
     paint_card_text(ui, text_rect, card, 12.5, true);
     video_context_menu(&resp, card, card_ctx, acts);
-    resp.clicked()
+    if !resp.clicked() {
+        return None;
+    }
+    Some(if card.thumbnail_url.is_empty() {
+        UiAction::OpenWatch(card.id.clone())
+    } else {
+        UiAction::OpenWatchMorph {
+            id: card.id.clone(),
+            thumb_url: card.thumbnail_url.clone(),
+            from: thumb_rect,
+        }
+    })
 }
 
 pub fn related_list_scrolled(
@@ -489,7 +519,7 @@ pub fn related_list_scrolled(
         .show_rows(ui, thumb_h + 12.0, cards.len(), |ui, row_range| {
             ui.spacing_mut().item_spacing.y = 6.0;
             for card in &cards[row_range] {
-                if paint_related_row(
+                if let Some(act) = paint_related_row(
                     ui,
                     card,
                     card_ctx,
@@ -498,7 +528,7 @@ pub fn related_list_scrolled(
                     thumb_h,
                     acts,
                 ) {
-                    acts.push(UiAction::OpenWatch(card.id.clone()));
+                    acts.push(act);
                 }
             }
         });

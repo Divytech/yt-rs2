@@ -45,3 +45,14 @@ The discovery, playlist, queue, and Watch expansion is tracked in the [Phase 6 f
 ## Phase 9 - Native UI, motion and release certification (in progress)
 
 The requested redesign started while Phase 8 distribution checks were still open. Neither stable release nor public redistribution is approved. See the [feature matrix and remaining work](docs/PHASE9.md).
+
+## FixPhase 4 — UI/UX, Morph Animations & Accessibility (2026-12-17, Linux agent)
+
+Completed the Phase 9 motion backlog and accessibility defects: shared-element
+card→watch / mini→watch morphs with cached-thumbnail carry-over (fixes the
+video-switch thumbnail delay), theater layout animation, route/fullscreen/
+skeleton-to-content fades, mini-player reveal fade, focus-driven
+scroll-into-view, cross-platform clippy hygiene, and headless regression tests.
+Windows-only verification (screen readers, mixed-DPI, real-display morph review)
+is queued in [docs/FIXPHASE4_WINDOWS.md](docs/FIXPHASE4_WINDOWS.md). FixPhase 3
+(native desktop integration) remains deferred.

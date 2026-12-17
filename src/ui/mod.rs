@@ -3,7 +3,7 @@ mod design;
 mod icons;
 mod shell;
 mod timeline;
-pub use design::{install as install_design, motion};
+pub use design::{MORPH_SECS, appear_on_change, ease_out_cubic, install as install_design, motion};
 pub use shell::{NavBarProps, nav_bar};
 mod controls;
 mod discovery;
@@ -17,7 +17,7 @@ pub use discovery::{QueuePageProps, browse_controls, queue_page, remote_page, se
 pub use helpers::{LibraryFormState, LibrarySection, UiAction, fit_aspect, fmt_time};
 pub use library_views::{LibraryPageProps, library_page};
 pub use pages::{
-    SearchPageProps, WatchPageProps, feed_page, fullscreen_watch_page, mini_player_bar,
+    SearchPageProps, ViewportFx, WatchPageProps, feed_page, fullscreen_watch_page, mini_player_bar,
     search_page, watch_page,
 };
 
@@ -116,6 +116,175 @@ mod tests {
             fit_aspect(vec2(1920.0, 540.0), 1920, 1080),
             vec2(960.0, 540.0)
         );
+    }
+
+    #[test]
+    fn card_click_with_cached_thumbnail_emits_shared_element_morph() {
+        let ctx = egui::Context::default();
+        let cards = vec![VideoCard {
+            id: "5C_HPTJg5ek".into(),
+            title: "Rust in 100 Seconds".into(),
+            channel: "Fireship".into(),
+            meta: "2.7M views".into(),
+            duration: "02:29".into(),
+            thumbnail_url: "https://i.ytimg.com/vi/5C_HPTJg5ek/mqdefault.jpg".into(),
+            ..Default::default()
+        }];
+        let mut acts = Vec::new();
+        // Establish the layout first: egui hit-tests pointer events against
+        // the previous frame's widget rects.
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| video_grid(ui, &cards, None, &mut acts));
+        out.textures_delta.clear();
+        click_pos(&ctx, pos2(120.0, 80.0), |ui| {
+            video_grid(ui, &cards, None, &mut acts)
+        });
+        match acts.as_slice() {
+            [
+                UiAction::OpenWatchMorph {
+                    id,
+                    thumb_url,
+                    from,
+                },
+            ] => {
+                assert_eq!(id, "5C_HPTJg5ek");
+                assert_eq!(
+                    thumb_url,
+                    "https://i.ytimg.com/vi/5C_HPTJg5ek/mqdefault.jpg"
+                );
+                // Morph source rect is the clicked card's thumbnail near the
+                // grid origin, not the full-card or viewport rect.
+                assert!(
+                    from.width() > 100.0 && from.height() > 50.0,
+                    "from={from:?}"
+                );
+                assert!(from.min.x >= 0.0 && from.min.y >= 0.0, "from={from:?}");
+            }
+            other => panic!("expected OpenWatchMorph, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mini_player_video_click_requests_return_morph() {
+        use super::mini_player_bar;
+        let ctx = egui::Context::default();
+        let status = PlaybackStatus::default();
+        let mut acts = Vec::new();
+        let mut video_size = [0i32; 2];
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            mini_player_bar(
+                ui,
+                "Test title",
+                true,
+                1.0,
+                None,
+                &mut video_size,
+                &status,
+                false,
+                false,
+                &mut acts,
+            )
+        });
+        out.textures_delta.clear();
+        click_pos(&ctx, pos2(50.0, 630.0), |ui| {
+            mini_player_bar(
+                ui,
+                "Test title",
+                true,
+                1.0,
+                None,
+                &mut video_size,
+                &status,
+                false,
+                false,
+                &mut acts,
+            )
+        });
+        match acts.as_slice() {
+            [UiAction::ReturnToWatchMorph { from }] => {
+                // Source rect is the mini video thumbnail inside the bottom bar.
+                assert!(from.min.y > 500.0, "from={from:?}");
+                assert!(from.width() > 50.0 && from.height() > 25.0, "from={from:?}");
+            }
+            other => panic!("expected ReturnToWatchMorph, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_more_comments_scrolls_into_view_when_focused() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut thumbs =
+            crate::thumbs::ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let comments: Vec<crate::api::Comment> = (0..40)
+            .map(|i| crate::api::Comment {
+                id: format!("c{i}"),
+                author: format!("Author {i}"),
+                text: format!("Comment number {i}"),
+                ..Default::default()
+            })
+            .collect();
+        let expanded = std::collections::HashSet::new();
+        let mut heights = Vec::new();
+        let mut acts = Vec::new();
+        let mut last_offset = 0.0f32;
+        let t0 = 100.0f64;
+        for frame in 0..10u32 {
+            let events = if frame == 2 {
+                vec![Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: Some(egui::Key::Tab),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]
+            } else {
+                vec![]
+            };
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 300.0))),
+                time: Some(t0 + f64::from(frame) * 0.05),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let scroll = egui::ScrollArea::vertical()
+                    .id_salt("comments-scroll")
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        super::controls::comments_section(
+                            ui,
+                            &comments,
+                            &[],
+                            &expanded,
+                            false,
+                            true,
+                            &mut heights,
+                            None,
+                            &mut thumbs,
+                            &mut acts,
+                        );
+                    });
+                last_offset = scroll.state.clamped_offset().y;
+            });
+            out.textures_delta.clear();
+        }
+        assert!(
+            last_offset > 0.0,
+            "focusing Load more comments must scroll it into view, offset={last_offset}"
+        );
+        assert!(acts.is_empty(), "focus-only run must not click: {acts:?}");
     }
 
     #[test]

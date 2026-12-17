@@ -662,17 +662,18 @@ pub fn comments_section(
         height_cache[idx] = (avail_w, resp.response.rect.height());
         ui.add_space(5.0);
     }
-    if has_more
-        && ui
-            .button(if loading {
-                "Loading..."
-            } else {
-                "Load more comments"
-            })
-            .clicked()
-        && !loading
-    {
-        load_more = true;
+    if has_more {
+        let resp = ui.button(if loading {
+            "Loading..."
+        } else {
+            "Load more comments"
+        });
+        // Keyboard focus arriving on this button must scroll it into view:
+        // PHASE9 recorded focus landing below the visible viewport.
+        super::design::scroll_focused_into_view(ui, &resp);
+        if resp.clicked() && !loading {
+            load_more = true;
+        }
     }
     load_more
 }

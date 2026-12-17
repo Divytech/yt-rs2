@@ -1,11 +1,13 @@
 //! Shared palette, type scale, focus treatment and motion policy.
 use crate::storage::global::Scheme;
-use eframe::egui::{self, Color32, FontId, Stroke, TextStyle, Theme, Ui, vec2};
+use eframe::egui::{self, Color32, FontId, Response, Stroke, TextStyle, Theme, Ui, vec2};
 
 pub const GAP: f32 = 14.0;
 pub const CARD_META: f32 = 80.0;
 pub const RAIL_BREAKPOINT: f32 = 1060.0;
 pub const WATCH_BREAKPOINT: f32 = 920.0;
+/// Shared-element morph window (`card -> watch`, `mini -> watch`).
+pub const MORPH_SECS: f32 = 0.22;
 
 pub fn install(ctx: &egui::Context, scheme: Scheme, reduced_motion: bool) {
     ctx.set_theme(match scheme {
@@ -82,4 +84,95 @@ pub fn motion(ui: &Ui, id: egui::Id, active: bool) -> f32 {
         return f32::from(active);
     }
     ui.ctx().animate_bool_responsive(id, active)
+}
+
+/// Easing shared by every custom transition (matches `animate_bool_responsive`).
+pub fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+fn animation_secs(ui: &Ui) -> f32 {
+    ui.style().animation_time.max(0.0)
+}
+
+fn eased_progress(ui: &Ui, started: f64) -> f32 {
+    let dur = animation_secs(ui);
+    if dur <= 0.0 {
+        return 1.0;
+    }
+    let t = ((ui.input(|i| i.time) - started) as f32 / dur).clamp(0.0, 1.0);
+    if t < 1.0 {
+        let remaining = (dur * (1.0 - t)).max(0.001);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(remaining as f64));
+    }
+    ease_out_cubic(t)
+}
+
+/// One-shot appear fade for content that just became visible (e.g. the first
+/// feed cards after the skeleton). Unlike [`motion`], a fresh id starts at 0
+/// and eases to 1 over `style.animation_time`; reduced motion is instant.
+pub fn appear(ui: &Ui, id: egui::Id) -> f32 {
+    // NOTE: `ui.input` and `ui.data_mut` share the context write lock, so the
+    // input read must complete before entering `data_mut` (nested acquisition
+    // would trip egui's deadlock watchdog).
+    let now = ui.input(|i| i.time);
+    let started = ui.data_mut(|d| {
+        let key = id.with("appear-start");
+        *d.get_temp_mut_or_insert_with(key, || now)
+    });
+    eased_progress(ui, started)
+}
+
+/// Appear fade that restarts whenever `key` changes (route navigation,
+/// fullscreen enter/exit). Reduced motion is instant.
+pub fn appear_on_change(ui: &Ui, id: egui::Id, key: u64) -> f32 {
+    let now = ui.input(|i| i.time);
+    let started = ui.data_mut(|d| {
+        let slot = id.with("appear-change");
+        let entry = d.get_temp_mut_or_insert_with(slot, || (key, now));
+        if entry.0 != key {
+            *entry = (key, now);
+        }
+        entry.1
+    });
+    eased_progress(ui, started)
+}
+
+/// Scrolls a widget into view once, exactly when it gains keyboard focus.
+/// Fixes the documented defect where focus lands on `Load more comments`
+/// (or a virtualized card) below the visible viewport.
+pub fn scroll_focused_into_view(ui: &Ui, resp: &Response) {
+    let id = resp.id.with("focus-scroll");
+    let focused = resp.has_focus();
+    let previous = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    if focused && !previous {
+        resp.scroll_to_me(Some(egui::Align::Center));
+    }
+    ui.data_mut(|d| d.insert_temp(id, focused));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MORPH_SECS, ease_out_cubic};
+
+    #[test]
+    fn easing_is_monotonic_and_bounded() {
+        let mut last = -1.0;
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            let v = ease_out_cubic(t);
+            assert!((0.0..=1.0).contains(&v), "out of range: {v}");
+            assert!(v >= last, "not monotonic at {t}");
+            last = v;
+        }
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert_eq!(ease_out_cubic(7.5), 1.0);
+    }
+
+    #[test]
+    fn morph_window_is_short_and_sane() {
+        const { assert!(MORPH_SECS >= 0.15 && MORPH_SECS <= 0.3) };
+    }
 }

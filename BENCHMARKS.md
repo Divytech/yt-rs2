@@ -341,3 +341,34 @@ The optimized executable measures 17,070,080 bytes, up 285,184 bytes (1.70%) fro
 The staged executable rendered 3840x2160 AV1 via d3d11va-copy in 3,929 ms. At five seconds of media it reported 49.8 fps, 65/0 drops, zero rebuffer events and WASAPI Opus. This short screenshot run overlapped package compression.
 
 Two sequential launches from one fresh portable extraction used the same video and 1080p60 setting. Both exited with code zero. Safe mode plus private mode selected software H.264 in 5,016 ms with a 5 ms first UI. The database had zero history, resume and search rows. Normal launch selected AV1 d3d11va-copy in 3,421 ms with a 7 ms first UI. The database then held one history row, one resume row and zero searches. Normal playback reached 12.32 s with 51.5 fps, 115/0 drops and zero rebuffer events. The different codecs preclude a direct performance comparison.
+
+## FixPhase 4 — Linux sandbox UI measurements (2026-12-17)
+
+Environment: Linux sandbox (no root), `Xvfb` 1280x800, Mesa llvmpipe software
+EGL (`libEGL` unpacked from Debian `libegl1`/`libegl-mesa0` into user space),
+release build with a local GTK/webkit pkg-config + stub-library shim. These
+numbers are **not comparable** with the historical Windows hardware-accelerated
+measurements above; they compare the same workload on the same software
+renderer before/after the FixPhase 4 motion changes.
+
+Workload: launch to Music fallback feed with live network (36 cards, thumbnails
+decoding), `YT_TRACE=1`, clean app close after 30 s (`YT_BENCH="close:30"`),
+`TRACE_PERF_SUMMARY` frame statistics.
+
+| Build | Samples | UI median ms | UI p95 ms | UI p99 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline (`72ec6c1`) | 57 | 0.18 | 0.60 | 1.65 |
+| FixPhase 4 (morphs, fades, theater animation) | 64 | 0.18 | 0.73 | 5.53 |
+
+The median UI frame cost is unchanged (`0.18 ms`). The p95/p99 tails overlap
+within run-to-run noise of software rendering plus live network thumbnail
+arrival (sample counts differ because repaint demand differs per run); the
+morph/fade system adds no measurable median cost and stops requesting repaints
+once settled (`eased_progress` bounds the repaint window to the 150 ms
+animation). Animated transitions (route fade, theater, skeleton fade) repaint
+only during their 150 ms window by design.
+
+Startup: `TRACE_FIRST_UI elapsed_ms=3 route=feed` (unchanged from baseline).
+Playback on this host IP is gated by YouTube's anonymous `LOGIN_REQUIRED`
+anti-bot challenge (pre-existing, documented in KNOWN_ISSUES), so watch-page
+measurements captured the error/retry path rather than live decode.

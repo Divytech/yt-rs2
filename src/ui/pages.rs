@@ -24,8 +24,26 @@ use super::components::{
 use super::controls::{RepliesView, comments_section, watch_controls};
 use super::helpers::{UiAction, WatchControls, fit_aspect, fmt_time};
 
+/// Per-frame viewport effects computed by the runner: a reusable cached
+/// thumbnail URL for the loading placeholder (fixes the video-switch thumbnail
+/// delay) and an optional shared-element morph from a clicked card or the
+/// mini-player.
+pub struct ViewportFx<'a> {
+    /// Already-cached thumbnail URL preferred over a fresh `hqdefault.jpg`.
+    pub placeholder_url: Option<&'a str>,
+    /// Shared-element start rect (`None` once the morph settles).
+    pub morph_from: Option<egui::Rect>,
+    /// Eased morph progress in `0.0..=1.0`.
+    pub morph_t: f32,
+}
+
+fn lerp_point(a: egui::Pos2, b: egui::Pos2, t: f32) -> egui::Pos2 {
+    egui::pos2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+}
+
 pub struct WatchPageProps<'a> {
     pub tex_id: Option<egui::TextureId>,
+    pub fx: Option<ViewportFx<'a>>,
     pub active_video_id: Option<&'a str>,
     pub watch: Option<&'a WatchLoad>,
     pub loading_watch: bool,
@@ -122,7 +140,8 @@ pub fn video_viewport(
     always_on_top: bool,
     phase: PlaybackPhase,
     video_id: Option<&str>,
-    thumbs: Option<&mut ThumbCache>,
+    fx: Option<&ViewportFx<'_>>,
+    mut thumbs: Option<&mut ThumbCache>,
     acts: &mut Vec<UiAction>,
 ) {
     let draw_size = fit_aspect(stage_size, video_w, video_h);
@@ -175,9 +194,18 @@ pub fn video_viewport(
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         ui.painter().image(id, rect, uv, Color32::WHITE);
     } else if let Some(vid) = video_id.filter(|v| crate::api::is_video_id(v)) {
-        if let Some(cache) = thumbs {
-            let thumb_url = format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg");
-            cache.paint(ui, rect, &thumb_url, 0.0);
+        // Reuse an already-cached thumbnail when one is known (clicked card,
+        // queue entry) instead of fetching `hqdefault.jpg` fresh.
+        let cached_url = fx.and_then(|f| f.placeholder_url).filter(|u| !u.is_empty());
+        if let Some(cache) = thumbs.as_mut() {
+            let url = cached_url.map_or_else(
+                || format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
+                str::to_owned,
+            );
+            cache.paint(ui, rect, &url, 0.0);
+        } else {
+            ui.painter()
+                .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
         }
         if phase.is_active() {
             ui.painter()
@@ -189,6 +217,35 @@ pub fn video_viewport(
                 egui::FontId::proportional(15.0),
                 Color32::from_gray(235),
             );
+        }
+    }
+    // Shared-element morph (card -> watch, mini -> watch): fly the cached
+    // thumbnail from its source rect into the viewport rect and crossfade the
+    // video texture on top. Skipped entirely for PiP/audio-only and reduced
+    // motion (the runner never sets a seed then).
+    if let Some(fx) = fx
+        && let Some(from) = fx.morph_from
+        && !pip_open
+        && !audio_only
+    {
+        let t = fx.morph_t;
+        let m_rect = egui::Rect::from_min_max(
+            lerp_point(from.min, rect.min, t),
+            lerp_point(from.max, rect.max, t),
+        );
+        if t < 1.0 {
+            let url = fx.placeholder_url.filter(|u| !u.is_empty());
+            if let (Some(cache), Some(url)) = (thumbs.as_mut(), url) {
+                cache.paint(ui, m_rect, url, 6.0);
+            } else {
+                ui.painter()
+                    .rect_filled(m_rect, 6.0, ui.visuals().faint_bg_color);
+            }
+            if let Some(id) = tex_id {
+                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                ui.painter()
+                    .image(id, m_rect, uv, Color32::WHITE.gamma_multiply(t));
+            }
         }
     }
     if !audio_only
@@ -339,7 +396,7 @@ pub fn mini_player_bar(
                         );
                     }
                     if response.on_hover_text("Return to Watch").clicked() {
-                        acts.push(UiAction::ReturnToWatch);
+                        acts.push(UiAction::ReturnToWatchMorph { from: rect });
                     }
                 }
                 ui.vertical(|ui| {
@@ -441,6 +498,12 @@ pub fn feed_page(
             ui.heading("No videos to show");
             ui.weak("Check your filters or refresh this feed.");
         } else {
+            // Fade the first real cards in after the skeleton (loading
+            // placeholder transition); instant under reduced motion.
+            let a = super::design::appear(ui, egui::Id::unique("feed-content-appear"));
+            if a < 1.0 {
+                ui.set_opacity(a);
+            }
             video_grid_scrolled(
                 ui,
                 "feed-grid",
@@ -524,6 +587,12 @@ pub fn search_page(
         ui.heading("No matching videos");
         ui.weak("Try another phrase or clear your filters.");
     } else {
+        // Fade the first results in after the skeleton; instant under reduced
+        // motion.
+        let a = super::design::appear(ui, egui::Id::unique("search-content-appear"));
+        if a < 1.0 {
+            ui.set_opacity(a);
+        }
         video_grid_scrolled(
             ui,
             "search-grid",
@@ -638,6 +707,7 @@ pub fn fullscreen_watch_page(
                 props.always_on_top,
                 props.status.phase,
                 vid,
+                props.fx.as_ref(),
                 Some(thumbs),
                 acts,
             );
@@ -900,21 +970,30 @@ pub fn watch_page(
     let theater = ui
         .data(|d| d.get_temp::<bool>(theater_id))
         .unwrap_or_default();
-    let wide = !theater && full.width() >= super::design::WATCH_BREAKPOINT;
+    // Theater transition: animate the player height and the related-rail
+    // geometry over the shared motion duration instead of jumping layouts.
+    let theater_t = super::design::motion(ui, theater_id.with("theater-anim"), theater);
+    let rail_factor = 1.0 - theater_t; // 1.0 = rail fully visible
+    let wide_geom = full.width() >= super::design::WATCH_BREAKPOINT && rail_factor > 0.01;
+    let wide = wide_geom && rail_factor > 0.5; // content columns at settled state
     let gap = 12.0;
     let right_w = 340.0;
 
     let mut right_rect = None;
-    let main_rect = if wide {
-        let left_w = (full.width() - right_w - gap).max(320.0);
+    let main_rect = if wide_geom {
+        let rail_w = right_w * rail_factor + gap * rail_factor;
+        let left_w = (full.width() - rail_w).max(320.0);
         let left = egui::Rect::from_min_size(full.min, vec2(left_w, full.height()));
-        let right = egui::Rect::from_min_max(egui::pos2(left.max.x + gap, full.min.y), full.max);
+        let right = egui::Rect::from_min_max(
+            egui::pos2(left.max.x + gap * rail_factor, full.min.y),
+            full.max,
+        );
         ui.painter().vline(
             left.max.x + gap * 0.5,
             full.y_range(),
             Stroke::new(1.0, ui.visuals().window_stroke.color),
         );
-        right_rect = Some(right);
+        right_rect = Some((right, rail_factor));
         left
     } else {
         full
@@ -932,9 +1011,12 @@ pub fn watch_page(
         .show(&mut main_ui, |ui| {
             let avail_w = (ui.available_width() - 10.0).max(320.0);
             let max_h = (ui.ctx().content_rect().height() - 210.0).clamp(320.0, 760.0);
-            let player_h = if theater || props.status.height>props.status.width {
+            let compact_h = (avail_w * 9.0 / 16.0).clamp(190.0, max_h);
+            let player_h = if props.status.height > props.status.width {
                 max_h
-            } else {(avail_w*9.0/16.0).clamp(190.0,max_h)};
+            } else {
+                compact_h + (max_h - compact_h) * theater_t
+            };
             let vid = props
                 .active_video_id
                 .or_else(|| props.watch.map(|w| w.streams.video_id.as_str()));
@@ -959,6 +1041,7 @@ pub fn watch_page(
                 props.always_on_top,
                 props.status.phase,
                 vid,
+                props.fx.as_ref(),
                 Some(thumbs),
                 acts,
             );
@@ -967,12 +1050,23 @@ pub fn watch_page(
             let ctrl = build_watch_controls(props);
             watch_controls(ui, &ctrl, acts);
 
-            ui.horizontal_wrapped(|ui|{
-                if ui.selectable_label(theater,"Theater").clicked(){
-                    ui.data_mut(|d|d.insert_temp(theater_id,!theater));
+            ui.horizontal_wrapped(|ui| {
+                if ui.selectable_label(theater, "Theater").clicked() {
+                    ui.data_mut(|d| d.insert_temp(theater_id, !theater));
                 }
-                if ui.button("Open queue").clicked() { acts.push(UiAction::OpenQueue); }
-                if let Some(w)=props.watch && let Some(ch)=w.details.chapters.iter().rev().find(|c|c.secs<=props.status.time_pos){ui.weak(&ch.title);}
+                if ui.button("Open queue").clicked() {
+                    acts.push(UiAction::OpenQueue);
+                }
+                if let Some(w) = props.watch
+                    && let Some(ch) = w
+                        .details
+                        .chapters
+                        .iter()
+                        .rev()
+                        .find(|c| c.secs <= props.status.time_pos)
+                {
+                    ui.weak(&ch.title);
+                }
             });
             paint_telemetry_line(ui, props);
             ui.separator();
@@ -1416,13 +1510,16 @@ pub fn watch_page(
             }
         });
 
-    if let Some(right) = right_rect {
+    if let Some((right, rail_alpha)) = right_rect {
         let mut right_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(right)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         right_ui.set_clip_rect(right);
+        if rail_alpha < 1.0 {
+            right_ui.set_opacity(rail_alpha);
+        }
         right_ui.label(RichText::new("Related").size(15.0).strong());
         right_ui.add_space(4.0);
         if let Some(w) = props.watch {

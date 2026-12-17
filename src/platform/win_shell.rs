@@ -1,6 +1,7 @@
 use crate::platform::events::{GlobalHotkeySpec, MediaSnapshot};
 
 #[derive(Debug, Clone)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum ShellCommand {
     SetTrayEnabled(bool),
     SetSmtcEnabled(bool),

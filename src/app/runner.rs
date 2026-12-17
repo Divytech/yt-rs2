@@ -183,10 +183,10 @@ impl YtApp {
             nav_bar(ui, &nav, &mut self.search_input, &mut acts);
         }
 
-        let reveal = crate::ui::motion(
+        let reveal = crate::ui::appear_on_change(
             ui,
             egui::Id::unique("mini-video-reveal"),
-            tex_id.is_some() && self.current_route().watch_id().is_none(),
+            u64::from(tex_id.is_some() && self.current_route().watch_id().is_none()),
         );
         if !self.fullscreen
             && self.current_route().watch_id().is_none()
@@ -207,10 +207,62 @@ impl YtApp {
         }
 
         let route = self.current_route().clone();
+        // FixPhase 4 viewport effects: expire stale morph seeds, then derive
+        // the cached placeholder URL (clicked card / queue entry) and the
+        // shared-element morph progress for the current watch video.
+        if self
+            .morph_seed
+            .as_ref()
+            .is_some_and(|m| m.started.elapsed().as_secs_f64() > 0.5)
+        {
+            self.morph_seed = None;
+        }
+        let viewport_fx = {
+            let vid = route.watch_id();
+            let reduced = self.global_cfg.desktop.reduced_motion;
+            let seed = self
+                .morph_seed
+                .as_ref()
+                .filter(|m| vid == Some(m.video_id.as_str()));
+            let placeholder = seed
+                .and_then(|m| (!m.thumb_url.is_empty()).then_some(m.thumb_url.as_str()))
+                .or_else(|| {
+                    self.lib
+                        .queue_idx
+                        .and_then(|idx| self.lib.queue.get(idx))
+                        .and_then(|e| (!e.thumb_url.is_empty()).then_some(e.thumb_url.as_str()))
+                });
+            let morph = if reduced {
+                None
+            } else {
+                seed.and_then(|m| {
+                    let elapsed = m.started.elapsed().as_secs_f32();
+                    (elapsed < crate::ui::MORPH_SECS).then(|| {
+                        (
+                            m.from,
+                            crate::ui::ease_out_cubic(
+                                (elapsed / crate::ui::MORPH_SECS).clamp(0.0, 1.0),
+                            ),
+                        )
+                    })
+                })
+            };
+            (placeholder, morph)
+        };
+        let viewport_fx = if viewport_fx.0.is_some() || viewport_fx.1.is_some() {
+            Some(crate::ui::ViewportFx {
+                placeholder_url: viewport_fx.0,
+                morph_from: viewport_fx.1.map(|(from, _)| from),
+                morph_t: viewport_fx.1.map_or(1.0, |(_, t)| t),
+            })
+        } else {
+            None
+        };
         let cpu_gl_ms = self.mpv.as_ref().map_or(0.0, |m| m.last_render_ms);
         let gpu_gl_ms = self.mpv.as_ref().and_then(|m| m.last_gpu_ms());
         let watch_props = WatchPageProps {
             tex_id,
+            fx: viewport_fx,
             active_video_id: route.watch_id(),
             watch: self.watch.as_ref(),
             loading_watch: self.loading_watch,
@@ -295,6 +347,15 @@ impl YtApp {
             scroll_wheel_volume: self.global_cfg.desktop.scroll_wheel_volume,
         };
 
+        // Fade the fullscreen enter/exit transition (keyed on every toggle).
+        let fullscreen_fade = crate::ui::appear_on_change(
+            ui,
+            egui::Id::unique("fullscreen-fade"),
+            self.fullscreen_seq,
+        );
+        if fullscreen_fade < 1.0 {
+            ui.set_opacity(fullscreen_fade);
+        }
         if self.fullscreen && route.watch_id().is_some() {
             fullscreen_watch_page(
                 ui,
@@ -336,6 +397,16 @@ impl YtApp {
                     .inner_margin(14),
             );
             panel.show(ui, |ui| {
+                // Crossfade page content on route changes (Back/Forward/navigate);
+                // instant under reduced motion.
+                let route_fade = crate::ui::appear_on_change(
+                    ui,
+                    egui::Id::unique("route-fade"),
+                    self.hist_idx as u64,
+                );
+                if route_fade < 1.0 {
+                    ui.multiply_opacity(route_fade);
+                }
                 if let Some(err) = &self.error {
                     let msg = err.user_message();
                     if !msg.is_empty() {

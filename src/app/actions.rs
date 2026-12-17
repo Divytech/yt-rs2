@@ -103,6 +103,21 @@ impl YtApp {
         self.backend.abort_suggestions();
     }
 
+    /// Shared `OpenWatch` / `OpenWatchMorph` navigation: syncs the queue cursor
+    /// and routes to the watch page.
+    fn open_watch(&mut self, id: String, ctx: &egui::Context) {
+        let next_idx = self
+            .lib
+            .queue
+            .iter()
+            .position(|queued| queued.video_id == id);
+        if self.lib.queue_idx != next_idx {
+            self.lib.queue_idx = next_idx;
+            self.mark_queue_dirty();
+        }
+        self.navigate(Route::Watch(id), ctx);
+    }
+
     pub(super) fn apply_actions(&mut self, acts: Vec<UiAction>, ctx: &egui::Context) {
         for act in acts {
             if self.safe_mode
@@ -302,17 +317,21 @@ impl YtApp {
                         self.activate_route(self.current_route().clone(), ctx);
                     }
                 }
-                UiAction::OpenWatch(id) => {
-                    let next_idx = self
-                        .lib
-                        .queue
-                        .iter()
-                        .position(|queued| queued.video_id == id);
-                    if self.lib.queue_idx != next_idx {
-                        self.lib.queue_idx = next_idx;
-                        self.mark_queue_dirty();
+                UiAction::OpenWatch(id) => self.open_watch(id, ctx),
+                UiAction::OpenWatchMorph {
+                    id,
+                    thumb_url,
+                    from,
+                } => {
+                    if !self.global_cfg.desktop.reduced_motion {
+                        self.morph_seed = Some(super::state::MorphSeed {
+                            video_id: id.clone(),
+                            thumb_url,
+                            from,
+                            started: std::time::Instant::now(),
+                        });
                     }
-                    self.navigate(Route::Watch(id), ctx);
+                    self.open_watch(id, ctx);
                 }
                 UiAction::TogglePause => {
                     let next_paused = !self.playback.user_paused;
@@ -542,6 +561,7 @@ impl YtApp {
                 }
                 UiAction::ToggleFullscreen => {
                     self.fullscreen = !self.fullscreen;
+                    self.fullscreen_seq = self.fullscreen_seq.wrapping_add(1);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
                 }
                 UiAction::SelectQuality(q) => {

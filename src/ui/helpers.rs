@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use eframe::egui::{Vec2, vec2};
+use eframe::egui::{Rect, Vec2, vec2};
 
 use crate::api::{
     AccountActionKind, CaptionTrack, CaptionTranslationLang, ChipOption, PlaylistAction,
@@ -215,6 +215,14 @@ pub enum UiAction {
 
     ToggleHwdec,
     OpenWatch(String),
+    /// Card-click watch navigation carrying the clicked thumbnail rect for the
+    /// shared-element morph plus the already-cached thumbnail URL (fixes the
+    /// documented video-switch thumbnail delay).
+    OpenWatchMorph {
+        id: String,
+        thumb_url: String,
+        from: Rect,
+    },
     RetryWatch,
     TogglePause,
     Stop,
@@ -371,6 +379,11 @@ pub enum UiAction {
     // Phase 7: Native desktop integrations
     TogglePip,
     ReturnToWatch,
+    /// Return from the mini-player video thumbnail, carrying its rect for the
+    /// mini -> watch shared-element morph.
+    ReturnToWatchMorph {
+        from: Rect,
+    },
     ToggleAudioOnly,
     ToggleAlwaysOnTop,
     SetPipAlwaysOnTop(bool),
