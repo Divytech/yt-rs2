@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use crate::platform::discord::{DiscordPresence, PresenceActivity};
 use crate::platform::instance::{InstanceServer, IpcCommand};
 use crate::platform::power::{AwakeMode, PowerKeepAwake};
-use crate::platform::win_shell::{ShellCommand, WinShellHandle};
+use crate::platform::win_shell::{ShellCommand, WinShellHandle, WinTaskbarProgress};
 use crate::storage::DesktopConfig;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +117,7 @@ pub struct DesktopBridge {
     rx: Receiver<PlatformEvent>,
     _tx: Sender<PlatformEvent>,
     shell: Option<WinShellHandle>,
+    taskbar: WinTaskbarProgress,
     awake: PowerKeepAwake,
     ipc: Option<InstanceServer>,
     discord: DiscordPresence,
@@ -131,6 +132,7 @@ impl DesktopBridge {
         let caps = PlatformCapabilities::detect();
         let (tx, rx) = mpsc::channel::<PlatformEvent>();
         let shell = WinShellHandle::start(tx.clone(), Arc::clone(&wake));
+        let taskbar = WinTaskbarProgress::new();
         let ipc = if start_ipc {
             InstanceServer::start(tx.clone(), wake)
         } else {
@@ -141,6 +143,7 @@ impl DesktopBridge {
             rx,
             _tx: tx,
             shell,
+            taskbar,
             awake: PowerKeepAwake::new(),
             ipc,
             discord: DiscordPresence::new(),
@@ -161,6 +164,7 @@ impl DesktopBridge {
             rx,
             _tx: tx,
             shell: None,
+            taskbar: WinTaskbarProgress::new_headless(),
             awake: PowerKeepAwake::default(),
             ipc: None,
             discord: DiscordPresence::new(),
@@ -189,10 +193,10 @@ impl DesktopBridge {
                 self.last_smtc = Some(cfg.smtc_enabled);
                 shell.send(ShellCommand::SetSmtcEnabled(cfg.smtc_enabled));
             }
-            if self.last_taskbar != Some(cfg.taskbar_progress) {
-                self.last_taskbar = Some(cfg.taskbar_progress);
-                shell.send(ShellCommand::SetTaskbarEnabled(cfg.taskbar_progress));
-            }
+        }
+        if self.last_taskbar != Some(cfg.taskbar_progress) {
+            self.last_taskbar = Some(cfg.taskbar_progress);
+            self.taskbar.set_enabled(cfg.taskbar_progress);
         }
         self.discord.set_enabled(cfg.discord_rpc_enabled);
     }
@@ -204,6 +208,7 @@ impl DesktopBridge {
     }
 
     pub fn sync_media(&mut self, snap: &MediaSnapshot, cfg: &DesktopConfig) {
+        self.taskbar.update_media(snap);
         let prog_bucket = if snap.duration_secs > 1.0 && !snap.is_live {
             ((snap.position_secs / snap.duration_secs).clamp(0.0, 1.0) * 100.0).round() as i64
         } else {
@@ -284,6 +289,7 @@ impl DesktopBridge {
     }
 
     pub fn shutdown(&mut self) {
+        self.taskbar.shutdown();
         self.awake.shutdown();
         self.discord.shutdown();
         if let Some(mut ipc) = self.ipc.take() {

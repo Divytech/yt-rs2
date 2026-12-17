@@ -5,7 +5,6 @@ use crate::platform::events::{GlobalHotkeySpec, MediaSnapshot};
 pub enum ShellCommand {
     SetTrayEnabled(bool),
     SetSmtcEnabled(bool),
-    SetTaskbarEnabled(bool),
     UpdateMedia(MediaSnapshot),
     ShowNotification {
         title: String,
@@ -16,8 +15,137 @@ pub enum ShellCommand {
     Shutdown,
 }
 
+pub(crate) const TASKBAR_NO_PROGRESS: u32 = 0x0;
+pub(crate) const TASKBAR_INDETERMINATE: u32 = 0x1;
+pub(crate) const TASKBAR_NORMAL: u32 = 0x2;
+pub(crate) const TASKBAR_PAUSED: u32 = 0x8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TaskbarState {
+    pub state: u32,
+    pub permille: u64,
+}
+
+impl Default for TaskbarState {
+    fn default() -> Self {
+        Self {
+            state: TASKBAR_NO_PROGRESS,
+            permille: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TaskbarSyncPlan {
+    pub apply_state: bool,
+    pub apply_value: bool,
+}
+
+pub(crate) fn compute_taskbar_state(enabled: bool, snap: &MediaSnapshot) -> TaskbarState {
+    if !enabled || !snap.has_media || snap.private_mode {
+        TaskbarState {
+            state: TASKBAR_NO_PROGRESS,
+            permille: 0,
+        }
+    } else if snap.loading {
+        TaskbarState {
+            state: TASKBAR_INDETERMINATE,
+            permille: 0,
+        }
+    } else if snap.duration_secs.is_finite()
+        && snap.position_secs.is_finite()
+        && snap.duration_secs > 1.0
+        && !snap.is_live
+    {
+        let frac = (snap.position_secs / snap.duration_secs).clamp(0.0, 1.0);
+        let permille = (frac * 1000.0).round() as u64;
+        let state = if snap.paused {
+            TASKBAR_PAUSED
+        } else {
+            TASKBAR_NORMAL
+        };
+        TaskbarState { state, permille }
+    } else {
+        TaskbarState {
+            state: TASKBAR_NO_PROGRESS,
+            permille: 0,
+        }
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_main_app_window_title(title: &str) -> bool {
+    !title.starts_with("PiP —")
+        && (title == "yt-rs" || title.starts_with("yt-rs ") || title.ends_with("— yt-rs"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TaskbarProgressTracker {
+    button_ready: bool,
+    desired: TaskbarState,
+    applied: Option<TaskbarState>,
+}
+
+impl TaskbarProgressTracker {
+    pub fn new(button_ready: bool) -> Self {
+        Self {
+            button_ready,
+            desired: TaskbarState::default(),
+            applied: None,
+        }
+    }
+
+    pub fn is_button_ready(&self) -> bool {
+        self.button_ready
+    }
+
+    pub fn on_button_created(&mut self) {
+        self.button_ready = true;
+        // Taskbar button creation / Explorer restart drops previous shell state; force re-sync.
+        self.applied = None;
+    }
+
+    pub fn set_desired(&mut self, desired: TaskbarState) {
+        self.desired = desired;
+    }
+
+    pub fn desired(&self) -> TaskbarState {
+        self.desired
+    }
+
+    pub fn plan_sync(&self) -> Option<TaskbarSyncPlan> {
+        if !self.button_ready {
+            return None;
+        }
+        let apply_state = self.applied.is_none_or(|p| p.state != self.desired.state);
+        let needs_value = matches!(self.desired.state, TASKBAR_NORMAL | TASKBAR_PAUSED);
+        let value_changed = self.applied.is_none_or(|p| p.permille != self.desired.permille);
+        let apply_value = needs_value && (apply_state || value_changed);
+        if !apply_state && !apply_value {
+            return None;
+        }
+        Some(TaskbarSyncPlan {
+            apply_state,
+            apply_value,
+        })
+    }
+
+    pub fn record_result(&mut self, state_ok: bool, value_ok: bool) {
+        if !state_ok {
+            self.applied = None;
+        } else if matches!(self.desired.state, TASKBAR_NORMAL | TASKBAR_PAUSED) && !value_ok {
+            self.applied = Some(TaskbarState {
+                state: self.desired.state,
+                permille: u64::MAX,
+            });
+        } else {
+            self.applied = Some(self.desired);
+        }
+    }
+}
+
 #[cfg(windows)]
-pub use imp::{WinShellHandle, init_app_identity, read_clipboard_text};
+pub use imp::{WinShellHandle, WinTaskbarProgress, init_app_identity, read_clipboard_text};
 
 #[cfg(not(windows))]
 pub fn init_app_identity() {}
@@ -39,9 +167,32 @@ impl WinShellHandle {
     pub fn shutdown(&mut self) {}
 }
 
+#[cfg(not(windows))]
+#[derive(Default)]
+pub struct WinTaskbarProgress;
+
+#[cfg(not(windows))]
+impl WinTaskbarProgress {
+    pub fn new() -> Self {
+        Self
+    }
+
+    #[cfg(test)]
+    pub fn new_headless() -> Self {
+        Self
+    }
+
+    pub fn set_enabled(&mut self, _enabled: bool) {}
+
+    pub fn update_media(&mut self, _snap: &MediaSnapshot) {}
+
+    pub fn shutdown(&mut self) {}
+}
+
 #[cfg(windows)]
 #[allow(clippy::upper_case_acronyms)]
 mod imp {
+    use std::cell::RefCell;
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
@@ -52,7 +203,10 @@ mod imp {
 
     use libloading::Library;
 
-    use super::ShellCommand;
+    use super::{
+        ShellCommand, TASKBAR_NO_PROGRESS, TASKBAR_NORMAL, TASKBAR_PAUSED, TaskbarProgressTracker,
+        TaskbarState, TaskbarSyncPlan, compute_taskbar_state, is_main_app_window_title,
+    };
     use crate::platform::events::{GlobalHotkeySpec, MediaSnapshot, PlatformEvent};
     use crate::platform::to_wide;
 
@@ -67,6 +221,7 @@ mod imp {
 
     const WM_DESTROY: u32 = 0x0002;
     const WM_DISPLAYCHANGE: u32 = 0x007E;
+    const WM_NCDESTROY: u32 = 0x0082;
     const WM_COMMAND: u32 = 0x0111;
     const WM_POWERBROADCAST: u32 = 0x0218;
     const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
@@ -125,14 +280,11 @@ mod imp {
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const CLSCTX_INPROC_SERVER: u32 = 0x1;
 
-    const TBPF_NOPROGRESS: u32 = 0x0;
-    const TBPF_INDETERMINATE: u32 = 0x1;
-    const TBPF_NORMAL: u32 = 0x2;
-    const TBPF_PAUSED: u32 = 0x8;
-
     const GW_OWNER: u32 = 4;
+    const GWLP_WNDPROC: i32 = -4;
     const GWL_EXSTYLE: i32 = -20;
     const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+    const MSGFLT_ALLOW: u32 = 1;
 
     type HKEY = *mut c_void;
     const HKEY_CURRENT_USER: HKEY = 0x8000_0001usize as HKEY;
@@ -268,7 +420,7 @@ mod imp {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
-        fn GetCurrentProcessId() -> u32;
+        fn GetCurrentThreadId() -> u32;
         fn GlobalLock(h: HGLOBAL) -> *const c_void;
         fn GlobalUnlock(h: HGLOBAL) -> i32;
     }
@@ -300,6 +452,14 @@ mod imp {
         fn PostQuitMessage(code: i32);
         fn SetWindowLongPtrW(hwnd: HWND, idx: i32, val: isize) -> isize;
         fn GetWindowLongPtrW(hwnd: HWND, idx: i32) -> isize;
+        fn CallWindowProcW(prev: isize, hwnd: HWND, msg: u32, w: usize, l: isize) -> isize;
+        fn RegisterWindowMessageW(string: *const u16) -> u32;
+        fn ChangeWindowMessageFilterEx(
+            hwnd: HWND,
+            message: u32,
+            action: u32,
+            change_filter_struct: *mut c_void,
+        ) -> i32;
         fn CreatePopupMenu() -> HMENU;
         fn AppendMenuW(menu: HMENU, flags: u32, id: usize, text: *const u16) -> i32;
         fn TrackPopupMenu(
@@ -317,10 +477,14 @@ mod imp {
         fn LoadIconW(instance: HINSTANCE, name: *const u16) -> HICON;
         fn RegisterHotKey(hwnd: HWND, id: i32, mods: u32, vk: u32) -> i32;
         fn UnregisterHotKey(hwnd: HWND, id: i32) -> i32;
-        fn EnumWindows(cb: unsafe extern "system" fn(HWND, isize) -> i32, lparam: isize) -> i32;
-        fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
+        fn EnumThreadWindows(
+            thread_id: u32,
+            cb: unsafe extern "system" fn(HWND, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
         fn IsWindowVisible(hwnd: HWND) -> i32;
         fn IsWindow(hwnd: HWND) -> i32;
+        fn GetParent(hwnd: HWND) -> HWND;
         fn GetWindow(hwnd: HWND, cmd: u32) -> HWND;
         fn GetWindowTextW(hwnd: HWND, buf: *mut u16, max_count: i32) -> i32;
         fn OpenClipboard(hwnd: HWND) -> i32;
@@ -453,65 +617,65 @@ mod imp {
         }
     }
 
-    fn find_main_app_hwnd(shell_hwnd: HWND) -> Option<HWND> {
+    fn find_ui_thread_main_hwnd() -> Option<HWND> {
         struct Search {
-            pid: u32,
-            skip: HWND,
-            found: HWND,
+            visible_found: HWND,
+            fallback_found: HWND,
         }
         unsafe extern "system" fn cb(hwnd: HWND, lparam: isize) -> i32 {
-            // SAFETY: `lparam` points to stack `Search` valid during `EnumWindows`.
+            // SAFETY: `lparam` points to stack `Search` valid during `EnumThreadWindows`.
             let s = unsafe { &mut *(lparam as *mut Search) };
-            if hwnd == s.skip {
-                return 1;
-            }
-            let mut pid = 0u32;
-            // SAFETY: Win32 window queries on valid enumerated HWND.
+            // SAFETY: Win32 window queries on valid enumerated HWND owned by the UI thread.
             unsafe {
-                GetWindowThreadProcessId(hwnd, &raw mut pid);
-                if pid != s.pid || IsWindowVisible(hwnd) == 0 {
-                    return 1;
-                }
-                if !GetWindow(hwnd, GW_OWNER).is_null() {
+                if !GetParent(hwnd).is_null() || !GetWindow(hwnd, GW_OWNER).is_null() {
                     return 1;
                 }
                 if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0 {
                     return 1;
                 }
-                let mut buf = [0u16; 256];
+                let mut buf = [0u16; 512];
                 let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
                 if len <= 0 {
                     return 1;
                 }
                 let title = String::from_utf16_lossy(&buf[..len as usize]);
-                if title.contains("yt-rs") && !title.starts_with("PiP —") {
-                    s.found = hwnd;
+                if !is_main_app_window_title(&title) {
+                    return 1;
+                }
+                if IsWindowVisible(hwnd) != 0 {
+                    s.visible_found = hwnd;
                     return 0;
+                }
+                if s.fallback_found.is_null() {
+                    s.fallback_found = hwnd;
                 }
             }
             1
         }
-        // SAFETY: Stack `Search` lives across synchronous `EnumWindows`.
+        // SAFETY: Stack `Search` lives across synchronous `EnumThreadWindows` on the UI thread.
         let mut search = Search {
-            pid: unsafe { GetCurrentProcessId() },
-            skip: shell_hwnd,
-            found: null_mut(),
+            visible_found: null_mut(),
+            fallback_found: null_mut(),
         };
         unsafe {
-            EnumWindows(cb, (&raw mut search) as isize);
+            EnumThreadWindows(GetCurrentThreadId(), cb, (&raw mut search) as isize);
         }
-        (!search.found.is_null()).then_some(search.found)
+        if !search.visible_found.is_null() {
+            Some(search.visible_found)
+        } else if !search.fallback_found.is_null() {
+            Some(search.fallback_found)
+        } else {
+            None
+        }
     }
 
     // Minimal frozen Windows 7+ COM ITaskbarList3 wrapper (IUnknown + ITaskbarList + ITaskbarList2 + ITaskbarList3).
     struct TaskbarProgress {
         ptr: *mut *const usize,
-        last_state: u32,
-        last_permille: u64,
     }
 
     impl TaskbarProgress {
-        fn create() -> Option<Self> {
+        fn create() -> Result<Self, HRESULT> {
             let mut raw: *mut c_void = null_mut();
             // SAFETY: Standard COM activation of shell `CLSID_TaskbarList` for `IID_ITaskbarList3`.
             let hr = unsafe {
@@ -524,7 +688,7 @@ mod imp {
                 )
             };
             if hr < 0 || raw.is_null() {
-                return None;
+                return Err(if hr < 0 { hr } else { E_NOINTERFACE });
             }
             let ptr = raw.cast::<*const usize>();
             // SAFETY: Slot 3 is `ITaskbarList::HrInit`.
@@ -542,56 +706,42 @@ mod imp {
                         std::mem::transmute(*vtbl.add(2));
                     rel(raw);
                 }
-                return None;
+                return Err(hr_init);
             }
-            Some(Self {
-                ptr,
-                last_state: u32::MAX,
-                last_permille: u64::MAX,
-            })
+            Ok(Self { ptr })
         }
 
-        fn update(&mut self, hwnd: HWND, enabled: bool, snap: &MediaSnapshot) {
-            let (state, permille) = if !enabled || !snap.has_media || snap.private_mode {
-                (TBPF_NOPROGRESS, 0)
-            } else if snap.loading {
-                (TBPF_INDETERMINATE, 0)
-            } else if snap.duration_secs > 1.0 && !snap.is_live {
-                let frac = (snap.position_secs / snap.duration_secs).clamp(0.0, 1.0);
-                let p = (frac * 1000.0).round() as u64;
-                let st = if snap.paused {
-                    TBPF_PAUSED
-                } else {
-                    TBPF_NORMAL
-                };
-                (st, p)
-            } else {
-                (TBPF_NOPROGRESS, 0)
-            };
-
-            let state_changed = state != self.last_state;
-            if state_changed {
-                self.last_state = state;
+        fn apply(
+            &mut self,
+            hwnd: HWND,
+            plan: TaskbarSyncPlan,
+            desired: TaskbarState,
+        ) -> (bool, bool, HRESULT, HRESULT) {
+            let mut state_ok = true;
+            let mut hr_state = S_OK;
+            if plan.apply_state {
                 // SAFETY: Slot 10 is `ITaskbarList3::SetProgressState`.
-                unsafe {
+                hr_state = unsafe {
                     let vtbl = *self.ptr;
                     let func: unsafe extern "system" fn(*mut c_void, HWND, u32) -> HRESULT =
                         std::mem::transmute(*vtbl.add(10));
-                    func(self.ptr.cast(), hwnd, state);
-                }
+                    func(self.ptr.cast(), hwnd, desired.state)
+                };
+                state_ok = hr_state >= 0;
             }
-            if matches!(state, TBPF_NORMAL | TBPF_PAUSED)
-                && (state_changed || permille != self.last_permille)
-            {
-                self.last_permille = permille;
+            let mut value_ok = true;
+            let mut hr_val = S_OK;
+            if plan.apply_value && state_ok {
                 // SAFETY: Slot 9 is `ITaskbarList3::SetProgressValue`.
-                unsafe {
+                hr_val = unsafe {
                     let vtbl = *self.ptr;
                     let func: unsafe extern "system" fn(*mut c_void, HWND, u64, u64) -> HRESULT =
                         std::mem::transmute(*vtbl.add(9));
-                    func(self.ptr.cast(), hwnd, permille, 1000);
-                }
+                    func(self.ptr.cast(), hwnd, desired.permille, 1000)
+                };
+                value_ok = hr_val >= 0;
             }
+            (state_ok, value_ok, hr_state, hr_val)
         }
     }
 
@@ -607,6 +757,292 @@ mod imp {
                 }
                 self.ptr = null_mut();
             }
+        }
+    }
+
+    static HOOKED_HWND: AtomicIsize = AtomicIsize::new(0);
+    static PREV_WND_PROC: AtomicIsize = AtomicIsize::new(0);
+    static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+    struct UiTaskbarState {
+        hwnd: HWND,
+        com_owned: bool,
+        com: Option<TaskbarProgress>,
+        tracker: TaskbarProgressTracker,
+        warned_error: bool,
+    }
+
+    thread_local! {
+        static UI_TASKBAR: RefCell<Option<UiTaskbarState>> = const { RefCell::new(None) };
+    }
+
+    impl UiTaskbarState {
+        fn apply_pending(&mut self) {
+            if unsafe { IsWindow(self.hwnd) == 0 } {
+                return;
+            }
+            let Some(plan) = self.tracker.plan_sync() else {
+                return;
+            };
+            if self.com.is_none() {
+                match TaskbarProgress::create() {
+                    Ok(tb) => self.com = Some(tb),
+                    Err(hr) => {
+                        self.log_hr_once("CoCreateInstance/HrInit", hr);
+                        return;
+                    }
+                }
+            }
+            let desired = self.tracker.desired();
+            if let Some(tb) = &mut self.com {
+                let (state_ok, value_ok, hr_state, hr_val) = tb.apply(self.hwnd, plan, desired);
+                self.tracker.record_result(state_ok, value_ok);
+                if crate::diagnostics::trace_enabled() {
+                    println!(
+                        "TRACE_TASKBAR state={} permille={} hr_state=0x{:08x} hr_val=0x{:08x}",
+                        desired.state, desired.permille, hr_state as u32, hr_val as u32
+                    );
+                }
+                if !state_ok {
+                    self.log_hr_once("SetProgressState", hr_state);
+                } else if !value_ok {
+                    self.log_hr_once("SetProgressValue", hr_val);
+                }
+            }
+        }
+
+        fn log_hr_once(&mut self, op: &str, hr: HRESULT) {
+            if crate::diagnostics::trace_enabled() {
+                println!("TRACE_TASKBAR error_op={op} hr=0x{:08x}", hr as u32);
+            }
+            if !self.warned_error {
+                self.warned_error = true;
+                crate::platform::logging::log_warn(&format!(
+                    "Windows taskbar progress {op} failed (HRESULT 0x{:08x})",
+                    hr as u32
+                ));
+            }
+        }
+
+        fn handle_button_created(&mut self) {
+            self.tracker.on_button_created();
+            // Re-create ITaskbarList3 so Explorer restarts re-bind cleanly to the new taskbar.
+            self.com = None;
+            if crate::diagnostics::trace_enabled() {
+                let h = self.hwnd as usize;
+                println!("TRACE_TASKBAR event=button_created hwnd=0x{h:x}");
+            }
+            self.apply_pending();
+        }
+    }
+
+    fn unhook_taskbar_wndproc(hwnd: HWND) {
+        let prev = PREV_WND_PROC.swap(0, Ordering::AcqRel);
+        HOOKED_HWND.store(0, Ordering::Release);
+        if prev != 0 && !hwnd.is_null() && unsafe { IsWindow(hwnd) != 0 } {
+            let current = unsafe { GetWindowLongPtrW(hwnd, GWLP_WNDPROC) };
+            if current == taskbar_wnd_proc as *const () as isize {
+                // SAFETY: Restores original winit/eframe WndProc on the UI thread owning `hwnd`.
+                unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev) };
+            }
+        }
+    }
+
+    unsafe extern "system" fn taskbar_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        w_param: usize,
+        l_param: isize,
+    ) -> isize {
+        let prev = PREV_WND_PROC.load(Ordering::Acquire);
+        let hooked = HOOKED_HWND.load(Ordering::Acquire);
+        let wm_tbc = WM_TASKBAR_CREATED.load(Ordering::Acquire);
+
+        if hwnd as isize == hooked {
+            if wm_tbc != 0 && msg == wm_tbc {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    UI_TASKBAR.with(|cell| {
+                        if let Ok(mut guard) = cell.try_borrow_mut()
+                            && let Some(st) = guard.as_mut()
+                        {
+                            st.handle_button_created();
+                        }
+                    });
+                }));
+            } else if msg == WM_NCDESTROY {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    unhook_taskbar_wndproc(hwnd);
+                    UI_TASKBAR.with(|cell| {
+                        if let Ok(mut guard) = cell.try_borrow_mut() {
+                            *guard = None;
+                        }
+                    });
+                }));
+            }
+        }
+
+        if prev != 0 {
+            // SAFETY: Calls original window procedure preserved in `PREV_WND_PROC`.
+            unsafe { CallWindowProcW(prev, hwnd, msg, w_param, l_param) }
+        } else {
+            // SAFETY: Fallback default window processing if original WndProc was already cleared.
+            unsafe { DefWindowProcW(hwnd, msg, w_param, l_param) }
+        }
+    }
+
+    /// Drives Windows 7+ `ITaskbarList3` progress from the UI thread that owns the main `HWND`,
+    /// waiting for/re-syncing on `TaskbarButtonCreated` per Microsoft Shell documentation.
+    pub struct WinTaskbarProgress {
+        active: bool,
+        enabled: bool,
+        last_snap: MediaSnapshot,
+    }
+
+    impl WinTaskbarProgress {
+        pub fn new() -> Self {
+            let mut this = Self {
+                active: true,
+                enabled: false,
+                last_snap: MediaSnapshot::default(),
+            };
+            this.ensure_attached();
+            this
+        }
+
+        #[cfg(test)]
+        pub fn new_headless() -> Self {
+            Self {
+                active: false,
+                enabled: false,
+                last_snap: MediaSnapshot::default(),
+            }
+        }
+
+        pub fn set_enabled(&mut self, enabled: bool) {
+            self.enabled = enabled;
+            self.sync_desired();
+        }
+
+        pub fn update_media(&mut self, snap: &MediaSnapshot) {
+            self.last_snap = snap.clone();
+            self.sync_desired();
+        }
+
+        pub fn shutdown(&mut self) {
+            if !self.active {
+                return;
+            }
+            self.active = false;
+            UI_TASKBAR.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(mut st) = guard.take()
+                {
+                    if st.tracker.is_button_ready() && unsafe { IsWindow(st.hwnd) != 0 } {
+                        st.tracker.set_desired(TaskbarState::default());
+                        st.apply_pending();
+                    }
+                    let hwnd = st.hwnd;
+                    let com_owned = st.com_owned;
+                    drop(st.com.take());
+                    unhook_taskbar_wndproc(hwnd);
+                    if com_owned {
+                        // SAFETY: Balanced with `CoInitializeEx` in `ensure_attached`.
+                        unsafe { CoUninitialize() };
+                    }
+                }
+            });
+        }
+
+        fn sync_desired(&mut self) {
+            if !self.active {
+                return;
+            }
+            self.ensure_attached();
+            let desired = compute_taskbar_state(self.enabled, &self.last_snap);
+            UI_TASKBAR.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(st) = guard.as_mut()
+                {
+                    st.tracker.set_desired(desired);
+                    st.apply_pending();
+                }
+            });
+        }
+
+        fn ensure_attached(&mut self) {
+            if !self.active {
+                return;
+            }
+            let valid = UI_TASKBAR.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .is_some_and(|g| g.as_ref().is_some_and(|st| unsafe { IsWindow(st.hwnd) != 0 }))
+            });
+            if valid {
+                return;
+            }
+            let Some(hwnd) = find_ui_thread_main_hwnd() else {
+                return;
+            };
+            let msg_name = to_wide("TaskbarButtonCreated");
+            // SAFETY: Registers the standard Explorer message and allows it across UIPI if elevated.
+            let wm_tbc = unsafe { RegisterWindowMessageW(msg_name.as_ptr()) };
+            if wm_tbc != 0 {
+                WM_TASKBAR_CREATED.store(wm_tbc, Ordering::Release);
+                unsafe { ChangeWindowMessageFilterEx(hwnd, wm_tbc, MSGFLT_ALLOW, null_mut()) };
+            }
+            // SAFETY: Ensure STA COM is active on the UI thread owning `hwnd`.
+            let com_owned = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED) >= 0 };
+            let visible_now = unsafe { IsWindowVisible(hwnd) != 0 };
+            let desired = compute_taskbar_state(self.enabled, &self.last_snap);
+            let mut tracker = TaskbarProgressTracker::new(visible_now);
+            tracker.set_desired(desired);
+
+            // Install WndProc hook on the UI thread owning `hwnd`.
+            if PREV_WND_PROC.load(Ordering::Acquire) == 0 {
+                // SAFETY: `hwnd` belongs to `GetCurrentThreadId()` and we preserve `GWLP_USERDATA`.
+                let prev = unsafe {
+                    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, taskbar_wnd_proc as *const () as isize)
+                };
+                if prev != 0 {
+                    PREV_WND_PROC.store(prev, Ordering::Release);
+                    HOOKED_HWND.store(hwnd as isize, Ordering::Release);
+                }
+            }
+
+            UI_TASKBAR.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    let mut st = UiTaskbarState {
+                        hwnd,
+                        com_owned,
+                        com: None,
+                        tracker,
+                        warned_error: false,
+                    };
+                    if crate::diagnostics::trace_enabled() {
+                        println!(
+                            "TRACE_TASKBAR event=attached hwnd=0x{:x} visible={} wm_tbc=0x{:x}",
+                            hwnd as usize, visible_now, wm_tbc
+                        );
+                    }
+                    if visible_now {
+                        st.apply_pending();
+                    }
+                    *guard = Some(st);
+                }
+            });
+        }
+    }
+
+    impl Default for WinTaskbarProgress {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl Drop for WinTaskbarProgress {
+        fn drop(&mut self) {
+            self.shutdown();
         }
     }
 
@@ -1135,13 +1571,10 @@ mod imp {
         cmd_rx: Receiver<ShellCommand>,
         tray_added: bool,
         smtc_enabled: bool,
-        taskbar_enabled: bool,
         media: MediaSnapshot,
         last_notify_route: String,
         hotkey_ids: HashMap<i32, String>,
         smtc: Option<WinSmtc>,
-        taskbar: Option<TaskbarProgress>,
-        main_hwnd: Option<HWND>,
         _wts_lib: Option<Library>,
         wts_unreg: Option<unsafe extern "system" fn(HWND) -> i32>,
     }
@@ -1348,15 +1781,6 @@ mod imp {
             if let Some(smtc) = &mut self.smtc {
                 smtc.sync(self.smtc_enabled, &self.media);
             }
-            if self.main_hwnd.is_some_and(|h| unsafe { IsWindow(h) == 0 }) {
-                self.main_hwnd = None;
-            }
-            if self.main_hwnd.is_none() {
-                self.main_hwnd = find_main_app_hwnd(self.hwnd);
-            }
-            if let (Some(tb), Some(main_hwnd)) = (&mut self.taskbar, self.main_hwnd) {
-                tb.update(main_hwnd, self.taskbar_enabled, &self.media);
-            }
         }
 
         fn process_commands(&mut self) {
@@ -1370,10 +1794,6 @@ mod imp {
                         if !on && let Some(smtc) = &mut self.smtc {
                             smtc.clear();
                         }
-                        self.sync_media_outputs();
-                    }
-                    ShellCommand::SetTaskbarEnabled(on) => {
-                        self.taskbar_enabled = on;
                         self.sync_media_outputs();
                     }
                     ShellCommand::UpdateMedia(snap) => {
@@ -1401,9 +1821,6 @@ mod imp {
             self.ensure_tray(false);
             if let Some(mut smtc) = self.smtc.take() {
                 smtc.clear();
-            }
-            if let (Some(mut tb), Some(main_hwnd)) = (self.taskbar.take(), self.main_hwnd) {
-                tb.update(main_hwnd, false, &MediaSnapshot::default());
             }
             if let Some(unreg) = self.wts_unreg.take() {
                 // SAFETY: Unregisters WTS session lock/unlock notification on owned HWND.
@@ -1589,7 +2006,6 @@ mod imp {
                         }
                     };
 
-                    let taskbar = TaskbarProgress::create();
                     let mut state = Box::new(ShellState {
                         hwnd,
                         icon,
@@ -1598,13 +2014,10 @@ mod imp {
                         cmd_rx,
                         tray_added: false,
                         smtc_enabled: false,
-                        taskbar_enabled: false,
                         media: MediaSnapshot::default(),
                         last_notify_route: String::new(),
                         hotkey_ids: HashMap::new(),
                         smtc: None,
-                        taskbar,
-                        main_hwnd: None,
                         _wts_lib: wts_lib,
                         wts_unreg,
                     });
@@ -1684,5 +2097,151 @@ mod imp {
         fn drop(&mut self) {
             self.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playing_snap(pos: f64, dur: f64) -> MediaSnapshot {
+        MediaSnapshot {
+            video_id: "aqz-KE-bpKQ".to_owned(),
+            title: "Big Buck Bunny".to_owned(),
+            channel: "Blender".to_owned(),
+            playing: true,
+            duration_secs: dur,
+            position_secs: pos,
+            has_media: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn compute_taskbar_state_covers_playback_loading_paused_live_and_private() {
+        let snap = playing_snap(50.0, 200.0);
+        assert_eq!(
+            compute_taskbar_state(true, &snap),
+            TaskbarState {
+                state: TASKBAR_NORMAL,
+                permille: 250,
+            }
+        );
+        assert_eq!(
+            compute_taskbar_state(false, &snap),
+            TaskbarState {
+                state: TASKBAR_NO_PROGRESS,
+                permille: 0,
+            }
+        );
+
+        let mut paused = snap.clone();
+        paused.paused = true;
+        assert_eq!(
+            compute_taskbar_state(true, &paused),
+            TaskbarState {
+                state: TASKBAR_PAUSED,
+                permille: 250,
+            }
+        );
+
+        let mut loading = snap.clone();
+        loading.loading = true;
+        assert_eq!(
+            compute_taskbar_state(true, &loading),
+            TaskbarState {
+                state: TASKBAR_INDETERMINATE,
+                permille: 0,
+            }
+        );
+
+        let mut live = snap.clone();
+        live.is_live = true;
+        assert_eq!(
+            compute_taskbar_state(true, &live),
+            TaskbarState {
+                state: TASKBAR_NO_PROGRESS,
+                permille: 0,
+            }
+        );
+
+        let mut private = snap;
+        private.private_mode = true;
+        assert_eq!(
+            compute_taskbar_state(true, &private),
+            TaskbarState {
+                state: TASKBAR_NO_PROGRESS,
+                permille: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn taskbar_tracker_defers_until_button_created_retries_on_hresult_error_and_reapplies() {
+        let mut tracker = TaskbarProgressTracker::new(false);
+        let active = TaskbarState {
+            state: TASKBAR_NORMAL,
+            permille: 250,
+        };
+        tracker.set_desired(active);
+        // Before TaskbarButtonCreated arrives, COM calls must not fire or poison cache.
+        assert_eq!(tracker.plan_sync(), None);
+
+        // Once TaskbarButtonCreated arrives, both state and value are scheduled.
+        tracker.on_button_created();
+        assert_eq!(
+            tracker.plan_sync(),
+            Some(TaskbarSyncPlan {
+                apply_state: true,
+                apply_value: true,
+            })
+        );
+
+        // Failed SetProgressState must NOT cache applied state, so next tick retries.
+        tracker.record_result(false, false);
+        assert_eq!(
+            tracker.plan_sync(),
+            Some(TaskbarSyncPlan {
+                apply_state: true,
+                apply_value: true,
+            })
+        );
+
+        // If state succeeds but value fails, only value is retried.
+        tracker.record_result(true, false);
+        assert_eq!(
+            tracker.plan_sync(),
+            Some(TaskbarSyncPlan {
+                apply_state: false,
+                apply_value: true,
+            })
+        );
+
+        // Once both succeed, identical state/permille produces no redundant COM calls.
+        tracker.record_result(true, true);
+        assert_eq!(tracker.plan_sync(), None);
+
+        // Explorer restart delivers TaskbarButtonCreated again, forcing full re-apply.
+        tracker.on_button_created();
+        assert_eq!(
+            tracker.plan_sync(),
+            Some(TaskbarSyncPlan {
+                apply_state: true,
+                apply_value: true,
+            })
+        );
+    }
+
+    #[test]
+    fn main_app_window_title_filter_matches_main_and_rejects_pip_and_helpers() {
+        assert!(is_main_app_window_title("yt-rs"));
+        assert!(is_main_app_window_title("yt-rs (Safe Mode)"));
+        assert!(is_main_app_window_title("yt-rs (Private Session)"));
+        assert!(is_main_app_window_title("Big Buck Bunny — yt-rs"));
+        assert!(is_main_app_window_title("[Audio] Blender Open Movie — yt-rs"));
+        assert!(!is_main_app_window_title("PiP — Big Buck Bunny"));
+        assert!(!is_main_app_window_title("PiP — yt-rs"));
+        assert!(!is_main_app_window_title(""));
+        assert!(!is_main_app_window_title("Default IME"));
     }
 }
