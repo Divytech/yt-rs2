@@ -21,5 +21,6 @@ pub use links::{
     RemoteTarget, VideoLink, YouTubeLink, is_channel_id, is_playlist_id, parse_youtube_link,
     sanitize_external_https_url,
 };
+pub(crate) use media_parse::normalize_fps;
 pub use media_parse::{VISIONOS_UA, active_caption, parse_player, parse_yt_dlp_json};
 pub use models::*;

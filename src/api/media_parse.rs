@@ -27,6 +27,28 @@ fn is_safe_media_url(raw: &str) -> bool {
         && parsed.password().is_none()
 }
 
+pub(crate) fn normalize_fps(fps: u64) -> u64 {
+    match fps {
+        23 => 24,
+        29 => 30,
+        47 => 48,
+        58 | 59 => 60,
+        119 => 120,
+        n => n,
+    }
+}
+
+fn parse_fps(val: &Value) -> u64 {
+    let raw = val
+        .as_u64()
+        .map(|n| n as f64)
+        .or_else(|| val.as_f64())
+        .or_else(|| val.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+        .filter(|f| f.is_finite() && *f > 0.0)
+        .unwrap_or(0.0);
+    normalize_fps(raw.round() as u64)
+}
+
 fn short_codec(mime: &str) -> String {
     let codecs = mime
         .split("codecs=\"")
@@ -263,7 +285,7 @@ pub fn parse_player(video_id: &str, resp: &Value) -> Result<PlayerStreams, Strin
             codec: short_codec(mime),
             width: f["width"].as_u64().unwrap_or(0),
             height: f["height"].as_u64().unwrap_or(0),
-            fps: f["fps"].as_u64().unwrap_or(0),
+            fps: parse_fps(&f["fps"]),
             bitrate: f["bitrate"]
                 .as_u64()
                 .or_else(|| f["averageBitrate"].as_u64())
@@ -376,7 +398,7 @@ pub fn parse_yt_dlp_json(
                 codec: short,
                 width: f["width"].as_u64().unwrap_or(0),
                 height: f["height"].as_u64().unwrap_or(0),
-                fps: f["fps"].as_f64().unwrap_or(0.0).round() as u64,
+                fps: parse_fps(&f["fps"]),
                 bitrate,
                 content_length: size,
                 dynamic_range: dr,
@@ -580,5 +602,30 @@ mod tests {
         });
         assert!(parse_player("vid12345678", &bad).is_err());
         assert!(parse_captions(&bad).is_empty());
+    }
+
+    #[test]
+    fn parses_fractional_ntsc_fps_into_nominal_60fps() {
+        let fixture = json!({
+            "playabilityStatus": {"status": "OK"},
+            "streamingData": {
+                "adaptiveFormats": [
+                    {"itag": 401, "mimeType": "video/mp4; codecs=\"av01.0.08M.08\"", "width": 3840, "height": 2160, "fps": 59.94, "bitrate": 14_000_000, "url": "https://ex/4k60f"},
+                    {"itag": 315, "mimeType": "video/webm; codecs=\"vp9\"", "width": 3840, "height": 2160, "fps": 59, "bitrate": 15_000_000, "url": "https://ex/4k59"},
+                    {"itag": 137, "mimeType": "video/mp4; codecs=\"avc1.640028\"", "width": 1920, "height": 1080, "fps": 29.97, "bitrate": 3_000_000, "url": "https://ex/1080p30f"},
+                    {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128_000, "url": "https://ex/a"}
+                ]
+            }
+        });
+        let parsed = parse_player("vid12345678", &fixture).unwrap();
+        assert_eq!(parsed.videos.len(), 3);
+        assert!(
+            parsed
+                .videos
+                .iter()
+                .take(2)
+                .all(|v| v.height == 2160 && v.fps == 60)
+        );
+        assert_eq!(parsed.videos[2].fps, 30);
     }
 }

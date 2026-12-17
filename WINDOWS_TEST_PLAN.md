@@ -10,10 +10,20 @@ This plan validates the three corrective fixes on real Windows hardware:
   Fix: `src/api/discovery.rs` treats a valid-but-empty continuation response as a terminal page
   and drops the continuation when the parsed items already cover the header's advertised
   `numVideosText` total.
-- **WIN-FP1-001** — a seek issued during a CDN outage is lost. Fix: `MpvPlayer` tracks the
-  latest pending seek target (`mpv/state.rs` `PendingSeek`) and re-issues it with bounded
-  backoff whenever `libmpv` goes idle short of the target; recovery reloads restore to the
-  pending target instead of the stale failure-time position.
+- **WIN-FP1-001 / WIN-FP1-005** — seek loss during fast CDN refusal (playing & paused) and premature
+  EOF/overshoot during recovery (`59.08s` / `634.57s` jumps). Fix: `src/mpv/state.rs`, `src/mpv/player.rs`,
+  `src/app/{state,actions,runner,library}.rs` enforce direction-aware bounded `seek_reached` with a
+  `600ms` settle hold, observe `eof-reached` & `MPV_EVENT_COMMAND_REPLY`, consume `StreamFailure::Io`
+  alongside `Forbidden`, space non-403 I/O recovery retries (`400ms -> 3.5s -> 7.0s`), preserve
+  `user_paused` & pending seek targets across reloads, and gate `BENCH_SETTLED` cleanly.
+- **WIN-FP1-006** — 4K60 notice & quality-switch state consistency. Fix: `src/streams/quality.rs`
+  and `src/api/media_parse.rs` normalize `58|59 => 60` consistently; `src/app/state.rs` preserves
+  the active `self.quality` and `Playing`/`Paused` phase on failed mid-playback manual switches,
+  surfacing only `status_note`.
+- **WIN-FP2-003** — direct startup `Route::Search(_)` running before `StorageEvent::Snapshot`
+  clears the boot privacy latch. Fix: `src/app/{discovery,library}.rs` defer startup
+  `Route::Feed` / `Route::Search` / `Route::Remote` until `Snapshot` completes (or unblocks into
+  private fallback on `Snapshot(Err)`), enabling both offline `SearchCached` hits and online warmup.
 - **WIN-FP1-004** — `docs/RELEASE.md` dependency matrix now documents the validated trusted
   yt-dlp path policy (absolute `YT_YTDLP_PATH` override or exe-sibling; no ambient `PATH`).
 
@@ -30,9 +40,8 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-Expected on this branch: all five exit 0; `cargo test --locked` reports **160 passed, 0 failed**
-(149 Linux baseline + 11 new regression tests; a platform-specific count difference of 1 vs the
-previous Windows run is expected). Stage the release next to the pinned `libmpv-2.dll` exactly as
+Expected on this branch: all five exit 0; `cargo test --locked` reports **165 passed, 0 failed**.
+Stage the release next to the pinned `libmpv-2.dll` exactly as
 in the previous run (see `dist/windows-fp1-fp2-bd95013c4d03/` for the prior layout) and record
 the exe SHA-256 and `--version` output.
 
@@ -50,9 +59,11 @@ The script stages its own portable copy and asserts per case (logs under
 | `fp2_finite_playlist` | WIN-FP2-001 primary fix | `TRACE_DISCOVERY ... videos=16 ... more=false` on the first page, exit 0, no `unrecognized continuation` |
 | `fp2_finite_loadmore` | WIN-FP2-001 fallback path | after a Load More press the page ends `more=false`, no parse error, no error toast |
 | `fp2_long_playlist` | legitimate pagination preserved | pages `videos=100` -> `200` -> `300`, final `more=true`, exit 0 |
+| `fp2_direct_search_warmup` | WIN-FP2-003 online cache warmup | direct `Route = "search:rust language"` waits for snapshot, prints `TRACE_DISCOVERY appended=false videos>=1`, exit 0 |
+| `fp2_direct_offline_search` | WIN-FP2-003 offline direct startup | relaunch via dead proxy `127.0.0.1:9` on warmed store emits `TRACE_DISCOVERY_CACHE kind=search videos>=1`, exit 0, no error banner |
 
 The script exits 1 and prints `FAILED=<cases>` if any assertion fails. Record the summary lines
-and attach the three `.log` files.
+and attach the `.log` files.
 
 ## 3. Seek-recovery cases (relay required)
 
@@ -76,7 +87,8 @@ relay and assert on the final `TRACE t=<pos>s` samples):
 
 | Case | Steps | PASS criteria |
 | --- | --- | --- |
-| `fp1_seek_fast_refusal` | seek to 440s at t=20s, close at t=50s | exit 0 and final position in `[435, 470]` — the 440s seek lands after connectivity returns instead of staying paused near 48s |
+| `fp1_seek_fast_refusal` | seek to 440s at t=20s, close at t=50s | exit 0 and final position in `[435, 470]` — the 440s seek lands after connectivity returns instead of staying paused near 48–59s or jumping to EOF |
+| `fp1_seek_paused_fast_refusal` | pause at t=18s, seek to 440s at t=20s, close at t=50s | exit 0, final position in `[435, 445]`, and `phase=Paused` |
 | `fp1_seek_repeated` | seek 440s at t=20s, seek 200s at t=25s, close at t=50s | exit 0 and final position in `[195, 235]` — the latest seek target wins |
 
 For the stalled-connection variant, repeat `fp1_seek_fast_refusal` while the relay is in
@@ -95,7 +107,9 @@ Repeat the locked-gate scenarios from the previous validation that interact with
 code paths, using the same procedures as `WINDOWS_TEST_RESULTS.md`:
 
 1. **Playback:** manual seek via timeline drag (no outage), quality/source switch on the same
-   timeline, automatic resume on reopen (`?t=79s` style), queue Next/Previous navigation.
+   timeline (including `WIN-FP1-006`: selecting `2160p60` on a 59.9 fps 4K source selects the stream
+   cleanly; selecting an unavailable manual tier preserves active playback & previous quality with
+   a transient status note), automatic resume on reopen (`?t=79s` style), queue Next/Previous navigation.
 2. **Authentication:** sign-in via WebView2, fresh-process persistence, sign-out (with user
    approval), signed-in read views.
 3. **Data integrity:** queue order/duplicate persistence across restart, private-session

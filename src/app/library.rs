@@ -637,9 +637,8 @@ impl YtApp {
             if let Some(seek_to) =
                 valid_resume_position(target_pos, completed, self.status.duration)
                 && self.status.time_pos < 4.0
-                && let Some(mpv) = self.mpv.as_mut()
             {
-                mpv.seek_absolute(seek_to);
+                self.issue_seek_absolute(seek_to);
                 self.lib.storage_notice =
                     Some(format!("Resumed from {}", crate::ui::fmt_time(seek_to)));
             }
@@ -647,9 +646,7 @@ impl YtApp {
     }
 
     pub(super) fn restart_current_video(&mut self) {
-        if let Some(mpv) = self.mpv.as_mut() {
-            mpv.seek_absolute(0.0);
-        }
+        self.issue_seek_absolute(0.0);
         self.lib.pending_resume_seek = None;
         if let Some(w) = &self.watch
             && let Some(st) = &self.storage
@@ -1318,11 +1315,16 @@ impl YtApp {
                                 self.on_enter_library_section(section);
                             } else if matches!(
                                 self.current_route(),
-                                Route::Feed(_) | Route::Remote(_, _)
-                            ) && self.feed_cards.is_empty()
-                                && self.discovery.page.videos.is_empty()
+                                Route::Feed(_) | Route::Search(_) | Route::Remote(_, _)
+                            ) && (self.discovery.deferred_until_snapshot
+                                || (self.feed_cards.is_empty()
+                                    && self.search_cards.is_empty()
+                                    && self.discovery.page.videos.is_empty()))
                             {
-                                self.open_discovery(self.current_route().clone(), ctx);
+                                if let Route::Search(query) = self.current_route().clone() {
+                                    self.record_search_term(&query);
+                                }
+                                self.refresh_discovery(ctx);
                             }
                             if self.lib.captions_enabled_pref
                                 && self.caption_track.is_none()
@@ -1332,7 +1334,20 @@ impl YtApp {
                                 self.auto_select_caption(ctx);
                             }
                         }
-                        Err(e) => self.record_error(e),
+                        Err(e) => {
+                            // Never leave startup discovery routes wedged waiting on Snapshot(Ok):
+                            // fall back to private non-persisting discovery and surface the storage notice.
+                            self.lib.snapshot_ready = true;
+                            self.lib.discard_watch_progress = true;
+                            self.private_mode_flag.store(true, Ordering::Relaxed);
+                            self.backend.set_private_mode(true);
+                            self.lib.storage_notice = Some(e.user_message());
+                            if self.discovery.deferred_until_snapshot {
+                                self.refresh_discovery(ctx);
+                            } else {
+                                self.record_error(e);
+                            }
+                        }
                     }
                 }
                 StorageEvent::HistoryLoaded {

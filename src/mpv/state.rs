@@ -138,6 +138,7 @@ pub struct PlaybackStatus {
     pub colorlevels: String,
     pub sig_peak: f64,
     pub pixel_format: String,
+    pub eof_reached: bool,
 }
 
 impl Default for PlaybackStatus {
@@ -174,6 +175,7 @@ impl Default for PlaybackStatus {
             colorlevels: String::new(),
             sig_peak: 0.0,
             pixel_format: String::new(),
+            eof_reached: false,
         }
     }
 }
@@ -197,6 +199,7 @@ pub enum MpvSignal {
         path: String,
     },
     PlaybackRestart,
+    EofReached(bool),
     EndFile {
         playlist_entry_id: i64,
         reason: EndReason,
@@ -240,6 +243,7 @@ pub struct PlaybackState {
     pub recovery_in_flight: bool,
     pub hwdec_fallbacks: u32,
     pub restore: Option<PendingRestore>,
+    pub pending_seek: Option<PendingSeek>,
 }
 
 pub const MAX_RECOVERIES: u32 = 3;
@@ -252,6 +256,8 @@ pub const MAX_RECOVERIES: u32 = 3;
 pub struct PendingSeek {
     /// Requested absolute position in seconds (always >= 0).
     pub target: f64,
+    /// Playback position when the seek was issued (enables direction-aware validation).
+    pub origin: f64,
     /// `true` for `absolute+exact` seeks; keyframe/relative seeks land up to a GOP early and use
     /// a wider reached-tolerance.
     pub exact: bool,
@@ -263,14 +269,30 @@ pub struct PendingSeek {
 /// observed 13 s outage while remaining cancellable (any newer seek, stop, or load replaces it).
 pub const MAX_SEEK_REISSUES: u32 = 10;
 
+/// Brief hold before confirming a seek on `libmpv` so tentative `time-pos` jumps that fail inside
+/// `ytchunk` retries cannot prematurely clear the pending target.
+pub const SEEK_SETTLE_HOLD: Duration = Duration::from_millis(600);
+
 /// Backoff before re-issuing a lost seek, indexed by the re-issue count so far.
 const SEEK_RETRY_BACKOFF_MS: [u64; 10] = [350, 700, 1400, 2800, 2800, 2800, 2800, 2800, 2800, 2800];
 
-/// Reached-ness is monotonic: playback that has moved *past* the target also counts, so a seek
-/// that recovered late (e.g. landed at 445 s for a 440 s target) is never dragged backwards.
-fn seek_reached(p: &PendingSeek, time_pos: f64) -> bool {
-    let tolerance = if p.exact { 2.0 } else { 12.0 };
-    time_pos.is_finite() && time_pos >= p.target - tolerance
+/// Direction-aware seek confirmation: rejects EOF overshoot (e.g. jump to video duration during
+/// read error) and unexecuted backward seeks still at `origin`, while allowing moderate forward
+/// playback advancement past the target after stalled-connection recovery.
+pub fn seek_reached(p: &PendingSeek, time_pos: f64, duration: f64, eof_reached: bool) -> bool {
+    if !time_pos.is_finite() || eof_reached {
+        return false;
+    }
+    let early_tol = if p.exact { 2.0 } else { 12.0 };
+    if duration > 0.0 && p.target + 5.0 < duration && time_pos >= duration - 1.5 {
+        return false;
+    }
+    if p.target + 1.0 < p.origin {
+        let upper_tol = ((p.origin - p.target) * 0.5).clamp(2.0, 15.0);
+        time_pos >= p.target - early_tol && time_pos <= p.target + upper_tol
+    } else {
+        time_pos >= p.target - early_tol && time_pos <= p.target + 30.0
+    }
 }
 
 /// Supervisor decision for a pending seek given `libmpv`'s observed state.
@@ -291,13 +313,18 @@ pub enum SeekDecision {
 pub fn evaluate_seek(
     p: &PendingSeek,
     seeking: bool,
+    eof_reached: bool,
     time_pos: f64,
+    duration: f64,
     since_attempt: Duration,
 ) -> SeekDecision {
-    if seeking {
+    if seeking || eof_reached {
         return SeekDecision::Hold;
     }
-    if seek_reached(p, time_pos) {
+    if seek_reached(p, time_pos, duration, eof_reached) {
+        if since_attempt < SEEK_SETTLE_HOLD {
+            return SeekDecision::Hold;
+        }
         return SeekDecision::Reached;
     }
     if p.reissues >= MAX_SEEK_REISSUES {
@@ -335,6 +362,7 @@ impl PlaybackState {
         self.switching_quality = false;
         self.clear_recovery();
         self.restore = None;
+        self.pending_seek = None;
         self.phase = PlaybackPhase::Resolving;
     }
 
@@ -346,6 +374,7 @@ impl PlaybackState {
         self.switching_quality = false;
         self.clear_recovery();
         self.restore = None;
+        self.pending_seek = None;
         self.phase = PlaybackPhase::Idle;
     }
 
@@ -394,6 +423,9 @@ impl PlaybackState {
         self.recovery_due = None;
         self.recovery_in_flight = false;
         self.restore = Some(restore);
+        if !is_quality_switch && !is_recovery {
+            self.pending_seek = None;
+        }
         self.phase = if is_recovery {
             PlaybackPhase::Recovering
         } else if is_quality_switch {
@@ -403,6 +435,45 @@ impl PlaybackState {
         };
     }
 
+    pub fn note_seek_requested(&mut self, target: f64, origin: f64, exact: bool) {
+        if !target.is_finite() {
+            return;
+        }
+        let clamped = target.max(0.0);
+        let safe_origin = if origin.is_finite() && origin >= 0.0 {
+            origin
+        } else {
+            clamped
+        };
+        self.pending_seek = Some(PendingSeek {
+            target: clamped,
+            origin: safe_origin,
+            exact,
+            reissues: 0,
+        });
+        if let Some(restore) = &mut self.restore {
+            restore.seek_pos = Some(clamped);
+        }
+        if self.file_loaded && !self.recovering && !self.switching_quality {
+            self.phase = PlaybackPhase::Seeking;
+        }
+    }
+
+    pub fn has_unsettled_seek(&self) -> bool {
+        self.pending_seek.is_some() || self.restore.as_ref().is_some_and(|r| r.seek_pos.is_some())
+    }
+
+    pub fn effective_recovery_pos(&self, current_pos: f64) -> f64 {
+        recovery_restore_position(
+            self.pending_seek
+                .map(|p| p.target)
+                .or_else(|| self.restore.as_ref().and_then(|r| r.seek_pos)),
+            self.recovery_pos,
+            current_pos,
+        )
+        .unwrap_or(0.0)
+    }
+
     pub fn mark_error(&mut self) {
         self.expected_uri = None;
         self.active_entry_id = None;
@@ -410,6 +481,7 @@ impl PlaybackState {
         self.switching_quality = false;
         self.clear_recovery();
         self.restore = None;
+        self.pending_seek = None;
         self.phase = PlaybackPhase::Error;
     }
 
@@ -429,7 +501,7 @@ impl PlaybackState {
             PlaybackPhase::SwitchingQuality
         } else if self.active_entry_id.is_none() || !self.file_loaded {
             PlaybackPhase::Loading
-        } else if st.seeking {
+        } else if st.seeking || (self.pending_seek.is_some() && !st.eof_reached) {
             PlaybackPhase::Seeking
         } else if st.buffering && !self.user_paused {
             PlaybackPhase::Buffering
@@ -470,11 +542,35 @@ impl PlaybackState {
             MpvSignal::PlaybackRestart => {
                 if self.active_entry_id.is_some() {
                     self.file_loaded = true;
-                    self.switching_quality = false;
-                    self.clear_recovery();
+                    if let Some(p) = self.pending_seek
+                        && !st.seeking
+                        && seek_reached(&p, st.time_pos, st.duration, st.eof_reached)
+                    {
+                        self.pending_seek = None;
+                    }
+                    if !st.eof_reached && self.pending_seek.is_none() {
+                        self.switching_quality = false;
+                        self.clear_recovery();
+                    }
                     self.sync_from_mpv(st);
                 }
                 TransitionOutcome::None
+            }
+            MpvSignal::EofReached(reached) => {
+                if !reached || self.active_entry_id.is_none() || !self.file_loaded {
+                    return TransitionOutcome::None;
+                }
+                let premature = self.has_unsettled_seek()
+                    || (st.duration > 5.0 && st.time_pos < st.duration - 5.0);
+                if premature {
+                    return TransitionOutcome::RecoverableError(
+                        "stream interrupted before reaching target".to_owned(),
+                    );
+                }
+                self.switching_quality = false;
+                self.recovering = false;
+                self.phase = PlaybackPhase::Ended;
+                TransitionOutcome::EndedEof
             }
             MpvSignal::EndFile {
                 playlist_entry_id,
@@ -492,6 +588,13 @@ impl PlaybackState {
                         TransitionOutcome::None
                     }
                     EndReason::Eof => {
+                        if self.has_unsettled_seek()
+                            || (st.duration > 5.0 && st.time_pos < st.duration - 5.0)
+                        {
+                            return TransitionOutcome::RecoverableError(
+                                "stream ended prematurely during playback".to_owned(),
+                            );
+                        }
                         self.switching_quality = false;
                         self.recovering = false;
                         self.phase = PlaybackPhase::Ended;
@@ -691,21 +794,35 @@ mod tests {
     fn seek_reached_clears_pending_when_position_lands() {
         let p = PendingSeek {
             target: 440.0,
+            origin: 48.0,
             exact: true,
             reissues: 0,
         };
         assert_eq!(
-            evaluate_seek(&p, false, 440.2, Duration::from_secs(5)),
+            evaluate_seek(&p, false, false, 440.2, 596.0, Duration::from_secs(5)),
             SeekDecision::Reached
+        );
+        // Tentative jump inside SEEK_SETTLE_HOLD must wait for stability.
+        assert_eq!(
+            evaluate_seek(&p, false, false, 440.0, 596.0, Duration::from_millis(200)),
+            SeekDecision::Hold
         );
         // Keyframe seeks land up to a GOP early.
         let keyframe = PendingSeek {
             target: 440.0,
+            origin: 48.0,
             exact: false,
             reissues: 0,
         };
         assert_eq!(
-            evaluate_seek(&keyframe, false, 431.0, Duration::from_secs(5)),
+            evaluate_seek(
+                &keyframe,
+                false,
+                false,
+                431.0,
+                596.0,
+                Duration::from_secs(5)
+            ),
             SeekDecision::Reached
         );
     }
@@ -716,13 +833,50 @@ mod tests {
         // must treat "played past the target" as reached rather than re-seeking backwards.
         let p = PendingSeek {
             target: 440.0,
+            origin: 15.0,
             exact: true,
             reissues: 0,
         };
         assert_eq!(
-            evaluate_seek(&p, false, 445.05, Duration::from_secs(2)),
+            evaluate_seek(&p, false, false, 445.05, 596.0, Duration::from_secs(2)),
             SeekDecision::Reached
         );
+    }
+
+    #[test]
+    fn eof_overshoot_and_unexecuted_backward_seek_are_not_marked_reached() {
+        // WIN-FP1-005: a 75 s seek jumping to duration 634.57 s on EOF error must never settle.
+        let fwd = PendingSeek {
+            target: 75.0,
+            origin: 2.17,
+            exact: true,
+            reissues: 0,
+        };
+        assert!(!seek_reached(&fwd, 634.57, 634.57, false));
+        assert!(!seek_reached(&fwd, 75.0, 634.57, true));
+        assert_eq!(
+            evaluate_seek(&fwd, false, true, 634.57, 634.57, Duration::from_secs(5)),
+            SeekDecision::Hold
+        );
+        assert_eq!(
+            evaluate_seek(&fwd, false, false, 634.57, 634.57, Duration::from_secs(5)),
+            SeekDecision::Retry
+        );
+
+        // Backward seek 300 s -> 75 s still sitting at 300 s must not confirm as reached.
+        let bwd = PendingSeek {
+            target: 75.0,
+            origin: 300.0,
+            exact: true,
+            reissues: 0,
+        };
+        assert!(!seek_reached(&bwd, 300.0, 596.0, false));
+        assert_eq!(
+            evaluate_seek(&bwd, false, false, 300.0, 596.0, Duration::from_secs(5)),
+            SeekDecision::Retry
+        );
+        assert!(seek_reached(&bwd, 75.02, 596.0, false));
+        assert!(seek_reached(&bwd, 74.5, 596.0, false));
     }
 
     #[test]
@@ -731,22 +885,23 @@ mod tests {
         // 48.05 s with seeking=false. Once the backoff elapses the seek must be re-issued.
         let p = PendingSeek {
             target: 440.0,
+            origin: 48.05,
             exact: true,
             reissues: 0,
         };
         // Backoff not yet elapsed -> keep waiting.
         assert_eq!(
-            evaluate_seek(&p, false, 48.05, Duration::from_millis(100)),
+            evaluate_seek(&p, false, false, 48.05, 596.0, Duration::from_millis(100)),
             SeekDecision::Hold
         );
         // First backoff is 350 ms.
         assert_eq!(
-            evaluate_seek(&p, false, 48.05, Duration::from_millis(400)),
+            evaluate_seek(&p, false, false, 48.05, 596.0, Duration::from_millis(400)),
             SeekDecision::Retry
         );
         // While mpv is actively seeking, never re-issue.
         assert_eq!(
-            evaluate_seek(&p, true, 48.05, Duration::from_secs(10)),
+            evaluate_seek(&p, true, false, 48.05, 596.0, Duration::from_secs(10)),
             SeekDecision::Hold
         );
     }
@@ -757,6 +912,7 @@ mod tests {
         // cannot loop forever (bounded, cancellable by any newer seek).
         let mut p = PendingSeek {
             target: 440.0,
+            origin: 48.05,
             exact: true,
             reissues: 0,
         };
@@ -767,7 +923,7 @@ mod tests {
             let backoff = Duration::from_millis(350 * (1 << p.reissues.min(3)) as u64);
             elapsed += backoff;
             assert_eq!(
-                evaluate_seek(&p, false, 48.05, elapsed),
+                evaluate_seek(&p, false, false, 48.05, 596.0, elapsed),
                 SeekDecision::Retry,
                 "attempt {} should retry once backoff elapsed",
                 p.reissues
@@ -780,7 +936,7 @@ mod tests {
         assert_eq!(attempts, MAX_SEEK_REISSUES);
         // Budget exhausted -> abandon instead of retrying forever.
         assert_eq!(
-            evaluate_seek(&p, false, 48.05, Duration::from_secs(600)),
+            evaluate_seek(&p, false, false, 48.05, 596.0, Duration::from_secs(600)),
             SeekDecision::Abandon
         );
     }
@@ -791,25 +947,27 @@ mod tests {
         // replaced by a 440 s request; the old position no longer counts as reached.
         let mut p = PendingSeek {
             target: 48.0,
+            origin: 15.0,
             exact: true,
             reissues: 3,
         };
         assert_eq!(
-            evaluate_seek(&p, false, 48.05, Duration::from_secs(30)),
+            evaluate_seek(&p, false, false, 48.05, 596.0, Duration::from_secs(30)),
             SeekDecision::Reached
         );
         // A newer 440 s seek replaces it (player re-arms with reissues = 0).
         p = PendingSeek {
             target: 440.0,
+            origin: 48.05,
             exact: true,
             reissues: 0,
         };
         assert_eq!(
-            evaluate_seek(&p, false, 48.05, Duration::from_millis(50)),
+            evaluate_seek(&p, false, false, 48.05, 596.0, Duration::from_millis(50)),
             SeekDecision::Hold
         );
         assert_eq!(
-            evaluate_seek(&p, false, 48.05, Duration::from_millis(400)),
+            evaluate_seek(&p, false, false, 48.05, 596.0, Duration::from_millis(400)),
             SeekDecision::Retry
         );
     }

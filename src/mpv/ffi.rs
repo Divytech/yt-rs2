@@ -29,6 +29,7 @@ pub(crate) const MPV_RENDER_UPDATE_FRAME: u64 = 1;
 pub(crate) const MPV_EVENT_NONE: c_int = 0;
 pub(crate) const MPV_EVENT_SHUTDOWN: c_int = 1;
 pub(crate) const MPV_EVENT_LOG_MESSAGE: c_int = 2;
+pub(crate) const MPV_EVENT_COMMAND_REPLY: c_int = 5;
 pub(crate) const MPV_EVENT_START_FILE: c_int = 6;
 pub(crate) const MPV_EVENT_END_FILE: c_int = 7;
 pub(crate) const MPV_EVENT_FILE_LOADED: c_int = 8;
@@ -295,6 +296,7 @@ mod tests {
         assert_eq!(MPV_FORMAT_NODE_MAP, 8);
         assert_eq!(MPV_ERROR_LOADING_FAILED, -13);
         assert_eq!(MPV_ERROR_GENERIC, -20);
+        assert_eq!(MPV_EVENT_COMMAND_REPLY, 5);
         assert_eq!(MPV_EVENT_START_FILE, 6);
         assert_eq!(MPV_EVENT_END_FILE, 7);
         assert_eq!(MPV_EVENT_FILE_LOADED, 8);

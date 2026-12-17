@@ -23,6 +23,7 @@ pub(super) struct DiscoveryState {
     loaded: bool,
     consumed: HashSet<String>,
     pub(super) in_flight: Option<String>,
+    pub(super) deferred_until_snapshot: bool,
     snapshots: Vec<DiscoverySnapshot>,
 }
 
@@ -95,7 +96,9 @@ impl YtApp {
         self.lib.offline_notice = None;
         if let Route::Search(query) = &route {
             self.search_input.clone_from(query);
-            self.record_search_term(query);
+            if self.lib.snapshot_ready {
+                self.record_search_term(query);
+            }
         }
         if let Some(saved) = restore {
             self.discovery.page = saved.page;
@@ -117,6 +120,16 @@ impl YtApp {
 
     pub(super) fn refresh_discovery(&mut self, ctx: &egui::Context) {
         self.discovery.in_flight = None;
+        if self.storage.is_some() && !self.lib.snapshot_ready {
+            self.discovery.deferred_until_snapshot = true;
+            self.error = None;
+            self.loading_list = matches!(
+                self.current_route(),
+                Route::Feed(_) | Route::Search(_) | Route::Remote(_, _)
+            );
+            return;
+        }
+        self.discovery.deferred_until_snapshot = false;
         self.list_gen = self.list_gen.wrapping_add(1);
         self.error = None;
         self.loading_list = true;
@@ -144,6 +157,7 @@ impl YtApp {
         self.list_gen = self.list_gen.wrapping_add(1);
         self.loading_list = false;
         self.discovery = DiscoveryState::default();
+        self.discovery.deferred_until_snapshot = false;
         self.feed_cards.clear();
         self.search_cards.clear();
     }

@@ -158,6 +158,11 @@ impl StreamRegistry {
         }
     }
 
+    pub(crate) fn has_failure(&self, epoch: u64) -> bool {
+        let slot = self.last_failure.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(*slot, Some((ep, _)) if ep == epoch)
+    }
+
     pub(crate) fn register_media(
         &self,
         url: String,

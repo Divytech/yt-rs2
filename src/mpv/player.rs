@@ -18,11 +18,11 @@ use crate::streams::net::{BufferProfile, NetTelemetry};
 
 use super::ffi::{
     MPV_END_FILE_REASON_EOF, MPV_END_FILE_REASON_ERROR, MPV_END_FILE_REASON_QUIT,
-    MPV_END_FILE_REASON_REDIRECT, MPV_END_FILE_REASON_STOP, MPV_EVENT_END_FILE,
-    MPV_EVENT_FILE_LOADED, MPV_EVENT_LOG_MESSAGE, MPV_EVENT_NONE, MPV_EVENT_PLAYBACK_RESTART,
-    MPV_EVENT_PROPERTY_CHANGE, MPV_EVENT_SEEK, MPV_EVENT_SHUTDOWN, MPV_EVENT_START_FILE,
-    MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MPV_FORMAT_NODE, MPV_FORMAT_NODE_ARRAY,
-    MPV_FORMAT_NODE_MAP, MPV_FORMAT_STRING, MPV_RENDER_PARAM_API_TYPE,
+    MPV_END_FILE_REASON_REDIRECT, MPV_END_FILE_REASON_STOP, MPV_EVENT_COMMAND_REPLY,
+    MPV_EVENT_END_FILE, MPV_EVENT_FILE_LOADED, MPV_EVENT_LOG_MESSAGE, MPV_EVENT_NONE,
+    MPV_EVENT_PLAYBACK_RESTART, MPV_EVENT_PROPERTY_CHANGE, MPV_EVENT_SEEK, MPV_EVENT_SHUTDOWN,
+    MPV_EVENT_START_FILE, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MPV_FORMAT_NODE,
+    MPV_FORMAT_NODE_ARRAY, MPV_FORMAT_NODE_MAP, MPV_FORMAT_STRING, MPV_RENDER_PARAM_API_TYPE,
     MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, MPV_RENDER_PARAM_FLIP_Y, MPV_RENDER_PARAM_INVALID,
     MPV_RENDER_PARAM_OPENGL_FBO, MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, MPV_RENDER_UPDATE_FRAME,
     MpvApi, MpvEventEndFile, MpvEventLogMessage, MpvEventProperty, MpvEventStartFile, MpvNode,
@@ -61,6 +61,7 @@ const OBS_COLORMATRIX: u64 = 25;
 const OBS_COLORLEVELS: u64 = 26;
 const OBS_SIG_PEAK: u64 = 27;
 const OBS_PIXFMT: u64 = 28;
+const OBS_EOF_REACHED: u64 = 29;
 
 struct WakeupState {
     egui_ctx: egui::Context,
@@ -159,6 +160,9 @@ pub struct MpvPlayer {
     /// WIN-FP1-001: latest user seek target awaiting confirmation, re-issued when lost.
     pending_seek: Option<PendingSeek>,
     seek_last_attempt: Option<Instant>,
+    next_seek_reply_id: u64,
+    active_seek_reply_id: Option<u64>,
+    seek_abandoned: bool,
     pub last_render_ms: f32,
 }
 
@@ -275,6 +279,7 @@ impl MpvPlayer {
             ),
             (OBS_SIG_PEAK, c"video-params/sig-peak", MPV_FORMAT_DOUBLE),
             (OBS_PIXFMT, c"video-params/pixelformat", MPV_FORMAT_STRING),
+            (OBS_EOF_REACHED, c"eof-reached", MPV_FORMAT_FLAG),
         ] {
             // SAFETY: Static NUL-terminated property names and valid format constants on initialized `mpv`.
             let rc = unsafe { (core.api.observe_property)(core.mpv, id, prop.as_ptr(), fmt) };
@@ -368,6 +373,9 @@ impl MpvPlayer {
             has_video_frame: false,
             pending_seek: None,
             seek_last_attempt: None,
+            next_seek_reply_id: 1,
+            active_seek_reply_id: None,
+            seek_abandoned: false,
             last_render_ms: 0.0,
         })
     }
@@ -423,6 +431,9 @@ impl MpvPlayer {
         self.observed.duration = 0.0;
         self.observed.width = 0;
         self.observed.height = 0;
+        self.observed.eof_reached = false;
+        self.active_seek_reply_id = None;
+        self.seek_abandoned = false;
         self.observed_ranges_dirty = true;
         self.observed_dirty = true;
         let video_uri = self.resolve_uri(video_url, video_size, true, video_bitrate, is_live);
@@ -531,6 +542,9 @@ impl MpvPlayer {
         self.observed.duration = 0.0;
         self.observed.width = 0;
         self.observed.height = 0;
+        self.observed.eof_reached = false;
+        self.active_seek_reply_id = None;
+        self.seek_abandoned = false;
         self.observed_ranges_dirty = true;
         self.observed_dirty = true;
         self.set_video_enabled(false);
@@ -630,28 +644,46 @@ impl MpvPlayer {
         };
     }
 
+    fn alloc_seek_reply_id(&mut self) -> u64 {
+        let id = self.next_seek_reply_id.max(1);
+        self.next_seek_reply_id = id.checked_add(1).unwrap_or(1);
+        self.active_seek_reply_id = Some(id);
+        id
+    }
+
     /// Raw `libmpv` seek command without tracker side effects.
-    fn issue_seek_command(&self, secs: f64, exact: bool) {
+    fn issue_seek_command(&mut self, secs: f64, exact: bool) {
         let pos = CString::new(format!("{secs:.3}")).unwrap_or_default();
         let mode = if exact {
             c"absolute+exact"
         } else {
             c"absolute+keyframes"
         };
+        let reply_id = self.alloc_seek_reply_id();
         let args = [c"seek".as_ptr(), pos.as_ptr(), mode.as_ptr(), null()];
         // SAFETY: `mpv_command_async` copies strings synchronously before returning so scrubbing never blocks UI.
-        unsafe { (self.core.api.command_async)(self.core.mpv, 0, args.as_ptr()) };
+        let rc = unsafe { (self.core.api.command_async)(self.core.mpv, reply_id, args.as_ptr()) };
+        if rc < 0 {
+            self.active_seek_reply_id = None;
+        }
     }
 
     /// Arms the WIN-FP1-001 pending-seek tracker: the latest target wins, so any older pending
     /// seek or stale recovery position is superseded immediately.
-    fn arm_pending_seek(&mut self, target: f64, exact: bool) {
+    fn arm_pending_seek(&mut self, target: f64, origin: f64, exact: bool) {
+        let safe_origin = if origin.is_finite() && origin >= 0.0 {
+            origin
+        } else {
+            target
+        };
         self.pending_seek = Some(PendingSeek {
             target,
+            origin: safe_origin,
             exact,
             reissues: 0,
         });
         self.seek_last_attempt = Some(Instant::now());
+        self.seek_abandoned = false;
     }
 
     pub fn seek_mode(&mut self, secs: f64, exact: bool) {
@@ -659,12 +691,9 @@ impl MpvPlayer {
             return;
         }
         let clamped = secs.max(0.0);
+        let origin = self.observed.time_pos;
         self.issue_seek_command(clamped, exact);
-        self.arm_pending_seek(clamped, exact);
-    }
-
-    pub fn seek_absolute(&mut self, secs: f64) {
-        self.seek_mode(secs, true);
+        self.arm_pending_seek(clamped, origin, exact);
     }
 
     pub fn seek_relative(&mut self, delta: f64) {
@@ -672,17 +701,22 @@ impl MpvPlayer {
             return;
         }
         let d = CString::new(format!("{delta:.3}")).unwrap_or_default();
+        let reply_id = self.alloc_seek_reply_id();
         let args = [c"seek".as_ptr(), d.as_ptr(), c"relative".as_ptr(), null()];
         // SAFETY: `mpv_command_async` copies argument strings synchronously.
-        unsafe { (self.core.api.command_async)(self.core.mpv, 0, args.as_ptr()) };
+        let rc = unsafe { (self.core.api.command_async)(self.core.mpv, reply_id, args.as_ptr()) };
+        if rc < 0 {
+            self.active_seek_reply_id = None;
+        }
         // Track the equivalent absolute target so a lost relative skip is also re-issued.
-        let target = (self.observed.time_pos + delta).max(0.0);
+        let origin = self.observed.time_pos;
+        let target = (origin + delta).max(0.0);
         let target = if self.observed.duration > 0.0 {
             target.min(self.observed.duration)
         } else {
             target
         };
-        self.arm_pending_seek(target, false);
+        self.arm_pending_seek(target, origin, false);
     }
 
     /// Latest user seek target awaiting confirmation, if any (used by recovery so a stale
@@ -696,15 +730,22 @@ impl MpvPlayer {
         self.pending_seek.is_some()
     }
 
+    pub fn sync_pending_seek(&self) -> Option<PendingSeek> {
+        self.pending_seek
+    }
+
+    pub fn take_abandoned_seek(&mut self) -> bool {
+        std::mem::take(&mut self.seek_abandoned)
+    }
+
     fn clear_pending_seek(&mut self) {
         self.pending_seek = None;
         self.seek_last_attempt = None;
     }
 
     /// WIN-FP1-001 supervisor: runs on every event drain (UI frames keep flowing while a seek is
-    /// pending). While `libmpv` reports `seeking` the seek is left alone; once it goes idle, a
-    /// position short of the target means the seek was lost (fast connection refusal drops it),
-    /// so it is re-issued after the bounded backoff until reached or abandoned.
+    /// pending). While `libmpv` reports `seeking` or `eof_reached`, wait; once settled past the
+    /// hold window, confirm or re-issue after bounded backoff until reached or abandoned.
     fn supervise_pending_seek(&mut self) {
         let Some(mut pending) = self.pending_seek else {
             return;
@@ -715,22 +756,51 @@ impl MpvPlayer {
         match evaluate_seek(
             &pending,
             self.observed.seeking,
+            self.observed.eof_reached,
             self.observed.time_pos,
+            self.observed.duration,
             since_attempt,
         ) {
             SeekDecision::Hold => {}
-            SeekDecision::Reached => self.clear_pending_seek(),
+            SeekDecision::Reached => {
+                if crate::diagnostics::trace_enabled() {
+                    println!(
+                        "TRACE_SEEK action=reached target={:.2} pos={:.2} dur={:.2} reissues={}",
+                        pending.target,
+                        self.observed.time_pos,
+                        self.observed.duration,
+                        pending.reissues
+                    );
+                }
+                self.clear_pending_seek();
+            }
             SeekDecision::Abandon => {
                 crate::diagnostics::log_mpv_message(
                     "seek",
                     "warn",
                     "pending seek re-issue budget exhausted; playback stays at the current position",
                 );
+                if crate::diagnostics::trace_enabled() {
+                    println!(
+                        "TRACE_SEEK action=abandon target={:.2} pos={:.2} dur={:.2} reissues={}",
+                        pending.target,
+                        self.observed.time_pos,
+                        self.observed.duration,
+                        pending.reissues
+                    );
+                }
+                self.seek_abandoned = true;
                 self.clear_pending_seek();
             }
             SeekDecision::Retry => {
                 pending.reissues += 1;
                 let (target, exact) = (pending.target, pending.exact);
+                if crate::diagnostics::trace_enabled() {
+                    println!(
+                        "TRACE_SEEK action=retry target={:.2} pos={:.2} dur={:.2} reissues={}",
+                        target, self.observed.time_pos, self.observed.duration, pending.reissues
+                    );
+                }
                 self.issue_seek_command(target, exact);
                 self.pending_seek = Some(pending);
                 self.seek_last_attempt = Some(Instant::now());
@@ -748,6 +818,9 @@ impl MpvPlayer {
         self.observed.duration = 0.0;
         self.observed.width = 0;
         self.observed.height = 0;
+        self.observed.eof_reached = false;
+        self.active_seek_reply_id = None;
+        self.seek_abandoned = false;
         self.observed_ranges_dirty = true;
         self.observed_dirty = true;
         let args = [c"stop".as_ptr(), null()];
@@ -898,6 +971,10 @@ impl MpvPlayer {
         self.streams.take_failure(epoch)
     }
 
+    pub(crate) fn has_stream_failure(&self, epoch: u64) -> bool {
+        self.streams.has_failure(epoch)
+    }
+
     pub fn set_user_agent(&self, ua: &str) {
         self.streams.set_ua(ua);
         if let Ok(c_ua) = CString::new(ua) {
@@ -992,6 +1069,7 @@ impl MpvPlayer {
         dst.height = s.height;
         dst.fps = s.fps;
         dst.sig_peak = s.sig_peak;
+        dst.eof_reached = s.eof_reached;
         if self.observed_ranges_dirty {
             self.observed_ranges_dirty = false;
             dst.buffered_ranges.clone_from(&s.buffered_ranges);
@@ -1011,7 +1089,7 @@ impl MpvPlayer {
         true
     }
 
-    fn apply_observed_property(&mut self, id: u64, prop: &MpvEventProperty) {
+    fn apply_observed_property(&mut self, id: u64, prop: &MpvEventProperty) -> Option<MpvSignal> {
         let flag = || -> Option<bool> {
             (prop.format == MPV_FORMAT_FLAG && !prop.data.is_null())
                 .then(|| unsafe { *(prop.data as *const c_int) != 0 })
@@ -1121,9 +1199,20 @@ impl MpvPlayer {
                 self.observed.pixel_format = str_val();
                 self.observed_meta_dirty = true;
             }
-            _ => return,
+            OBS_EOF_REACHED => {
+                let next = flag().unwrap_or(false);
+                let prev = self.observed.eof_reached;
+                self.observed.eof_reached = next;
+                self.observed_dirty = true;
+                if next && !prev {
+                    return Some(MpvSignal::EofReached(true));
+                }
+                return None;
+            }
+            _ => return None,
         }
         self.observed_dirty = true;
+        None
     }
 
     pub fn drain_events(&mut self) -> Vec<MpvSignal> {
@@ -1137,22 +1226,52 @@ impl MpvPlayer {
                 break;
             }
             // SAFETY: `ev` checked non-null.
-            let (event_id, reply_userdata, data) =
-                unsafe { ((*ev).event_id, (*ev).reply_userdata, (*ev).data) };
+            let (event_id, error_code, reply_userdata, data) = unsafe {
+                (
+                    (*ev).event_id,
+                    (*ev).error,
+                    (*ev).reply_userdata,
+                    (*ev).data,
+                )
+            };
             match event_id {
                 MPV_EVENT_NONE => break,
                 MPV_EVENT_SHUTDOWN => {
                     signals.push(MpvSignal::Shutdown);
                     break;
                 }
+                MPV_EVENT_COMMAND_REPLY => {
+                    if reply_userdata != 0 && self.active_seek_reply_id == Some(reply_userdata) {
+                        self.active_seek_reply_id = None;
+                        if error_code < 0 {
+                            self.observed.seeking = false;
+                            self.observed_dirty = true;
+                            if trace {
+                                println!(
+                                    "TRACE_SEEK action=cmd_reply_err id={} err={} pos={:.2} dur={:.2}",
+                                    reply_userdata,
+                                    error_code,
+                                    self.observed.time_pos,
+                                    self.observed.duration
+                                );
+                            }
+                        }
+                    }
+                }
                 MPV_EVENT_PROPERTY_CHANGE if !data.is_null() => {
                     // SAFETY: For `MPV_EVENT_PROPERTY_CHANGE`, `data` points to `MpvEventProperty`.
                     let prop = unsafe { &*(data as *const MpvEventProperty) };
-                    self.apply_observed_property(reply_userdata, prop);
+                    if let Some(sig) = self.apply_observed_property(reply_userdata, prop) {
+                        signals.push(sig);
+                    }
                 }
                 MPV_EVENT_START_FILE if !data.is_null() => {
                     // SAFETY: For `MPV_EVENT_START_FILE`, `data` points to `MpvEventStartFile`.
                     let sf = unsafe { &*(data as *const MpvEventStartFile) };
+                    self.observed.eof_reached = false;
+                    self.observed_dirty = true;
+                    self.active_seek_reply_id = None;
+                    self.seek_abandoned = false;
                     let path = self.get_string(c"path");
                     signals.push(MpvSignal::StartFile {
                         playlist_entry_id: sf.playlist_entry_id,
@@ -1183,10 +1302,12 @@ impl MpvPlayer {
                         MPV_END_FILE_REASON_REDIRECT => EndReason::Redirect,
                         _ => EndReason::Error,
                     };
-                    // A pending seek is moot once the file ends non-errorfully (it is re-armed by
-                    // the restore seek after a recovery reload). An error end keeps it alive so
-                    // recovery can restore to the latest user target (WIN-FP1-001).
-                    if !matches!(reason, EndReason::Error) {
+                    // A pending seek is only moot on explicit stop/quit/redirect. Both errors and
+                    // premature EOFs (WIN-FP1-001/005) keep the target alive for recovery reload.
+                    if matches!(
+                        reason,
+                        EndReason::Stop | EndReason::Quit | EndReason::Redirect
+                    ) {
                         self.clear_pending_seek();
                     }
                     let error_text = if ef.error < 0 {

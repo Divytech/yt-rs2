@@ -649,6 +649,7 @@ impl YtApp {
 
     pub(super) fn activate_route(&mut self, route: Route, ctx: &egui::Context) {
         self.error = None;
+        self.discovery.deferred_until_snapshot = false;
         self.lib.queue_request = self.lib.queue_request.wrapping_add(1);
         self.lib.private_route = self.lib.private_mode;
         if self.lib.snapshot_ready {
@@ -673,9 +674,8 @@ impl YtApp {
                     if let Some(start) = start
                         && self.status.seekable
                         && self.status.duration > 0.0
-                        && let Some(mpv) = self.mpv.as_mut()
                     {
-                        mpv.seek_absolute((start as f64).min(self.status.duration));
+                        self.issue_seek_absolute((start as f64).min(self.status.duration));
                     }
                     return;
                 }
@@ -912,11 +912,42 @@ impl YtApp {
         } else {
             cur_idx.saturating_sub(1)
         };
-        if let Some(ch) = w.details.chapters.get(target_idx)
-            && let Some(mpv) = self.mpv.as_mut()
-        {
-            mpv.seek_mode(ch.secs, true);
+        if let Some(ch) = w.details.chapters.get(target_idx) {
+            self.issue_seek_mode(ch.secs, true);
         }
+    }
+
+    pub(super) fn issue_seek_mode(&mut self, secs: f64, exact: bool) {
+        if !secs.is_finite() {
+            return;
+        }
+        let clamped = secs.max(0.0);
+        let origin = self.status.time_pos;
+        self.playback.note_seek_requested(clamped, origin, exact);
+        if let Some(mpv) = self.mpv.as_mut() {
+            mpv.seek_mode(clamped, exact);
+        }
+        self.status.phase = self.playback.phase;
+    }
+
+    pub(super) fn issue_seek_absolute(&mut self, secs: f64) {
+        self.issue_seek_mode(secs, true);
+    }
+
+    pub(super) fn issue_seek_relative(&mut self, delta: f64) {
+        if !delta.is_finite() {
+            return;
+        }
+        let mut target = (self.status.time_pos + delta).max(0.0);
+        if self.status.duration > 0.0 {
+            target = target.min(self.status.duration);
+        }
+        let origin = self.status.time_pos;
+        self.playback.note_seek_requested(target, origin, false);
+        if let Some(mpv) = self.mpv.as_mut() {
+            mpv.seek_relative(delta);
+        }
+        self.status.phase = self.playback.phase;
     }
 
     pub(super) fn fetch_more_related(&mut self, ctx: &egui::Context) {
@@ -1084,16 +1115,20 @@ impl YtApp {
         is_quality_switch: bool,
         is_recovery: bool,
     ) {
-        self.quality = mode;
+        let prev_quality = self.quality;
         self.status_note = None;
-        let Some(w) = &self.watch else {
+        if self.watch.is_none() {
+            self.quality = mode;
             return;
-        };
+        }
         // WIN-FP1-001: a recovery reload must not clobber a newer pending user seek with the
         // stale position captured when the failure was scheduled (pending target wins).
         let seek_pos = if is_recovery {
             crate::mpv::state::recovery_restore_position(
-                self.mpv.as_ref().and_then(|m| m.pending_seek_target()),
+                self.mpv
+                    .as_ref()
+                    .and_then(|m| m.pending_seek_target())
+                    .or_else(|| self.playback.pending_seek.map(|p| p.target)),
                 seek_pos,
                 self.status.time_pos,
             )
@@ -1103,7 +1138,9 @@ impl YtApp {
         if !is_recovery
             && self.streams_clock_sane
             && crate::streams::resolver::now_unix_secs().is_some_and(|now| {
-                crate::streams::resolver::streams_expiring_soon(&w.streams, now, 60)
+                self.watch.as_ref().is_some_and(|w| {
+                    crate::streams::resolver::streams_expiring_soon(&w.streams, now, 60)
+                })
             })
             && !self.playback.recovery_in_flight
             && self.playback.recovery_attempts < crate::mpv::state::MAX_RECOVERIES
@@ -1119,9 +1156,6 @@ impl YtApp {
         }
         self.ensure_mpv();
         let Some(w) = &self.watch else {
-            return;
-        };
-        let Some(mpv) = &mut self.mpv else {
             return;
         };
         let raw_s = &w.streams;
@@ -1148,12 +1182,6 @@ impl YtApp {
         } else {
             raw_s
         };
-        mpv.set_user_agent(&s.playback_ua);
-        mpv.set_buffer_profile(self.buffer_profile);
-        mpv.set_loop_file(self.loop_enabled);
-        mpv.set_volume(self.volume);
-        mpv.set_speed(self.speed);
-        mpv.set_loudnorm(self.loudnorm);
         let hw = if self.hwdec_on {
             HwProfile::HwSupported
         } else {
@@ -1162,81 +1190,181 @@ impl YtApp {
         let is_live = s.is_live;
         let audio = pick_audio_for_policy(s, mode, self.audio_lang.as_deref());
         let audio_bps = audio.map_or(0, |a| a.bitrate);
-        let result = if self.desktop.audio_only {
+
+        enum PlannedStream {
+            AudioOnly {
+                summary: String,
+                audio_bitrate: u64,
+                url: String,
+                size: Option<u64>,
+                bitrate: u64,
+                is_live: bool,
+            },
+            Av {
+                summary: String,
+                video_bitrate: u64,
+                audio_bitrate: u64,
+                dynamic_range: DynamicRange,
+                bit_depth: u8,
+                height: u64,
+                video_url: String,
+                video_size: Option<u64>,
+                audio_url: Option<String>,
+                audio_size: Option<u64>,
+                is_live: bool,
+            },
+        }
+
+        let plan: Result<PlannedStream, String> = if self.desktop.audio_only {
             match audio {
-                Some(a) => {
-                    self.stream_summary = format!("Audio-Only {} kbps", a.bitrate / 1000);
-                    self.video_bitrate = 0;
-                    self.audio_bitrate = a.bitrate;
-                    self.dynamic_range = DynamicRange::Sdr;
-                    self.bit_depth = 8;
-                    self.current_video_height = 0;
-                    mpv.load_audio_only(&a.url, a.content_length, a.bitrate, is_live)
-                }
+                Some(a) => Ok(PlannedStream::AudioOnly {
+                    summary: format!("Audio-Only {} kbps", a.bitrate / 1000),
+                    audio_bitrate: a.bitrate,
+                    url: a.url.clone(),
+                    size: a.content_length,
+                    bitrate: a.bitrate,
+                    is_live,
+                }),
                 None => match s.hls_manifest_url.as_deref() {
-                    Some(hls) => {
-                        self.stream_summary = "Audio-Only HLS".to_owned();
-                        self.video_bitrate = 0;
-                        self.audio_bitrate = 0;
-                        self.dynamic_range = DynamicRange::Sdr;
-                        self.bit_depth = 8;
-                        self.current_video_height = 0;
-                        mpv.load_audio_only(hls, None, 0, true)
-                    }
+                    Some(hls) => Ok(PlannedStream::AudioOnly {
+                        summary: "Audio-Only HLS".to_owned(),
+                        audio_bitrate: 0,
+                        url: hls.to_owned(),
+                        size: None,
+                        bitrate: 0,
+                        is_live: true,
+                    }),
                     None => Err("no playable audio stream found".to_owned()),
                 },
             }
         } else {
-            mpv.set_video_enabled(true);
             match mode {
                 QualityMode::Hls => match s.hls_manifest_url.as_deref() {
-                    Some(hls) => {
-                        self.stream_summary = "HLS stream".to_owned();
-                        self.video_bitrate = 0;
-                        self.audio_bitrate = 0;
-                        self.dynamic_range = DynamicRange::Sdr;
-                        self.bit_depth = 8;
-                        self.current_video_height = 0;
-                        mpv.load(hls, None, 0, None, None, 0, true)
-                    }
+                    Some(hls) => Ok(PlannedStream::Av {
+                        summary: "HLS stream".to_owned(),
+                        video_bitrate: 0,
+                        audio_bitrate: 0,
+                        dynamic_range: DynamicRange::Sdr,
+                        bit_depth: 8,
+                        height: 0,
+                        video_url: hls.to_owned(),
+                        video_size: None,
+                        audio_url: None,
+                        audio_size: None,
+                        is_live: true,
+                    }),
                     None => Err("no HLS manifest on this video".to_owned()),
                 },
                 _ => match pick_video_for_mode(s, mode, hw) {
-                    Ok(Some(v)) => {
-                        self.stream_summary = format!("{} {}p{}", v.codec, v.height, v.fps);
-                        self.video_bitrate = v.bitrate;
-                        self.audio_bitrate = audio_bps;
-                        self.dynamic_range = v.dynamic_range;
-                        self.bit_depth = v.bit_depth;
-                        self.current_video_height = v.height;
-                        mpv.load(
-                            &v.url,
-                            v.content_length,
-                            v.bitrate,
-                            audio.map(|a| a.url.as_str()),
-                            audio.and_then(|a| a.content_length),
-                            audio_bps,
-                            is_live,
-                        )
-                    }
+                    Ok(Some(v)) => Ok(PlannedStream::Av {
+                        summary: format!("{} {}p{}", v.codec, v.height, v.fps),
+                        video_bitrate: v.bitrate,
+                        audio_bitrate: audio_bps,
+                        dynamic_range: v.dynamic_range,
+                        bit_depth: v.bit_depth,
+                        height: v.height,
+                        video_url: v.url.clone(),
+                        video_size: v.content_length,
+                        audio_url: audio.map(|a| a.url.clone()),
+                        audio_size: audio.and_then(|a| a.content_length),
+                        is_live,
+                    }),
                     Ok(None) => match s.hls_manifest_url.as_deref() {
-                        Some(hls) => {
-                            self.stream_summary = "HLS stream".to_owned();
-                            self.video_bitrate = 0;
-                            self.audio_bitrate = 0;
-                            self.dynamic_range = DynamicRange::Sdr;
-                            self.bit_depth = 8;
-                            self.current_video_height = 0;
-                            mpv.load(hls, None, 0, None, None, 0, true)
-                        }
+                        Some(hls) => Ok(PlannedStream::Av {
+                            summary: "HLS stream".to_owned(),
+                            video_bitrate: 0,
+                            audio_bitrate: 0,
+                            dynamic_range: DynamicRange::Sdr,
+                            bit_depth: 8,
+                            height: 0,
+                            video_url: hls.to_owned(),
+                            video_size: None,
+                            audio_url: None,
+                            audio_size: None,
+                            is_live: true,
+                        }),
                         None => Err("no playable video stream found".to_owned()),
                     },
                     Err(e) => Err(e),
                 },
             }
         };
+
+        let playback_ua = s.playback_ua.clone();
+        let result: Result<(String, u64), String> = match plan {
+            Ok(planned) => {
+                let Some(mpv) = &mut self.mpv else {
+                    self.quality = mode;
+                    return;
+                };
+                mpv.set_user_agent(&playback_ua);
+                mpv.set_buffer_profile(self.buffer_profile);
+                mpv.set_loop_file(self.loop_enabled);
+                mpv.set_volume(self.volume);
+                mpv.set_speed(self.speed);
+                mpv.set_loudnorm(self.loudnorm);
+                match planned {
+                    PlannedStream::AudioOnly {
+                        summary,
+                        audio_bitrate,
+                        url,
+                        size,
+                        bitrate,
+                        is_live,
+                    } => {
+                        let res = mpv.load_audio_only(&url, size, bitrate, is_live);
+                        if res.is_ok() {
+                            self.stream_summary = summary;
+                            self.video_bitrate = 0;
+                            self.audio_bitrate = audio_bitrate;
+                            self.dynamic_range = DynamicRange::Sdr;
+                            self.bit_depth = 8;
+                            self.current_video_height = 0;
+                        }
+                        res
+                    }
+                    PlannedStream::Av {
+                        summary,
+                        video_bitrate,
+                        audio_bitrate,
+                        dynamic_range,
+                        bit_depth,
+                        height,
+                        video_url,
+                        video_size,
+                        audio_url,
+                        audio_size,
+                        is_live,
+                    } => {
+                        mpv.set_video_enabled(true);
+                        let res = mpv.load(
+                            &video_url,
+                            video_size,
+                            video_bitrate,
+                            audio_url.as_deref(),
+                            audio_size,
+                            audio_bitrate,
+                            is_live,
+                        );
+                        if res.is_ok() {
+                            self.stream_summary = summary;
+                            self.video_bitrate = video_bitrate;
+                            self.audio_bitrate = audio_bitrate;
+                            self.dynamic_range = dynamic_range;
+                            self.bit_depth = bit_depth;
+                            self.current_video_height = height;
+                        }
+                        res
+                    }
+                }
+            }
+            Err(e) => Err(e),
+        };
+
         match result {
             Ok((uri, stream_epoch)) => {
+                self.quality = mode;
+                self.error = None;
                 let restore = PendingRestore {
                     seek_pos,
                     paused: self.playback.user_paused,
@@ -1251,9 +1379,22 @@ impl YtApp {
                 self.status.phase = self.playback.phase;
             }
             Err(e) => {
-                self.playback.mark_error();
-                self.status.phase = self.playback.phase;
-                self.record_error(AppError::Playback(e));
+                if is_quality_switch
+                    && !matches!(
+                        self.playback.phase,
+                        PlaybackPhase::Idle | PlaybackPhase::Loading | PlaybackPhase::Error
+                    )
+                {
+                    self.quality = prev_quality;
+                    self.status_note = Some(e);
+                } else if self.mpv.is_some() {
+                    self.quality = mode;
+                    self.playback.mark_error();
+                    self.status.phase = self.playback.phase;
+                    self.record_error(AppError::Playback(e));
+                } else {
+                    self.quality = mode;
+                }
             }
         }
     }
@@ -1282,7 +1423,7 @@ impl YtApp {
         self.error = Some(err);
     }
 
-    fn try_schedule_recovery(&mut self, reason: String) {
+    pub(super) fn try_schedule_recovery(&mut self, reason: String) {
         let now = Instant::now();
         if self
             .last_recovery_at
@@ -1292,24 +1433,40 @@ impl YtApp {
         }
         self.last_recovery_at = Some(now);
         self.quick_recoveries = self.quick_recoveries.saturating_add(1);
-        // WIN-FP1-001: a newer user seek (tracked by the player) wins over the stale position
-        // captured when the failure was scheduled, so recovery cannot override newer intent.
-        let resume_pos = crate::mpv::state::recovery_restore_position(
-            self.mpv.as_ref().and_then(|m| m.pending_seek_target()),
-            self.playback.recovery_pos,
-            self.status.time_pos,
-        );
+        // WIN-FP1-001: pending seek (active target) wins over stale recovery_pos or time_pos.
+        let resume_pos = self.playback.effective_recovery_pos(self.status.time_pos);
         if self.quick_recoveries > crate::mpv::state::MAX_RECOVERIES
             || self.watch.is_none()
-            || self
-                .playback
-                .begin_recovery(resume_pos.unwrap_or(self.status.time_pos))
-                .is_none()
+            || self.playback.begin_recovery(resume_pos).is_none()
         {
             self.playback.mark_error();
+            self.status.phase = self.playback.phase;
             self.record_error(AppError::Playback(reason));
         } else {
+            // For non-403 connection outages (e.g. fast TCP refusal windows), space retries 2/3 so
+            // MAX_RECOVERIES (3) spans a ~13s blackout without inflating retry budget.
+            if !reason.contains("403") {
+                let delay = match self.playback.recovery_attempts {
+                    2 => Some(Duration::from_millis(3500)),
+                    3 => Some(Duration::from_millis(7000)),
+                    _ => None,
+                };
+                if let Some(d) = delay {
+                    self.playback.recovery_due = Some(now + d);
+                }
+            }
+            if diagnostics::trace_enabled() {
+                let clean = crate::error::sanitize_log_text(&reason, 120);
+                println!(
+                    "TRACE_RECOVERY attempt={}/{} target={:.2} paused={} reason={clean}",
+                    self.playback.recovery_attempts,
+                    crate::mpv::state::MAX_RECOVERIES,
+                    resume_pos,
+                    self.playback.user_paused
+                );
+            }
             self.error = None;
+            self.status.phase = self.playback.phase;
         }
     }
 
@@ -1380,20 +1537,6 @@ impl YtApp {
     pub(super) fn handle_mpv_signals(&mut self, signals: &[MpvSignal]) {
         let prev_phase = self.playback.phase;
         for sig in signals {
-            if matches!(sig, MpvSignal::PlaybackRestart)
-                && let Some((label, t0)) = self.bench_pending.take()
-            {
-                println!(
-                    "BENCH_SETTLED op={} latency_ms={} time_pos={:.2} summary=\"{}\" hw={} aid={} acodec={}",
-                    label,
-                    t0.elapsed().as_millis(),
-                    self.status.time_pos,
-                    self.stream_summary,
-                    self.status.hwdec_current,
-                    self.status.aid,
-                    self.status.audio_codec,
-                );
-            }
             if let MpvSignal::HwdecError(msg) = sig
                 && self.hwdec_on
                 && self.playback.hwdec_fallbacks == 0
@@ -1408,17 +1551,18 @@ impl YtApp {
             match self.playback.on_signal(sig, &self.status) {
                 TransitionOutcome::None => {}
                 TransitionOutcome::ApplyRestore => {
-                    if let Some(restore) = self.playback.restore.take()
-                        && let Some(mpv) = self.mpv.as_mut()
-                    {
+                    if let Some(restore) = self.playback.restore.take() {
                         if let Some(pos) = restore.seek_pos {
-                            mpv.seek_absolute(if self.status.duration > 0.0 {
+                            let target = if self.status.duration > 0.0 {
                                 pos.min(self.status.duration)
                             } else {
                                 pos
-                            });
+                            };
+                            self.issue_seek_absolute(target);
                         }
-                        mpv.set_paused(restore.paused);
+                        if let Some(mpv) = self.mpv.as_mut() {
+                            mpv.set_paused(restore.paused);
+                        }
                     }
                     self.playback.sync_from_mpv(&self.status);
                     self.maybe_apply_pending_resume();
@@ -1442,8 +1586,8 @@ impl YtApp {
                         self.last_ended_stream_epoch = self.playback.stream_epoch;
                         self.flush_playback_progress(true);
                         if self.lib.repeat_mode == RepeatMode::One || self.loop_enabled {
+                            self.issue_seek_absolute(0.0);
                             if let Some(mpv) = self.mpv.as_mut() {
-                                mpv.seek_absolute(0.0);
                                 mpv.set_paused(false);
                             }
                         } else {
@@ -1475,11 +1619,20 @@ impl YtApp {
                     }
                 }
                 TransitionOutcome::RecoverableError(msg) => {
-                    let _ = self
+                    let failure = self
                         .mpv
                         .as_ref()
                         .and_then(|m| m.take_stream_failure(self.playback.stream_epoch));
-                    self.try_schedule_recovery(msg);
+                    let reason = match failure {
+                        Some(crate::streams::chunked::StreamFailure::Forbidden) => {
+                            "stream URL expired (HTTP 403)".to_owned()
+                        }
+                        Some(crate::streams::chunked::StreamFailure::Io) => {
+                            "stream connection interrupted".to_owned()
+                        }
+                        None => msg,
+                    };
+                    self.try_schedule_recovery(reason);
                 }
                 TransitionOutcome::FatalError(msg) => {
                     self.playback.mark_error();
@@ -1487,9 +1640,57 @@ impl YtApp {
                 }
             }
         }
+        if let Some(mpv) = self.mpv.as_mut() {
+            if mpv.take_abandoned_seek() {
+                self.playback.pending_seek = None;
+                if let Some(restore) = &mut self.playback.restore {
+                    restore.seek_pos = None;
+                }
+            } else if let Some(mp_seek) = mpv.sync_pending_seek() {
+                if self.playback.pending_seek.is_none() {
+                    self.playback.pending_seek = Some(mp_seek);
+                }
+            } else if self.playback.pending_seek.is_some()
+                && self.playback.restore.is_none()
+                && !self.status.seeking
+                && !self.status.eof_reached
+                && !mpv.has_stream_failure(self.playback.stream_epoch)
+                && crate::mpv::state::seek_reached(
+                    self.playback.pending_seek.as_ref().unwrap(),
+                    self.status.time_pos,
+                    self.status.duration,
+                    self.status.eof_reached,
+                )
+            {
+                self.playback.pending_seek = None;
+                self.playback.switching_quality = false;
+                self.playback.clear_recovery();
+                self.quick_recoveries = 0;
+            }
+        }
         self.playback.sync_from_mpv(&self.status);
         self.maybe_apply_pending_resume();
-        let new_phase = self.playback.phase;
+        let mut new_phase = self.playback.phase;
+        if !self.playback.recovering
+            && !matches!(
+                new_phase,
+                PlaybackPhase::Idle | PlaybackPhase::Error | PlaybackPhase::Ended
+            )
+            && let Some(kind) = self
+                .mpv
+                .as_ref()
+                .and_then(|m| m.take_stream_failure(self.playback.stream_epoch))
+        {
+            let reason = match kind {
+                crate::streams::chunked::StreamFailure::Forbidden => {
+                    "stream URL rejected (HTTP 403)"
+                }
+                crate::streams::chunked::StreamFailure::Io => "stream connection interrupted",
+            };
+            self.try_schedule_recovery(reason.to_owned());
+            self.playback.sync_from_mpv(&self.status);
+            new_phase = self.playback.phase;
+        }
         if prev_phase == PlaybackPhase::Playing && new_phase == PlaybackPhase::Buffering {
             self.rebuffer_count = self.rebuffer_count.saturating_add(1);
             self.rebuffer_started_at = Some(Instant::now());
@@ -1503,18 +1704,31 @@ impl YtApp {
         }
         self.status.phase = new_phase;
         self.status.hwdec_fallbacks = self.playback.hwdec_fallbacks;
-        if !self.playback.recovering
-            && !matches!(
-                new_phase,
-                PlaybackPhase::Idle | PlaybackPhase::Error | PlaybackPhase::Ended
-            )
-            && let Some(crate::streams::chunked::StreamFailure::Forbidden) = self
-                .mpv
-                .as_ref()
-                .and_then(|m| m.take_stream_failure(self.playback.stream_epoch))
+        let mpv_has_failure = self
+            .mpv
+            .as_ref()
+            .is_some_and(|m| m.has_stream_failure(self.playback.stream_epoch));
+        if self.bench_pending.is_some()
+            && self.playback.file_loaded
+            && !self.playback.recovering
+            && !self.playback.switching_quality
+            && !self.playback.has_unsettled_seek()
+            && !self.status.seeking
+            && !self.status.eof_reached
+            && !mpv_has_failure
+            && matches!(new_phase, PlaybackPhase::Playing | PlaybackPhase::Paused)
+            && let Some((label, t0)) = self.bench_pending.take()
         {
-            self.try_schedule_recovery("stream URL rejected (HTTP 403)".to_owned());
-            self.status.phase = self.playback.phase;
+            println!(
+                "BENCH_SETTLED op={} latency_ms={} time_pos={:.2} summary=\"{}\" hw={} aid={} acodec={}",
+                label,
+                t0.elapsed().as_millis(),
+                self.status.time_pos,
+                self.stream_summary,
+                self.status.hwdec_current,
+                self.status.aid,
+                self.status.audio_codec,
+            );
         }
     }
 
@@ -1612,6 +1826,12 @@ impl YtApp {
                     {
                         self.loading_list = false;
                         self.search_cards = cards;
+                        if crate::diagnostics::trace_enabled() {
+                            println!(
+                                "TRACE_DISCOVERY_CACHE kind=search videos={} stale={is_stale}",
+                                self.search_cards.len()
+                            );
+                        }
                         self.lib.offline_notice = Some(if is_stale {
                             "Offline — showing stale cached public search results.".into()
                         } else {

@@ -339,6 +339,9 @@ impl YtApp {
                         self.flush_playback_progress(true);
                     }
                     self.playback.user_paused = next_paused;
+                    if let Some(restore) = &mut self.playback.restore {
+                        restore.paused = next_paused;
+                    }
                     self.status.paused = next_paused;
                     if let Some(mpv) = &self.mpv {
                         mpv.set_paused(next_paused);
@@ -535,18 +538,16 @@ impl YtApp {
                 UiAction::Seek(pos) => {
                     if self.status.seekable
                         && !self.watch.as_ref().is_some_and(|w| w.streams.is_live)
-                        && let Some(mpv) = self.mpv.as_mut()
                     {
-                        mpv.seek_mode(pos, true);
+                        self.issue_seek_mode(pos, true);
                     }
                 }
                 UiAction::ScrubSeek(pos) => {
                     if self.status.seekable
                         && !self.watch.as_ref().is_some_and(|w| w.streams.is_live)
                         && self.last_scrub_seek.elapsed() >= std::time::Duration::from_millis(120)
-                        && let Some(mpv) = self.mpv.as_mut()
                     {
-                        mpv.seek_mode(pos, false);
+                        self.issue_seek_mode(pos, false);
                         self.last_scrub_seek = std::time::Instant::now();
                     }
                 }
@@ -554,9 +555,8 @@ impl YtApp {
                     if self.status.seekable
                         && self.status.duration > 0.0
                         && !self.watch.as_ref().is_some_and(|w| w.streams.is_live)
-                        && let Some(mpv) = self.mpv.as_mut()
                     {
-                        mpv.seek_relative(delta);
+                        self.issue_seek_relative(delta);
                     }
                 }
                 UiAction::ToggleFullscreen => {
@@ -578,9 +578,7 @@ impl YtApp {
                     self.lib.audio_lang_pref = self.audio_lang.clone();
                 }
                 UiAction::UndoSponsorSkip => {
-                    if let Some(position) = self.last_sponsor_skip.take()
-                        && let Some(mpv) = self.mpv.as_mut()
-                    {
+                    if let Some(position) = self.last_sponsor_skip.take() {
                         if let Some(seg) = self
                             .sponsor_segments
                             .iter()
@@ -588,7 +586,7 @@ impl YtApp {
                         {
                             self.sb_undo_span = Some((seg.start, seg.end));
                         }
-                        mpv.seek_absolute(position);
+                        self.issue_seek_absolute(position);
                         self.sponsor_note = None;
                     }
                 }
@@ -596,9 +594,9 @@ impl YtApp {
                     if self.status.seekable
                         && self.watch.as_ref().is_some_and(|w| w.streams.is_live)
                         && let Some(range) = self.status.buffered_ranges.last()
-                        && let Some(mpv) = self.mpv.as_mut()
                     {
-                        mpv.seek_absolute((range.end - 0.5).max(range.start));
+                        let target = (range.end - 0.5).max(range.start);
+                        self.issue_seek_absolute(target);
                     }
                 }
                 UiAction::LoadMoreRelated => self.fetch_more_related(ctx),

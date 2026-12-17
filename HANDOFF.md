@@ -89,3 +89,13 @@ The [fresh Windows release](dist/windows-fp-corrective-220ca9a71bf7/yt-rs.exe) b
 **FP1 VERDICT: FAIL**
 
 **FP2 VERDICT: FAIL**
+
+## Second corrective pass outcome · 2026-12-17
+
+- **Code fixes applied & verified via Windows MSVC build bridge (`D:\trail`):**
+  - **WIN-FP1-001 & WIN-FP1-005:** Direction-aware bounded `seek_reached` + `SEEK_SETTLE_HOLD` (`600ms`), `eof-reached` & `MPV_EVENT_COMMAND_REPLY` tracking, `StreamFailure::Io` recovery handling, spaced non-403 I/O retries (`400ms`, `3500ms`, `7000ms`), `user_paused` & pending-seek preservation across reloads, and clean `BENCH_SETTLED` gating.
+  - **WIN-FP1-006:** `58|59 => 60` fps normalization + non-destructive rollback on failed mid-playback manual quality switches (`self.quality` preserved, `status_note` surfaced).
+  - **WIN-FP2-003:** Deferred startup discovery routes (`Feed`/`Search`/`Remote`) until `StorageEvent::Snapshot` clears the boot privacy latch (or fails safe into private mode on `Snapshot(Err)`), adding `TRACE_DISCOVERY_CACHE` telemetry under `YT_TRACE=1`.
+- **Windows Cargo gates (all exited 0):** `cargo fmt --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings` (`0` warnings), `cargo test --locked` (**165 passed; 0 failed; 0 ignored**), and `cargo build --release --locked`.
+- **Next step on Windows:** Stage `target\release\yt-rs.exe` next to `libmpv-2.dll` and run `.\bench\verify_fp_fixes.ps1` (with `-SeekCases -RelayPort 12799` for fast-refusal, paused fast-refusal, held-connection, and repeated seeks) plus the 4K60 quality-switch spot check per [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md). Live runtime verification remains **PENDING**.
+

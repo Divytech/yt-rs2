@@ -890,7 +890,7 @@ impl eframe::App for YtApp {
             }
         }
 
-        if let Some(mpv) = self.mpv.as_mut()
+        if self.mpv.is_some()
             && self.sponsor_skip
             && self.playback.phase == crate::mpv::state::PlaybackPhase::Playing
             && !self.status.paused
@@ -906,13 +906,18 @@ impl eframe::App for YtApp {
                 .sb_undo_span
                 .is_some_and(|(u0, u1)| pos >= u0 && pos <= u1);
             if !in_undo
-                && let Some((idx, seg)) = self.sponsor_segments.iter().enumerate().find(|(i, s)| {
-                    !self.skipped_segments.contains(i) && pos >= s.start && pos < s.end - 0.3
-                })
+                && let Some((idx, seg)) = self
+                    .sponsor_segments
+                    .iter()
+                    .enumerate()
+                    .find(|(i, s)| {
+                        !self.skipped_segments.contains(i) && pos >= s.start && pos < s.end - 0.3
+                    })
+                    .map(|(i, s)| (i, s.clone()))
             {
                 self.skipped_segments.push(idx);
                 self.last_sponsor_skip = Some(pos);
-                mpv.seek_absolute(seg.end);
+                self.issue_seek_absolute(seg.end);
                 self.sponsor_note = Some(format!(
                     "Skipped {} ({:.0}s -> {:.0}s)",
                     seg.category, seg.start, seg.end
@@ -996,7 +1001,8 @@ impl eframe::App for YtApp {
 
         // WIN-FP1-001: keep supervising a pending seek even when playback is paused or idle, so
         // a lost seek is re-issued after connectivity returns instead of stalling the UI loop.
-        let pending_seek = self.mpv.as_ref().is_some_and(|m| m.pending_seek_active());
+        let pending_seek = self.playback.has_unsettled_seek()
+            || self.mpv.as_ref().is_some_and(|m| m.pending_seek_active());
         if self.playback.phase.is_active() || pending_seek {
             let interval = if pending_seek {
                 Duration::from_millis(200)

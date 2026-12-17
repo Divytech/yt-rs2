@@ -2667,3 +2667,411 @@ fn auto_select_caption_respects_saved_language_without_clobbering() {
     assert_eq!(app.caption_track, Some(0));
     assert_eq!(app.lib.caption_lang_pref.as_deref(), Some("es"));
 }
+
+#[test]
+fn eof_seek_interruption_triggers_recovery_preserving_target_and_pause() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Seek Recovery Test"))),
+    });
+    app.drain_messages(&ctx);
+
+    // Part A (WIN-FP1-001): paused 440s seek interrupted at 48.05s / EOF must preserve 440s & Paused.
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 596.0;
+    app.status.seekable = true;
+    app.status.time_pos = 48.05;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+
+    app.playback.user_paused = true;
+    app.status.paused = true;
+    app.playback.sync_from_mpv(&app.status);
+    assert_eq!(app.playback.phase, PlaybackPhase::Paused);
+
+    app.issue_seek_absolute(440.0);
+    assert!(app.playback.has_unsettled_seek());
+    assert_eq!(app.playback.phase, PlaybackPhase::Seeking);
+
+    // Premature restart at origin must NOT settle the 440s seek.
+    app.handle_mpv_signals(&[MpvSignal::PlaybackRestart]);
+    assert!(app.playback.has_unsettled_seek());
+    assert_eq!(app.playback.phase, PlaybackPhase::Seeking);
+    let eff = app.playback.effective_recovery_pos(app.status.time_pos);
+    assert_eq!(eff, 440.0);
+
+    // Read failure causing keep-open=yes EOF overshoot triggers recovery (never Ended).
+    app.status.eof_reached = true;
+    app.status.time_pos = 596.0;
+    app.handle_mpv_signals(&[MpvSignal::EofReached(true)]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Recovering);
+    assert_eq!(app.playback.recovery_pos, Some(440.0));
+    assert!(app.playback.user_paused);
+
+    // Second recovery attempt reload preserves 440s and paused intent until target actually settles.
+    let restore_pos = app.playback.recovery_pos.take();
+    app.playback.begin_load(
+        "ytchunk://2".into(),
+        2,
+        PendingRestore {
+            seek_pos: restore_pos,
+            paused: app.playback.user_paused,
+        },
+        false,
+        true,
+    );
+    app.status.eof_reached = false;
+    app.status.time_pos = 0.0;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 2,
+            path: "ytchunk://2".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://2".into(),
+        },
+    ]);
+    assert!(app.playback.has_unsettled_seek());
+    let eff = app.playback.effective_recovery_pos(app.status.time_pos);
+    assert_eq!(eff, 440.0);
+
+    app.status.time_pos = 440.2;
+    app.handle_mpv_signals(&[MpvSignal::PlaybackRestart]);
+    assert!(!app.playback.has_unsettled_seek());
+    assert_eq!(app.playback.phase, PlaybackPhase::Paused);
+    assert_eq!(app.playback.recovery_attempts, 0);
+
+    // Part B (WIN-FP1-005): 75s seek hitting video duration (634.57s) on read failure triggers recovery, not Ended.
+    app.playback.user_paused = false;
+    app.status.paused = false;
+    app.playback.begin_load(
+        "ytchunk://3".into(),
+        3,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 634.57;
+    app.status.time_pos = 10.0;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 3,
+            path: "ytchunk://3".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://3".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    app.issue_seek_absolute(75.0);
+    app.status.eof_reached = true;
+    app.status.time_pos = 634.57;
+    app.handle_mpv_signals(&[MpvSignal::PlaybackRestart, MpvSignal::EofReached(true)]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Recovering);
+    assert_eq!(app.playback.recovery_pos, Some(75.0));
+}
+
+#[test]
+fn startup_search_waits_for_snapshot_to_enable_offline_cache_unless_private() {
+    use std::sync::atomic::Ordering;
+
+    let ctx = egui::Context::default();
+
+    // Case 1: Normal public profile defers startup search until Snapshot clears boot privacy latch.
+    let dir_pub = TestStorageDir::new("startup_search_pub");
+    {
+        let mut app = YtApp::new_headless_with_storage(&dir_pub.0);
+        app.history[0] = Route::Search("offline rust".into());
+        app.hist_idx = 0;
+        app.activate_route(Route::Search("offline rust".into()), &ctx);
+
+        assert!(app.discovery.deferred_until_snapshot);
+        assert!(app.loading_list);
+        assert!(app.private_mode_flag.load(Ordering::Relaxed));
+        let pre_snap_gen = app.list_gen;
+
+        wait_snapshot_ready(&mut app);
+
+        assert!(!app.discovery.deferred_until_snapshot);
+        assert!(!app.private_mode_flag.load(Ordering::Relaxed));
+        assert!(app.list_gen > pre_snap_gen);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            app.drain_storage_for_test();
+            if app
+                .lib
+                .search_history
+                .iter()
+                .any(|s| s.query == "offline rust")
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let has_hist = app
+            .lib
+            .search_history
+            .iter()
+            .any(|s| s.query == "offline rust");
+        assert!(has_hist);
+
+        app.backend.send_test(BgMessage::SearchCached {
+            epoch: app.account_epoch,
+            gen_id: app.list_gen,
+            query: "offline rust".into(),
+            cards: vec![VideoCard {
+                id: "offlinesrch".into(),
+                title: "Cached Offline Result".into(),
+                ..Default::default()
+            }],
+            is_stale: false,
+        });
+        app.drain_messages(&ctx);
+        assert!(!app.loading_list);
+        assert_eq!(app.search_cards.len(), 1);
+        assert_eq!(app.search_cards[0].id, "offlinesrch");
+        assert!(app.lib.offline_notice.is_some());
+        app.flush_and_shutdown_storage();
+    }
+
+    // Case 2: Profile with persisted private_mode=true keeps cache/history disabled on startup search.
+    let dir_priv = TestStorageDir::new("startup_search_priv");
+    {
+        let mut app = YtApp::new_headless_with_storage(&dir_priv.0);
+        wait_snapshot_ready(&mut app);
+        app.lib.private_mode = true;
+        app.lib.settings_dirty = true;
+        app.flush_dirty_settings(true);
+        app.flush_and_shutdown_storage();
+    }
+    {
+        let mut app2 = YtApp::new_headless_with_storage(&dir_priv.0);
+        app2.history[0] = Route::Search("private startup".into());
+        app2.hist_idx = 0;
+        app2.activate_route(Route::Search("private startup".into()), &ctx);
+        assert!(app2.discovery.deferred_until_snapshot);
+
+        wait_snapshot_ready(&mut app2);
+
+        assert!(!app2.discovery.deferred_until_snapshot);
+        assert!(app2.lib.private_mode);
+        assert!(app2.private_mode_flag.load(Ordering::Relaxed));
+        let has_hist = app2
+            .lib
+            .search_history
+            .iter()
+            .any(|s| s.query == "private startup");
+        assert!(!has_hist);
+
+        app2.backend.send_test(BgMessage::SearchCached {
+            epoch: app2.account_epoch,
+            gen_id: app2.list_gen,
+            query: "private startup".into(),
+            cards: vec![VideoCard {
+                id: "privcached1".into(),
+                title: "Should Stay Blocked".into(),
+                ..Default::default()
+            }],
+            is_stale: false,
+        });
+        app2.drain_messages(&ctx);
+        assert!(app2.search_cards.is_empty());
+        app2.flush_and_shutdown_storage();
+    }
+}
+
+#[test]
+fn quality_switch_failure_preserves_active_playback_and_previous_quality() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+
+    let mut load = mock_watch("5C_HPTJg5ek", "Quality Fallback Video");
+    load.streams.videos.push(MediaFormat {
+        itag: 299,
+        is_video: true,
+        codec: "avc1".into(),
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        bitrate: 4_000_000,
+        content_length: Some(20_000_000),
+        dynamic_range: DynamicRange::Sdr,
+        bit_depth: 8,
+        audio_lang: None,
+        audio_label: None,
+        is_default_audio: false,
+        url: "https://example.invalid/1080p60".into(),
+    });
+    load.streams.audios.push(MediaFormat {
+        itag: 251,
+        is_video: false,
+        codec: "opus".into(),
+        width: 0,
+        height: 0,
+        fps: 0,
+        bitrate: 160_000,
+        content_length: Some(2_000_000),
+        dynamic_range: DynamicRange::Sdr,
+        bit_depth: 0,
+        audio_lang: Some("en".into()),
+        audio_label: Some("English".into()),
+        is_default_audio: true,
+        url: "https://example.invalid/audio".into(),
+    });
+
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(load)),
+    });
+    app.drain_messages(&ctx);
+
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 200.0;
+    app.status.time_pos = 35.0;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    assert_eq!(app.quality, QualityMode::Auto);
+
+    app.apply_actions(
+        vec![UiAction::SelectQuality(QualityMode::Manual {
+            height: 2160,
+            fps: Some(60),
+        })],
+        &ctx,
+    );
+    assert_eq!(app.quality, QualityMode::Auto);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    assert!(app.error.is_none());
+    assert!(app.status_note.is_some());
+}
+
+#[test]
+fn snapshot_error_unblocks_deferred_startup_search_without_hanging() {
+    use std::sync::atomic::Ordering;
+
+    let ctx = egui::Context::default();
+    let dir = TestStorageDir::new("snapshot_err");
+    std::fs::write(dir.0.join("data"), b"blocker").unwrap();
+
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    app.history[0] = Route::Search("blocked snapshot".into());
+    app.hist_idx = 0;
+    app.activate_route(Route::Search("blocked snapshot".into()), &ctx);
+    assert!(app.discovery.deferred_until_snapshot);
+    assert!(app.loading_list);
+
+    wait_snapshot_ready(&mut app);
+
+    assert!(!app.discovery.deferred_until_snapshot);
+    assert!(app.lib.snapshot_ready);
+    assert!(app.lib.discard_watch_progress);
+    assert!(app.private_mode_flag.load(Ordering::Relaxed));
+    assert!(app.lib.storage_notice.is_some());
+    assert!(app.error.is_none());
+}
+
+#[test]
+fn recovery_backoff_spaces_transient_io_outages_and_stops_at_max_recoveries() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Recovery Backoff"))),
+    });
+    app.drain_messages(&ctx);
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+
+    app.issue_seek_absolute(440.0);
+    app.try_schedule_recovery("stream connection interrupted".into());
+    let d1 = app.playback.recovery_due.expect("attempt 1 due");
+    let rem1 = d1.saturating_duration_since(std::time::Instant::now());
+    assert!(rem1 <= std::time::Duration::from_millis(600));
+    assert_eq!(app.playback.recovery_pos, Some(440.0));
+    app.playback.recovering = false;
+
+    app.try_schedule_recovery("stream connection interrupted".into());
+    let d2 = app.playback.recovery_due.expect("attempt 2 due");
+    let rem2 = d2.saturating_duration_since(std::time::Instant::now());
+    assert!(rem2 >= std::time::Duration::from_millis(3000));
+    app.playback.recovering = false;
+
+    app.try_schedule_recovery("stream connection interrupted".into());
+    let d3 = app.playback.recovery_due.expect("attempt 3 due");
+    let rem3 = d3.saturating_duration_since(std::time::Instant::now());
+    assert!(rem3 >= std::time::Duration::from_millis(6500));
+    app.playback.recovering = false;
+
+    // 4th attempt exceeds MAX_RECOVERIES (3) and transitions cleanly to Error.
+    app.try_schedule_recovery("stream connection interrupted".into());
+    assert_eq!(app.playback.phase, PlaybackPhase::Error);
+    assert!(app.error.is_some());
+}

@@ -162,3 +162,25 @@ VERDICT: PASS
 - FP1 remains incomplete because fast-refusal seek recovery fails. FP2 remains incomplete because direct offline search startup fails and acceptance cases remain open despite the verified playlist correction. The original findings are preserved in the updated test documentation.
 
 **VERDICT: FAIL**
+
+## FP1/FP2 second corrective pass (2026-12-17, base `220ca9a71bf7efb31cbcdbe1803e93664f641df6`)
+
+**Root causes fixed:**
+- **WIN-FP1-001 & WIN-FP1-005 (`src/mpv/{state,player}.rs`, `src/app/{state,actions,runner,library}.rs`):**
+  1. `seek_reached()` previously accepted any position `>= target - tol`, confirming unexecuted backward seeks and EOF/duration jumps (`634.57s`) as settled; `evaluate_seek()` now enforces direction-aware bounds against `origin` and `eof_reached`, plus `SEEK_SETTLE_HOLD` (`600ms`) so transient `seeking=false` blips don't emit premature `BENCH_SETTLED`.
+  2. `MpvPlayer` now observes `eof-reached` (`OBS_EOF_REACHED`), tracks `MPV_EVENT_COMMAND_REPLY` on seek commands, preserves `PendingSeek` across premature `EndReason::Eof` read failures, and routes all app seek call sites through `YtApp::issue_seek_mode/absolute/relative`.
+  3. `handle_mpv_signals` now consumes both `StreamFailure::Forbidden` and `StreamFailure::Io` (instead of letting mid-playback I/O refusals drop out silently or fall back to 59.08s), `try_schedule_recovery` spaces non-403 I/O retries (`400ms`, `3500ms`, `7000ms` within `MAX_RECOVERIES = 3`) to span ~13s fast-refusal windows while preserving `user_paused` & `pending_seek`, and `BENCH_SETTLED` is emitted only once fully settled.
+- **WIN-FP1-006 (`src/streams/quality.rs`, `src/api/media_parse.rs`, `src/app/state.rs`):** Normalized `58|59 => 60` fps consistently and updated `load_stream_quality` so a failed mid-playback manual quality switch reverts `self.quality` and shows `status_note` without interrupting active playback or entering `PlaybackPhase::Error`.
+- **WIN-FP2-003 (`src/app/{discovery,library,state}.rs`):** Deferred direct startup discovery (`Route::Feed(_)`, `Route::Search(_)`, `Route::Remote(_, _)`) until `StorageEvent::Snapshot` clears the boot privacy latch (or falls back safely to private mode on `Snapshot(Err)`), enabling both offline `SearchCached` hits (`TRACE_DISCOVERY_CACHE`) and clean online cache warmup without private-session leakage.
+
+**Verification (Windows MSVC host build bridge `D:\trail`):**
+- `cargo fmt --check` — exit 0 (`1.38s`)
+- `cargo check --locked --all-targets` — exit 0 (`3.01s`)
+- `cargo clippy --locked --all-targets -- -D warnings` — exit 0, `0` warnings (`4.18s`)
+- `cargo test --locked` — **165 passed; 0 failed; 0 ignored** (`13.54s` step / `2.62s` runner), including new regressions for `WIN-FP1-001` / `WIN-FP1-005` (paused & EOF overshoot recovery, I/O backoff & `MAX_RECOVERIES`), `WIN-FP1-006` (`59fps -> 60fps` normalization & mid-playback quality failure preservation), and `WIN-FP2-003` (deferred startup search warmup, private-mode isolation, `Snapshot(Err)` fallback).
+- `cargo build --release --locked` — exit 0 (`258.95s`).
+- `bench/verify_fp_fixes.ps1` and `WINDOWS_TEST_PLAN.md` updated with `fp1_seek_paused_fast_refusal`, `fp2_direct_search_warmup`, and `fp2_direct_offline_search`.
+- **Pending live Windows runtime validation:** relay-based `WIN-FP1-001` / `WIN-FP1-005`, offline `WIN-FP2-003`, and interactive 4K60 `WIN-FP1-006` spot checks have NOT yet been executed against the rebuilt Windows `.exe`.
+
+**VERDICT: PASS (Windows Cargo Build, Clippy & 165 Tests; Live Runtime Re-Verification PENDING)**
+

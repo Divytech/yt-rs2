@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::api::{MediaFormat, PlayerStreams};
+use crate::api::{MediaFormat, PlayerStreams, normalize_fps};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum QualityMode {
@@ -61,7 +61,9 @@ pub fn available_quality_variants(streams: &PlayerStreams) -> Vec<(u64, Vec<u64>
     let mut map = std::collections::BTreeMap::<u64, BTreeSet<u64>>::new();
     for v in &streams.videos {
         if v.height >= 144 {
-            map.entry(v.height).or_default().insert(v.fps);
+            map.entry(v.height)
+                .or_default()
+                .insert(normalize_fps(v.fps));
         }
     }
     map.into_iter()
@@ -115,10 +117,14 @@ pub fn pick_video_for_mode(
 
     match mode {
         QualityMode::Manual { height, fps } => {
+            let norm_target = fps.map(normalize_fps);
             let matching: Vec<&MediaFormat> = streams
                 .videos
                 .iter()
-                .filter(|v| v.height == height && fps.is_none_or(|target| v.fps == target))
+                .filter(|v| {
+                    v.height == height
+                        && norm_target.is_none_or(|target| normalize_fps(v.fps) == target)
+                })
                 .collect();
             if matching.is_empty() {
                 let fps_suffix = fps.map_or_else(String::new, |f| format!("@{f}fps"));
@@ -126,9 +132,13 @@ pub fn pick_video_for_mode(
                     "requested {height}p{fps_suffix} is unavailable for this video"
                 ));
             }
-            Ok(matching
-                .into_iter()
-                .max_by_key(|v| (v.fps, hw_codec_rank(&v.codec, hw, false), v.bitrate)))
+            Ok(matching.into_iter().max_by_key(|v| {
+                (
+                    normalize_fps(v.fps),
+                    hw_codec_rank(&v.codec, hw, false),
+                    v.bitrate,
+                )
+            }))
         }
         QualityMode::BestAvailable => Ok(streams.videos.iter().max_by_key(|v| {
             (
@@ -404,5 +414,43 @@ mod tests {
             249
         );
         assert_eq!(available_quality_variants(&s)[0], (2160, vec![60, 30]));
+    }
+
+    #[test]
+    fn manual_2160p60_matches_normalized_59fps_and_rejects_30fps_only() {
+        let mut s = sample_streams();
+        s.videos.retain(|v| v.height != 2160);
+        s.videos
+            .push(vfmt(701, "av01", 2160, 59, 22_000_000, DynamicRange::Sdr));
+        assert_eq!(available_quality_variants(&s)[0], (2160, vec![60]));
+        assert_eq!(
+            pick_video_for_mode(
+                &s,
+                QualityMode::Manual {
+                    height: 2160,
+                    fps: Some(60)
+                },
+                HwProfile::HwSupported
+            )
+            .unwrap()
+            .unwrap()
+            .itag,
+            701
+        );
+
+        s.videos.clear();
+        s.videos
+            .push(vfmt(313, "vp9", 2160, 30, 15_000_000, DynamicRange::Sdr));
+        assert!(
+            pick_video_for_mode(
+                &s,
+                QualityMode::Manual {
+                    height: 2160,
+                    fps: Some(60)
+                },
+                HwProfile::HwSupported
+            )
+            .is_err()
+        );
     }
 }
