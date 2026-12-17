@@ -129,3 +129,21 @@ case ID with the exact observed values.
 **Expected outcome if the fixes hold:** FP2-W03 now ends `more=false` with no error on the
 finite playlist while the long playlist still pages 100->200->300; FP1-W07 lands near 440s after
 the fast-refusal window; repeated seeks resolve to the newest target.
+
+## 6. Windows taskbar progress verification (Phase 7 §7 fix)
+
+Run against a staged Windows release built at or after commit `066863d2600e`:
+
+1. Launch with trace logging in a clean portable folder and open a non-live public video:
+   ```powershell
+   $env:YT_TRACE = "1"
+   .\yt-rs.exe --portable-dir .\tb-verify "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+   ```
+2. Verify `TRACE_TASKBAR` output and visual taskbar state on the main `yt-rs` taskbar icon:
+   - **Startup / Buffering:** `TRACE_TASKBAR event=attached` (plus `event=button_created` when the window button appears) with `hr_state=0x00000000 hr_val=0x00000000`; indeterminate/marquee pulse while loading (`state=1`).
+   - **Active Playback:** steady green progress fill advancing monotonically (`state=2` with increasing `permille`).
+   - **Paused:** amber/yellow paused indicator at the current fill (`state=8`) immediately on pause, returning to green (`state=2`) on resume.
+   - **Seek:** seeking updates both UI timeline and taskbar fill fraction (`permille`).
+   - **Clear conditions:** switching to Private Session, playing a `LIVE` stream, or toggling `Desktop -> Taskbar progress` off clears taskbar progress (`state=0`) and stops updates cleanly.
+   - **Explorer restart resilience:** while playback is active, restarting `explorer.exe` (`Stop-Process -Name explorer -Force`) restores the taskbar progress indicator cleanly without restarting `yt-rs.exe` (`event=button_created` re-applies `desired`).
+   - **Clean exit:** closing `yt-rs.exe` removes progress and exits cleanly with no leftover `WinTaskbarProgress` errors in `yt-rs.log`.

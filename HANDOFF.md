@@ -121,3 +121,9 @@ Reused the hash-matched [Windows release](dist/windows-fp-pass2-1caafead96e3/yt-
 3. Retest fullscreen fade, skeleton and mini reveal timing, and mixed-DPI transitions when the hardware and capture setup allow. The Windows session exercised sidebar resizing, theater transitions, four themes, timeline drag, narrow layout, fullscreen controls and a native PiP window. Leave the deferred FP1 seek issues and playback frame pacing to FP5.
 
 **FP4 VERDICT: FAIL**
+
+## Windows Taskbar Progress Fix outcome (2026-12-17)
+
+- **Code fix (`src/platform/win_shell.rs`, `src/platform/events.rs`):** Moved `ITaskbarList3` ownership to UI-thread `WinTaskbarProgress` inside `DesktopBridge`, resolving the main `HWND` via `EnumThreadWindows`, hooking `TaskbarButtonCreated` (+ `ChangeWindowMessageFilterEx` `MSGFLT_ALLOW`) via `GWLP_WNDPROC` (restored cleanly on `WM_NCDESTROY`/shutdown), gating & re-applying progress on `TaskbarButtonCreated` / Explorer restart, and checking `HRESULT` before caching applied state.
+- **Windows CI (`50092542855`, `066863d2600e`):** Passed `cargo fmt --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**172 passed; 0 failed**), `cargo build --release --locked`, CLI smoke checks, and `Dependency & License Policy Audit`.
+- **Next step on Windows:** Verify the taskbar progress indicator visually on a real Windows desktop per [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §6 (`YT_TRACE=1`, playing/paused/loading/seek/private/Explorer restart). Live Windows runtime verification was NOT run from Linux and remains **PENDING**.

@@ -214,3 +214,22 @@ VERDICT: PASS
 - Verified the audit bundle's 42 entries and CRCs against the staged reports, reviewed evidence and filtered test logs. The executable, portable data and raw session logs are outside the bundle.
 
 **VERDICT: FAIL**
+
+## Windows Taskbar Progress Fix (2026-12-17, commit `066863d2600e`)
+
+- **Root cause (`src/platform/win_shell.rs`, `src/platform/events.rs`):**
+  1. `ITaskbarList3` calls previously ran on the background `"yt-rs-win-shell"` STA thread while `main_hwnd` belonged to the `eframe`/`winit` UI thread, and the hidden `shell_hwnd` never registered or received Explorer's `TaskbarButtonCreated` message (or allowed it via `ChangeWindowMessageFilterEx`).
+  2. `TaskbarProgress::update()` discarded `SetProgressState`/`SetProgressValue` `HRESULT` returns and updated `last_state`/`last_permille` unconditionally, poisoning its state cache if calls fired before taskbar button creation or transient failures occurred (and never re-applying on `TaskbarButtonCreated` / Explorer restart).
+  3. `find_main_app_hwnd` used process-wide `EnumWindows` with a `256`-`u16` buffer and strict `IsWindowVisible` filtering.
+- **Minimal fix:**
+  - Added pure OS-independent `compute_taskbar_state`, `is_main_app_window_title`, and `TaskbarProgressTracker` (`TaskbarButtonCreated` readiness gating, Explorer-restart `on_button_created` cache reset, `HRESULT`-verified `record_result`) plus 3 focused unit tests in `src/platform/win_shell.rs`.
+  - Moved `ITaskbarList3` ownership to UI-thread `WinTaskbarProgress` inside `DesktopBridge`, resolving `main_hwnd` via `EnumThreadWindows(GetCurrentThreadId(), ...)`, registering `RegisterWindowMessageW("TaskbarButtonCreated")` + `ChangeWindowMessageFilterEx(..., MSGFLT_ALLOW, ...)`, initializing UI-thread STA COM, subclassing `GWLP_WNDPROC` (restored cleanly on `WM_NCDESTROY` / `shutdown` / `Drop` without touching `GWLP_USERDATA`), logging first COM/`HRESULT` failures once via `log_warn`, and emitting `TRACE_TASKBAR` diagnostics under `YT_TRACE=1`. Left existing tray, SMTC, hotkeys, notifications, WTS/power hooks, and FP4/FP5 untouched.
+- **Verification (GitHub Actions `Windows CI` run `50092542855`, `066863d2600e`):**
+  - `cargo fmt --check` — exit 0
+  - `cargo check --locked --all-targets` — exit 0 (`35.20s`)
+  - `cargo clippy --locked --all-targets -- -D warnings` — exit 0 (`0` warnings, `8.48s`)
+  - `cargo test --locked` — **172 passed; 0 failed; 0 ignored** (`11.63s`, including all 3 new `platform::win_shell::tests::*` tests)
+  - `cargo build --release --locked` — exit 0 (`3m 15s`, `x86_64-pc-windows-msvc`), plus release CLI smoke (`--version`, `--help`, `--export-diagnostics`) and `Dependency & License Policy Audit` `success`.
+  - **Pending Windows runtime check:** Live visual taskbar progress verification on a real Windows desktop (playing/paused/loading/seek/private/Explorer restart) was NOT executed from Linux and remains **PENDING** per [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §6.
+
+**VERDICT: PASS (Windows CI Build, Clippy & 172 Tests; Live Windows Desktop Visual Check PENDING)**
