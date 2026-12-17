@@ -20,8 +20,6 @@ use eframe::egui;
 
 const DEFAULT_VIDEO: &str = "5C_HPTJg5ek";
 
-compile_error!("intentional build-log check");
-
 // ICO entries in the packaged resource contain PNG images at four sizes.
 fn app_icon() -> Option<egui::IconData> {
     let ico = include_bytes!("../packaging/windows/yt-rs.ico");
