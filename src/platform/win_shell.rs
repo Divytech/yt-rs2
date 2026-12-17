@@ -119,7 +119,9 @@ impl TaskbarProgressTracker {
         }
         let apply_state = self.applied.is_none_or(|p| p.state != self.desired.state);
         let needs_value = matches!(self.desired.state, TASKBAR_NORMAL | TASKBAR_PAUSED);
-        let value_changed = self.applied.is_none_or(|p| p.permille != self.desired.permille);
+        let value_changed = self
+            .applied
+            .is_none_or(|p| p.permille != self.desired.permille);
         let apply_value = needs_value && (apply_state || value_changed);
         if !apply_state && !apply_value {
             return None;
@@ -974,9 +976,10 @@ mod imp {
                 return;
             }
             let valid = UI_TASKBAR.with(|cell| {
-                cell.try_borrow()
-                    .ok()
-                    .is_some_and(|g| g.as_ref().is_some_and(|st| unsafe { IsWindow(st.hwnd) != 0 }))
+                cell.try_borrow().ok().is_some_and(|g| {
+                    g.as_ref()
+                        .is_some_and(|st| unsafe { IsWindow(st.hwnd) != 0 })
+                })
             });
             if valid {
                 return;
@@ -2238,7 +2241,9 @@ mod tests {
         assert!(is_main_app_window_title("yt-rs (Safe Mode)"));
         assert!(is_main_app_window_title("yt-rs (Private Session)"));
         assert!(is_main_app_window_title("Big Buck Bunny — yt-rs"));
-        assert!(is_main_app_window_title("[Audio] Blender Open Movie — yt-rs"));
+        assert!(is_main_app_window_title(
+            "[Audio] Blender Open Movie — yt-rs"
+        ));
         assert!(!is_main_app_window_title("PiP — Big Buck Bunny"));
         assert!(!is_main_app_window_title("PiP — yt-rs"));
         assert!(!is_main_app_window_title(""));
