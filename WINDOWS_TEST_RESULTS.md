@@ -120,3 +120,95 @@ FP1's Windows bridge recorded 132 passing tests after changes to hedged resoluti
 **FP1 VERDICT: FAIL**
 
 **FP2 VERDICT: FAIL**
+
+## Windows Corrective Pass 2 reverification · 2026-12-17
+
+### Source and release identity
+
+- The clean intake checkout was `1caafead96e3a452ca4c54690163c7917497baf0`. Only `HANDOFF.md` differs between its committed tree and the cloud fix `112fc2bf0ca1f9cfa1e5411a02aa4202c297e107`. The temporary CI failure had been reverted. The handoff records a successful Windows bridge build and CI run `50042079814`, with runtime verification pending.
+- On Windows x64 build `26300.10253` with Rust/Cargo `1.100.1`, `cargo build --release --locked` passed in **3m 24s**. The Cargo output timestamp `2026-12-17T12:16:07Z` is later than invocation start `12:12:43Z`. The tested [yt-rs.exe](dist/windows-fp-pass2-1caafead96e3/yt-rs.exe) is **17,395,712 bytes**, SHA-256 `b3e39c86771bf323471367ec9f2abdae26ead2f961286177bdef94fc7bd9d8db`. Its version identifies commit `1caafead96e3a452`, release and `x86_64-pc-windows-msvc`. The staged DLL matches the existing libmpv pin.
+- Formatting, locked all-target check, Clippy with warnings denied, and the locked test suite passed. The local suite reported **169 passed, 0 failed, 0 ignored**. The bridge ledger states 165, while the committed source comparison shows the same corrected source.
+
+### FP1 observations
+
+| Case | Status | Runtime evidence |
+| --- | --- | --- |
+| WIN-FP1-001 · Fast refusal while playing | FAIL | The relay closed 3 existing media tunnels and reset 29 attempts in the 13s outage. All three recovery attempts targeted 440s. Final position was **59.08s**, **Error**, with zero rendering, 14 retries and 2 refreshes. The probe error listed “HTTP 403 / unreachable”; the transport test did not identify an actual HTTP 403. |
+| WIN-FP1-001 · Isolated fast refusal with longer observation | PASS | A separate run closed 4 tunnels, reset 216 attempts and established 11 tunnels after restoration. The seek settled about 21.3s after the request, and the final Playing samples advanced from 459.03s to 460.03s at 59.9 render fps. The run closed at 460.70s with 142 retries and 3 refreshes. This confirms recovery can work under fast refusal without resolving the stock failures. |
+| WIN-FP1-001 · Fast refusal while paused | PASS | The relay closed 4 tunnels, reset 25 attempts and opened 3 media tunnels after restoration. Recovery retained `paused=true`. After render activity at 440s, the final trace held **Paused at 440.00s**, with 14 retries and 3 refreshes. |
+| WIN-FP1-001 · Repeated seeks during fast refusal | FAIL | The relay closed 4 tunnels and reset 37 attempts. The third recovery targeted the new 200s request. A `TRACE_SEEK action=reached` reported 200.00s, but playback finished **Error at 59.08s** with zero rendering, 22 retries and 1 refresh. |
+| WIN-FP1-001 · Stalled connection | PASS | The relay closed 3 tunnels and held 3 new attempts for 9s each. Six new media connections opened after restoration. Final rendered Playing samples advanced from 453.17s to 454.17s at 59.9–60.0 fps. Close reported 454.37s. |
+| WIN-FP1-001 · Pause intent through a held connection | PASS | Playback held Paused at 440.00s until the explicit resume at t=50s. It then rendered through 451.02s at 49.9 fps, closing at 451.98s. The relay closed 3 tunnels, held 2 attempts and opened 6 media tunnels after restoration. |
+| WIN-FP1-005 · Ordinary forward and backward seeks | PASS | Rendered 1080p Playing samples advanced from 75.70s to 81.73s after the forward seek and from 35.75s to 40.77s after the backward seek. |
+| WIN-FP1-005 · Genuine EOF after a near-end link | FAIL | The 141s launch seek on `5C_HPTJg5ek` settled and decoded playback advanced. At ~148.60s against a 148.58s duration the app reported “stream interrupted before reaching target” and retried through attempt 3, even though local history marked the video complete. |
+| WIN-FP1-005 · Genuine EOF in Private Session | PASS | The same near-end URL in an isolated private store rendered Playing at 147.38s and 148.38s, then entered Ended at 148.59s with zero retries and refreshes. The reason for the difference from the public run is unconfirmed. |
+| WIN-FP1-005 · Normal playback to genuine EOF | PASS | In Auto quality a 320×240 public clip rendered from startup through Ended at 18.92s against 18.93s duration. History marked the clip complete. The earlier manual 360p attempt reported the tier unavailable, so it supplied no completion evidence. |
+| WIN-FP1-006 · 4K60 and unavailable-tier handling | PASS | The first-frame summary reported AV1 2160p60. Hardware playback reported 3840×2160 `p010`, 59.9 source fps and an active WASAPI track. The only observed availability notice was for a deliberate 4320p120 selection. The existing 4K stream remained Playing, advancing from 2.59s at the request to 13.85s at close. |
+| Quality switch and playback resume | PASS | The 1080p→720p switch retained the 40.82s timeline position. The first process then saved 86.48s. A new process sought to that saved position, rendered advancing 720p frames, and closed at 94.27s. |
+
+### FP2 observations
+
+| Case | Status | Runtime evidence |
+| --- | --- | --- |
+| WIN-FP2-003 · Online startup warmup and direct offline startup | PASS | Direct online search loaded 42 videos. Reopening the same store through a dead loopback proxy emitted a non-stale cache hit for **42 videos** without a search error. The portable SQLite DB held a search-cache row. |
+| WIN-FP2-003 · Filter refresh | PASS | Selecting Videos online fetched 20 results. The next offline launch loaded the 43-card unfiltered page and an explicit Videos refresh restored the separate 20-card cache entry. The DB had two hashed search-cache rows. |
+| WIN-FP2-003 · Private startup | PASS | Private online search displayed 43 results and wrote zero cache or search-history rows. Private offline startup on a copy of the populated public store served no cached results and its public cache retained one row. |
+| WIN-FP2-003 · Signed-in account isolation | PASS | Both processes showed the signed-in control. The online signed-in search returned results and wrote zero public cache rows. The offline signed-in search reported a request error and served zero cached pages despite a warmed public row being present. That public row remained in the test DB. |
+| WIN-FP2-001 · Finite and long playlists | PASS | The finite playlist returned 16 with `more=false` in both cases, including the More hook. The long playlist returned **100 → 200 → 300** and retained its continuation. |
+
+### Evidence
+
+- Supplied `bench/verify_fp_fixes.ps1 -SeekCases` exited 1 with `FAILED=fp1_seek_fast_refusal,fp1_seek_repeated`. Its `RESULTS=` directory is `target/fp-fix-verify-1797509792951/`. Five discovery cases and the paused seek passed the supplied assertions. The transport relay started its clock when each portable seek fixture appeared and recorded reconnects independently of the app.
+- Supplemental traces, test-only harnesses, relay counts and synthetic stores are under `target/windows-fp-pass2-1caafead96e3/`. The check used the last player phase, final position and render progression alongside the benchmark outputs. The relay changed only the test connection, with TLS forwarded intact.
+
+### Issue and phase verdicts
+
+| Issue | Verdict |
+| --- | --- |
+| WIN-FP1-001 | FAIL. Playing fast refusal and repeated seeks still failed in the supplied suite. Recovery passed in the extended fast-refusal and held-connection variants. |
+| WIN-FP1-005 | FAIL. Ordinary seeking and normal EOF passed, but the non-private near-end scenario entered recovery at a genuine completion. |
+| WIN-FP1-006 | PASS. 4K60 reporting and genuine unavailable-tier handling passed. |
+| WIN-FP2-003 | PASS. Online warmup, offline startup and filter, private behavior and signed-in isolation passed. |
+
+The FP2 verdict covers the requested Corrective Pass 2 scope. Unrelated historical acceptance gaps, including upstream HTTP fault coverage and OS-level storage fault tests, remain in the prior records.
+
+**FP1 VERDICT: FAIL**
+
+**FP2 VERDICT: PASS**
+
+## FP4 Windows UI, motion and accessibility verification
+
+2026-12-17 · FP4 implementation `bd95013` · tested Windows release `1caafead96e3a452ca4c54690163c7917497baf0`
+
+The FP4 handoff records Linux visual checks and headless tests for the shared-element morphs, 150ms entrance effects, 220ms morph window, thumbnail carry-over, and focus-driven scrolling. This Windows run exercised those paths through the native application. The source is unchanged from the previously verified release, so the run reused [yt-rs.exe](dist/windows-fp-pass2-1caafead96e3/yt-rs.exe) as requested. Its SHA-256 is `b3e39c86771bf323471367ec9f2abdae26ead2f961286177bdef94fc7bd9d8db`, identical to `target/release/yt-rs.exe`. The prior locked release build passed. No new release build ran.
+
+All runtime actions targeted an isolated signed-out test instance on Windows build `26300.10253`, one detected 1920×1200 display, and 96 DPI. Captures affected by another window overlapping the test instance were discarded. The audit archive includes reviewed evidence from the isolated instance, and omits recorded user sessions and portable databases.
+
+| Case | Outcome | Expected and observed |
+| --- | --- | --- |
+| FP4-W01 · Card-to-Watch morph and cached thumbnail | FAIL | The Blender Search card expanded into the Watch viewport before decoded 720p playback. At about 40–50ms, the moving cached thumbnail and the full-size copy of the same thumbnail were both visible. The duplicate disappeared when the route settled. Stats for Nerds thumbnail-cache counters were unverified. See `card-to-watch-frames.png` and `WIN-FP4-001`. |
+| FP4-W02 · Mini-player and reduced motion | PASS | The browse bar displayed the current paused video texture. Clicking its thumbnail returned to Watch with intermediate frames. With Reduce motion enabled, the same return showed one visible change across 15 captures. See `mini-to-watch-clean.gif` and `mini-reduced-motion.gif`. The card-to-Watch reduced-motion variant remains unverified. |
+| FP4-W03 · Theater and sidebar | PASS | Theater expanded the viewport and removed the Related rail, then restored both. Each direction had 11 observed visual changes. The Home control in the wide sidebar changed width from 178px to 36px and back to 178px. |
+| FP4-W04 · Route transitions | PASS | The captured return to Search displayed intermediate content frames and populated the results view. The Search grid responded to scroll input. |
+| FP4-W05 · Timeline and controls | PASS | A real held drag moved the thumb and committed the paused position at **356.31s** of 634.57s. The preview showed a timestamp. Native playback, pause, seek, and render surface remained usable across view changes. |
+| FP4-W06 · Thumbnail storyboard previews | NOT TESTED | FP4 implements timestamp and chapter labels. Storyboard thumbnails are listed as unimplemented. The sample established timestamp preview, with chapter-title preview unverified. |
+| FP4-W07 · Responsive layout and scrolling | PASS | Search wheel input advanced the rendered grid. At a 540×490 outer window, the 524×451 client used an icon rail, single-column Search, and wrapped Watch controls. The captured first Watch view cuts the bottom row at its scroll boundary. |
+| FP4-W08 · Theme controls | PASS | Light, Dark, Black and Follow system changed the same Settings surface. The sampled background RGB values were `249,249,251`, `19,20,23`, `0,0,0` and `19,20,23` respectively. |
+| FP4-W09 · Fullscreen and PiP | PASS | Fullscreen changed the outer window from 1256×799 to 1920×1200. Escape restored the window. A separate 480×270 PiP window displayed the same paused video frame. The fullscreen fade and video-overlay contrast were not independently established. |
+| FP4-W10 · Keyboard order and accessible names | FAIL | Native Tab moved from the populated Edit field through Clear search, Search, Paste and open link, Account, Home and Subscriptions. The Search Edit exposed an empty UIA Name and HelpText. See `WIN-FP4-002`. |
+| FP4-W11 · Comment focus scroll | PASS | Requesting native focus for Load more comments moved it from screen y=3132 to y=513 inside the viewport. The OS focus query did not confirm that the button retained focus afterward. Keyboard activation and virtualized offscreen card traversal remain unverified. |
+| FP4-W12 · Windows Narrator spoken sample | PASS | The user reported clear announcement of focused labels during the requested native sample. Exact utterances and a full Home/Watch/Settings traversal were unrecorded. The populated Search UIA naming defect remains open. |
+| FP4-W13 · Mixed-DPI monitor moves | BLOCKED | The host had one detected monitor at 96 DPI. Main-window and PiP transitions between monitors could not run. |
+| FP4-W14 · UI responsiveness and settled CPU | PASS | An 8.057s settled Search sample used 0.0000 process CPU seconds at the Windows counter resolution. Theater's distinct visual changes ended near 180ms entering and 160ms reversing in the sampled replay. These figures describe visible UI updates, not playback FPS. |
+| FP4-W15 · Unisolated animation edges | NOT TESTED | Exact fullscreen fade timing, skeleton-to-content fade timing, and the standalone mini reveal animation were not established separately. Loading placeholders, populated results, and the functional mini bar were observed. |
+| FP4-W16 · Interrupted morph and rapid card changes | NOT TESTED | Two timed sequences posted input at 0/120ms and 0/87/205ms. The displayed end routes stayed on Watch, and a later standalone Back click also left Watch visible. The harness could not establish the intended route changes or activation of each target, so latest-card selection and interruption acceptance remain unverified. |
+| FP4-W17 · Single-display scaling and repaint counter | NOT TESTED | The native UI was exercised at 100% scaling. The 125% and 150% settings and the Stats for Nerds repaint counter were unverified. The idle process CPU sample is recorded separately. |
+
+### Artifact cleanup and evidence
+
+- Recycled the EXE and DLL payloads from the two superseded FP validation stages after checking their historical hashes and confirming they were idle. The current stage, published packaging fixtures, test logs and portable data were preserved.
+- `dist/fp4-windows-audit-1caafead96e3.zip` contains these reports, the FP4 checklist, reviewed screenshots, short GIFs and sanitized runtime and gate logs.
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` passed on Windows. The test run reported 169 passed, 0 failed and 0 ignored.
+- WIN-FP1-001, WIN-FP1-005 and playback frame-pacing optimization remain deferred to FP5. No implementation code changed.
+
+**FP4 VERDICT: FAIL**

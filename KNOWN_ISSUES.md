@@ -90,3 +90,24 @@ The [corrective runtime report](WINDOWS_TEST_RESULTS.md#corrective-build-regress
 | `WIN-FP2-001` | Medium | **Closed for the reported Windows regression.** Both finite cases stayed at 16 items with `more=false` and no error. The long playlist paged 100→200→300. The full stock suite and the parser's terminal-payload test passed. |
 | `WIN-FP2-002` | Medium | **Partially verified.** A native Windows backup/restore and JSON export/import passed with isolated synthetic data. Disk-full and process termination during a real write remain open. |
 | `WIN-FP2-003` | Medium | **Code fix complete; Windows runtime re-verification PENDING.** Startup `Route::Feed`/`Search`/`Remote` now defer until `StorageEvent::Snapshot` clears the boot privacy latch (or fall back safely on `Snapshot(Err)`), enabling both offline `SearchCached` lookup and online cache warmup (`startup_search_waits_for_snapshot_to_enable_offline_cache_unless_private` & `snapshot_error_unblocks_deferred_startup_search_without_hanging` pass). |
+
+### Windows Corrective Pass 2 runtime status
+
+The [Pass 2 results](WINDOWS_TEST_RESULTS.md) record the Windows x64 release at `1caafead96e3`, which matches the cloud corrective code.
+
+| ID | Severity | Outcome and evidence |
+| --- | --- | --- |
+| `WIN-FP1-001` | Medium | **FAIL, open.** Playing fast refusal and repeated seeks ended Error at 59.08s in the supplied suite. In the repeated case the latest target changed to 200s, and one seek event reported that target reached before position fell back. An isolated fast-refusal run recovered to 460.70s. Paused fast refusal held at 440s. Held-connection runs recovered and a paused run resumed only after the explicit command. |
+| `WIN-FP1-005` | Medium | **FAIL, open.** Ordinary 75s and 35s seeks and a private near-end completion passed. Public playback from the 141s mark of `5C_HPTJg5ek` marked local history complete but scheduled recovery around 148.60s on a 148.58s video. The branch that treated this final transition as interrupted remains undetermined. |
+| `WIN-FP1-006` | Low | **PASS, closed for the reported issue.** Native AV1 2160p60 reported 59.9 source fps at 3840×2160 with 10-bit output. The deliberately unavailable 4320p120 request produced the expected notice while the 4K stream kept rendering. |
+| `WIN-FP2-003` | Medium | **PASS, closed for the reported issue.** Direct online search warmed 42 results, direct offline startup read the same 42, and an explicit offline Videos filter read its 20 cached items. Private search wrote no search cache or history. The signed-in online search wrote no public cache and the signed-in offline search left the existing public cache row unused and intact. |
+
+### FP4 Windows runtime findings
+
+See [the verification matrix and archive location](WINDOWS_TEST_RESULTS.md#fp4-windows-ui-motion-and-accessibility-verification).
+
+| ID | Severity | Status, reproduction and evidence |
+| --- | --- | --- |
+| `WIN-FP4-001` | Low | **Confirmed.** Search for Big Buck Bunny and click the visible Blender result with motion enabled. At about 40–50ms in `card-to-watch-frames.png`, the moving thumbnail overlays a full-size copy of the same art. The duplication clears when the viewport settles. |
+| `WIN-FP4-002` | Medium | **Confirmed in UI Automation.** Enter a Search query, focus the populated header Edit and inspect its UIA properties. Both Name and HelpText are empty, although adjacent controls have names. The user reported clear Narrator speech in the prompted sample. The precise Search-field utterance was unrecorded. |
+| `WIN-FP4-003` | Low | **Coverage gap.** The native Load more comments focus request brought the button into view, but retained OS focus and a keyboard-only activation were unverified. Mixed-DPI monitor moves and a broader Narrator audit also remain open. |

@@ -184,3 +184,33 @@ VERDICT: PASS
 
 **VERDICT: PASS (Windows Cargo Build, Clippy & 165 Tests; Live Runtime Re-Verification PENDING)**
 
+
+## Windows FP1/FP2 Corrective Pass 2 reverification (2026-12-17)
+
+- The checkout was clean at `1caafead96e3a452ca4c54690163c7917497baf0`. A tree diff against cloud fix `112fc2bf0ca1f9cfa1e5411a02aa4202c297e107` showed only `HANDOFF.md`; the later CI failure-log experiment was reverted. Source, lockfile, build inputs and supplied test script match the completed corrective changes. The handoff records 165 passing Windows tests and a successful Windows CI build. Live runtime was pending.
+- Started a new `cargo build --release --locked` at `2026-12-17T12:12:43Z`. Runtime coverage will check decoded progression and final state independently of the benchmark settlement marker.
+- Formatting, locked all-target check, and Clippy passed with exit 0. `cargo test --locked` passed 169, failed 0 and ignored 0 (2.87s). The local count is four higher than the bridge ledger. The tested tree comparison shows no source difference, and the targeted EOF, quality, startup cache and privacy regressions are present in the local result.
+- Fresh release built in 3m 24s. `dist/windows-fp-pass2-1caafead96e3/yt-rs.exe` is 17,395,712 bytes, SHA-256 `b3e39c86771bf323471367ec9f2abdae26ead2f961286177bdef94fc7bd9d8db`. Stage and Cargo output hashes match and the DLL matches its pin. `--version` reports `1caafead96e3a452`, release, `x86_64-pc-windows-msvc`. Started the supplied Windows suite, native quality check, and isolated private-search check.
+- Native 4K sample reported `av01 2160p60` and decoded 3840×2160 `p010` at 59.9 source fps. The only observed availability notice was for the deliberate 4320p120 request. The app remained Playing and advanced from 2.59s at that request to 13.85s at close. A private online search returned 43 cards and wrote zero cache or search-history rows, with SQLite quick checks passing.
+- The unchanged stock suite passed all five browse/cache cases. The finite playlist stayed at 16 with no continuation, the long playlist paged 100→200→300, and direct offline startup retrieved all 42 warmed cards. An explicit offline filter recovered 20 cached cards. Private offline startup emitted no cache hit and the copied public cache retained its one row.
+- Stock relay outcomes were mixed. The paused seek finished Paused at 440.00s with fresh render activity around the target. The playing fast-refusal and repeated-seek cases failed. Direct normal seeks, a 1080p→720p switch and resume had decoded progression through their target positions. A near-end URL showed an unexpected recovery at the video's duration, so follow-ups exercise normal EOF with reduced enrichment and without a launch seek.
+- Held-connection playback rendered through 454.17s at 60 fps and closed at 454.37s. The held paused case stayed at 440.00s until the explicit Resume and then rendered through 451.02s. The independent extended fast-refusal run closed at 460.70s; the supplied playing and repeated fast-refusal cases both remained Error at 59.08s. The stock suite exited 1 with `FAILED=fp1_seek_fast_refusal,fp1_seek_repeated`.
+- The public near-end run triggered recovery at the duration. The same URL in Private Session ended at 148.59s, and a full short clip ended at 18.92s with history marked complete. Signed-in search isolation passed with user-provided login: the online test wrote zero public cache rows and the offline test served no cached page from its existing public row.
+- Appended detailed results and issue status in WINDOWS_TEST_RESULTS.md, KNOWN_ISSUES.md and HANDOFF.md. No implementation files changed. Final fmt, locked check, Clippy and locked tests exited 0 (169 passed, 0 failed, 0 ignored). Cargo, staged and supplied-suite copies shared the documented SHA-256. Final signed-out finite-playlist smoke returned 16 items and `more=false`, exit 0 in 8.40s. Document whitespace check passed.
+
+- FP1: FAIL. WIN-FP1-001 and WIN-FP1-005 stay open. WIN-FP1-006 passed.
+- FP2: PASS for the requested corrective scope. WIN-FP2-003 and the playlist regression passed. Prior out-of-scope acceptance gaps remain recorded.
+
+**VERDICT: FAIL**
+
+## FP4 targeted Windows runtime validation (2026-12-17)
+
+- Verified existing Windows MSVC release `dist/windows-fp-pass2-1caafead96e3/yt-rs.exe` at `1caafead96e3a452ca4c54690163c7917497baf0`. The executable and Cargo output both match the recorded SHA-256 `b3e39c86771bf323471367ec9f2abdae26ead2f961286177bdef94fc7bd9d8db`. The sibling DLL matches its pin and the build inputs have no changes against HEAD. Reused the binary under the user's build instruction. Began the FP4 checklist using a separate signed-out portable store and one 1920×1200 display.
+- Recycled the hash-verified EXE and libmpv DLL in each of the two obsolete FP validation stages (`windows-fp1-fp2-bd95013c4d03` and `windows-fp-corrective-220ca9a71bf7`). The current stage, packaged releases, old logs and portable data were preserved.
+- Initial gates passed with 169 tests. The signed-out Search view loaded 44 cards. The card-to-Watch capture showed the matching cached thumbnail before decoded 720p frames arrived. A separate 8.057s settled Search sample measured 0.0000 process CPU seconds at the host counter resolution.
+- Native testing covered theater and sidebar transitions, mini-player return with Reduce motion on and off, themes, narrow layout, fullscreen/PiP, Tab order and focus-driven scrolling. The timeline drag committed at 356.31s. The user-assisted Narrator sample reported clear focused labels.
+- Confirmed `WIN-FP4-001`, a duplicate thumbnail during the card morph, and `WIN-FP4-002`, an unnamed populated Search input in UI Automation. The interruption attempts did not establish the intended route sequence. Mixed-DPI moves were blocked, and the matrix records the remaining timing and accessibility coverage gaps.
+- Updated `WINDOWS_TEST_RESULTS.md`, `KNOWN_ISSUES.md` and `HANDOFF.md`. Final format, Clippy and locked tests passed with 169 tests, zero failures and zero ignored. Prepared the handoff reports and reviewed native evidence for `dist/fp4-windows-audit-1caafead96e3.zip`.
+- Verified the audit bundle's 42 entries and CRCs against the staged reports, reviewed evidence and filtered test logs. The executable, portable data and raw session logs are outside the bundle.
+
+**VERDICT: FAIL**

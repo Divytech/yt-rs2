@@ -2,7 +2,7 @@
 
 2026-12-17 · branch `fix/fp1-fp2-corrective` (from `220ca9a`)
 
-The [Windows corrective regression outcome](#windows-corrective-regression-outcome) below supersedes the pending Windows status in this Linux handoff.
+The [FP4 Windows outcome](#fp4-windows-outcome) has the current UI validation. The [Corrective Pass 2 Windows follow-up](#corrective-pass-2-windows-runtime-follow-up) preserves the prior FP1 and FP2 verdicts.
 
 This handoff supersedes the previous one for the three corrective fixes. The prior runtime
 report ([WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md)) is preserved as evidence and is not
@@ -98,3 +98,26 @@ The [fresh Windows release](dist/windows-fp-corrective-220ca9a71bf7/yt-rs.exe) b
   - **WIN-FP2-003:** Deferred startup discovery routes (`Feed`/`Search`/`Remote`) until `StorageEvent::Snapshot` clears the boot privacy latch (or fails safe into private mode on `Snapshot(Err)`), adding `TRACE_DISCOVERY_CACHE` telemetry under `YT_TRACE=1`.
 - **Windows Cargo gates (all exited 0):** `cargo fmt --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings` (`0` warnings), `cargo test --locked` (**165 passed; 0 failed; 0 ignored**), and `cargo build --release --locked`. GitHub Actions Windows CI run `50042079814` (`112fc2bf0ca1`) also completed with `success` across both `Build, Lint & Test (Windows x64)` and `Dependency & License Policy Audit`.
 - **Next step on Windows:** Stage `target\release\yt-rs.exe` next to `libmpv-2.dll` and run `.\bench\verify_fp_fixes.ps1` (with `-SeekCases -RelayPort 12799` for fast-refusal, paused fast-refusal, held-connection, and repeated seeks) plus the 4K60 quality-switch spot check per [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md). Live runtime verification remains **PENDING**.
+
+## Corrective Pass 2 Windows runtime follow-up
+
+The [Pass 2 report](WINDOWS_TEST_RESULTS.md) records a fresh [Windows release](dist/windows-fp-pass2-1caafead96e3/yt-rs.exe) at `1caafead96e3` and 169 passing local tests. The source tree matches cloud fix `112fc2b`. The supplied suite passed five discovery cases and the paused fast-refusal case. It failed playing fast refusal and repeated seeks.
+
+1. **WIN-FP1-001 remains open.** Reproduce both failed fast-refusal cases. Final Error at 59.08s followed a preserved recovery target, and the repeated case even reported 200s reached before falling back. Compare actual reconnect and final decoded position with the successful isolated fast-refusal run, paused case and held-connection runs.
+2. **WIN-FP1-005 remains open.** Repeat the public near-end `5C_HPTJg5ek?t=141s` case and compare it with the private run that ended at 148.59s. The public run triggered recovery at the duration after saving a completed history row. Ordinary seeks and resume passed.
+3. **WIN-FP1-006 passed.** The 4K60 playback and true unavailable-tier handling both worked. Repeat them alongside resolved seek fixes as a focused Windows regression check.
+4. **WIN-FP2-003 passed.** Direct startup, offline filter, private isolation and signed-in cache isolation all passed. The finite and long playlist regressions also passed.
+
+**FP1 VERDICT: FAIL**
+
+**FP2 VERDICT: PASS** for the requested Corrective Pass 2 scope.
+
+## FP4 Windows outcome
+
+Reused the hash-matched [Windows release](dist/windows-fp-pass2-1caafead96e3/yt-rs.exe) at `1caafead96e3`. The [Windows test results](WINDOWS_TEST_RESULTS.md) and `dist/fp4-windows-audit-1caafead96e3.zip` contain the matrix and captured evidence. No implementation changes were made.
+
+1. Reproduce `WIN-FP4-001` from the Blender search result. The captured morph briefly shows duplicate thumbnail art before settling. Repeat the card transition and mini-player return with both motion settings. Confirm Back changes the route in the starting test state before attempting the interrupted return and rapid card switching. The posted-input sequences did not establish these acceptance cases.
+2. Reproduce `WIN-FP4-002` with a populated Search field and verify the UIA name and spoken label. Repeat keyboard focus through Load more comments and test activation. A short user-assisted Narrator check passed with clear focused labels.
+3. Retest fullscreen fade, skeleton and mini reveal timing, and mixed-DPI transitions when the hardware and capture setup allow. The Windows session exercised sidebar resizing, theater transitions, four themes, timeline drag, narrow layout, fullscreen controls and a native PiP window. Leave the deferred FP1 seek issues and playback frame pacing to FP5.
+
+**FP4 VERDICT: FAIL**
