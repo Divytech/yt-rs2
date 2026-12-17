@@ -1,0 +1,117 @@
+# Windows validation plan for the FP1/FP2 corrective pass
+
+2026-12-17 · branch `fix/fp1-fp2-corrective` (built from `220ca9a`)
+
+This plan validates the three corrective fixes on real Windows hardware:
+
+- **WIN-FP2-001** — false continuation on complete finite playlists (root cause: live playlist
+  responses no longer use `playlistVideoListRenderer`; YouTube still appends a trailing
+  `continuationItemViewModel` whose token returns an empty terminal response).
+  Fix: `src/api/discovery.rs` treats a valid-but-empty continuation response as a terminal page
+  and drops the continuation when the parsed items already cover the header's advertised
+  `numVideosText` total.
+- **WIN-FP1-001** — a seek issued during a CDN outage is lost. Fix: `MpvPlayer` tracks the
+  latest pending seek target (`mpv/state.rs` `PendingSeek`) and re-issues it with bounded
+  backoff whenever `libmpv` goes idle short of the target; recovery reloads restore to the
+  pending target instead of the stale failure-time position.
+- **WIN-FP1-004** — `docs/RELEASE.md` dependency matrix now documents the validated trusted
+  yt-dlp path policy (absolute `YT_YTDLP_PATH` override or exe-sibling; no ambient `PATH`).
+
+The Windows agent only builds, runs and records. No source edits are expected. All commands
+run from the repository root in PowerShell 5.1+.
+
+## 1. Build gates (run first, record actual exit codes and durations)
+
+```powershell
+cargo fmt --check
+cargo check --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --release --locked
+```
+
+Expected on this branch: all five exit 0; `cargo test --locked` reports **160 passed, 0 failed**
+(149 Linux baseline + 11 new regression tests; a platform-specific count difference of 1 vs the
+previous Windows run is expected). Stage the release next to the pinned `libmpv-2.dll` exactly as
+in the previous run (see `dist/windows-fp1-fp2-bd95013c4d03/` for the prior layout) and record
+the exe SHA-256 and `--version` output.
+
+## 2. Automated FP1/FP2 regression suite (no relay needed)
+
+```powershell
+.\bench\verify_fp_fixes.ps1 -ExePath .\target\release\yt-rs.exe
+```
+
+The script stages its own portable copy and asserts per case (logs under
+`target\fp-fix-verify-<ts>\`):
+
+| Case | What it proves | PASS criteria (asserted by the script) |
+| --- | --- | --- |
+| `fp2_finite_playlist` | WIN-FP2-001 primary fix | `TRACE_DISCOVERY ... videos=16 ... more=false` on the first page, exit 0, no `unrecognized continuation` |
+| `fp2_finite_loadmore` | WIN-FP2-001 fallback path | after a Load More press the page ends `more=false`, no parse error, no error toast |
+| `fp2_long_playlist` | legitimate pagination preserved | pages `videos=100` -> `200` -> `300`, final `more=true`, exit 0 |
+
+The script exits 1 and prints `FAILED=<cases>` if any assertion fails. Record the summary lines
+and attach the three `.log` files.
+
+## 3. Seek-recovery cases (relay required)
+
+Start the process-local HTTPS CONNECT relay used for the previous validation (loopback, TLS
+forwarded, no decryption). It must be able to, per case:
+
+- **Fast refusal (FP1-W07 regression):** during an outage window from t=19s to t=32s, close
+  existing media (`*.googlevideo.com`) tunnels immediately and refuse (RST) every new media
+  CONNECT attempt. Non-media hosts keep flowing.
+- **Stalled connection (FP1-W08 regression):** same window, but hold each new media CONNECT for
+  9s instead of refusing.
+
+With the relay listening on `127.0.0.1:12799`, run:
+
+```powershell
+.\bench\verify_fp_fixes.ps1 -ExePath .\target\release\yt-rs.exe -SeekCases -RelayPort 12799
+```
+
+This appends two automated cases (both open `https://youtu.be/aqz-KE-bpKQ?t=15s` through the
+relay and assert on the final `TRACE t=<pos>s` samples):
+
+| Case | Steps | PASS criteria |
+| --- | --- | --- |
+| `fp1_seek_fast_refusal` | seek to 440s at t=20s, close at t=50s | exit 0 and final position in `[435, 470]` — the 440s seek lands after connectivity returns instead of staying paused near 48s |
+| `fp1_seek_repeated` | seek 440s at t=20s, seek 200s at t=25s, close at t=50s | exit 0 and final position in `[195, 235]` — the latest seek target wins |
+
+For the stalled-connection variant, repeat `fp1_seek_fast_refusal` while the relay is in
+hold-each-attempt-9s mode (the same automated assertion applies; the previously observed
+445.05s-style recovery must remain). Note in the results whether the relay was in fast-refusal
+or stalled mode for each run.
+
+**Manual evidence to capture for all three seek cases:** the last 20 `TRACE t=` lines, any
+`BENCH_SETTLED op=seek` line, `retries=` / `refreshes=` counters from the final TRACE line, and
+the UI phase shown at close. A run that ends paused at a pre-seek position (~48s) with the seek
+target unreached is a FAIL even if the exit code is 0.
+
+## 4. Regression checks (re-run of previously passing acceptance)
+
+Repeat the locked-gate scenarios from the previous validation that interact with the changed
+code paths, using the same procedures as `WINDOWS_TEST_RESULTS.md`:
+
+1. **Playback:** manual seek via timeline drag (no outage), quality/source switch on the same
+   timeline, automatic resume on reopen (`?t=79s` style), queue Next/Previous navigation.
+2. **Authentication:** sign-in via WebView2, fresh-process persistence, sign-out (with user
+   approval), signed-in read views.
+3. **Data integrity:** queue order/duplicate persistence across restart, private-session
+   write suppression, storage quick checks on the native fixture, portable restart.
+4. **Browse suite (broad smoke):** `.\bench\verify_phase6.ps1 -ExePath <staged exe> -Suite browse`
+   — all eight cases must behave as recorded previously; `playlist.log` is the FP2 evidence.
+
+## 5. Recording results
+
+Append a dated section to `WINDOWS_TEST_RESULTS.md` (do not rewrite prior evidence) with: build
+hash and exe SHA-256, the five gate results, the automated suite summaries (including
+`RESULTS=` and `FAILED=`/`ALL_PASS` lines), the seek-case TRACE evidence, and the §4 spot checks.
+Update `PROGRESS.md` and `HANDOFF.md` verdicts from the outcomes: mark FP1/FP2 **complete only
+when every automated case passes and no new regression appears**; otherwise record the failing
+case ID with the exact observed values.
+
+**Expected outcome if the fixes hold:** FP2-W03 now ends `more=false` with no error on the
+finite playlist while the long playlist still pages 100->200->300; FP1-W07 lands near 440s after
+the fast-refusal window; repeated seeks resolve to the newest target.

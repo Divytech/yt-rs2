@@ -637,7 +637,7 @@ impl YtApp {
             if let Some(seek_to) =
                 valid_resume_position(target_pos, completed, self.status.duration)
                 && self.status.time_pos < 4.0
-                && let Some(mpv) = &self.mpv
+                && let Some(mpv) = self.mpv.as_mut()
             {
                 mpv.seek_absolute(seek_to);
                 self.lib.storage_notice =
@@ -647,7 +647,7 @@ impl YtApp {
     }
 
     pub(super) fn restart_current_video(&mut self) {
-        if let Some(mpv) = &self.mpv {
+        if let Some(mpv) = self.mpv.as_mut() {
             mpv.seek_absolute(0.0);
         }
         self.lib.pending_resume_seek = None;

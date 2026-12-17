@@ -15,7 +15,7 @@
 | Windows System DLLs (`combase.dll`, `wtsapi32.dll`, `bcrypt.dll`, `user32`, `shell32`, `advapi32`, `kernel32`) | No (OS-provided) | System32-pinned (`GetSystemDirectoryW`) or standard OS import | Graceful capability disable when optional APIs unavailable |
 | Microsoft Edge WebView2 Runtime | No (OS-provided on Win10/11) | Loaded only when user clicks **Sign In** (`wry`) | Core browsing & playback work without WebView2; Sign In reports actionable error |
 | OpenGL 3.2+ GPU driver | No (OS/GPU vendor) | `eframe` Glow renderer | Safe Mode (`--safe-mode`) disables `hwdec` & interpolation for software fallback |
-| `yt-dlp.exe` | **No** (optional external fallback) | PATH lookup only if InnerTube direct playback fails | Optional; never required when direct streams resolve |
+| `yt-dlp.exe` | **No** (optional external fallback) | Validated trusted path only: an absolute `YT_YTDLP_PATH` override or an `yt-dlp.exe` sibling of `yt-rs.exe` (canonicalized, regular file, `.exe` extension, never an ambient `PATH`/CWD lookup; Unix builds additionally accept `/usr/bin/yt-dlp` / `/usr/local/bin/yt-dlp`) | Optional; disabled with a clear message when no trusted binary is configured; never required when direct streams resolve |
 
 ## 3. Building a Windows Release Locally
 

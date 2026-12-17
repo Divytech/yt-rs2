@@ -535,7 +535,7 @@ impl YtApp {
                 UiAction::Seek(pos) => {
                     if self.status.seekable
                         && !self.watch.as_ref().is_some_and(|w| w.streams.is_live)
-                        && let Some(mpv) = &self.mpv
+                        && let Some(mpv) = self.mpv.as_mut()
                     {
                         mpv.seek_mode(pos, true);
                     }
@@ -544,7 +544,7 @@ impl YtApp {
                     if self.status.seekable
                         && !self.watch.as_ref().is_some_and(|w| w.streams.is_live)
                         && self.last_scrub_seek.elapsed() >= std::time::Duration::from_millis(120)
-                        && let Some(mpv) = &self.mpv
+                        && let Some(mpv) = self.mpv.as_mut()
                     {
                         mpv.seek_mode(pos, false);
                         self.last_scrub_seek = std::time::Instant::now();
@@ -554,7 +554,7 @@ impl YtApp {
                     if self.status.seekable
                         && self.status.duration > 0.0
                         && !self.watch.as_ref().is_some_and(|w| w.streams.is_live)
-                        && let Some(mpv) = &self.mpv
+                        && let Some(mpv) = self.mpv.as_mut()
                     {
                         mpv.seek_relative(delta);
                     }
@@ -579,7 +579,7 @@ impl YtApp {
                 }
                 UiAction::UndoSponsorSkip => {
                     if let Some(position) = self.last_sponsor_skip.take()
-                        && let Some(mpv) = &self.mpv
+                        && let Some(mpv) = self.mpv.as_mut()
                     {
                         if let Some(seg) = self
                             .sponsor_segments
@@ -596,7 +596,7 @@ impl YtApp {
                     if self.status.seekable
                         && self.watch.as_ref().is_some_and(|w| w.streams.is_live)
                         && let Some(range) = self.status.buffered_ranges.last()
-                        && let Some(mpv) = &self.mpv
+                        && let Some(mpv) = self.mpv.as_mut()
                     {
                         mpv.seek_absolute((range.end - 0.5).max(range.start));
                     }

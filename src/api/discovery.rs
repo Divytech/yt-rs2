@@ -604,6 +604,16 @@ fn parse_page_with_mode(
         ..BrowsePage::default()
     };
     collect_links(content, &mut page);
+    // WIN-FP2-001: the live playlist layout no longer ships `playlistVideoListRenderer`, and
+    // YouTube still appends a trailing continuation item to complete finite playlists. When the
+    // header's advertised total is already covered by the parsed items, drop the token so Load
+    // More is not offered; pages below the advertised total (100 -> 200 -> 300) keep paginating.
+    if allow_unavailable
+        && let Some(total) = playlist_header_video_count(playlist_header)
+        && page.videos.len() >= total
+    {
+        page.continuation = None;
+    }
     if let Some(id) = channel_id
         && let Some(tabs) = tabs
     {
@@ -637,6 +647,68 @@ fn parse_page_with_mode(
         }
     }
     page
+}
+
+/// Classifies a continuation response into a page. Returns `None` when the payload is neither an
+/// action array, a `continuationContents` object, nor a valid terminal response, so the caller
+/// can surface a parse error.
+fn parse_continuation_response(response: &Value, endpoint: &'static str) -> Option<BrowsePage> {
+    let actions = [
+        "onResponseReceivedActions",
+        "onResponseReceivedEndpoints",
+        "onResponseReceivedCommands",
+    ];
+    let mut saw_action_array = false;
+    let mut merged_items = Vec::new();
+    for key in actions {
+        if let Some(arr) = response[key].as_array() {
+            saw_action_array = true;
+            for value in arr {
+                let items = value
+                    .pointer("/appendContinuationItemsAction/continuationItems")
+                    .or_else(|| value.pointer("/reloadContinuationItemsCommand/continuationItems"));
+                if let Some(list) = items.and_then(Value::as_array) {
+                    merged_items.extend(list.iter().cloned());
+                }
+            }
+        }
+    }
+    if !merged_items.is_empty() {
+        return Some(parse_page_with_mode(
+            &Value::Array(merged_items),
+            None,
+            endpoint == "browse",
+        ));
+    }
+    if saw_action_array {
+        return Some(BrowsePage::default());
+    }
+    let contents = &response["continuationContents"];
+    if contents.is_object() {
+        return Some(parse_page_with_mode(contents, None, endpoint == "browse"));
+    }
+    // WIN-FP2-001: complete finite playlists still advertise a trailing continuation token, and
+    // following it returns a valid InnerTube response with no continuation payload at all. Treat
+    // that as a terminal page so Load More ends pagination instead of erroring.
+    if response.get("responseContext").is_some() {
+        return Some(BrowsePage::default());
+    }
+    None
+}
+
+/// Advertised item total from the playlist header (`numVideosText`, e.g. "16 videos"), used to
+/// suppress false continuations on complete finite playlists (WIN-FP2-001).
+fn playlist_header_video_count(playlist_header: &Value) -> Option<usize> {
+    let raw = text_of(&playlist_header["numVideosText"]);
+    let digits: String = raw
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == ',')
+        .collect();
+    let cleaned = digits.trim_matches(',');
+    (!cleaned.is_empty())
+        .then(|| cleaned.replace(',', "").parse::<usize>().ok())
+        .flatten()
+        .filter(|n| *n > 0)
 }
 
 impl InnerTubeSession {
@@ -745,45 +817,8 @@ impl InnerTubeSession {
         let response = self
             .post_web(endpoint, json!({"continuation": token}))
             .await?;
-        let actions = [
-            "onResponseReceivedActions",
-            "onResponseReceivedEndpoints",
-            "onResponseReceivedCommands",
-        ];
-        let mut saw_action_array = false;
-        let mut merged_items = Vec::new();
-        for key in actions {
-            if let Some(arr) = response[key].as_array() {
-                saw_action_array = true;
-                for value in arr {
-                    let items = value
-                        .pointer("/appendContinuationItemsAction/continuationItems")
-                        .or_else(|| {
-                            value.pointer("/reloadContinuationItemsCommand/continuationItems")
-                        });
-                    if let Some(list) = items.and_then(Value::as_array) {
-                        merged_items.extend(list.iter().cloned());
-                    }
-                }
-            }
-        }
-        if !merged_items.is_empty() {
-            return Ok(parse_page_with_mode(
-                &Value::Array(merged_items),
-                None,
-                endpoint == "browse",
-            ));
-        }
-        if saw_action_array {
-            return Ok(BrowsePage::default());
-        }
-        let contents = &response["continuationContents"];
-        if contents.is_object() {
-            return Ok(parse_page_with_mode(contents, None, endpoint == "browse"));
-        }
-        Err(AppError::Parse(
-            "YouTube returned an unrecognized continuation".into(),
-        ))
+        parse_continuation_response(&response, endpoint)
+            .ok_or_else(|| AppError::Parse("YouTube returned an unrecognized continuation".into()))
     }
 
     pub async fn collect_remote_playlist(&self, id: String) -> Result<BrowsePage, AppError> {
@@ -1054,5 +1089,123 @@ mod tests {
         assert!(page.videos[16].unavailable);
         assert!(!page.videos.iter().any(|v| v.id == "rec99999999"));
         assert_eq!(page.continuation, None);
+    }
+
+    // WIN-FP2-001 regression fixtures mirroring the live 2026-12 WEB responses: playlists ship a
+    // sectionListRenderer -> itemSectionRenderer -> lockupViewModel list with a trailing
+    // continuationItemViewModel (token nested under innertubeCommand) and no
+    // playlistVideoListRenderer at all.
+    fn live_lockup(id: &str) -> Value {
+        debug_assert_eq!(id.len(), 11, "fixture ids must be 11-char video ids");
+        json!({
+            "lockupViewModel": {
+                "contentId": id,
+                "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                "contentImage": {"thumbnailViewModel": {"image": {"sources": [
+                    {"url": format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"), "width": 336, "height": 188}
+                ]}}},
+                "metadata": {"lockupMetadataViewModel": {
+                    "title": {"content": format!("Video {id}")},
+                    "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                        {"metadataParts": [{"text": {"content": "Channel"}}]},
+                        {"metadataParts": [{"text": {"content": "1M views"}}]}
+                    ]}}
+                }}
+            }
+        })
+    }
+
+    fn live_playlist_page(items: Vec<Value>, advertised: &str) -> Value {
+        let mut contents = items;
+        contents.push(json!({
+            "continuationItemViewModel": {
+                "trigger": "CONTINUATION_TRIGGER_ON_ITEM_SHOWN",
+                "continuationCommand": {
+                    "innertubeCommand": {
+                        "continuationCommand": {"token": "live-trailing-token", "request": "CONTINUATION_REQUEST_TYPE_BROWSE"}
+                    }
+                }
+            }
+        }));
+        json!({
+            "header": {"playlistHeaderRenderer": {
+                "title": {"simpleText": "Live shaped playlist"},
+                "numVideosText": {"runs": [{"text": advertised}, {"text": " videos"}]}
+            }},
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{
+                "tabRenderer": {
+                    "selected": true,
+                    "content": {"sectionListRenderer": {"contents": [
+                        {"itemSectionRenderer": {"contents": contents}}
+                    ]}}
+                }
+            }]}}
+        })
+    }
+
+    #[test]
+    fn live_shaped_finite_playlist_drops_false_continuation_on_complete_count() {
+        let items: Vec<Value> = (0..3)
+            .map(|i| live_lockup(&format!("lockup0000{i}")))
+            .collect();
+        let page = parse_page_with_mode(&live_playlist_page(items, "3"), None, true);
+        assert_eq!(page.videos.len(), 3);
+        assert_eq!(page.videos[0].id, "lockup00000");
+        assert_eq!(page.continuation, None);
+    }
+
+    #[test]
+    fn live_shaped_long_playlist_keeps_continuation_below_advertised_count() {
+        let items: Vec<Value> = (0..2)
+            .map(|i| live_lockup(&format!("lockup0000{i}")))
+            .collect();
+        let page = parse_page_with_mode(&live_playlist_page(items, "1,769"), None, true);
+        assert_eq!(page.videos.len(), 2);
+        assert_eq!(page.continuation.as_deref(), Some("live-trailing-token"));
+    }
+
+    #[test]
+    fn terminal_empty_continuation_response_ends_pagination_without_error() {
+        // Exactly what YouTube returns for the trailing token of a complete finite playlist.
+        let response = json!({
+            "responseContext": {"visitorData": "Cgt2aXNpdG9y", "serviceTrackingParams": []},
+            "trackingParams": "CAAQhGci"
+        });
+        let page = parse_continuation_response(&response, "browse").expect("terminal page");
+        assert!(page.videos.is_empty());
+        assert!(page.continuation.is_none());
+
+        let response = json!({"responseContext": {"visitorData": "Cgt2aXNpdG9y"}});
+        let search_page = parse_continuation_response(&response, "search").expect("terminal page");
+        assert!(search_page.videos.is_empty());
+        assert!(search_page.continuation.is_none());
+    }
+
+    #[test]
+    fn action_array_continuation_still_pages_and_carries_next_token() {
+        // The verified long-playlist 100 -> 200 -> 300 sequence replies with
+        // onResponseReceivedActions.appendContinuationItemsAction carrying lockup items plus the
+        // next trailing continuation item.
+        let response = json!({
+            "responseContext": {"visitorData": "Cgt2aXNpdG9y"},
+            "onResponseReceivedActions": [{
+                "appendContinuationItemsAction": {"continuationItems": [
+                    live_lockup("lockup10001"),
+                    {"continuationItemViewModel": {"continuationCommand": {"innertubeCommand": {
+                        "continuationCommand": {"token": "next-page-token"}
+                    }}}}
+                ]}
+            }]
+        });
+        let page = parse_continuation_response(&response, "browse").expect("paged result");
+        assert_eq!(page.videos.len(), 1);
+        assert_eq!(page.videos[0].id, "lockup10001");
+        assert_eq!(page.continuation.as_deref(), Some("next-page-token"));
+    }
+
+    #[test]
+    fn unrecognizable_continuation_response_still_reports_parse_error() {
+        assert!(parse_continuation_response(&json!({"trackingParams": "xyz"}), "browse").is_none());
+        assert!(parse_continuation_response(&Value::Null, "next").is_none());
     }
 }

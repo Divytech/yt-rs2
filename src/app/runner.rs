@@ -890,7 +890,7 @@ impl eframe::App for YtApp {
             }
         }
 
-        if let Some(mpv) = &self.mpv
+        if let Some(mpv) = self.mpv.as_mut()
             && self.sponsor_skip
             && self.playback.phase == crate::mpv::state::PlaybackPhase::Playing
             && !self.status.paused
@@ -994,8 +994,13 @@ impl eframe::App for YtApp {
             diagnostics::maybe_capture_shot(&ctx, &mut self.shot_requested, shot_ctx);
         }
 
-        if self.playback.phase.is_active() {
-            let interval = if minimized || !video_visible {
+        // WIN-FP1-001: keep supervising a pending seek even when playback is paused or idle, so
+        // a lost seek is re-issued after connectivity returns instead of stalling the UI loop.
+        let pending_seek = self.mpv.as_ref().is_some_and(|m| m.pending_seek_active());
+        if self.playback.phase.is_active() || pending_seek {
+            let interval = if pending_seek {
+                Duration::from_millis(200)
+            } else if minimized || !video_visible {
                 Duration::from_millis(1000)
             } else if matches!(
                 self.playback.phase,

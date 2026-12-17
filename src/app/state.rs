@@ -673,7 +673,7 @@ impl YtApp {
                     if let Some(start) = start
                         && self.status.seekable
                         && self.status.duration > 0.0
-                        && let Some(mpv) = &self.mpv
+                        && let Some(mpv) = self.mpv.as_mut()
                     {
                         mpv.seek_absolute((start as f64).min(self.status.duration));
                     }
@@ -913,7 +913,7 @@ impl YtApp {
             cur_idx.saturating_sub(1)
         };
         if let Some(ch) = w.details.chapters.get(target_idx)
-            && let Some(mpv) = &self.mpv
+            && let Some(mpv) = self.mpv.as_mut()
         {
             mpv.seek_mode(ch.secs, true);
         }
@@ -1088,6 +1088,17 @@ impl YtApp {
         self.status_note = None;
         let Some(w) = &self.watch else {
             return;
+        };
+        // WIN-FP1-001: a recovery reload must not clobber a newer pending user seek with the
+        // stale position captured when the failure was scheduled (pending target wins).
+        let seek_pos = if is_recovery {
+            crate::mpv::state::recovery_restore_position(
+                self.mpv.as_ref().and_then(|m| m.pending_seek_target()),
+                seek_pos,
+                self.status.time_pos,
+            )
+        } else {
+            seek_pos
         };
         if !is_recovery
             && self.streams_clock_sane
@@ -1281,10 +1292,19 @@ impl YtApp {
         }
         self.last_recovery_at = Some(now);
         self.quick_recoveries = self.quick_recoveries.saturating_add(1);
-        let resume_pos = self.playback.recovery_pos.unwrap_or(self.status.time_pos);
+        // WIN-FP1-001: a newer user seek (tracked by the player) wins over the stale position
+        // captured when the failure was scheduled, so recovery cannot override newer intent.
+        let resume_pos = crate::mpv::state::recovery_restore_position(
+            self.mpv.as_ref().and_then(|m| m.pending_seek_target()),
+            self.playback.recovery_pos,
+            self.status.time_pos,
+        );
         if self.quick_recoveries > crate::mpv::state::MAX_RECOVERIES
             || self.watch.is_none()
-            || self.playback.begin_recovery(resume_pos).is_none()
+            || self
+                .playback
+                .begin_recovery(resume_pos.unwrap_or(self.status.time_pos))
+                .is_none()
         {
             self.playback.mark_error();
             self.record_error(AppError::Playback(reason));
@@ -1389,7 +1409,7 @@ impl YtApp {
                 TransitionOutcome::None => {}
                 TransitionOutcome::ApplyRestore => {
                     if let Some(restore) = self.playback.restore.take()
-                        && let Some(mpv) = &self.mpv
+                        && let Some(mpv) = self.mpv.as_mut()
                     {
                         if let Some(pos) = restore.seek_pos {
                             mpv.seek_absolute(if self.status.duration > 0.0 {
@@ -1422,7 +1442,7 @@ impl YtApp {
                         self.last_ended_stream_epoch = self.playback.stream_epoch;
                         self.flush_playback_progress(true);
                         if self.lib.repeat_mode == RepeatMode::One || self.loop_enabled {
-                            if let Some(mpv) = &self.mpv {
+                            if let Some(mpv) = self.mpv.as_mut() {
                                 mpv.seek_absolute(0.0);
                                 mpv.set_paused(false);
                             }

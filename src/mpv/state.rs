@@ -244,6 +244,88 @@ pub struct PlaybackState {
 
 pub const MAX_RECOVERIES: u32 = 3;
 
+/// WIN-FP1-001: the pending user seek that must survive recoverable connection failures. When the
+/// CDN refuses connections, `libmpv`'s demuxer read fails, the in-flight seek is dropped, and
+/// playback continues at the stale cached position; this tracker re-issues the latest target
+/// until playback reaches it or the bounded re-issue budget is exhausted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PendingSeek {
+    /// Requested absolute position in seconds (always >= 0).
+    pub target: f64,
+    /// `true` for `absolute+exact` seeks; keyframe/relative seeks land up to a GOP early and use
+    /// a wider reached-tolerance.
+    pub exact: bool,
+    /// Re-issues performed so far (bounded by [`MAX_SEEK_REISSUES`]).
+    pub reissues: u32,
+}
+
+/// Bounded re-issue budget. The backoff schedule below spans ~22 s, comfortably covering the
+/// observed 13 s outage while remaining cancellable (any newer seek, stop, or load replaces it).
+pub const MAX_SEEK_REISSUES: u32 = 10;
+
+/// Backoff before re-issuing a lost seek, indexed by the re-issue count so far.
+const SEEK_RETRY_BACKOFF_MS: [u64; 10] = [350, 700, 1400, 2800, 2800, 2800, 2800, 2800, 2800, 2800];
+
+/// Reached-ness is monotonic: playback that has moved *past* the target also counts, so a seek
+/// that recovered late (e.g. landed at 445 s for a 440 s target) is never dragged backwards.
+fn seek_reached(p: &PendingSeek, time_pos: f64) -> bool {
+    let tolerance = if p.exact { 2.0 } else { 12.0 };
+    time_pos.is_finite() && time_pos >= p.target - tolerance
+}
+
+/// Supervisor decision for a pending seek given `libmpv`'s observed state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeekDecision {
+    /// `libmpv` is still working on the seek or the backoff has not elapsed: keep waiting.
+    Hold,
+    /// Playback reached the target: clear the pending seek.
+    Reached,
+    /// The seek was lost and `libmpv` is idle: re-issue it now.
+    Retry,
+    /// Bounded budget exhausted: drop the pending seek.
+    Abandon,
+}
+
+/// Pure supervisor decision for a pending seek. `since_attempt` is the time elapsed since the
+/// seek was last issued or re-issued.
+pub fn evaluate_seek(
+    p: &PendingSeek,
+    seeking: bool,
+    time_pos: f64,
+    since_attempt: Duration,
+) -> SeekDecision {
+    if seeking {
+        return SeekDecision::Hold;
+    }
+    if seek_reached(p, time_pos) {
+        return SeekDecision::Reached;
+    }
+    if p.reissues >= MAX_SEEK_REISSUES {
+        return SeekDecision::Abandon;
+    }
+    let backoff = Duration::from_millis(
+        SEEK_RETRY_BACKOFF_MS[(p.reissues as usize).min(SEEK_RETRY_BACKOFF_MS.len() - 1)],
+    );
+    if since_attempt >= backoff {
+        SeekDecision::Retry
+    } else {
+        SeekDecision::Hold
+    }
+}
+
+/// WIN-FP1-001 restore policy: a recovery reload must not drag playback back to the stale
+/// position captured when the failure was scheduled; the pending-seek target (latest user
+/// intent) wins over the older recovery position, then the current position.
+pub fn recovery_restore_position(
+    pending_seek: Option<f64>,
+    recovery_pos: Option<f64>,
+    current_pos: f64,
+) -> Option<f64> {
+    pending_seek
+        .or(recovery_pos)
+        .or((current_pos.is_finite() && current_pos > 0.5).then_some(current_pos))
+}
+
 impl PlaybackState {
     pub fn begin_resolving(&mut self) {
         self.expected_uri = None;
@@ -600,5 +682,155 @@ mod tests {
         sm.on_signal(&MpvSignal::PlaybackRestart, &PlaybackStatus::default());
         assert_eq!(sm.recovery_attempts, 0);
         assert_eq!(sm.phase, PlaybackPhase::Playing);
+    }
+
+    // WIN-FP1-001: pending-seek supervisor regressions (fast refusal, stalled connection,
+    // repeated seeking, bounded budget, stale-recovery ordering).
+
+    #[test]
+    fn seek_reached_clears_pending_when_position_lands() {
+        let p = PendingSeek {
+            target: 440.0,
+            exact: true,
+            reissues: 0,
+        };
+        assert_eq!(
+            evaluate_seek(&p, false, 440.2, Duration::from_secs(5)),
+            SeekDecision::Reached
+        );
+        // Keyframe seeks land up to a GOP early.
+        let keyframe = PendingSeek {
+            target: 440.0,
+            exact: false,
+            reissues: 0,
+        };
+        assert_eq!(
+            evaluate_seek(&keyframe, false, 431.0, Duration::from_secs(5)),
+            SeekDecision::Reached
+        );
+    }
+
+    #[test]
+    fn stalled_connection_recovery_past_target_is_not_dragged_backwards() {
+        // FP1-W08: the stalled variant recovered to 445.05 s for a 440 s target. The supervisor
+        // must treat "played past the target" as reached rather than re-seeking backwards.
+        let p = PendingSeek {
+            target: 440.0,
+            exact: true,
+            reissues: 0,
+        };
+        assert_eq!(
+            evaluate_seek(&p, false, 445.05, Duration::from_secs(2)),
+            SeekDecision::Reached
+        );
+    }
+
+    #[test]
+    fn lost_seek_from_fast_refusal_is_reissued_after_backoff() {
+        // FP1-W07: during fast connection refusal mpv dropped the 440 s seek and playback sat at
+        // 48.05 s with seeking=false. Once the backoff elapses the seek must be re-issued.
+        let p = PendingSeek {
+            target: 440.0,
+            exact: true,
+            reissues: 0,
+        };
+        // Backoff not yet elapsed -> keep waiting.
+        assert_eq!(
+            evaluate_seek(&p, false, 48.05, Duration::from_millis(100)),
+            SeekDecision::Hold
+        );
+        // First backoff is 350 ms.
+        assert_eq!(
+            evaluate_seek(&p, false, 48.05, Duration::from_millis(400)),
+            SeekDecision::Retry
+        );
+        // While mpv is actively seeking, never re-issue.
+        assert_eq!(
+            evaluate_seek(&p, true, 48.05, Duration::from_secs(10)),
+            SeekDecision::Hold
+        );
+    }
+
+    #[test]
+    fn seek_reissue_budget_is_bounded_and_backoff_grows() {
+        // Each re-issue increases the count and the backoff; the budget is capped so recovery
+        // cannot loop forever (bounded, cancellable by any newer seek).
+        let mut p = PendingSeek {
+            target: 440.0,
+            exact: true,
+            reissues: 0,
+        };
+        let mut last_backoff = Duration::ZERO;
+        let mut elapsed = Duration::ZERO;
+        let mut attempts = 0u32;
+        while p.reissues < MAX_SEEK_REISSUES {
+            let backoff = Duration::from_millis(350 * (1 << p.reissues.min(3)) as u64);
+            elapsed += backoff;
+            assert_eq!(
+                evaluate_seek(&p, false, 48.05, elapsed),
+                SeekDecision::Retry,
+                "attempt {} should retry once backoff elapsed",
+                p.reissues
+            );
+            assert!(backoff >= last_backoff);
+            last_backoff = backoff;
+            p.reissues += 1;
+            attempts += 1;
+        }
+        assert_eq!(attempts, MAX_SEEK_REISSUES);
+        // Budget exhausted -> abandon instead of retrying forever.
+        assert_eq!(
+            evaluate_seek(&p, false, 48.05, Duration::from_secs(600)),
+            SeekDecision::Abandon
+        );
+    }
+
+    #[test]
+    fn newer_seek_target_supersedes_older_pending_intent() {
+        // Repeated seeking during recovery: the latest target wins. A stale 48 s pending seek is
+        // replaced by a 440 s request; the old position no longer counts as reached.
+        let mut p = PendingSeek {
+            target: 48.0,
+            exact: true,
+            reissues: 3,
+        };
+        assert_eq!(
+            evaluate_seek(&p, false, 48.05, Duration::from_secs(30)),
+            SeekDecision::Reached
+        );
+        // A newer 440 s seek replaces it (player re-arms with reissues = 0).
+        p = PendingSeek {
+            target: 440.0,
+            exact: true,
+            reissues: 0,
+        };
+        assert_eq!(
+            evaluate_seek(&p, false, 48.05, Duration::from_millis(50)),
+            SeekDecision::Hold
+        );
+        assert_eq!(
+            evaluate_seek(&p, false, 48.05, Duration::from_millis(400)),
+            SeekDecision::Retry
+        );
+    }
+
+    #[test]
+    fn stale_recovery_position_cannot_override_newer_pending_seek() {
+        // The user seeks to 440 s after a recovery was scheduled with recovery_pos 48 s: the
+        // reload must restore to 440 s (pending target), not drag playback back to 48 s.
+        assert_eq!(
+            recovery_restore_position(Some(440.0), Some(48.05), 48.05),
+            Some(440.0)
+        );
+        // No pending seek -> keep the scheduled recovery position.
+        assert_eq!(
+            recovery_restore_position(None, Some(48.05), 48.05),
+            Some(48.05)
+        );
+        // Neither -> current position when it is meaningful.
+        assert_eq!(recovery_restore_position(None, None, 79.48), Some(79.48));
+        // Fresh start / near-zero position -> no restore seek at all.
+        assert_eq!(recovery_restore_position(None, None, 0.0), None);
+        assert_eq!(recovery_restore_position(None, None, f64::NAN), None);
     }
 }

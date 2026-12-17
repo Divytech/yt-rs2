@@ -1,21 +1,91 @@
-# Windows test handoff for FP1 and FP2
+# Windows test handoff for the FP1/FP2 corrective pass
 
-2026-12-17 · `bd95013c4d038379bd77eefbcc0bc94b78bcc594`
+2026-12-17 · branch `fix/fp1-fp2-corrective` (from `220ca9a`)
 
-The [runtime report](WINDOWS_TEST_RESULTS.md) contains the full case matrix and reproduction steps. The [fresh Windows release](dist/windows-fp1-fp2-bd95013c4d03/yt-rs.exe) is 17,365,504 bytes. The locked release build, formatting and Clippy passed, along with 150/150 tests. This session changed only test documentation in the tracked workspace.
+The [Windows corrective regression outcome](#windows-corrective-regression-outcome) below supersedes the pending Windows status in this Linux handoff.
 
-## Phase outcomes
+This handoff supersedes the previous one for the three corrective fixes. The prior runtime
+report ([WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md)) is preserved as evidence and is not
+modified. The new [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) contains the exact instructions
+and the automated `bench/verify_fp_fixes.ps1` suite; the local agent only builds, runs and
+records — no source study or fixes are expected.
 
-- **FP1 remains incomplete.** Live public and signed-in A/V, quality switching, WebView2 sign-in, Credential Manager persistence, signed-in read views, sign-out and diagnostic marker checks passed. The fast-refusal CDN outage lost a pending seek. Live CDN 403/429/5xx, expired sessions and the external player fallback still need runtime evidence.
-- **FP2 remains incomplete.** Search, native navigation, long playlist pagination, queue duplicates and order, local fixture integrity, speed and resume persistence, and private playback write suppression passed. A finite 16-item remote playlist still showed a false continuation. The remaining native storage edits and live feature cases are listed in the report.
-- The user approved sign-out after the current-session persistence checks. The application credential count fell from two to zero, and the fresh process showed Sign in. Authentication evidence contains no account names, tokens or cookie values.
+## What was fixed (on the Linux sandbox, evidence recorded in PROGRESS.md)
 
-## Priorities for the next cloud development agent
+1. **WIN-FP2-001 — false continuation on complete finite playlists.** Live-response
+   investigation proved playlist pages no longer ship `playlistVideoListRenderer`; YouTube still
+   appends a trailing `continuationItemViewModel` on complete playlists whose token returns an
+   empty terminal response (`responseContext` only), which the client misreported as
+   `YouTube returned an unrecognized continuation`. `src/api/discovery.rs` now treats that as a
+   terminal page and suppresses the continuation once the parsed items cover the header's
+   advertised `numVideosText` total. Live Linux runs: finite playlist `videos=16 more=false`
+   (was `more=true` + Load More error); long playlist still pages 100 → 200 → 300.
+2. **WIN-FP1-001 — lost seek during CDN fast-refusal outage.** Seeks were fire-and-forget, so
+   the demuxer failure dropped the 440s target and recovery restored a stale position.
+   `MpvPlayer` now retains the pending seek and re-issues it with bounded backoff
+   (`MAX_SEEK_REISSUES = 10`, 350 ms → 2.8 s) whenever `libmpv` goes idle short of the target,
+   and recovery reloads restore to the pending target instead of the stale failure-time
+   position. Verified by 6 deterministic unit tests (fast refusal, stalled 445.05s
+   non-regression, bounded budget, latest-target-wins, stale-recovery ordering).
+3. **WIN-FP1-004 — documentation mismatch.** `docs/RELEASE.md` now documents the validated
+   trusted yt-dlp policy (absolute `YT_YTDLP_PATH` or exe-sibling; never ambient `PATH`). Code
+   unchanged; no security weakening.
 
-1. **Investigate `WIN-FP2-001`.** Compare the actual finite-playlist response shape with the passing parser fixture. Trace which component supplies the continuation before changing the parser. Repeat the finite sample with empty and warm stores, and confirm the long playlist still pages 100→200→300.
-2. **Investigate `WIN-FP1-001`.** Correlate the outstanding seek target with the player phase and retry/refresh transitions through connection refusal. Repeat both the fast-refusal and stalled-connection cases, verify playback settles on the requested timeline, and check bounded recovery under live CDN refusal when reproducible.
-3. Repeat the locked gates and sign-in, saved-session restart, sign-out, quality/audio switching, queue order, private-session persistence and automatic resume on a fresh Windows release after fixes. Complete the unexecuted native storage and live feature cases before marking either phase complete.
+## Build status (Linux sandbox; Windows runner required for Windows claims)
 
-Local test harnesses and reduced logs are under `target/windows-fp-runtime-bd95013c4d03/`. The browse script logs are under `target/phase6-verify-1797481193373/`. Earlier development records remain in [PROGRESS.md](PROGRESS.md) and [docs/PHASE9.md](docs/PHASE9.md).
+- `cargo fmt --check` clean; `cargo check --locked --all-targets` exit 0;
+  `cargo clippy --locked --all-targets -- -D warnings` zero warnings;
+  `cargo test --locked` **160 passed / 0 failed** (149 prior + 11 new regression tests);
+  `cargo build --release --locked` exit 0 (Linux `yt-rs` 19,587,952 bytes).
+- **Windows compilation was NOT verified locally and must not be claimed:** this sandbox has no
+  root (cannot install `gcc-mingw-w64`) and `cargo check --target x86_64-pc-windows-gnu` fails
+  while linking host proc-macro crates (`ld: signal 7`, environmental). Use GitHub Actions:
+  push this branch / open the PR — `windows-build.yml` (push/PR trigger) runs fmt, check,
+  clippy, test, release build, CLI smoke and uploads the unsigned exe artifact. The plan's §1
+  lists the identical local commands for the Windows agent.
 
-**VERDICT: FAIL**
+## Windows testing instructions (exact)
+
+1. Follow [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §1: run the five gates, stage
+   `target\release\yt-rs.exe` next to the pinned `libmpv-2.dll`, record SHA-256 + `--version`.
+2. Run the automated suite (no relay): `.\bench\verify_fp_fixes.ps1 -ExePath <staged exe>`.
+   All three FP2 cases must print PASS (`ALL_PASS` at the end).
+3. Run the seek cases with the loopback HTTPS CONNECT relay (fast-refusal mode, outage
+   t=19s→32s): `.\bench\verify_fp_fixes.ps1 -ExePath <staged exe> -SeekCases -RelayPort 12799`.
+   Then repeat the first seek case with the relay in stalled (hold-9s) mode. The previously
+   failing `fp1_seek_fast_refusal` must land in `[435, 470]` seconds, and `fp1_seek_repeated`
+   in `[195, 235]` (latest target wins).
+4. Re-run the §4 regression spot checks (playback/auth/data-integrity) and the
+   `verify_phase6.ps1 -Suite browse` smoke.
+
+## Remaining work / priorities for the next agent
+
+1. **Windows re-verification of the three fixes** per the plan (§2 automated, §3 relay, §4
+   regression). Mark `WIN-FP1-001`/`WIN-FP2-001` closed only after every case passes; append a
+   dated section to `WINDOWS_TEST_RESULTS.md` (do not rewrite prior evidence).
+2. Still open from the earlier validation (unchanged, out of scope here): live CDN 403/429/5xx
+   evidence (`WIN-FP1-002`), startup frame drops (`WIN-FP1-003`, FP5 territory), Windows
+   disk-full/kill fault injection and native restore UI (`WIN-FP2-002`), unexecuted FP1/FP2
+   NOT TESTED cases, the Phase 7 taskbar progress issue, and the deferred FixPhase 3
+   (native-integration) work.
+3. Do not start FixPhase 3, FP5 or FP6 from this branch; keep the corrective pass isolated.
+
+**VERDICT: PASS (Linux gates + live browse evidence + deterministic seek tests; Windows re-verification pending)**
+
+## Windows corrective regression outcome
+
+The [fresh Windows release](dist/windows-fp-corrective-220ca9a71bf7/yt-rs.exe) built in 3m 18s from Git base `220ca9a71bf7efb31cbcdbe1803e93664f641df6` and the pre-existing corrective working-tree edits. Formatting, check, Clippy and all 161 tests passed. [Windows test results](WINDOWS_TEST_RESULTS.md) includes the artifact hashes, exact statuses and local logs.
+
+- **FP1 remains incomplete.** WIN-FP1-001 still fails under fast connection refusal, including while user-paused. Both affected runs briefly printed a 440s settlement, then ended Paused at 59.08s. The stalled and latest-target cases passed. A normal 75s seek reached the duration during a separate upstream recovery. WIN-FP1-004 is closed. Live HTTP fault, HLS/DVR and external fallback coverage remains open.
+- **FP2 remains incomplete.** WIN-FP2-001 is closed. The finite case suppressed Load More and the long playlist paged 100→200→300. Native synthetic backup, restore, export and import passed. Direct offline search startup failed despite a populated cache. A filter refresh after startup recovered 20 cached cards.
+- This Windows test session changed only the four tracked test documents. Test harnesses and artifacts remain in ignored workspace directories. The earlier authentication evidence remains in the original Windows report.
+
+### Next cloud agent priorities and required retests
+
+1. Investigate WIN-FP1-001 and WIN-FP1-005 together. Trace pending-target lifetime across the 440s settlement, observed pause and end-file transitions, and stale recovery restores. Repeat fast refusal with playing and paused inputs, the held-connection case, and the newer 200s target. Verify final decoded playback position independently of the benchmark settlement message. Repeat ordinary forward/backward seek, timeline drag, quality switch and persisted resume.
+2. Investigate WIN-FP2-003. Compare direct startup search and an explicit filter refresh with an existing cache. Establish whether the initial search is issued before the cache worker is attached. Repeat cold-cache population, warm-cache direct offline startup, filtered fallback, and finite and long playlist pagination.
+3. Keep the verified native recovery checks and locked gates in the next Windows run. Complete remaining upstream, auth-edge, device and OS storage fault cases when suitable fixtures are available. Review WIN-FP1-006 after the seek recovery issue.
+
+**FP1 VERDICT: FAIL**
+
+**FP2 VERDICT: FAIL**
