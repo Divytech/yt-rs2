@@ -206,8 +206,8 @@ mod imp {
     use libloading::Library;
 
     use super::{
-        ShellCommand, TASKBAR_NO_PROGRESS, TASKBAR_NORMAL, TASKBAR_PAUSED, TaskbarProgressTracker,
-        TaskbarState, TaskbarSyncPlan, compute_taskbar_state, is_main_app_window_title,
+        ShellCommand, TaskbarProgressTracker, TaskbarState, TaskbarSyncPlan, compute_taskbar_state,
+        is_main_app_window_title,
     };
     use crate::platform::events::{GlobalHotkeySpec, MediaSnapshot, PlatformEvent};
     use crate::platform::to_wide;
