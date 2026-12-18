@@ -10,6 +10,10 @@ The [native desktop smoke outcome](#windows-native-desktop-smoke-outcome) record
 
 The [Windows desktop power runtime outcome](#windows-desktop-power-runtime-outcome) records the latest lock and Modern Standby retests.
 
+The [Windows notification runtime outcome](#windows-notification-runtime-outcome) records the WIN-DESKTOP-003 reverification.
+
+The [Windows desktop notification corrective pass](#windows-desktop-notification-corrective-pass-2026-12-18) records the WIN-DESKTOP-003 fix and the pending DESK-W10 retest.
+
 This handoff supersedes the previous one for the three corrective fixes. The prior runtime
 report ([WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md)) is preserved as evidence and is not
 modified. The new [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) contains the exact instructions
@@ -236,3 +240,25 @@ The [fresh Windows release](dist/windows-desktop-power-0f96c42ec1e3/yt-rs.exe) b
 - The [Windows report](WINDOWS_TEST_RESULTS.md#windows-desktop-power-corrective-reverification-2026-12-18) links the OS events, position samples and Windows media timeline. The separate notification issue retains its previous status.
 
 **VERDICT: PASS** for the requested Windows power regressions.
+
+## Windows desktop notification corrective pass (2026-12-18)
+
+- **What was fixed (single-issue scope, `src/platform/win_shell.rs`):** WIN-DESKTOP-003 only — background playback error notifications never appeared in the Windows Notification Center. The delivery path was the legacy `Shell_NotifyIcon` balloon (`NIM_MODIFY` + `NIF_INFO`). The official Microsoft documentation pinned both halves of the cause: `Shell_NotifyIconW` remarks document that on Windows 11 balloon banners are transient and "will not be displayed in the Notification Center" once dismissed or timed out, and "How to enable desktop toast notifications through an AppUserModelID" requires a Start-Menu shortcut carrying the AUMID ("Without a valid shortcut installed in the Start screen or in All Programs, you cannot raise a toast notification from a desktop app") — the portable test exe had the process AUMID but no such shortcut, so no toast path was eligible.
+  - `ShellCommand::ShowNotification` now routes through `ShellState::show_notification`, preferring a WinRT toast built on the shell thread (STA COM, the same `combase.dll` strict-System32 loading and raw-vtable style as `WinSmtc`): `RoGetActivationFactory("Windows.UI.Notifications.ToastNotificationManager")` → `CreateToastNotifierWithId("yt-rs.Desktop")` (slot 7) → `XmlDocument` activation + `IXmlDocumentIO::LoadXml` (slot 6) with an escaped two-line `ToastGeneric` payload → `IToastNotificationFactory::CreateToastNotification` (slot 6) → `IToastNotifier::Show` (slot 6).
+  - A failed `Show` HRESULT latches through `ToastHealth` and downgrades the session to the unchanged legacy balloon (no flapping between backends); `NIN_BALLOONUSERCLICK` routing and tray behavior are untouched.
+  - Shell-thread startup calls `ensure_toast_shortcut()`, the documented user-scoped pattern: create `%APPDATA%\Microsoft\Windows\Start Menu\Programs\yt-rs.lnk` with `System.AppUserModel.ID = yt-rs.Desktop` (`IShellLinkW::SetPath` slot 20, `IPropertyStore::SetValue` slot 4 with `PKEY_AppUserModel_ID`, `Commit` slot 5, `IPersistFile::Save` slot 6) only when neither it nor the installer's AUMID shortcut exists. Toast activation has no `ToastActivatorCLSID`, so clicking a toast launches the shortcut target and the single-instance forwarder restores the running app (ponytail ceiling; documented in code).
+  - The Windows-only `unused_unsafe` warning at `win_shell.rs:1702` (the `powrprof.dll` load inside an `unsafe fn`) was removed by dropping the redundant unsafe block around the safe `load_system32_library` call.
+- **Tests:** 3 new focused OS-independent regression tests (`toast_notification_xml_escapes_markup_and_drops_control_characters`, `notification_backend_prefers_winrt_toast_over_legacy_balloon`, `failed_toast_show_downgrades_delivery_to_the_legacy_balloon`). Negative-verified: reverting the backend picker to balloon-only and the XML builder to an unescaped pass-through makes all three fail.
+- **Gates (Linux sandbox, actual results):** `cargo fmt --check` exit 0; `cargo check --locked --all-targets` exit 0 (0 warnings); `cargo clippy --locked --all-targets -- -D warnings` exit 0; `cargo test --locked` **181 passed; 0 failed; 0 ignored**; `cargo build --release --locked` exit 0 (Linux `yt-rs` 19,599,984 bytes).
+- **Windows compilation cross-verified locally:** a user-space mingw-w64 prefix lets this sandbox run `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` — the full `#[cfg(windows)]` tree including the new toast code compiles with **zero warnings** (this caught and fixed one missing unsafe block and one dead-code field before commit; the removed `unused_unsafe` warning no longer appears). `cargo check --target x86_64-pc-windows-msvc` still fails in `cc-rs` (`failed to find tool "lib.exe"`) and pushing still needs credentials. **Procedure:** push this commit (or open a PR) — `.github/workflows/windows-build.yml` runs fmt/check/clippy/`cargo test --locked`/release build/CLI smoke on `windows-latest`; expected **182 Windows tests** (181 + 1 pre-existing windows-only updater test). No Windows runtime verification is claimed from Linux.
+- **Next agent (Windows):** stage `target\release\yt-rs.exe` next to the pinned `libmpv-2.dll` and repeat DESK-W10 from the 2026-12-18 smoke: fresh portable store, app desktop notifications and background-error notifications enabled, Windows notifications on and Do Not Disturb off, launch `yt-rs.exe --minimized --portable-dir <test-store> https://youtu.be/00000000000`; verify the `yt-rs Playback Error` toast banner appears, a matching entry is retained in the Windows Notification Center (Win+N), the `%APPDATA%\Microsoft\Windows\Start Menu\Programs\yt-rs.lnk` shortcut was created carrying the `yt-rs.Desktop` AUMID, and a toast click restores the running instance. Mark `WIN-DESKTOP-003` in KNOWN_ISSUES §7 closed only after the banner and the Notification Center entry are both observed.
+
+**VERDICT: PASS (Linux gates 5/5 + mingw-w64 windows-gnu cross-check clean + 3 negative-verified regression tests; Windows CI push blocked — blocker and procedure recorded; live Windows verification of DESK-W10 PENDING)**
+
+## Windows notification runtime outcome
+
+The [fresh Windows release](dist/windows-desktop-notify-83e012d58af6/yt-rs.exe) and all three focused Windows tests passed. `WIN-DESKTOP-003` remains open. The minimized portable run produced the expected error, with app and Windows notifications enabled and Do Not Disturb off. The native banner and Notification Center entry were both absent. The expected portable Start Menu shortcut was also absent. Both test processes closed and Windows notification settings were restored.
+
+Use the [reverification evidence](WINDOWS_TEST_RESULTS.md#win-desktop-003-windows-notification-reverification-2026-12-18) to reproduce the missing shortcut and delivery. Establish actual enabled delivery before using the disabled run as evidence of suppression. No source edits were made during verification.
+
+**VERDICT: FAIL** for WIN-DESKTOP-003 Windows delivery.

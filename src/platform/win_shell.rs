@@ -88,6 +88,83 @@ pub(crate) fn is_main_app_window_title(title: &str) -> bool {
         && (title == "yt-rs" || title.starts_with("yt-rs ") || title.ends_with("— yt-rs"))
 }
 
+/// Notification delivery backend. Microsoft documents (`Shell_NotifyIconW` remarks)
+/// that on Windows 11 legacy tray balloons surface only as transient banner
+/// notifications that "will not be displayed in the Notification Center", while
+/// toast notifications sent through `ToastNotificationManager` with a registered
+/// AUMID behave as regular platform toasts (banner + retained Notification Center
+/// entry). WIN-DESKTOP-003.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotificationBackend {
+    /// WinRT toast attributed to the app's AUMID: visible banner and retained in the
+    /// Windows Notification Center until the user dismisses it.
+    WinRtToast,
+    /// Legacy `Shell_NotifyIcon` balloon: transient banner on Windows 11, never
+    /// retained in the Notification Center. Kept as the fallback path.
+    TrayBalloon,
+    None,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn pick_notification_backend(
+    toast_ready: bool,
+    tray_ready: bool,
+) -> NotificationBackend {
+    match (toast_ready, tray_ready) {
+        (true, _) => NotificationBackend::WinRtToast,
+        (false, true) => NotificationBackend::TrayBalloon,
+        (false, false) => NotificationBackend::None,
+    }
+}
+
+/// Session-level health of the WinRT toast pipeline. A failed `IToastNotifier::Show`
+/// (HRESULT < 0) permanently downgrades delivery to the legacy balloon for this
+/// session, mirroring the taskbar tracker's HRESULT-checked applied-state cache.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Default)]
+pub(crate) struct ToastHealth {
+    broken: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl ToastHealth {
+    pub fn usable(&self) -> bool {
+        !self.broken
+    }
+
+    pub fn record_result(&mut self, ok: bool) {
+        if !ok {
+            self.broken = true;
+        }
+    }
+}
+
+/// Builds the adaptive toast payload (`ToastGeneric` binding, one heading and one
+/// body line) with XML-safe text: `&`, `<`, `>` are escaped and control characters
+/// that XML 1.0 forbids are stripped, so any user-visible error message loads.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn toast_notification_xml(title: &str, body: &str) -> String {
+    fn escape_into(dst: &mut String, s: &str) {
+        for ch in s.chars() {
+            match ch {
+                '&' => dst.push_str("&amp;"),
+                '<' => dst.push_str("&lt;"),
+                '>' => dst.push_str("&gt;"),
+                '\t' | '\n' | '\r' => dst.push(ch),
+                c if (c as u32) < 0x20 => {}
+                c => dst.push(c),
+            }
+        }
+    }
+    let mut xml = String::with_capacity(96 + title.len() + body.len());
+    xml.push_str("<toast><visual><binding template=\"ToastGeneric\"><text>");
+    escape_into(&mut xml, title);
+    xml.push_str("</text><text>");
+    escape_into(&mut xml, body);
+    xml.push_str("</text></binding></visual></toast>");
+    xml
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TaskbarProgressTracker {
     button_ready: bool,
@@ -228,8 +305,9 @@ mod imp {
     use libloading::Library;
 
     use super::{
-        ShellCommand, TaskbarProgressTracker, TaskbarState, TaskbarSyncPlan, compute_taskbar_state,
-        is_main_app_window_title,
+        NotificationBackend, ShellCommand, TaskbarProgressTracker, TaskbarState, TaskbarSyncPlan,
+        ToastHealth, compute_taskbar_state, is_main_app_window_title, pick_notification_backend,
+        toast_notification_xml,
     };
     use crate::platform::events::{GlobalHotkeySpec, MediaSnapshot, PlatformEvent};
     use crate::platform::to_wide;
@@ -392,6 +470,86 @@ mod imp {
         d3: 0x5BAE,
         d4: [0xAA, 0x81, 0xEA, 0x0D, 0x67, 0x11, 0x43, 0xA4],
     };
+    // windows.ui.notifications.h: statics returned by `RoGetActivationFactory`.
+    // `CreateToastNotifier` is slot 6, `CreateToastNotifierWithId` slot 7 and
+    // `GetTemplateContent` slot 8 (IInspectable occupies slots 3-5).
+    static IID_TOAST_MANAGER_STATICS: Guid = Guid {
+        d1: 0x50AC_103F,
+        d2: 0xD235,
+        d3: 0x4598,
+        d4: [0xBB, 0xEF, 0x98, 0xFE, 0x4D, 0x1A, 0x3A, 0xD4],
+    };
+    static IID_TOAST_NOTIFICATION_FACTORY: Guid = Guid {
+        d1: 0x0412_4B20,
+        d2: 0x82C6,
+        d3: 0x4229,
+        d4: [0xB1, 0x09, 0xFD, 0x9E, 0xD4, 0x66, 0x2B, 0x53],
+    };
+    // windows.data.xml.dom.h: `LoadXml` is `IXmlDocumentIO` slot 6; the activated
+    // instance is QI'd to both `IXmlDocumentIO` (loading) and `IXmlDocument`
+    // (factory parameter).
+    static IID_XML_DOCUMENT: Guid = Guid {
+        d1: 0xF7F3_A506,
+        d2: 0x1E87,
+        d3: 0x42D6,
+        d4: [0xBC, 0xFB, 0xB8, 0xC8, 0x09, 0xFA, 0x54, 0x94],
+    };
+    static IID_XML_DOCUMENT_IO: Guid = Guid {
+        d1: 0x6CD0_E74E,
+        d2: 0xEE65,
+        d3: 0x4489,
+        d4: [0x9E, 0xBF, 0xCA, 0x43, 0xE8, 0x7B, 0xA6, 0x37],
+    };
+    // combase.h: `IActivationFactory::ActivateInstance` is slot 6.
+    static IID_ACTIVATION_FACTORY: Guid = Guid {
+        d1: 0x0000_0035,
+        d2: 0x0000,
+        d3: 0x0000,
+        d4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
+    // shobjidl_core.h / objidl.h / propsys.h for the documented Start-Menu
+    // shortcut pattern: `IShellLinkW::SetPath` slot 20, `IPropertyStore::SetValue`
+    // slot 4 (+`Commit` slot 5), `IPersistFile::Save` slot 6.
+    static CLSID_SHELL_LINK: Guid = Guid {
+        d1: 0x0002_1401,
+        d2: 0x0000,
+        d3: 0x0000,
+        d4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
+    static IID_ISHELL_LINK_W: Guid = Guid {
+        d1: 0x0002_14F9,
+        d2: 0x0000,
+        d3: 0x0000,
+        d4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
+    static IID_IPERSIST_FILE: Guid = Guid {
+        d1: 0x0000_010B,
+        d2: 0x0000,
+        d3: 0x0000,
+        d4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
+    static IID_IPROPERTY_STORE: Guid = Guid {
+        d1: 0x886D_8EEB,
+        d2: 0x8CF2,
+        d3: 0x4446,
+        d4: [0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99],
+    };
+    /// propsys.h `PKEY_AppUserModel_ID` (fmtid 9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3, pid 5).
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PropertyKey {
+        fmtid: Guid,
+        pid: u32,
+    }
+    const PKEY_APP_USER_MODEL_ID: PropertyKey = PropertyKey {
+        fmtid: Guid {
+            d1: 0x9F4C_2855,
+            d2: 0x9F79,
+            d3: 0x4B39,
+            d4: [0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3],
+        },
+        pid: 5,
+    };
 
     #[repr(C)]
     #[derive(Default, Clone, Copy)]
@@ -448,6 +606,9 @@ mod imp {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
+        fn GetModuleFileNameW(module: HINSTANCE, path: *mut u16, max_count: u32) -> u32;
+        fn GetEnvironmentVariableW(name: *const u16, buf: *mut u16, max_count: u32) -> u32;
+        fn GetFileAttributesW(path: *const u16) -> u32;
         fn GetCurrentThreadId() -> u32;
         fn GlobalLock(h: HGLOBAL) -> *const c_void;
         fn GlobalUnlock(h: HGLOBAL) -> i32;
@@ -1621,6 +1782,404 @@ mod imp {
         }
     }
 
+    /// WinRT toast backend (WIN-DESKTOP-003). Microsoft's `Shell_NotifyIconW`
+    /// remarks document that on Windows 11 legacy balloons are transient banners
+    /// that "will not be displayed in the Notification Center", and "How to enable
+    /// desktop toast notifications through an AppUserModelID" requires a Start-Menu
+    /// shortcut stamped with the AUMID or the platform silently drops every toast
+    /// from a classic desktop app. This notifier delivers regular platform toasts
+    /// attributed to `APP_USER_MODEL_ID`: visible banner plus a retained
+    /// Notification Center entry.
+    struct WinToast {
+        _combase: Library,
+        create_hstr: unsafe extern "system" fn(*const u16, u32, *mut HSTRING) -> HRESULT,
+        delete_hstr: unsafe extern "system" fn(HSTRING) -> HRESULT,
+        ro_get_factory:
+            unsafe extern "system" fn(HSTRING, *const Guid, *mut *mut c_void) -> HRESULT,
+        notifier: *mut *const usize,
+        health: ToastHealth,
+    }
+
+    impl WinToast {
+        /// Resolves the toast factory entry points from `combase.dll` (strict
+        /// System32 loading) and creates the process-AUMID notifier. `None` simply
+        /// keeps the legacy balloon as the delivery backend.
+        fn create() -> Option<Self> {
+            let combase = crate::platform::load_system32_library("combase.dll").ok()?;
+            type WinCreateStrFn =
+                unsafe extern "system" fn(*const u16, u32, *mut HSTRING) -> HRESULT;
+            type WinDeleteStrFn = unsafe extern "system" fn(HSTRING) -> HRESULT;
+            type RoGetFactoryFn =
+                unsafe extern "system" fn(HSTRING, *const Guid, *mut *mut c_void) -> HRESULT;
+            // SAFETY: Resolves documented WinRT entry points from `combase.dll`.
+            let (ro_get_factory, create_hstr, delete_hstr) = unsafe {
+                let f1 = *combase
+                    .get::<RoGetFactoryFn>(b"RoGetActivationFactory\0")
+                    .ok()?;
+                let f2 = *combase
+                    .get::<WinCreateStrFn>(b"WindowsCreateString\0")
+                    .ok()?;
+                let f3 = *combase
+                    .get::<WinDeleteStrFn>(b"WindowsDeleteString\0")
+                    .ok()?;
+                (f1, f2, f3)
+            };
+
+            let mut statics_raw: *mut c_void = null_mut();
+            // SAFETY: Valid UTF-16 class name; the statics interface is requested by
+            // GUID from the activation factory and released below.
+            unsafe {
+                let class_w = to_wide("Windows.UI.Notifications.ToastNotificationManager");
+                let mut hclass: HSTRING = null_mut();
+                if create_hstr(
+                    class_w.as_ptr(),
+                    (class_w.len() - 1) as u32,
+                    &raw mut hclass,
+                ) < 0
+                {
+                    return None;
+                }
+                let hr = ro_get_factory(hclass, &IID_TOAST_MANAGER_STATICS, &raw mut statics_raw);
+                delete_hstr(hclass);
+                if hr < 0 || statics_raw.is_null() {
+                    return None;
+                }
+            }
+            // `CreateToastNotifierWithId` is IToastNotificationManagerStatics slot 7.
+            let mut notifier_raw: *mut c_void = null_mut();
+            // SAFETY: The AUMID string matches the shortcut written by
+            // `ensure_toast_shortcut`; notifier released in `Drop`.
+            unsafe {
+                let aumid_w = to_wide(APP_USER_MODEL_ID);
+                let mut h_aumid: HSTRING = null_mut();
+                let created = create_hstr(
+                    aumid_w.as_ptr(),
+                    (aumid_w.len() - 1) as u32,
+                    &raw mut h_aumid,
+                ) >= 0;
+                let hr = if created {
+                    let vtbl = *statics_raw.cast::<*const usize>();
+                    let create_notifier: unsafe extern "system" fn(
+                        *mut c_void,
+                        HSTRING,
+                        *mut *mut c_void,
+                    ) -> HRESULT = std::mem::transmute(*vtbl.add(7));
+                    let r = create_notifier(statics_raw, h_aumid, &raw mut notifier_raw);
+                    delete_hstr(h_aumid);
+                    r
+                } else {
+                    E_NOINTERFACE
+                };
+                WinSmtc::com_release(statics_raw.cast::<*const usize>());
+                if hr < 0 || notifier_raw.is_null() {
+                    return None;
+                }
+            }
+            Some(Self {
+                _combase: combase,
+                create_hstr,
+                delete_hstr,
+                ro_get_factory,
+                notifier: notifier_raw.cast(),
+                health: ToastHealth::default(),
+            })
+        }
+
+        fn ready(&self) -> bool {
+            self.health.usable()
+        }
+
+        /// Shows one toast. A failed HRESULT permanently downgrades this session to
+        /// the legacy balloon (no flapping), mirroring the taskbar tracker's
+        /// HRESULT-checked caching.
+        fn show(&mut self, xml: &str) -> bool {
+            if !self.ready() {
+                return false;
+            }
+            let ok = self.build_and_show(xml);
+            self.health.record_result(ok);
+            ok
+        }
+
+        fn build_and_show(&self, xml: &str) -> bool {
+            let Some(doc) = self.load_xml_document(xml) else {
+                return false;
+            };
+            // `IToastNotificationFactory::CreateToastNotification` is slot 6.
+            let mut toast_raw: *mut c_void = null_mut();
+            // SAFETY: Factory requested by GUID from combase and released below; the
+            // document is consumed by the created notification.
+            unsafe {
+                let class_w = to_wide("Windows.UI.Notifications.ToastNotification");
+                let mut hclass: HSTRING = null_mut();
+                if (self.create_hstr)(
+                    class_w.as_ptr(),
+                    (class_w.len() - 1) as u32,
+                    &raw mut hclass,
+                ) < 0
+                {
+                    WinSmtc::com_release(doc);
+                    return false;
+                }
+                let mut factory_raw: *mut c_void = null_mut();
+                let hr_f = (self.ro_get_factory)(
+                    hclass,
+                    &IID_TOAST_NOTIFICATION_FACTORY,
+                    &raw mut factory_raw,
+                );
+                (self.delete_hstr)(hclass);
+                if hr_f < 0 || factory_raw.is_null() {
+                    WinSmtc::com_release(doc);
+                    return false;
+                }
+                let vtbl = *factory_raw.cast::<*const usize>();
+                let create_toast: unsafe extern "system" fn(
+                    *mut c_void,
+                    *mut c_void,
+                    *mut *mut c_void,
+                ) -> HRESULT = std::mem::transmute(*vtbl.add(6));
+                let hr_t = create_toast(factory_raw, doc.cast(), &raw mut toast_raw);
+                WinSmtc::com_release(factory_raw.cast::<*const usize>());
+                if hr_t < 0 || toast_raw.is_null() {
+                    WinSmtc::com_release(doc);
+                    return false;
+                }
+                // `IToastNotifier::Show` is slot 6.
+                let n_vtbl = *self.notifier;
+                let show: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT =
+                    std::mem::transmute(*n_vtbl.add(6));
+                let hr_show = show(self.notifier.cast(), toast_raw);
+                WinSmtc::com_release(toast_raw.cast::<*const usize>());
+                WinSmtc::com_release(doc);
+                hr_show >= 0
+            }
+        }
+
+        /// Activates `Windows.Data.Xml.Dom.XmlDocument`, loads the payload via
+        /// `IXmlDocumentIO::LoadXml` (slot 6) and QIs the instance to `IXmlDocument`
+        /// for the toast factory parameter.
+        fn load_xml_document(&self, xml: &str) -> Option<*mut *const usize> {
+            let mut instance_raw: *mut c_void = null_mut();
+            // SAFETY: Standard WinRT activation via `IActivationFactory` (slot 6);
+            // the instance and its interfaces are released in `Drop`-balanced order
+            // inside this function.
+            unsafe {
+                let class_w = to_wide("Windows.Data.Xml.Dom.XmlDocument");
+                let mut hclass: HSTRING = null_mut();
+                if (self.create_hstr)(
+                    class_w.as_ptr(),
+                    (class_w.len() - 1) as u32,
+                    &raw mut hclass,
+                ) < 0
+                {
+                    return None;
+                }
+                let mut factory_raw: *mut c_void = null_mut();
+                let hr_f =
+                    (self.ro_get_factory)(hclass, &IID_ACTIVATION_FACTORY, &raw mut factory_raw);
+                (self.delete_hstr)(hclass);
+                if hr_f < 0 || factory_raw.is_null() {
+                    return None;
+                }
+                let vtbl = *factory_raw.cast::<*const usize>();
+                let activate: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT =
+                    std::mem::transmute(*vtbl.add(6));
+                let hr_a = activate(factory_raw, &raw mut instance_raw);
+                WinSmtc::com_release(factory_raw.cast::<*const usize>());
+                if hr_a < 0 || instance_raw.is_null() {
+                    return None;
+                }
+            }
+            let mut io_raw: *mut c_void = null_mut();
+            // SAFETY: QI (slot 0) to `IXmlDocumentIO`, then `LoadXml` (slot 6) with a
+            // transient HSTRING.
+            let loaded = unsafe {
+                let qi: unsafe extern "system" fn(
+                    *mut c_void,
+                    *const Guid,
+                    *mut *mut c_void,
+                ) -> HRESULT = std::mem::transmute(*(*instance_raw.cast::<*const usize>()).add(0));
+                let hr_qi = qi(instance_raw, &IID_XML_DOCUMENT_IO, &raw mut io_raw);
+                if hr_qi < 0 || io_raw.is_null() {
+                    WinSmtc::com_release(instance_raw.cast::<*const usize>());
+                    return None;
+                }
+                let xml_w = to_wide(xml);
+                let mut hxml: HSTRING = null_mut();
+                if (self.create_hstr)(xml_w.as_ptr(), (xml_w.len() - 1) as u32, &raw mut hxml) < 0 {
+                    WinSmtc::com_release(io_raw.cast::<*const usize>());
+                    WinSmtc::com_release(instance_raw.cast::<*const usize>());
+                    return None;
+                }
+                let io_vtbl = *io_raw.cast::<*const usize>();
+                let load_xml: unsafe extern "system" fn(*mut c_void, HSTRING) -> HRESULT =
+                    std::mem::transmute(*io_vtbl.add(6));
+                let hr_l = load_xml(io_raw, hxml);
+                (self.delete_hstr)(hxml);
+                WinSmtc::com_release(io_raw.cast::<*const usize>());
+                hr_l >= 0
+            };
+            if !loaded {
+                // SAFETY: releases the activation reference on the LoadXml failure path.
+                unsafe { WinSmtc::com_release(instance_raw.cast::<*const usize>()) };
+                return None;
+            }
+            let mut doc_raw: *mut c_void = null_mut();
+            // SAFETY: Final QI to `IXmlDocument` for the factory parameter; the
+            // instance reference is released after.
+            unsafe {
+                let qi: unsafe extern "system" fn(
+                    *mut c_void,
+                    *const Guid,
+                    *mut *mut c_void,
+                ) -> HRESULT = std::mem::transmute(*(*instance_raw.cast::<*const usize>()).add(0));
+                let hr = qi(instance_raw, &IID_XML_DOCUMENT, &raw mut doc_raw);
+                WinSmtc::com_release(instance_raw.cast::<*const usize>());
+                if hr < 0 || doc_raw.is_null() {
+                    return None;
+                }
+            }
+            Some(doc_raw.cast())
+        }
+    }
+
+    impl Drop for WinToast {
+        fn drop(&mut self) {
+            // SAFETY: Releases the cached notifier; balanced with `create`.
+            unsafe { WinSmtc::com_release(self.notifier) };
+        }
+    }
+
+    /// `PROPVARIANT` carrying `VT_LPWSTR` for `IPropertyStore::SetValue`
+    /// (Windows copies the string; no COM allocator needed). Padded to the full
+    /// 24-byte x64 `PROPVARIANT` size so the callee never over-reads the stack.
+    #[repr(C)]
+    struct PropVariantString {
+        vt: u16,
+        reserved: [u16; 3],
+        value: *const u16,
+        tail: [u64; 1],
+    }
+
+    /// Microsoft's documented pattern for enabling desktop toasts ("How to enable
+    /// desktop toast notifications through an AppUserModelID"): a user-scoped
+    /// Start-Menu shortcut carrying `System.AppUserModel.ID` must exist, or the
+    /// toast platform silently drops every toast from a classic desktop app. The
+    /// installer already creates the same AUMID shortcut; portable invocations get
+    /// this lazily created one (created only when missing). Runs on the shell
+    /// thread after STA COM initialization. Failure is silent: delivery then stays
+    /// on the legacy balloon backend.
+    fn ensure_toast_shortcut() {
+        const INVALID_FILE_ATTRIBUTES: u32 = 0xFFFF_FFFF;
+        const MAX_PATH_U16: u32 = 260;
+        let mut appdata = [0u16; 260];
+        // SAFETY: Bounded APPDATA query with a 260-unit buffer.
+        let appdata_len = unsafe {
+            GetEnvironmentVariableW(
+                to_wide("APPDATA").as_ptr(),
+                appdata.as_mut_ptr(),
+                MAX_PATH_U16,
+            )
+        };
+        if appdata_len == 0 || appdata_len >= 260 {
+            return;
+        }
+        let programs = r"\Microsoft\Windows\Start Menu\Programs";
+        let mut path: Vec<u16> = appdata[..appdata_len as usize].to_vec();
+        path.extend_from_slice(&to_wide(&format!("{programs}\\yt-rs.lnk")));
+        // The installer already stamps the same AUMID on its Start-Menu shortcut
+        // (packaging/windows/yt-rs.iss), so installed builds keep a single entry.
+        let mut installer_path: Vec<u16> = appdata[..appdata_len as usize].to_vec();
+        installer_path.extend_from_slice(&to_wide(&format!("{programs}\\yt-rs\\yt-rs.lnk")));
+        // SAFETY: Read-only attribute probes of user-scoped paths.
+        if unsafe { GetFileAttributesW(path.as_ptr()) } != INVALID_FILE_ATTRIBUTES
+            || unsafe { GetFileAttributesW(installer_path.as_ptr()) } != INVALID_FILE_ATTRIBUTES
+        {
+            return;
+        }
+        let mut exe = [0u16; 260];
+        // SAFETY: Bounded module path query for the current executable.
+        let exe_len = unsafe { GetModuleFileNameW(null_mut(), exe.as_mut_ptr(), MAX_PATH_U16) };
+        if exe_len == 0 || exe_len >= 260 {
+            return;
+        }
+        // SAFETY: The documented shortcut sequence: CoCreateInstance(CLSID_ShellLink)
+        // -> SetPath -> IPropertyStore::SetValue(PKEY_AppUserModel_ID) -> Commit ->
+        // IPersistFile::Save. Every interface is released on all exits.
+        unsafe {
+            let mut link_raw: *mut c_void = null_mut();
+            if CoCreateInstance(
+                &CLSID_SHELL_LINK,
+                null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_ISHELL_LINK_W,
+                &raw mut link_raw,
+            ) < 0
+                || link_raw.is_null()
+            {
+                return;
+            }
+            let link_vtbl = *link_raw.cast::<*const usize>();
+            // `IShellLinkW::SetPath` is slot 20.
+            let set_path: unsafe extern "system" fn(*mut c_void, *const u16) -> HRESULT =
+                std::mem::transmute(*link_vtbl.add(20));
+            let hr_path = set_path(link_raw, exe.as_ptr());
+
+            let mut store_raw: *mut c_void = null_mut();
+            let qi: unsafe extern "system" fn(
+                *mut c_void,
+                *const Guid,
+                *mut *mut c_void,
+            ) -> HRESULT = std::mem::transmute(*link_vtbl.add(0));
+            let hr_store = if hr_path >= 0 {
+                qi(link_raw, &IID_IPROPERTY_STORE, &raw mut store_raw)
+            } else {
+                E_NOINTERFACE
+            };
+
+            let mut saved = false;
+            if hr_store >= 0 && !store_raw.is_null() {
+                let store_vtbl = *store_raw.cast::<*const usize>();
+                let set_value: unsafe extern "system" fn(
+                    *mut c_void,
+                    *const PropertyKey,
+                    *const PropVariantString,
+                ) -> HRESULT = std::mem::transmute(*store_vtbl.add(4));
+                let commit: unsafe extern "system" fn(*mut c_void) -> HRESULT =
+                    std::mem::transmute(*store_vtbl.add(5));
+                // VT_LPWSTR = 31; the AUMID must match `APP_USER_MODEL_ID` used for
+                // `CreateToastNotifierWithId`.
+                let aumid_w = to_wide(APP_USER_MODEL_ID);
+                let prop = PropVariantString {
+                    vt: 31,
+                    reserved: [0; 3],
+                    value: aumid_w.as_ptr(),
+                    tail: [0; 1],
+                };
+                if set_value(store_raw, &PKEY_APP_USER_MODEL_ID, &prop) >= 0
+                    && commit(store_raw) >= 0
+                {
+                    let mut file_raw: *mut c_void = null_mut();
+                    let hr_file = qi(link_raw, &IID_IPERSIST_FILE, &raw mut file_raw);
+                    if hr_file >= 0 && !file_raw.is_null() {
+                        let file_vtbl = *file_raw.cast::<*const usize>();
+                        // `IPersistFile::Save` is slot 6 (TRUE = remember).
+                        let save: unsafe extern "system" fn(
+                            *mut c_void,
+                            *const u16,
+                            i32,
+                        ) -> HRESULT = std::mem::transmute(*file_vtbl.add(6));
+                        saved = save(file_raw, path.as_ptr(), 1) >= 0;
+                        WinSmtc::com_release(file_raw.cast::<*const usize>());
+                    }
+                }
+                WinSmtc::com_release(store_raw.cast::<*const usize>());
+            }
+            WinSmtc::com_release(link_raw.cast::<*const usize>());
+            let _ = saved;
+        }
+    }
+
     /// Callback context owned by the shell thread for
     /// `PowerRegisterSuspendResumeNotification` (WIN-DESKTOP-002).
     struct PowerNotifyContext {
@@ -1698,8 +2257,9 @@ mod imp {
     ) -> Option<PowerNotifyRegistration> {
         type PowerReg = unsafe extern "system" fn(u32, *mut c_void, *mut *mut c_void) -> u32;
         type PowerUnreg = unsafe extern "system" fn(*mut c_void);
-        // SAFETY: powrprof.dll is resolved strictly from System32, mirroring wtsapi32.dll.
-        let lib = unsafe { crate::platform::load_system32_library("powrprof.dll").ok()? };
+        // `powrprof.dll` is resolved strictly from System32, mirroring wtsapi32.dll
+        // (`load_system32_library` is a safe function; no unsafe block is needed).
+        let lib = crate::platform::load_system32_library("powrprof.dll").ok()?;
         let reg = unsafe {
             *lib.get::<PowerReg>(b"PowerRegisterSuspendResumeNotification\0")
                 .ok()?
@@ -1749,6 +2309,7 @@ mod imp {
         last_notify_route: String,
         hotkey_ids: HashMap<i32, String>,
         smtc: Option<WinSmtc>,
+        toast: Option<WinToast>,
         _wts_lib: Option<Library>,
         wts_unreg: Option<unsafe extern "system" fn(HWND) -> i32>,
         power_notify: Option<PowerNotifyRegistration>,
@@ -1825,6 +2386,30 @@ mod imp {
             self.fill_tooltip(&mut nid);
             // SAFETY: Updates existing tray icon tooltip.
             unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw mut nid) };
+        }
+
+        /// Delivers a desktop notification. A WinRT toast attributed to the AUMID is
+        /// preferred (banner + retained Notification Center entry, WIN-DESKTOP-003);
+        /// the legacy balloon remains the fallback. Toast activation launches the
+        /// AUMID shortcut's target, which the single-instance forwarder routes back
+        /// to the running app.
+        /// ponytail: no ToastActivatorCLSID is registered, so toasts cannot carry the
+        /// notification route; upgrade when deep-linked activation is needed.
+        fn show_notification(&mut self, title: &str, body: &str, route: String) {
+            let toast_ready = self.toast.as_ref().is_some_and(WinToast::ready);
+            // The balloon arm self-heals a missing tray icon, so it stays a viable
+            // fallback whenever the toast pipeline is not ready.
+            let backend = pick_notification_backend(toast_ready, true);
+            if crate::diagnostics::trace_enabled() {
+                eprintln!("[yt-rs shell] notification backend: {backend:?}");
+            }
+            if backend == NotificationBackend::WinRtToast
+                && let Some(toast) = &mut self.toast
+                && toast.show(&toast_notification_xml(title, body))
+            {
+                return;
+            }
+            self.show_balloon(title, body, route);
         }
 
         fn show_balloon(&mut self, title: &str, body: &str, route: String) {
@@ -1976,7 +2561,7 @@ mod imp {
                         self.sync_media_outputs();
                     }
                     ShellCommand::ShowNotification { title, body, route } => {
-                        self.show_balloon(&title, &body, route);
+                        self.show_notification(&title, &body, route);
                     }
                     ShellCommand::SetGlobalHotkeys(specs) => {
                         self.apply_hotkeys(specs);
@@ -2194,6 +2779,12 @@ mod imp {
                     let power_notify =
                         unsafe { register_suspend_resume_notify(tx.clone(), Arc::clone(&wake)) };
 
+                    // WIN-DESKTOP-003: Microsoft requires the AUMID Start-Menu shortcut
+                    // to exist before the first toast, so both setup steps run at
+                    // shell-thread startup (STA COM already initialized above).
+                    ensure_toast_shortcut();
+                    let toast = WinToast::create();
+
                     let mut state = Box::new(ShellState {
                         hwnd,
                         icon,
@@ -2206,6 +2797,7 @@ mod imp {
                         last_notify_route: String::new(),
                         hotkey_ids: HashMap::new(),
                         smtc: None,
+                        toast,
                         _wts_lib: wts_lib,
                         wts_unreg,
                         power_notify,
@@ -2493,6 +3085,70 @@ mod tests {
                 apply_state: true,
                 apply_value: true,
             })
+        );
+    }
+
+    #[test]
+    fn toast_notification_xml_escapes_markup_and_drops_control_characters() {
+        // WIN-DESKTOP-003: the toast payload must load through IXmlDocumentIO::LoadXml
+        // for any user-visible error message, so markup characters are escaped and
+        // XML-invalid control characters are stripped.
+        assert_eq!(
+            toast_notification_xml("yt-rs <Playback> & Errors", "Stream failed \u{7}<>&\"'"),
+            "<toast><visual><binding template=\"ToastGeneric\">\
+             <text>yt-rs &lt;Playback&gt; &amp; Errors</text>\
+             <text>Stream failed &lt;&gt;&amp;\"'</text>\
+             </binding></visual></toast>"
+        );
+        // Tab stays valid XML; \u{1} is dropped.
+        let stripped = toast_notification_xml("t", "a\u{1}b\tc");
+        assert!(stripped.contains("ab\tc"));
+        assert!(!stripped.contains('\u{1}'));
+    }
+
+    #[test]
+    fn notification_backend_prefers_winrt_toast_over_legacy_balloon() {
+        // WIN-DESKTOP-003: Microsoft documents that Windows 11 tray balloons never
+        // reach the Notification Center, so a healthy WinRT toast pipeline must win
+        // whenever it is available; the balloon is only the fallback.
+        assert_eq!(
+            pick_notification_backend(true, true),
+            NotificationBackend::WinRtToast
+        );
+        assert_eq!(
+            pick_notification_backend(true, false),
+            NotificationBackend::WinRtToast
+        );
+        assert_eq!(
+            pick_notification_backend(false, true),
+            NotificationBackend::TrayBalloon
+        );
+        assert_eq!(
+            pick_notification_backend(false, false),
+            NotificationBackend::None
+        );
+    }
+
+    #[test]
+    fn failed_toast_show_downgrades_delivery_to_the_legacy_balloon() {
+        // A failed IToastNotifier::Show HRESULT must latch to the balloon for the
+        // rest of the session instead of flapping between backends, mirroring the
+        // taskbar tracker's HRESULT-checked applied-state cache.
+        let mut health = ToastHealth::default();
+        assert_eq!(
+            pick_notification_backend(health.usable(), true),
+            NotificationBackend::WinRtToast
+        );
+        health.record_result(false);
+        assert_eq!(
+            pick_notification_backend(health.usable(), true),
+            NotificationBackend::TrayBalloon
+        );
+        // A later success must not revive the pipeline.
+        health.record_result(true);
+        assert_eq!(
+            pick_notification_backend(health.usable(), true),
+            NotificationBackend::TrayBalloon
         );
     }
 }

@@ -306,3 +306,21 @@ The user approved and performed the real lock and Sleep/wake cycles. The signed-
 Evidence includes the [first and second lock cycles](target/windows-desktop-power-0f96c42ec1e3/evidence/manual-pause-readiness.log), [manual pause preservation](target/windows-desktop-power-0f96c42ec1e3/evidence/manual-pause-and-sleep-readiness.log), [standby and explicit Play](target/windows-desktop-power-0f96c42ec1e3/evidence/modern-standby-result.log), [WTS and decoded playback trace](target/windows-desktop-power-0f96c42ec1e3/evidence/power-evidence.log), [native Windows media samples](target/windows-desktop-power-0f96c42ec1e3/evidence/media-timeline.log), [release build](target/windows-desktop-power-0f96c42ec1e3/fresh-build.log), and [focused tests](target/windows-desktop-power-0f96c42ec1e3/focused-tests.log).
 
 **VERDICT: PASS** for the requested Windows power regressions.
+
+## WIN-DESKTOP-003 Windows notification reverification (2026-12-18)
+
+Windows x64 build `26300.10253`. The fresh `cargo build --release --locked` exited 0 in 333.20s with zero warnings. It compiled Git base `83e012d58af696397188e2c3a1f458328de8fb2a` plus the existing notification corrective edits. The [staged release](dist/windows-desktop-notify-83e012d58af6/yt-rs.exe) is 17,419,264 bytes and matches the fresh Cargo output at SHA-256 `13f73ecd44035fc4b152b3ab646a28965be8112ca0b33414f27137ad59218f4d`. Both test instances identified the fresh Windows MSVC release. The three focused notification tests passed, with 179 unrelated tests filtered out.
+
+The native Notification Center had zero matching entries at baseline. Windows notifications were On and Do Not Disturb was turned Off for both runs. Each run used a separate signed-out portable store, `Background Playback Errors` enabled, and the same `--minimized https://youtu.be/00000000000` trigger. Both instances saved their expected app-notification preference and logged `This video is unavailable` while their main HWND was hidden. The disabled run went first to keep its result separate from any test notification the enabled run might leave in history.
+
+| Check | Status | Expected and observed |
+| --- | --- | --- |
+| Enabled notifications · live banner | FAIL | Expected `yt-rs Playback Error`. The unavailable-video error was logged while the main window was hidden. The observer found no matching native banner during startup or the ten-second observation after the error. |
+| Enabled notifications · retained entry | FAIL | Expected the error in Notification Center. Win+N opened the native center after the observation window and returned zero matching entries. |
+| Disabled notifications · suppression | BLOCKED | The same hidden error produced no banner and zero Notification Center entries. Since the enabled comparison also produced no notification, this run could not establish whether disabling the preference suppressed delivery. |
+
+The expected portable Start Menu `yt-rs.lnk` was absent before and after both runs, although the Programs directory existed. No installer shortcut was present. This is a confirmed observation, and the delivery failure's cause remains unconfirmed. Both isolated processes closed. Verified the original Windows settings afterward, with notifications On and Do Not Disturb On.
+
+Evidence includes the [native observation and restoration log](target/windows-desktop-notify-83e012d58af6/evidence/windows-notification-test.log), [fixture and shortcut checks](target/windows-desktop-notify-83e012d58af6/evidence/fixture-verification.log), [fresh build log](target/windows-desktop-notify-83e012d58af6/build.log), and [focused test log](target/windows-desktop-notify-83e012d58af6/focused-tests.log).
+
+**VERDICT: FAIL** for WIN-DESKTOP-003 Windows delivery.
