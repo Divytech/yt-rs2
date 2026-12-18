@@ -6,6 +6,8 @@ The [FP4 Windows outcome](#fp4-windows-outcome) has the current UI validation. T
 
 The latest taskbar results are in the [FP3.1 Windows corrective reverification](#fp31-windows-corrective-reverification). The [initial runtime outcome](#fp31-windows-runtime-outcome) and [corrective implementation](#fp31-taskbar-state-corrective-pass-2026-12-18) preserve the earlier record.
 
+The [native desktop smoke outcome](#windows-native-desktop-smoke-outcome) records the separate Windows integration tests.
+
 This handoff supersedes the previous one for the three corrective fixes. The prior runtime
 report ([WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md)) is preserved as evidence and is not
 modified. The new [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) contains the exact instructions
@@ -194,3 +196,14 @@ The [fresh Windows release](dist/windows-fp3-1-reverify-fb76b8bf67a6/yt-rs.exe) 
 Retain the rate-cap and genuine-EOF cases for future changes to taskbar state mapping. Explorer restart, private/live suppression and the taskbar preference remain coverage gaps in the broader §6 checklist. No implementation code changed during this verification.
 
 **FP3.1 CORRECTIVE REVERIFICATION VERDICT: PASS**
+
+## Windows native desktop smoke outcome
+
+The hash-matched [Windows release](dist/windows-fp3-1-reverify-fb76b8bf67a6/yt-rs.exe) was reused at source HEAD `91ded6002299`. Native media commands and the Play/Pause key, tray hide/double-click restore/Exit, background playback, fullscreen/PiP, audio routing, startup command, protocol link, and single-instance forwarding passed. The [Windows smoke report](WINDOWS_TEST_RESULTS.md#windows-native-desktop-integration-smoke-2026-12-18) links the evidence.
+
+- `WIN-DESKTOP-001` remains open. Repeat two lock/unlock cycles with background playback off and lock pause on. Check actual position and decoder progress alongside the app phase and Windows media session status.
+- `WIN-DESKTOP-002` remains open on the tested Modern Standby host. Verify the same playing instance stays paused after Windows sleep and wake until the user presses Play. Capture Kernel-Power and playback traces again.
+- `WIN-DESKTOP-003` remains open. Repeat the hidden unavailable-video case with Windows notifications enabled and Do Not Disturb off. Check the visible banner and Notification Center. The approved retry reproduced the missing notification and restored the prior Windows setting.
+- Automatic launch on a fresh Windows logon remains untested. The actual Run command launched the test window hidden with a tray icon, and the temporary HKCU startup and protocol entries were removed.
+
+**VERDICT: FAIL** for the desktop integration smoke.
