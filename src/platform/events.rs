@@ -187,6 +187,14 @@ impl DesktopBridge {
         out
     }
 
+    /// Test hook: delivers a platform event into the bridge channel exactly as the
+    /// native shell observers would, so the lock/unlock and suspend/resume state
+    /// machine can be regression-tested OS-independently (WIN-DESKTOP-001/002).
+    #[cfg(test)]
+    pub fn inject_event(&mut self, ev: PlatformEvent) {
+        let _ = self._tx.send(ev);
+    }
+
     /// Last snapshot delivered to the taskbar progress sink (test-only).
     /// App-level regression tests use this to assert the playback phase →
     /// taskbar state mapping end to end through `sync_media`.

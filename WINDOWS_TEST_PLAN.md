@@ -153,3 +153,62 @@ Focused regression tests for this fix run inside `cargo test --locked` on every 
 `taskbar_button_created_before_attach_activates_deferred_tracker_on_first_sync`, and
 `taskbar_receives_every_media_sync_even_when_smtc_key_is_unchanged` (taskbar position updates
 are not gated by the SMTC dedup key).
+
+## 7. Windows desktop power-state retests (WIN-DESKTOP-001/002 corrective pass)
+
+Validates the two confirmed desktop-integration defects fixed on 2026-12-18
+(commit pair after `0f96c42`): the lock/unlock state desynchronization and the
+Modern Standby suspend/resume pause. Run against a Windows release built at or
+after the WIN-DESKTOP-002 fix commit, staged next to the pinned `libmpv-2.dll`.
+
+Build gates and test counts on this code: expected **179 Windows tests**
+(178 Linux-equivalent + 1 pre-existing windows-only updater test) across
+`cargo fmt --check`, `cargo check --locked --all-targets`,
+`cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` and
+`cargo build --release --locked` (CI runs them via `windows-build.yml`).
+
+### DESK-W08 retest — lock/unlock state sync (WIN-DESKTOP-001)
+
+1. Launch with trace logging (`YT_TRACE=1`) in a clean portable folder, open a
+   non-live public video, and let it reach steady `Playing`.
+2. Settings: **Pause Video on Screen Lock** ON, **Continue Audio When
+   Minimized / Hidden** OFF.
+3. **Lock** (Win+L). Expect: the playback position stops advancing (compare
+   `TRACE` position samples across the lock window), the app phase reports
+   `Paused`, and the Windows media flyout/SMTC reports **Paused**.
+4. **Unlock**. Expect: decoding resumes at the held position, the app phase
+   reports `Playing` (not stuck `Paused`), and Windows media reports
+   **Playing** (not **Stopped**).
+5. **Lock and unlock a second time** (the previously failing case). Expect the
+   same pause/resume behavior: the position must freeze during the lock and
+   Windows media must report Paused → Playing across the cycle. A position
+   advance of ~11s behind the lock screen is a FAIL.
+6. Manually pause (spacebar or media key), then lock/unlock. Expect: the player
+   stays paused after unlock (a lock/unlock must never resume user-paused media).
+7. Enable **Continue Audio When Minimized / Hidden** and lock again. Expect:
+   playback continues (the background-playback preference is preserved).
+
+### DESK-W09 retest — Modern Standby suspend/resume (WIN-DESKTOP-002)
+
+1. Same setup as above, but with **Pause Video on Screen Lock** OFF and
+   **Keep Display Awake During Video Playback** OFF, playing normally.
+2. **Start → Power → Sleep** (Modern Standby). Do not press Play after wake.
+   Keep the Kernel-Power event capture running (events 506/507 bracket the
+   standby window, as in the 2026-12-18 run).
+3. Expect: at entry the app pauses (trace shows the suspend pause; the last
+   pre-sleep `TRACE` sample stops advancing); after Kernel-Power 507 (wake) the
+   app stays **Paused** with the Windows media session reporting **Paused**,
+   and no decoded-position advance until an explicit Play.
+4. Press Play (Windows media controls or the app button). Expect: playback
+   resumes cleanly from the held position and SMTC reports **Playing**.
+5. Repeat once more from step 2 to confirm repeated sleep/wake cycles stay
+   paused. Also confirm the audio device list refreshes on wake if the default
+   endpoint changed during standby.
+
+Focused regression tests for both fixes run inside `cargo test --locked` on
+every platform: `lock_unlock_cycles_keep_phase_smtc_and_pause_intent_in_sync`
+and `modern_standby_suspend_pauses_with_user_intent_and_wake_stays_paused_until_play`
+(both negative-verified against the pre-fix behavior). Mark `WIN-DESKTOP-001` /
+`WIN-DESKTOP-002` in KNOWN_ISSUES §7 closed only after DESK-W08 and DESK-W09
+pass fully. DESK-W010 (notifications, `WIN-DESKTOP-003`) is out of scope for
+this pass and must not block these two verdicts.

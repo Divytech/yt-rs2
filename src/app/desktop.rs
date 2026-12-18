@@ -413,6 +413,30 @@ impl YtApp {
         }
     }
 
+    /// Drives actual decoding to a new pause state and synchronously re-aligns the
+    /// observed pause status, the phase machine and — for suspend pauses, which must
+    /// wait for an explicit Play after wake — the user pause intent, mirroring
+    /// `UiAction::TogglePause`'s optimistic sync. OS power/session pauses previously
+    /// relied on the later mpv `pause` property event to move the phase, but the
+    /// per-frame resync in `runner.rs` is gated on `PlaybackPhase::is_active()`,
+    /// which excludes `Paused`, so after unlock decoding resumed while the app kept
+    /// `phase=Paused`, SMTC reported "Stopped" (`playing=false, paused=false`) and the
+    /// next lock's `phase==Playing` guard never fired (WIN-DESKTOP-001/002).
+    pub(super) fn set_playback_paused_synced(&mut self, paused: bool, as_user_intent: bool) {
+        if let Some(mpv) = &self.mpv {
+            mpv.set_paused(paused);
+        }
+        if as_user_intent {
+            self.playback.user_paused = paused;
+            if let Some(restore) = &mut self.playback.restore {
+                restore.paused = paused;
+            }
+        }
+        self.status.paused = paused;
+        self.playback.sync_from_mpv(&self.status);
+        self.status.phase = self.playback.phase;
+    }
+
     pub(super) fn drain_platform_events(&mut self, ctx: &egui::Context) {
         let events = self.desktop.bridge.drain_events();
         if events.is_empty() {
@@ -480,9 +504,12 @@ impl YtApp {
                     if self.watch.is_some()
                         && !self.playback.user_paused
                         && self.playback.phase == PlaybackPhase::Playing
-                        && let Some(mpv) = &self.mpv
                     {
-                        mpv.set_paused(true);
+                        // A suspend pause must survive wake until an explicit Play, so it
+                        // adopts user pause intent: MediaPlay/TogglePause would otherwise
+                        // treat the paused player as still playing and fail to resume it
+                        // (WIN-DESKTOP-002).
+                        self.set_playback_paused_synced(true, true);
                         self.desktop.paused_by_suspend = true;
                     }
                 }
@@ -503,18 +530,18 @@ impl YtApp {
                         && self.watch.is_some()
                         && !self.playback.user_paused
                         && self.playback.phase == PlaybackPhase::Playing
-                        && let Some(mpv) = &self.mpv
                     {
-                        mpv.set_paused(true);
+                        // Lock pause is not user intent (unlock auto-resumes), but the
+                        // phase/SMTC state must track the real paused decoding (WIN-DESKTOP-001).
+                        self.set_playback_paused_synced(true, false);
                         self.desktop.paused_by_lock = true;
                     }
                 }
                 PlatformEvent::SessionUnlocked => {
-                    if self.desktop.paused_by_lock
-                        && !self.playback.user_paused
-                        && let Some(mpv) = &self.mpv
-                    {
-                        mpv.set_paused(false);
+                    if self.desktop.paused_by_lock && !self.playback.user_paused {
+                        // Resume decoding AND re-enter `Playing` so SMTC reports Playing
+                        // (not Stopped) and a following lock can pause again (WIN-DESKTOP-001).
+                        self.set_playback_paused_synced(false, false);
                     }
                     self.desktop.paused_by_lock = false;
                 }

@@ -3228,3 +3228,242 @@ fn taskbar_clears_indicator_at_genuine_ended_eof() {
     // is no longer overridden by the ordinary paused state (was PAUSED @ 1000 permille).
     assert_eq!(applied(&app), (true, TASKBAR_NO_PROGRESS, 0));
 }
+
+#[test]
+fn lock_unlock_cycles_keep_phase_smtc_and_pause_intent_in_sync() {
+    // WIN-DESKTOP-001 regression (DESK-W08): with "Pause Video on Screen Lock" on and
+    // background playback off, every lock must pause actual decoding and report Paused,
+    // and every unlock must resume decoding AND re-enter `Playing` so Windows media
+    // reports Playing (not "Stopped") and a following lock can pause again. Before the
+    // fix the unlock only unpaused the mpv core while the phase machine stayed Paused
+    // (the per-frame resync skips non-active phases), so SMTC computed
+    // playing=false/paused=false ("Stopped") and the second lock's Playing guard
+    // never fired: playback ran ~11s behind the lock screen.
+    use crate::platform::events::PlatformEvent;
+
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "aqz-KE-bpKQ".into(),
+        res: Ok(Box::new(mock_watch("aqz-KE-bpKQ", "Lock Unlock Sync Test"))),
+    });
+    app.drain_messages(&ctx);
+
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 634.57;
+    app.status.seekable = true;
+    app.status.time_pos = 376.85;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+
+    // DESK-W08 configuration: lock pause on, background playback off.
+    app.global_cfg.desktop.pause_on_screen_lock = true;
+    app.lib.background_playback = false;
+
+    // Windows media (SMTC) playback status derived from the synced snapshot:
+    // 3 = Playing, 4 = Paused, 2 = Stopped (same mapping as win_shell).
+    let smtc_status = |app: &YtApp| {
+        let s = app
+            .desktop
+            .bridge
+            .taskbar_last_media()
+            .expect("snapshot delivered");
+        if s.playing && !s.paused {
+            3
+        } else if s.paused {
+            4
+        } else {
+            2
+        }
+    };
+    let lock = |app: &mut YtApp, ctx: &egui::Context| {
+        app.desktop
+            .bridge
+            .inject_event(PlatformEvent::SessionLocked);
+        app.drain_platform_events(ctx);
+    };
+    let unlock = |app: &mut YtApp, ctx: &egui::Context| {
+        app.desktop
+            .bridge
+            .inject_event(PlatformEvent::SessionUnlocked);
+        app.drain_platform_events(ctx);
+    };
+
+    // Cycle 1: lock pauses; unlock restores a consistent Playing state.
+    lock(&mut app, &ctx);
+    app.sync_desktop_outputs(&ctx, false);
+    assert_eq!(app.playback.phase, PlaybackPhase::Paused);
+    assert!(app.desktop.paused_by_lock);
+    assert!(app.status.paused);
+    assert_eq!(smtc_status(&app), 4); // Paused
+
+    unlock(&mut app, &ctx);
+    app.sync_desktop_outputs(&ctx, false);
+    // Before the fix: phase stayed Paused while decoding resumed and SMTC reported 2.
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    assert!(!app.desktop.paused_by_lock);
+    assert!(!app.status.paused);
+    assert_eq!(smtc_status(&app), 3); // Playing
+
+    // Cycle 2: the second lock must pause again (previously it did nothing).
+    app.status.time_pos = 383.0;
+    lock(&mut app, &ctx);
+    app.sync_desktop_outputs(&ctx, false);
+    assert_eq!(app.playback.phase, PlaybackPhase::Paused);
+    assert!(app.desktop.paused_by_lock); // Previously stayed false: no pause issued.
+    assert!(app.status.paused);
+    assert_eq!(smtc_status(&app), 4);
+    unlock(&mut app, &ctx);
+    app.sync_desktop_outputs(&ctx, false);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    assert!(!app.desktop.paused_by_lock);
+    assert_eq!(smtc_status(&app), 3);
+
+    // Manually paused media must not be resumed by unlock.
+    app.playback.user_paused = true;
+    app.status.paused = true;
+    app.playback.sync_from_mpv(&app.status);
+    assert_eq!(app.playback.phase, PlaybackPhase::Paused);
+    lock(&mut app, &ctx);
+    assert!(!app.desktop.paused_by_lock); // Lock must not adopt a user pause.
+    unlock(&mut app, &ctx);
+    assert_eq!(app.playback.phase, PlaybackPhase::Paused);
+    assert!(app.playback.user_paused);
+
+    // Background playback preference: with it enabled, a lock must not pause.
+    app.playback.user_paused = false;
+    app.status.paused = false;
+    app.playback.sync_from_mpv(&app.status);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    app.lib.background_playback = true;
+    lock(&mut app, &ctx);
+    assert!(!app.desktop.paused_by_lock);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing); // Kept playing.
+    app.lib.background_playback = false;
+}
+
+#[test]
+fn modern_standby_suspend_pauses_with_user_intent_and_wake_stays_paused_until_play() {
+    // WIN-DESKTOP-002 regression (DESK-W09): on Modern Standby hosts the legacy
+    // WM_POWERBROADCAST never reached the shell window, so suspend/resume never
+    // paused anything and playback resumed decoding immediately after wake. With
+    // the PowerRegisterSuspendResumeNotification events wired into the same
+    // SystemSuspend/SystemResume handlers, suspend must pause with user intent
+    // (so an explicit Play can actually resume), wake must keep playback paused
+    // until that Play, and a manually paused player must be left untouched.
+    use crate::platform::events::PlatformEvent;
+
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "aqz-KE-bpKQ".into(),
+        res: Ok(Box::new(mock_watch(
+            "aqz-KE-bpKQ",
+            "Modern Standby Pause Test",
+        ))),
+    });
+    app.drain_messages(&ctx);
+
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 634.57;
+    app.status.seekable = true;
+    app.status.time_pos = 120.0;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+
+    let suspend = |app: &mut YtApp, ctx: &egui::Context| {
+        app.desktop
+            .bridge
+            .inject_event(PlatformEvent::SystemSuspend);
+        app.drain_platform_events(ctx);
+    };
+    let resume = |app: &mut YtApp, ctx: &egui::Context| {
+        app.desktop.bridge.inject_event(PlatformEvent::SystemResume);
+        app.drain_platform_events(ctx);
+    };
+
+    // Modern Standby entry: pause adopts user intent so explicit Play works after wake.
+    app.playback.restore = Some(PendingRestore {
+        seek_pos: Some(10.0),
+        paused: false,
+    });
+    suspend(&mut app, &ctx);
+    app.sync_desktop_outputs(&ctx, false);
+    assert_eq!(app.playback.phase, PlaybackPhase::Paused);
+    assert!(app.status.paused);
+    assert!(app.playback.user_paused);
+    assert!(app.desktop.paused_by_suspend);
+    // A recovery reload after wake must restore the suspended pause, not auto-play.
+    assert!(app.playback.restore.as_ref().is_some_and(|r| r.paused));
+
+    // Wake: playback stays paused (no auto-resume) until an explicit Play.
+    resume(&mut app, &ctx);
+    app.sync_desktop_outputs(&ctx, false);
+    assert_eq!(app.playback.phase, PlaybackPhase::Paused);
+    assert!(app.status.paused);
+    assert!(app.playback.user_paused);
+    assert!(!app.desktop.paused_by_suspend);
+
+    // The explicit Play (Windows media controls / app button) now resumes.
+    app.desktop.bridge.inject_event(PlatformEvent::MediaPlay);
+    app.drain_platform_events(&ctx);
+    app.sync_desktop_outputs(&ctx, false);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    assert!(!app.status.paused);
+    assert!(!app.playback.user_paused);
+
+    // A player the user paused manually before sleep stays paused and is not
+    // touched by the suspend/resume pair.
+    app.playback.user_paused = true;
+    app.status.paused = true;
+    app.playback.sync_from_mpv(&app.status);
+    assert_eq!(app.playback.phase, PlaybackPhase::Paused);
+    suspend(&mut app, &ctx);
+    assert!(!app.desktop.paused_by_suspend); // Suspend must not adopt a user pause.
+    resume(&mut app, &ctx);
+    app.sync_desktop_outputs(&ctx, false);
+    assert_eq!(app.playback.phase, PlaybackPhase::Paused);
+    assert!(app.playback.user_paused);
+}

@@ -8,6 +8,8 @@ The latest taskbar results are in the [FP3.1 Windows corrective reverification](
 
 The [native desktop smoke outcome](#windows-native-desktop-smoke-outcome) records the separate Windows integration tests.
 
+The [Windows desktop power runtime outcome](#windows-desktop-power-runtime-outcome) records the latest lock and Modern Standby retests.
+
 This handoff supersedes the previous one for the three corrective fixes. The prior runtime
 report ([WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md)) is preserved as evidence and is not
 modified. The new [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) contains the exact instructions
@@ -207,3 +209,30 @@ The hash-matched [Windows release](dist/windows-fp3-1-reverify-fb76b8bf67a6/yt-r
 - Automatic launch on a fresh Windows logon remains untested. The actual Run command launched the test window hidden with a tray icon, and the temporary HKCU startup and protocol entries were removed.
 
 **VERDICT: FAIL** for the desktop integration smoke.
+
+## Windows desktop power corrective pass (2026-12-18)
+
+- **What was fixed (two single-issue commits after `0f96c42`):**
+  - **WIN-DESKTOP-001 (lock/unlock desync, `src/app/desktop.rs` + `src/platform/events.rs` test hook):** OS lock/unlock pauses only called `mpv.set_paused` and relied on the later mpv `pause` property event to move `PlaybackPhase`, but the per-frame resync in `runner.rs` is gated on `PlaybackPhase::is_active()`, which excludes `Paused` — so after unlock decoding resumed while the app kept `phase=Paused`, the media snapshot computed `playing=false, paused=false` (Windows media: **Stopped**) and the second lock's `phase==Playing` guard never fired. New `YtApp::set_playback_paused_synced` mirrors `UiAction::TogglePause`'s optimistic sync (mpv core + observed status + phase in one step); `SessionLocked`/`SessionUnlocked` drive it, keeping lock pause non-user-intent (unlock auto-resumes) while background-playback and manual-pause guards are unchanged.
+  - **WIN-DESKTOP-002 (Modern Standby, `src/platform/win_shell.rs` + `src/app/desktop.rs`):** per Microsoft Learn, `PowerRegisterSuspendResumeNotification` (powerbase.h / powrprof.dll, Windows 8+, `DEVICE_NOTIFY_CALLBACK`, callback `Type` = `PBT_APMSUSPEND`/`PBT_APMRESUMESUSPEND`/`PBT_APMRESUMEAUTOMATIC`) is the documented suspend/resume mechanism that works where the legacy `WM_POWERBROADCAST` never reaches windows (the 2026-12-18 smoke saw Kernel-Power 506/507 with no broadcast). The shell thread registers it with the same strict-System32 dynamic-loading pattern as `wtsapi32.dll` and forwards the events into the existing `SystemSuspend`/`SystemResume` channel (legacy `WM_POWERBROADCAST` arm kept as the classic-S3 fallback; both idempotent). `SystemSuspend` now pauses **with user intent** so wake stays paused until an explicit Play; unregistration is balanced in `ShellState::cleanup`. No new crates, no architecture change; notifications, taskbar progress, FP4/FP5 untouched.
+- **Tests:** 2 new focused, negative-verified regression tests
+  (`lock_unlock_cycles_keep_phase_smtc_and_pause_intent_in_sync`,
+  `modern_standby_suspend_pauses_with_user_intent_and_wake_stays_paused_until_play`).
+- **Gates (Linux sandbox, actual results):** `cargo fmt --check` exit 0;
+  `cargo check --locked --all-targets` exit 0; `cargo clippy --locked --all-targets -- -D warnings` exit 0;
+  `cargo test --locked` **178 passed; 0 failed; 0 ignored**; `cargo build --release --locked` exit 0
+  (Linux `yt-rs` 19,597,168 bytes).
+- **Windows compilation via CI — exact blocker:** the new registration code is `#[cfg(windows)]` and this sandbox cannot compile it (`cargo check --target x86_64-pc-windows-msvc` fails in `cc-rs` with `failed to find tool "lib.exe"`; no MSVC cross toolchain, no root) and cannot push (`could not read Username for 'https://github.com'`). **Procedure:** push the two fix commits (or open a PR) — `.github/workflows/windows-build.yml` runs fmt/check/clippy/`cargo test --locked`/release build/CLI smoke on `windows-latest`; expected **179 Windows tests**. No Windows runtime verification is claimed from Linux.
+- **Next agent (Windows):** stage `target\release\yt-rs.exe` next to the pinned `libmpv-2.dll` and run [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §7 — DESK-W08 (two lock/unlock cycles; position freezes per lock; Playing reported after unlock; manual pause not resumed; background playback preserved) and DESK-W09 (Start → Power → Sleep and wake without Play; Kernel-Power 506/507 capture; stays Paused until explicit Play; second cycle). Mark `WIN-DESKTOP-001`/`WIN-DESKTOP-002` in KNOWN_ISSUES §7 closed only after those pass. WIN-DESKTOP-003 (notifications) stays out of scope.
+
+**VERDICT: PASS (Linux gates 5/5; 2 negative-verified regression tests; Windows CI push blocked — blocker and procedure recorded; live Windows re-verification PENDING)**
+
+## Windows desktop power runtime outcome
+
+The [fresh Windows release](dist/windows-desktop-power-0f96c42ec1e3/yt-rs.exe) built from Git base `0f96c42ec1e3` and the existing corrective edits. The release and both focused Windows tests passed. The Windows compiler emitted one `unused_unsafe` warning at `src/platform/win_shell.rs:1702`. No source code changed during verification.
+
+- `WIN-DESKTOP-001` passed. Both real lock/unlock cycles preserved the held position and returned the app and Windows media to Playing. A third cycle preserved the manual pause at 202.70s.
+- `WIN-DESKTOP-002` passed. Kernel-Power confirmed the Modern Standby cycle. Playback stayed at 258.18s after wake until explicit Play, then the app and Windows media returned to Playing.
+- The [Windows report](WINDOWS_TEST_RESULTS.md#windows-desktop-power-corrective-reverification-2026-12-18) links the OS events, position samples and Windows media timeline. The separate notification issue retains its previous status.
+
+**VERDICT: PASS** for the requested Windows power regressions.

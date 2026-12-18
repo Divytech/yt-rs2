@@ -264,6 +264,10 @@ mod imp {
     const PBT_APMRESUMESUSPEND: usize = 0x0007;
     const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
 
+    // powerbase.h: `PowerRegisterSuspendResumeNotification` requires this flag and a
+    // `DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS` recipient (callback + context).
+    const DEVICE_NOTIFY_CALLBACK: u32 = 0x0000_0002;
+
     const WTS_SESSION_LOCK: usize = 0x7;
     const WTS_SESSION_UNLOCK: usize = 0x8;
     const NOTIFY_FOR_THIS_SESSION: u32 = 0;
@@ -1617,6 +1621,122 @@ mod imp {
         }
     }
 
+    /// Callback context owned by the shell thread for
+    /// `PowerRegisterSuspendResumeNotification` (WIN-DESKTOP-002).
+    struct PowerNotifyContext {
+        tx: Sender<PlatformEvent>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    }
+
+    /// `DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS` (powrprof.h): callback + context pair.
+    #[repr(C)]
+    struct DeviceNotifySubscribeParameters {
+        callback: unsafe extern "system" fn(*mut c_void, u32, *mut c_void) -> u32,
+        context: *mut c_void,
+    }
+
+    /// Owns one `PowerRegisterSuspendResumeNotification` registration: the loaded
+    /// powrprof.dll, the `HPOWERNOTIFY` and the leaked callback context, all released
+    /// by `cleanup()` from `ShellState::cleanup` (both shutdown paths).
+    struct PowerNotifyRegistration {
+        _lib: Library,
+        unreg: unsafe extern "system" fn(*mut c_void),
+        handle: *mut c_void,
+        ctx: *mut PowerNotifyContext,
+    }
+
+    impl PowerNotifyRegistration {
+        unsafe fn cleanup(&mut self) {
+            // SAFETY: `handle` came from `PowerRegisterSuspendResumeNotification`;
+            // unregistering first guarantees the callback can no longer run before
+            // the leaked context is reclaimed.
+            if !self.handle.is_null() {
+                unsafe { (self.unreg)(self.handle) };
+                self.handle = null_mut();
+            }
+            if !self.ctx.is_null() {
+                unsafe { drop(Box::from_raw(self.ctx)) };
+                self.ctx = null_mut();
+            }
+        }
+    }
+
+    // SAFETY: Context pointer came from `Box::into_raw` in
+    // `register_suspend_resume_notify` and stays valid until cleanup. Only thread-safe
+    // primitives (mpsc sender + repaint request) are touched; the documented `Type`
+    // values are PBT_APMSUSPEND / PBT_APMRESUMESUSPEND / PBT_APMRESUMEAUTOMATIC.
+    unsafe extern "system" fn power_suspend_resume_callback(
+        ctx: *mut c_void,
+        kind: u32,
+        _setting: *mut c_void,
+    ) -> u32 {
+        let ctx = unsafe { &*(ctx as *const PowerNotifyContext) };
+        let ev = match kind as usize {
+            PBT_APMSUSPEND => Some(PlatformEvent::SystemSuspend),
+            PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC => Some(PlatformEvent::SystemResume),
+            _ => None,
+        };
+        if let Some(ev) = ev
+            && ctx.tx.send(ev).is_ok()
+        {
+            (ctx.wake)();
+        }
+        0 // ERROR_SUCCESS
+    }
+
+    /// Registers the documented suspend/resume callback (`PowerRegisterSuspendResumeNotification`,
+    /// powerbase.h / powrprof.dll, Windows 8+) which delivers `PBT_APMSUSPEND` and
+    /// `PBT_APMRESUMESUSPEND`/`PBT_APMRESUMEAUTOMATIC` through the callback on Modern
+    /// Standby hosts where the legacy `WM_POWERBROADCAST` never reaches windows
+    /// (observed in the 2026-12-18 smoke: Kernel-Power 506/507 confirmed sleep and
+    /// wake while the shell HWND received no broadcast). WIN-DESKTOP-002. The legacy
+    /// `WM_POWERBROADCAST` handler stays registered as the classic-S3 fallback; both
+    /// paths emit the same idempotent `PlatformEvent`s.
+    unsafe fn register_suspend_resume_notify(
+        tx: Sender<PlatformEvent>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<PowerNotifyRegistration> {
+        type PowerReg = unsafe extern "system" fn(u32, *mut c_void, *mut *mut c_void) -> u32;
+        type PowerUnreg = unsafe extern "system" fn(*mut c_void);
+        // SAFETY: powrprof.dll is resolved strictly from System32, mirroring wtsapi32.dll.
+        let lib = unsafe { crate::platform::load_system32_library("powrprof.dll").ok()? };
+        let reg = unsafe {
+            *lib.get::<PowerReg>(b"PowerRegisterSuspendResumeNotification\0")
+                .ok()?
+        };
+        let unreg = unsafe {
+            *lib.get::<PowerUnreg>(b"PowerUnregisterSuspendResumeNotification\0")
+                .ok()?
+        };
+        let ctx = Box::into_raw(Box::new(PowerNotifyContext { tx, wake }));
+        let mut params = DeviceNotifySubscribeParameters {
+            callback: power_suspend_resume_callback,
+            context: ctx.cast(),
+        };
+        let mut handle: *mut c_void = null_mut();
+        // SAFETY: `DEVICE_NOTIFY_CALLBACK` (2) with a `DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS`
+        // recipient per powerbase.h; returns ERROR_SUCCESS (0) on success.
+        let ok = unsafe {
+            reg(
+                DEVICE_NOTIFY_CALLBACK,
+                (&raw mut params).cast(),
+                &raw mut handle,
+            ) == 0
+        };
+        if ok {
+            Some(PowerNotifyRegistration {
+                _lib: lib,
+                unreg,
+                handle,
+                ctx,
+            })
+        } else {
+            // SAFETY: registration failed; reclaim the unused context.
+            unsafe { drop(Box::from_raw(ctx)) };
+            None
+        }
+    }
+
     struct ShellState {
         hwnd: HWND,
         icon: HICON,
@@ -1631,6 +1751,7 @@ mod imp {
         smtc: Option<WinSmtc>,
         _wts_lib: Option<Library>,
         wts_unreg: Option<unsafe extern "system" fn(HWND) -> i32>,
+        power_notify: Option<PowerNotifyRegistration>,
     }
 
     impl ShellState {
@@ -1880,6 +2001,10 @@ mod imp {
                 // SAFETY: Unregisters WTS session lock/unlock notification on owned HWND.
                 unsafe { unreg(self.hwnd) };
             }
+            if let Some(mut power) = self.power_notify.take() {
+                // SAFETY: Balanced with `register_suspend_resume_notify`.
+                unsafe { power.cleanup() };
+            }
         }
     }
 
@@ -2060,6 +2185,15 @@ mod imp {
                         }
                     };
 
+                    // Modern Standby hosts do not reliably deliver the legacy WM_POWERBROADCAST
+                    // suspend/resume broadcast to windows (2026-12-18 smoke: Kernel-Power
+                    // 506/507 confirmed sleep and wake while the shell HWND received nothing),
+                    // so also register the documented suspend/resume callback
+                    // (WIN-DESKTOP-002). The wnd_proc WM_POWERBROADCAST arm stays as the
+                    // classic-S3 fallback; both emit the same idempotent events.
+                    let power_notify =
+                        unsafe { register_suspend_resume_notify(tx.clone(), Arc::clone(&wake)) };
+
                     let mut state = Box::new(ShellState {
                         hwnd,
                         icon,
@@ -2074,6 +2208,7 @@ mod imp {
                         smtc: None,
                         _wts_lib: wts_lib,
                         wts_unreg,
+                        power_notify,
                     });
 
                     // SAFETY: Stores pointer to boxed `ShellState` in `GWLP_USERDATA` for lifetime of message loop.
