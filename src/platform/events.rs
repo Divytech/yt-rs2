@@ -52,6 +52,10 @@ pub struct MediaSnapshot {
     pub playing: bool,
     pub loading: bool,
     pub paused: bool,
+    /// Genuine playback completion (EOF reached with the watch window still open).
+    /// Terminal for the taskbar indicator: clears progress (TBPF_NOPROGRESS) instead
+    /// of letting the keep-open paused state pin a full determinate bar.
+    pub ended: bool,
     pub duration_secs: f64,
     pub position_secs: f64,
     pub can_next: bool,
@@ -181,6 +185,14 @@ impl DesktopBridge {
             out.push(ev);
         }
         out
+    }
+
+    /// Last snapshot delivered to the taskbar progress sink (test-only).
+    /// App-level regression tests use this to assert the playback phase →
+    /// taskbar state mapping end to end through `sync_media`.
+    #[cfg(test)]
+    pub fn taskbar_last_media(&self) -> Option<&MediaSnapshot> {
+        self.taskbar.last_media()
     }
 
     pub fn apply_config(&mut self, cfg: &DesktopConfig) {

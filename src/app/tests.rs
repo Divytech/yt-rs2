@@ -3075,3 +3075,156 @@ fn recovery_backoff_spaces_transient_io_outages_and_stops_at_max_recoveries() {
     assert_eq!(app.playback.phase, PlaybackPhase::Error);
     assert!(app.error.is_some());
 }
+
+#[test]
+fn taskbar_shows_indeterminate_while_buffering_and_restores_progress_on_resume() {
+    // WIN-FP3.1-001 regression: a mid-playback buffer underrun must surface as
+    // TBPF_INDETERMINATE (activity without a progress proportion) instead of freezing
+    // the last determinate fill, and normal determinate progress must return at the
+    // actual position once playback resumes.
+    use crate::platform::win_shell::{
+        TASKBAR_INDETERMINATE, TASKBAR_NORMAL, compute_taskbar_state,
+    };
+
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "aqz-KE-bpKQ".into(),
+        res: Ok(Box::new(mock_watch(
+            "aqz-KE-bpKQ",
+            "Taskbar Buffering Test",
+        ))),
+    });
+    app.drain_messages(&ctx);
+
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 634.57;
+    app.status.seekable = true;
+    app.status.time_pos = 80.0;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+
+    let applied = |app: &YtApp| {
+        app.desktop
+            .bridge
+            .taskbar_last_media()
+            .map(|s| {
+                let t = compute_taskbar_state(true, s);
+                (t.state, t.permille)
+            })
+            .expect("taskbar snapshot delivered")
+    };
+
+    // Baseline: normal determinate progress while playing.
+    app.sync_desktop_outputs(&ctx, false);
+    assert_eq!(applied(&app), (TASKBAR_NORMAL, 126)); // 80.0 / 634.57s
+
+    // Mid-playback buffer underrun (no user pause) must show the indeterminate stripe.
+    app.status.buffering = true;
+    app.handle_mpv_signals(&[]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Buffering);
+    app.sync_desktop_outputs(&ctx, false);
+    // Before the fix this stayed TASKBAR_NORMAL with the frozen 126 permille fill.
+    assert_eq!(applied(&app), (TASKBAR_INDETERMINATE, 0));
+
+    // Playback resumes at the actual position: determinate progress returns.
+    app.status.buffering = false;
+    app.status.time_pos = 122.2;
+    app.handle_mpv_signals(&[]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    app.sync_desktop_outputs(&ctx, false);
+    assert_eq!(applied(&app), (TASKBAR_NORMAL, 193)); // 122.2 / 634.57s
+}
+
+#[test]
+fn taskbar_clears_indicator_at_genuine_ended_eof() {
+    // WIN-FP3.1-002 regression: reaching genuine EOF with the watch window still open
+    // must clear the indicator with TBPF_NOPROGRESS even though mpv's keep-open mode
+    // leaves the core paused at the last frame. The ordinary paused mapping must not
+    // hold a full yellow determinate bar at 1000 permille until shutdown.
+    use crate::platform::win_shell::{TASKBAR_NO_PROGRESS, TASKBAR_NORMAL, compute_taskbar_state};
+
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("jNQXAC9IVRw".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "jNQXAC9IVRw".into(),
+        res: Ok(Box::new(mock_watch("jNQXAC9IVRw", "Taskbar Ended Test"))),
+    });
+    app.drain_messages(&ctx);
+
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 18.94;
+    app.status.seekable = true;
+    app.status.time_pos = 18.4;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+
+    let applied = |app: &YtApp| {
+        app.desktop
+            .bridge
+            .taskbar_last_media()
+            .map(|s| {
+                let t = compute_taskbar_state(true, s);
+                (s.paused, t.state, t.permille)
+            })
+            .expect("taskbar snapshot delivered")
+    };
+
+    // Baseline: normal determinate progress near the end of the short clip.
+    app.sync_desktop_outputs(&ctx, false);
+    assert_eq!(applied(&app), (false, TASKBAR_NORMAL, 971)); // 18.4 / 18.94s
+
+    // Genuine EOF: keep-open pauses the core at the last frame; phase becomes Ended.
+    app.status.eof_reached = true;
+    app.status.paused = true;
+    app.status.time_pos = 18.94;
+    app.handle_mpv_signals(&[MpvSignal::EofReached(true)]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Ended);
+
+    app.sync_desktop_outputs(&ctx, false);
+    // The snapshot still reports the keep-open paused flag, proving genuine completion
+    // is no longer overridden by the ordinary paused state (was PAUSED @ 1000 permille).
+    assert_eq!(applied(&app), (true, TASKBAR_NO_PROGRESS, 0));
+}

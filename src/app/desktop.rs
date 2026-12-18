@@ -643,8 +643,15 @@ impl YtApp {
                 playing: self.playback.phase == PlaybackPhase::Playing,
                 loading: matches!(
                     self.playback.phase,
-                    PlaybackPhase::Resolving | PlaybackPhase::Loading | PlaybackPhase::Recovering
+                    PlaybackPhase::Resolving
+                        | PlaybackPhase::Loading
+                        | PlaybackPhase::Buffering
+                        | PlaybackPhase::Recovering
                 ),
+                // Genuine completion (mpv keep-open holds the last frame with the core
+                // paused) must reach the taskbar as an explicit terminal signal; the
+                // ordinary paused flag would otherwise pin a full determinate bar.
+                ended: self.playback.phase == PlaybackPhase::Ended,
                 paused: self.status.paused || self.playback.user_paused,
                 duration_secs: self.status.duration,
                 position_secs: self.status.time_pos,

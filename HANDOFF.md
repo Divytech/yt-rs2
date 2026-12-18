@@ -4,7 +4,7 @@
 
 The [FP4 Windows outcome](#fp4-windows-outcome) has the current UI validation. The [Corrective Pass 2 Windows follow-up](#corrective-pass-2-windows-runtime-follow-up) preserves the prior FP1 and FP2 verdicts.
 
-The latest taskbar results are in the [FP3.1 Windows runtime outcome](#fp31-windows-runtime-outcome).
+The latest taskbar results are in the [FP3.1 Windows corrective reverification](#fp31-windows-corrective-reverification). The [initial runtime outcome](#fp31-windows-runtime-outcome) and [corrective implementation](#fp31-taskbar-state-corrective-pass-2026-12-18) preserve the earlier record.
 
 This handoff supersedes the previous one for the three corrective fixes. The prior runtime
 report ([WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md)) is preserved as evidence and is not
@@ -173,3 +173,24 @@ The fresh [Windows release](dist/windows-fp3-1-f9afd7b38ace/yt-rs.exe) built fro
 3. Section 6's Explorer restart, private/live suppression and taskbar preference cases remain untested. Use a visible Explorer-owned taskbar and repeat the passing playback checks when the two state defects are corrected.
 
 **FP3.1 VERDICT: FAIL**
+
+## FP3.1 taskbar state corrective pass (2026-12-18)
+
+- **What was fixed (single-issue scope, `src/app/desktop.rs` + `src/platform/events.rs` + `src/platform/win_shell.rs`):** the two open FP3.1 taskbar state defects, mapping only.
+  - **WIN-FP3.1-001 (buffering):** `PlaybackPhase::Buffering` was missing from the snapshot `loading` phase set, so mid-playback buffer underruns surfaced as a frozen `TBPF_NORMAL` fill (the static 193‰/13‰ fills in the runtime report). Buffering now sets `loading`, so the button shows the documented `TBPF_INDETERMINATE` "activity" stripe, and normal determinate progress returns at the actual position when playback resumes (`SetProgressValue` clears the indeterminate flag per the Microsoft `SetProgressValue` remarks).
+  - **WIN-FP3.1-002 (genuine Ended):** the snapshot had no terminal signal, and mpv's keep-open pause at EOF mapped completion to a full yellow `TBPF_PAUSED` bar at 1000‰. `MediaSnapshot.ended` now carries `phase == PlaybackPhase::Ended` (not part of the SMTC dedup key — SMTC/tray/Discord behavior unchanged), and `compute_taskbar_state` maps it to `TBPF_NOPROGRESS` ahead of the determinate branch, so completion is no longer overridden by the ordinary paused state.
+- **Official documentation consulted:** `ITaskbarList3::SetProgressState` / `TBPFLAGS` (`TBPF_NOPROGRESS` 0x0 "dismiss the progress bar when the operation is complete"; `TBPF_INDETERMINATE` 0x1 "activity without specifying what proportion"; `TBPF_PAUSED` 0x8 "stopped ... but can be resumed") and `SetProgressValue` ("call ... will switch a progress indicator currently in an indeterminate mode to a normal display"). The existing constants and vtable slots were already correct; only the state mapping was wrong.
+- **Tests:** 2 new focused app-level regression tests (`taskbar_shows_indeterminate_while_buffering_and_restores_progress_on_resume`, `taskbar_clears_indicator_at_genuine_ended_eof`) driving the real phase machine through `sync_desktop_outputs` and asserting the exact `compute_taskbar_state` output. Negative-verified: with the fix reverted they fail with the precise Windows-observed values `(TBPF_NORMAL, 126‰ frozen)` and `(paused, TBPF_PAUSED, 1000‰)`.
+- **Gates (Linux sandbox, actual results):** `cargo fmt --check` exit 0; `cargo check --locked --all-targets` exit 0; `cargo clippy --locked --all-targets -- -D warnings` exit 0; `cargo test --locked` **176 passed; 0 failed; 0 ignored**; `cargo build --release --locked` exit 0 (Linux `yt-rs` 19,594,992 bytes). Sandbox toolchain and the user-space GTK/webkit dev prefix were rebuilt after a recycle (`scripts/setup-gtk-prefix.sh` + `scripts/env.sh`).
+- **Windows compilation via CI — exact blocker:** this sandbox has no GitHub credentials (`git push` → no authentication) and no root for a cross toolchain. **Procedure:** push this commit (or open a PR) — `.github/workflows/windows-build.yml` runs fmt/check/clippy/`cargo test --locked`/release build/CLI smoke on `windows-latest`. Expected: 177 Windows tests (175 + 2 new). No Windows runtime verification is claimed from Linux.
+- **Next agent (Windows):** re-run [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §6 on a real Windows desktop: FP3.1-W06 (mid-playback buffer underrun → indeterminate stripe; normal fill at the actual position after resume — the rate-cap no-seek repro is the fastest), FP3.1-W07 (replay `jNQXAC9IVRw` to EOF with the window open → indicator clears at `Ended`; a second video then starts with a fresh indicator), plus the six previously passing cases (startup/normal, pause/resume, forward and backward seeks, video switch, clean exit) and the still-untested Explorer-restart, private/live suppression and taskbar-preference cases. Mark `WIN-FP3.1-001`/`WIN-FP3.1-002` in KNOWN_ISSUES §7 closed only after W06 and W07 pass.
+
+**VERDICT: PASS (Linux gates 5/5; Windows CI push blocked — blocker and procedure recorded; live Windows re-verification of W06/W07 PENDING)**
+
+## FP3.1 Windows corrective reverification
+
+The [fresh Windows release](dist/windows-fp3-1-reverify-fb76b8bf67a6/yt-rs.exe) built successfully from Git base `fb76b8bf67a6` and the existing state fixes. `WIN-FP3.1-001` and `WIN-FP3.1-002` both passed on the native Explorer taskbar and are closed for the reported defects. Brief playback, pause/resume, and video switching passed. Both focused Windows tests, format and Clippy passed. See the [Windows report](WINDOWS_TEST_RESULTS.md#fp31-windows-corrective-reverification-2026-12-18) and `dist/fp3-1-windows-reverify-audit-fb76b8bf67a6.zip`.
+
+Retain the rate-cap and genuine-EOF cases for future changes to taskbar state mapping. Explorer restart, private/live suppression and the taskbar preference remain coverage gaps in the broader §6 checklist. No implementation code changed during this verification.
+
+**FP3.1 CORRECTIVE REVERIFICATION VERDICT: PASS**

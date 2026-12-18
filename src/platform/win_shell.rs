@@ -53,6 +53,14 @@ pub(crate) fn compute_taskbar_state(enabled: bool, snap: &MediaSnapshot) -> Task
             state: TASKBAR_INDETERMINATE,
             permille: 0,
         }
+    } else if snap.ended {
+        // Genuine completion clears the indicator (TBPF_NOPROGRESS: "dismiss the progress
+        // bar when the operation is complete"). The keep-open core-paused flag must not
+        // be surfaced as a full yellow paused bar at 1000 permille.
+        TaskbarState {
+            state: TASKBAR_NO_PROGRESS,
+            permille: 0,
+        }
     } else if snap.duration_secs.is_finite()
         && snap.position_secs.is_finite()
         && snap.duration_secs > 1.0

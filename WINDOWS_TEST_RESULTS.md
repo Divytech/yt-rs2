@@ -237,3 +237,22 @@ Main run reproduction via the built-in harness: open `https://youtu.be/aqz-KE-bp
 Evidence: [button captures](target/windows-fp3-1-f9afd7b38ace/taskbar-playback-evidence.png), [filtered playback and taskbar trace](target/windows-fp3-1-f9afd7b38ace/taskbar-evidence.log), [locked release build](target/windows-fp3-1-f9afd7b38ace/release-build.log), and [Cargo gates](target/windows-fp3-1-f9afd7b38ace/gates.log).
 
 **FP3.1 VERDICT: FAIL**
+
+## FP3.1 Windows corrective reverification (2026-12-18)
+
+`cargo build --release --locked` completed in 403.18s on Windows x64 build `26300.10253`. The tested Git base was `fb76b8bf67a6ccbbda8d514195ecb8b7ebadfad3` with the corrective edits already present in `src/app/desktop.rs`, `src/app/tests.rs`, `src/platform/events.rs`, and `src/platform/win_shell.rs`. The [fresh staged EXE](dist/windows-fp3-1-reverify-fb76b8bf67a6/yt-rs.exe) was 17,405,952 bytes and matched the Cargo output. Its SHA-256 is `c7df725a19a449f450318162e28c8ba6206dad3c757b3f3ad14241ad538f7377`. `--version` reported `fb76b8bf67a6`, release, `x86_64-pc-windows-msvc`. Both runs used the same pinned libmpv DLL as the previous Windows test and separate signed-out portable stores.
+
+| Case | Outcome | Expected and observed |
+| --- | --- | --- |
+| `WIN-FP3.1-001` · Mid-playback buffering | PASS | Explorer showed the moving indeterminate stripe (`state=1`) while playback held in `Buffering` at 4.40s of the 634.57s video. After recovery, state 2 returned at 7‰, consistent with 4.40s. A second stall at 8.27s showed the same transition and resumed at 13‰. Decoded playback advanced to 33.10s and taskbar progress to 52‰. |
+| `WIN-FP3.1-002` · Genuine playback completion | PASS | `jNQXAC9IVRw` reached `Ended` at 18.94s. Explorer cleared the progress display with `state=0` and a successful HRESULT. The button showed only its ordinary running indicator. The same main window remained visible and progress stayed cleared for about 17s until the test opened the second video. |
+| Brief normal playback and pause/resume | PASS | The short clip showed an advancing determinate fill. Pause held at 10.20s and 539‰ using the yellow state 8. Resume returned to state 2 at the same position and the fill advanced. |
+| Brief video switch | PASS | The same window switched to `aqz-KE-bpKQ`. Explorer showed loading state 1, then normal progress from 0‰. After a transient stream recovery on the second video, decoded playback and the taskbar advanced to 13.13s and 21‰ before close. |
+
+Reproduction used the actual native Explorer button, identified via Windows UI Automation. For buffering, open `aqz-KE-bpKQ` at 1080p with a 147,456 B/s process-local media rate limit for 34s and let playback proceed without seeking. For completion and the brief regressions, open `https://youtu.be/jNQXAC9IVRw` in a fresh `--portable-dir` with `YT_TRACE=1` and `YT_BENCH=pause:13,resume:18,openvid:44:aqz-KE-bpKQ,close:63`. Both runs exited 0 and recorded successful taskbar HRESULTs. The broader §6 seek, Explorer-restart, private/live and taskbar-preference cases were outside this run.
+
+`cargo fmt --check` and locked all-target Clippy exited 0. `cargo test --locked app::tests::taskbar_` ran the two corrective tests with 2 passed, 0 failed, and 175 filtered out. The 79 build-input files had the same SHA-256 fingerprint before and after this verification, `ba3f07a75e591f4f55ed8e29535d2bb28b39db5bbfbf713f9d185b6f45edab66`.
+
+Evidence: [buffering and recovery captures](target/windows-fp3-1-reverify-fb76b8bf67a6/evidence/buffering-and-recovery.png), [completion and regression captures](target/windows-fp3-1-reverify-fb76b8bf67a6/evidence/completion-and-regressions.png), and [filtered runtime trace](target/windows-fp3-1-reverify-fb76b8bf67a6/evidence/taskbar-runtime.log).
+
+**FP3.1 CORRECTIVE REVERIFICATION VERDICT: PASS**
