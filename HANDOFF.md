@@ -4,6 +4,8 @@
 
 The [FP4 Windows outcome](#fp4-windows-outcome) has the current UI validation. The [Corrective Pass 2 Windows follow-up](#corrective-pass-2-windows-runtime-follow-up) preserves the prior FP1 and FP2 verdicts.
 
+The latest taskbar results are in the [FP3.1 Windows runtime outcome](#fp31-windows-runtime-outcome).
+
 This handoff supersedes the previous one for the three corrective fixes. The prior runtime
 report ([WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md)) is preserved as evidence and is not
 modified. The new [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) contains the exact instructions
@@ -127,3 +129,47 @@ Reused the hash-matched [Windows release](dist/windows-fp-pass2-1caafead96e3/yt-
 - **Code fix (`src/platform/win_shell.rs`, `src/platform/events.rs`):** Moved `ITaskbarList3` ownership to UI-thread `WinTaskbarProgress` inside `DesktopBridge`, resolving the main `HWND` via `EnumThreadWindows`, hooking `TaskbarButtonCreated` (+ `ChangeWindowMessageFilterEx` `MSGFLT_ALLOW`) via `GWLP_WNDPROC` (restored cleanly on `WM_NCDESTROY`/shutdown), gating & re-applying progress on `TaskbarButtonCreated` / Explorer restart, and checking `HRESULT` before caching applied state.
 - **Windows CI (`50092542855`, `066863d2600e`):** Passed `cargo fmt --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**172 passed; 0 failed**), `cargo build --release --locked`, CLI smoke checks, and `Dependency & License Policy Audit`.
 - **Next step on Windows:** Verify the taskbar progress indicator visually on a real Windows desktop per [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §6 (`YT_TRACE=1`, playing/paused/loading/seek/private/Explorer restart). Live Windows runtime verification was NOT run from Linux and remains **PENDING**.
+
+## Windows Taskbar Progress Fix — Focused Corrective Pass 2 (2026-12-18)
+
+- **What changed (single-issue scope, `src/platform/win_shell.rs` + `src/platform/events.rs`):**
+  Pass 1 was audited line-by-line against the official Microsoft `ITaskbarList3` /
+  `TaskbarButtonCreated` documentation (GUIDs, vtable slots, `TBPF` flags and the documented
+  "receive `TaskbarButtonCreated` before calling any `ITaskbarList3` method" contract all
+  verified correct). One residual defect remained and is now fixed: the handshake message could
+  be **silently dropped** when it was dispatched during a COM STA message pump triggered by
+  `apply_pending`'s own RPCs, because `taskbar_wnd_proc` could not borrow the already-borrowed
+  `UI_TASKBAR` state. The wndproc now records the event in a lossless `Cell<bool>` latch before
+  attempting the borrow, and every UI-thread `sync_desired` drains it (idempotent cache reset,
+  COM re-create and full re-apply). No retries, timeouts, buffering, VSync, render cadence,
+  hardware decode, FP4 or FP5 code was touched; `reference/` untouched; no new features.
+- **Tests:** 3 new focused OS-independent regression tests (handshake-while-borrowed,
+  handshake-before-attach, taskbar-per-frame position sync past the SMTC dedup key).
+- **Gates (Linux sandbox, actual results):** `cargo fmt --check` exit 0;
+  `cargo check --locked --all-targets` exit 0 (0 warnings);
+  `cargo clippy --locked --all-targets -- -D warnings` exit 0;
+  `cargo test --locked` **174 passed; 0 failed; 0 ignored**;
+  `cargo build --release --locked` exit 0 (`5m 45s`, `yt-rs` `19,599,344` bytes).
+- **Windows compilation via CI — exact blocker:** this sandbox has no GitHub credentials
+  (`git push` → `could not read Username for 'https://github.com'`) and cannot cross-compile
+  (no root for a mingw/MSVC cross toolchain). **Procedure:** push `main` (or open a PR) with
+  this commit — `.github/workflows/windows-build.yml` runs fmt/check/clippy/`cargo test
+  --locked`/release build/CLI smoke on `windows-latest`. Expected: 175 Windows tests (172 + 3
+  new). No Windows runtime verification is claimed from Linux.
+- **Next agent (Windows):** stage `target\release\yt-rs.exe` next to the pinned `libmpv-2.dll`,
+  then run [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §6 (playing/paused/loading/seek/
+  private/Explorer-restart cases). The Explorer-restart case must now recover even when the
+  restart lands mid-playback (per-frame COM RPCs in flight). Mark the KNOWN_ISSUES §7 taskbar
+  entry closed only after §6 passes fully.
+
+**VERDICT: PASS (Linux gates 5/5; Windows CI push blocked — blocker and procedure recorded; live Windows visual verification PENDING)**
+
+## FP3.1 Windows runtime outcome
+
+The fresh [Windows release](dist/windows-fp3-1-f9afd7b38ace/yt-rs.exe) built from Git base `f9afd7b38ace` and the existing taskbar corrective edits. Locked release, format, Clippy and all 175 Windows tests passed. The [runtime report](WINDOWS_TEST_RESULTS.md#fp31-windows-taskbar-playback-progress-2026-12-18) and [native taskbar captures](target/windows-fp3-1-f9afd7b38ace/taskbar-playback-evidence.png) record visible loading and normal progress, pause/resume, seeks in both directions, video switching and exit clearing.
+
+1. **WIN-FP3.1-001** remains open. Repeat a mid-playback buffer underrun and look for the indeterminate stripe, then verify normal fill returns at the actual position. Static normal fill was visible after a backward seek and in the isolated throttled run.
+2. **WIN-FP3.1-002** remains open. Replay `jNQXAC9IVRw` to normal EOF with the window left open. Verify the taskbar clears at `Ended`, then verify a second video starts with a fresh indicator. The tested release retained yellow `state=8` at 1000‰ until shutdown.
+3. Section 6's Explorer restart, private/live suppression and taskbar preference cases remain untested. Use a visible Explorer-owned taskbar and repeat the passing playback checks when the two state defects are corrected.
+
+**FP3.1 VERDICT: FAIL**

@@ -233,3 +233,73 @@ VERDICT: PASS
   - **Pending Windows runtime check:** Live visual taskbar progress verification on a real Windows desktop (playing/paused/loading/seek/private/Explorer restart) was NOT executed from Linux and remains **PENDING** per [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §6.
 
 **VERDICT: PASS (Windows CI Build, Clippy & 172 Tests; Live Windows Desktop Visual Check PENDING)**
+
+## Windows Taskbar Progress Fix — Focused Corrective Pass 2 (2026-12-18)
+
+- **Scope discipline:** single reported issue only — the invisible Windows taskbar playback
+  progress. No new features, no desktop-integration rewrite, no FP3/FP5/FP6 work, `reference/`
+  untouched, FP4/FP5 code untouched, retry/timeout/buffering values untouched.
+- **Audit of the first fix (`7702472`) against official Microsoft documentation** (ITaskbarList3,
+  `TaskbarButtonCreated`, `CoInitializeEx` STA rules): `CLSID_TaskbarList
+  {56FDF344-FD6D-11d0-958A-006097C9A090}`, `IID_ITaskbarList3
+  {EA1AFB91-9E28-4B86-90E9-9E9F8A5EEFAF}`, vtable slot `3` (`HrInit`), slot `9`
+  (`SetProgressValue`), slot `10` (`SetProgressState`) and the `TBPF_*` values `0/1/2/8` are
+  all correct; the UI-thread ownership, `EnumThreadWindows` HWND resolution,
+  `RegisterWindowMessageW("TaskbarButtonCreated")` + `ChangeWindowMessageFilterEx(
+  MSGFLT_ALLOW)`, HRESULT-verified tracker caching, and balanced STA COM match the documented
+  contract ("that message must be received by your application before it calls any
+  ITaskbarList3 method").
+- **Residual root cause found (this pass): the `TaskbarButtonCreated` handshake could be
+  silently lost.** `taskbar_wnd_proc` handled the message by borrowing the `UI_TASKBAR`
+  `RefCell`, while `apply_pending` (the borrow holder) performs cross-apartment COM RPCs
+  (`CoCreateInstance`, `SetProgressState`/`SetProgressValue`) that pump incoming messages on
+  the STA thread. A handshake dispatched during that pump hit a failed `try_borrow_mut` and
+  was dropped with no retry and no log. After an Explorer restart during active playback
+  (exactly when per-frame RPCs are in flight — the §6 test case) the indicator would never
+  re-apply; a pre-handshake call returning success without visual effect could leave the
+  tracker cache "applied" with progress invisible for the whole session.
+- **Minimal fix (`src/platform/win_shell.rs`, `src/platform/events.rs`):** lossless handshake
+  latch — the wndproc records `TaskbarButtonCreated` in a `Cell<bool>` thread-local *before*
+  attempting the borrow; every UI-thread `sync_desired` drains the latch first (idempotent
+  `handle_button_created`: cache reset + `ITaskbarList3` re-create + full re-apply).
+- **Focused regression tests (3 new, OS-independent, run on Linux and in Windows CI):**
+  - `taskbar_button_created_marked_while_state_is_borrowed_is_consumed_on_next_sync`
+  - `taskbar_button_created_before_attach_activates_deferred_tracker_on_first_sync`
+  - `taskbar_receives_every_media_sync_even_when_smtc_key_is_unchanged` (`events.rs`) —
+    taskbar updates are not gated by the SMTC dedup key (permille-resolution position
+    advances within one percent bucket must still arrive); the non-Windows stub now records
+    the last snapshot and both platforms expose a test-only `last_media()`.
+- **Gate hygiene:** `is_button_ready`/`desired` (Windows-only call sites) and
+  `compute_taskbar_state`/`TASKBAR_INDETERMINATE` emitted Linux dead-code warnings — never
+  observed because `7702472` was gated on Windows CI only. Suppressed with the file's existing
+  `#[cfg_attr(not(windows), allow(dead_code))]` pattern (impl + fn); Windows unchanged.
+- **Linux sandbox gates (actual results; sandbox was recycled — rustup 1.100.1 reinstalled and
+  a local GTK/webkit dev prefix built from downloaded `.deb`s under `/home/z/gtk-prefix` with
+  `PKG_CONFIG_PATH`/`LD_LIBRARY_PATH`, no root):**
+  - `cargo fmt --check` — exit 0
+  - `cargo check --locked --all-targets` — exit 0, **0 warnings**
+  - `cargo clippy --locked --all-targets -- -D warnings` — exit 0
+  - `cargo test --locked` — **174 passed; 0 failed; 0 ignored** (171 prior Linux tests + 3 new)
+  - `cargo build --release --locked` — exit 0 (`5m 45s`, Linux `yt-rs` `19,599,344` bytes).
+    Local CLI smoke was not run: the GUI binary needs webkit2gtk/gstreamer runtime libs absent
+    from this minimal sandbox (environmental; the Windows CI workflow runs the CLI smoke).
+- **Windows compilation via CI: blocked from this sandbox.** `git push` has no credentials
+  (`could not read Username for 'https://github.com'`), and cross-checking remains
+  environmentally unavailable (no root to install a mingw/MSVC cross toolchain). CI procedure:
+  push `main` (or open a PR) — `.github/workflows/windows-build.yml` runs fmt, check, clippy,
+  `cargo test --locked`, release build and CLI smoke on `windows-latest`. The commit is ready
+  to push unchanged.
+- **Live Windows desktop verification of the taskbar progress remains PENDING and is NOT
+  claimed** — run [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §6 on a real Windows desktop.
+
+**VERDICT: PASS (Linux gates 5/5 + 3 new focused tests; Windows CI push blocked — exact blocker and procedure recorded; live Windows visual check PENDING)**
+
+## FP3.1 Windows taskbar playback runtime verification (2026-12-18)
+
+- Read the corrective handoff, architecture and Windows test plan §6. The checkout is based on `f9afd7b38ace8c1ee533f7b3d1651d481a9c8b47` with the two taskbar corrective source files already present as working-tree changes. Started `cargo build --release --locked` at 04:25:11 UTC. The input fingerprint covers 79 files, SHA-256 `d93dfac93e2b6c78ae2fe85c7866283f01169a1370b4c26ba9d6b21b689d2665`.
+- The fresh release build succeeded in 252.69s. Staged `dist/windows-fp3-1-f9afd7b38ace/yt-rs.exe` (17,406,464 bytes, SHA-256 `f680e2a60bb0081efce96c607c73b081484e45c6b6d9704bd5c9df0cf013fdb9`) and the pinned libmpv DLL. The staged EXE matches the fresh Cargo output. Explorer's native taskbar was initially hidden while Rustyfiles was running. The user restored it and the native capture probe confirmed a visible Explorer-owned taskbar.
+- The visible Explorer indicator tracked normal playback, pause/resume, 450s and 120s seeks, and the switch to an 18.94s clip. Two cases failed: mid-playback Buffering held a static normal fill, and genuine completion showed a full yellow paused indicator until close. A separate stream-rate-limited run is repeating the buffering check without a seek. Format, Clippy and the Windows test suite passed, including all 175 tests and five taskbar checks.
+- The no-seek follow-up reproduced the static fill at the 8.27s buffer underrun and resumed playback after the media rate cap lifted. Both instances exited 0 and cleared progress. Explorer UI Automation no longer found a YT-RS button after close. The before/after fingerprints matched for all 79 build inputs.
+- Recorded six passing checks and two failures in `WINDOWS_TEST_RESULTS.md`, opened `WIN-FP3.1-001` and `WIN-FP3.1-002` in `KNOWN_ISSUES.md`, and updated `HANDOFF.md`. Preserved cropped Explorer captures and a filtered trace under `target/windows-fp3-1-f9afd7b38ace/`. Broader §6 checks for Explorer restart, private/live suppression and the taskbar setting remain untested.
+
+**VERDICT: FAIL**

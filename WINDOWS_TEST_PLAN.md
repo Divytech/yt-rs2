@@ -145,5 +145,11 @@ Run against a staged Windows release built at or after commit `066863d2600e`:
    - **Paused:** amber/yellow paused indicator at the current fill (`state=8`) immediately on pause, returning to green (`state=2`) on resume.
    - **Seek:** seeking updates both UI timeline and taskbar fill fraction (`permille`).
    - **Clear conditions:** switching to Private Session, playing a `LIVE` stream, or toggling `Desktop -> Taskbar progress` off clears taskbar progress (`state=0`) and stops updates cleanly.
-   - **Explorer restart resilience:** while playback is active, restarting `explorer.exe` (`Stop-Process -Name explorer -Force`) restores the taskbar progress indicator cleanly without restarting `yt-rs.exe` (`event=button_created` re-applies `desired`).
+   - **Explorer restart resilience:** while playback is active, restarting `explorer.exe` (`Stop-Process -Name explorer -Force`) restores the taskbar progress indicator cleanly without restarting `yt-rs.exe` (`event=button_created` re-applies `desired`). Restart it while a video is actively playing (per-frame COM RPCs in flight): the 2026-12-18 lossless `TaskbarButtonCreated` latch must re-apply the indicator even when the message arrives during a COM message pump (regression: `taskbar_button_created_marked_while_state_is_borrowed_is_consumed_on_next_sync`).
    - **Clean exit:** closing `yt-rs.exe` removes progress and exits cleanly with no leftover `WinTaskbarProgress` errors in `yt-rs.log`.
+
+Focused regression tests for this fix run inside `cargo test --locked` on every platform
+(expected 175 on Windows / 174 on Linux): `taskbar_button_created_marked_while_state_is_borrowed_is_consumed_on_next_sync`,
+`taskbar_button_created_before_attach_activates_deferred_tracker_on_first_sync`, and
+`taskbar_receives_every_media_sync_even_when_smtc_key_is_unchanged` (taskbar position updates
+are not gated by the SMTC dedup key).

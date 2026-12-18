@@ -212,3 +212,28 @@ All runtime actions targeted an isolated signed-out test instance on Windows bui
 - WIN-FP1-001, WIN-FP1-005 and playback frame-pacing optimization remain deferred to FP5. No implementation code changed.
 
 **FP4 VERDICT: FAIL**
+
+## FP3.1 Windows taskbar playback progress (2026-12-18)
+
+Tested the Windows x64 release from Git base `f9afd7b38ace8c1ee533f7b3d1651d481a9c8b47` plus the pre-existing taskbar corrective edits in `src/platform/events.rs` and `src/platform/win_shell.rs`. The SHA-256 over 79 build inputs was `d93dfac93e2b6c78ae2fe85c7866283f01169a1370b4c26ba9d6b21b689d2665` before and after testing. No implementation code changed during verification.
+
+`cargo build --release --locked` exited 0 in 252.69s. The staged [yt-rs.exe](dist/windows-fp3-1-f9afd7b38ace/yt-rs.exe) is 17,406,464 bytes and matches the fresh Cargo output, SHA-256 `f680e2a60bb0081efce96c607c73b081484e45c6b6d9704bd5c9df0cf013fdb9`. `--version` returned `yt-rs 0.1.0 (alpha, commit f9afd7b38ace, release, x86_64-pc-windows-msvc)`. Format, Clippy, and locked tests passed with 175 passed, 0 failed, and 0 ignored, including all five taskbar tests.
+
+Windows build `26300.10253` on one 1920×1200 display. The user restored the native taskbar after its initial hidden state. Windows UI Automation identified the Explorer button as `yt-rs Native YouTube Desktop Client - 1 running window`. Evidence combines button-only screenshots with playback and `TRACE_TASKBAR` observations from isolated signed-out stores. Explorer displayed normal and indeterminate progress in blue and paused progress in yellow.
+
+| Check | Outcome | Expected and observed |
+| --- | --- | --- |
+| FP3.1-W01 Startup and normal playback | PASS | The matching `attached` and `button_created` events preceded successful COM updates. The visible loading stripe moved across the button with `state=1`. At 65.02s on the 634.57s video, state 2 began at 102‰ and reached 118‰ before pause. The short video later showed visible widening of its determinate fill. |
+| FP3.1-W02 Pause and resume | PASS | Yellow `state=8` held at 118‰ and the player stayed at 74.68s. Resume restored blue `state=2` at the same fill and progress advanced. |
+| FP3.1-W03 Forward seek | PASS | Seeking from 80.68s to 450s widened the fill to 709‰. Playback reached 450.03s with a duration of 634.57s and continued advancing. |
+| FP3.1-W04 Backward seek | PASS | Seeking from 457.87s to 120s reduced the fill to 189‰. Playback reached 120.02s and continued to 122.20s before a separate buffering interval. |
+| FP3.1-W05 Switch videos | PASS | Opening `jNQXAC9IVRw` cleared the previous video's indicator (`state=0`) before loading (`state=1`) and normal progress from 0‰ on the new clip. The short clip's fill then advanced with its own position and duration. |
+| FP3.1-W06 Mid-playback buffering | FAIL | The plan expects indeterminate progress during buffering. At 122.20s, the app reported `Buffering` while the button held a static normal fill at 193‰. A no-seek repeat with a process-local TLS relay limited to 147,456 B/s reproduced this at 8.27s and 13‰. After the rate limit lifted, playback and ordinary progress advanced again. See `WIN-FP3.1-001`. |
+| FP3.1-W07 Playback completion | FAIL | The indicator should clear at genuine completion with the window still open. The 18.94s clip reached `phase=Ended`, and Explorer showed a full yellow bar (`state=8`, 1000‰) until app close approximately 15 seconds later. See `WIN-FP3.1-002`. |
+| FP3.1-W08 Clean exit | PASS | Both instances exited 0 and emitted `state=0` with successful HRESULTs. With Explorer's taskbar still visible, the final UI Automation check found no running YT-RS button. No taskbar HRESULT failures were recorded. |
+
+Main run reproduction via the built-in harness: open `https://youtu.be/aqz-KE-bpKQ?t=65s` with `YT_TRACE=1` and `YT_BENCH=pause:22,resume:28,seek:34:450,seek:43:120,openvid:52:jNQXAC9IVRw,close:89`, in a fresh `--portable-dir`. The buffering follow-up opened `https://youtu.be/aqz-KE-bpKQ` at 1080p without a seek and lifted the process-local media cap at 34 seconds. Explorer restart, private/live suppression and the taskbar preference toggle from the broader §6 checklist were not tested in this run.
+
+Evidence: [button captures](target/windows-fp3-1-f9afd7b38ace/taskbar-playback-evidence.png), [filtered playback and taskbar trace](target/windows-fp3-1-f9afd7b38ace/taskbar-evidence.log), [locked release build](target/windows-fp3-1-f9afd7b38ace/release-build.log), and [Cargo gates](target/windows-fp3-1-f9afd7b38ace/gates.log).
+
+**FP3.1 VERDICT: FAIL**

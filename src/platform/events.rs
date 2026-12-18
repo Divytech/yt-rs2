@@ -334,4 +334,35 @@ mod tests {
             true,
         ));
     }
+
+    #[test]
+    fn taskbar_receives_every_media_sync_even_when_smtc_key_is_unchanged() {
+        // Taskbar progress needs permille resolution, finer than the deduplicated
+        // `MediaSyncKey` (percent bucket) that gates SMTC shell updates: a position
+        // advance inside the same bucket must still reach the taskbar on every tick.
+        let mut bridge = DesktopBridge::new_headless();
+        let cfg = DesktopConfig::default();
+        bridge.apply_config(&cfg);
+        let base = MediaSnapshot {
+            video_id: "aqz-KE-bpKQ".to_owned(),
+            title: "Big Buck Bunny".to_owned(),
+            channel: "Blender".to_owned(),
+            playing: true,
+            duration_secs: 200.0,
+            position_secs: 40.0,
+            has_media: true,
+            ..Default::default()
+        };
+        bridge.sync_media(&base, &cfg);
+        // 40.0s -> 40.4s keeps the 20% SMTC bucket but advances the taskbar permille.
+        let advanced = MediaSnapshot {
+            position_secs: 40.4,
+            ..base.clone()
+        };
+        bridge.sync_media(&advanced, &cfg);
+        assert_eq!(
+            bridge.taskbar.last_media().map(|m| m.position_secs),
+            Some(40.4)
+        );
+    }
 }

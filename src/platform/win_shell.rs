@@ -41,6 +41,7 @@ pub(crate) struct TaskbarSyncPlan {
     pub apply_value: bool,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn compute_taskbar_state(enabled: bool, snap: &MediaSnapshot) -> TaskbarState {
     if !enabled || !snap.has_media || snap.private_mode {
         TaskbarState {
@@ -86,6 +87,7 @@ pub(crate) struct TaskbarProgressTracker {
     applied: Option<TaskbarState>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl TaskbarProgressTracker {
     pub fn new(button_ready: bool) -> Self {
         Self {
@@ -171,30 +173,42 @@ impl WinShellHandle {
 
 #[cfg(not(windows))]
 #[derive(Default)]
-pub struct WinTaskbarProgress;
+pub struct WinTaskbarProgress {
+    /// Last snapshot delivered by `update_media` (read by the headless
+    /// playback-state synchronization regression tests).
+    #[cfg_attr(not(test), allow(dead_code))]
+    last: Option<MediaSnapshot>,
+}
 
 #[cfg(not(windows))]
 impl WinTaskbarProgress {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 
     #[cfg(test)]
     pub fn new_headless() -> Self {
-        Self
+        Self::default()
     }
 
     pub fn set_enabled(&mut self, _enabled: bool) {}
 
-    pub fn update_media(&mut self, _snap: &MediaSnapshot) {}
+    pub fn update_media(&mut self, snap: &MediaSnapshot) {
+        self.last = Some(snap.clone());
+    }
 
     pub fn shutdown(&mut self) {}
+
+    #[cfg(test)]
+    pub fn last_media(&self) -> Option<&MediaSnapshot> {
+        self.last.as_ref()
+    }
 }
 
 #[cfg(windows)]
 #[allow(clippy::upper_case_acronyms)]
 mod imp {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
@@ -778,6 +792,14 @@ mod imp {
         static UI_TASKBAR: RefCell<Option<UiTaskbarState>> = const { RefCell::new(None) };
     }
 
+    thread_local! {
+        /// Lossless `TaskbarButtonCreated` latch: `taskbar_wnd_proc` records Explorer's
+        /// handshake before trying to borrow `UI_TASKBAR`, so the event survives the COM
+        /// STA message-pump re-entrancy of `apply_pending` (Microsoft requires the message
+        /// before any `ITaskbarList3` call, and it re-fires after every Explorer restart).
+        static BUTTON_CREATED_PENDING: Cell<bool> = const { Cell::new(false) };
+    }
+
     impl UiTaskbarState {
         fn apply_pending(&mut self) {
             if unsafe { IsWindow(self.hwnd) == 0 } {
@@ -836,6 +858,15 @@ mod imp {
             }
             self.apply_pending();
         }
+
+        /// Consumes a `TaskbarButtonCreated` recorded by the wndproc while the UI state
+        /// was borrowed (COM STA message-pump re-entrancy) and re-syncs shell state.
+        /// Idempotent; at-least-once delivery because the wndproc records before any borrow.
+        fn consume_button_created(&mut self) {
+            if BUTTON_CREATED_PENDING.with(|latch| latch.replace(false)) {
+                self.handle_button_created();
+            }
+        }
     }
 
     fn unhook_taskbar_wndproc(hwnd: HWND) {
@@ -862,12 +893,16 @@ mod imp {
 
         if hwnd as isize == hooked {
             if wm_tbc != 0 && msg == wm_tbc {
+                // Record the handshake first: the immediate handling below is skipped when
+                // `apply_pending`'s COM RPC is pumping messages with `UI_TASKBAR` borrowed,
+                // and the pending latch is then consumed on the next UI-thread sync.
+                BUTTON_CREATED_PENDING.with(|latch| latch.set(true));
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     UI_TASKBAR.with(|cell| {
                         if let Ok(mut guard) = cell.try_borrow_mut()
                             && let Some(st) = guard.as_mut()
                         {
-                            st.handle_button_created();
+                            st.consume_button_created();
                         }
                     });
                 }));
@@ -930,6 +965,11 @@ mod imp {
             self.sync_desired();
         }
 
+        #[cfg(test)]
+        pub fn last_media(&self) -> Option<&MediaSnapshot> {
+            Some(&self.last_snap)
+        }
+
         pub fn shutdown(&mut self) {
             if !self.active {
                 return;
@@ -965,6 +1005,9 @@ mod imp {
                 if let Ok(mut guard) = cell.try_borrow_mut()
                     && let Some(st) = guard.as_mut()
                 {
+                    // A TaskbarButtonCreated dispatched during a COM message pump cannot
+                    // borrow the state; drain it here so the handshake is never lost.
+                    st.consume_button_created();
                     st.tracker.set_desired(desired);
                     st.apply_pending();
                 }
@@ -2105,6 +2148,8 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
     fn playing_snap(pos: f64, dur: f64) -> MediaSnapshot {
@@ -2248,5 +2293,63 @@ mod tests {
         assert!(!is_main_app_window_title("PiP — yt-rs"));
         assert!(!is_main_app_window_title(""));
         assert!(!is_main_app_window_title("Default IME"));
+    }
+
+    #[test]
+    fn taskbar_button_created_marked_while_state_is_borrowed_is_consumed_on_next_sync() {
+        // COM STA RPCs (CoCreateInstance/SetProgress*) pump messages while `UI_TASKBAR`
+        // is borrowed; a TaskbarButtonCreated dispatched during that pump cannot borrow
+        // the state and must not be lost, or the indicator stays invisible after an
+        // Explorer restart with the tracker cache still marked "applied".
+        let latch = Cell::new(false);
+        let mut tracker = TaskbarProgressTracker::new(true);
+        tracker.set_desired(TaskbarState {
+            state: TASKBAR_NORMAL,
+            permille: 250,
+        });
+        tracker.record_result(true, true);
+        assert_eq!(tracker.plan_sync(), None);
+
+        // The wndproc records the handshake while the UI state stays borrowed.
+        latch.set(true);
+        assert_eq!(tracker.plan_sync(), None);
+
+        // The next UI-thread sync drains the latch and forces a full re-apply.
+        if latch.replace(false) {
+            tracker.on_button_created();
+        }
+        assert_eq!(
+            tracker.plan_sync(),
+            Some(TaskbarSyncPlan {
+                apply_state: true,
+                apply_value: true,
+            })
+        );
+        assert!(!latch.get());
+    }
+
+    #[test]
+    fn taskbar_button_created_before_attach_activates_deferred_tracker_on_first_sync() {
+        // The handshake can fire while `ensure_attached` is still constructing the UI
+        // state (its own COM calls pump messages); the first later sync must make the
+        // tracker ready instead of waiting forever for a message already consumed.
+        let latch = Cell::new(false);
+        latch.set(true);
+        let mut tracker = TaskbarProgressTracker::new(false);
+        tracker.set_desired(TaskbarState {
+            state: TASKBAR_NORMAL,
+            permille: 250,
+        });
+        assert_eq!(tracker.plan_sync(), None);
+        if latch.replace(false) {
+            tracker.on_button_created();
+        }
+        assert_eq!(
+            tracker.plan_sync(),
+            Some(TaskbarSyncPlan {
+                apply_state: true,
+                apply_value: true,
+            })
+        );
     }
 }
