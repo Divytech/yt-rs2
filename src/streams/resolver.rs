@@ -336,7 +336,22 @@ async fn fetch_player_client(
         .map_err(|e| format!("player JSON parse failed: {}", e.without_url()))
 }
 
-async fn url_range_reachable(http: &Client, ua: &str, url: &str, range: Option<&str>) -> bool {
+/// WIN-FP1-001: classified outcome of a single CDN reachability probe. A transport-level
+/// failure (connection refused/reset or timeout during a CDN blackout) must stay
+/// distinguishable from an HTTP-status rejection: a refused connection means the URLs are
+/// fine but the CDN is transiently unreachable, so the player should keep its bounded
+/// outage retry spacing, while an HTTP rejection (typically an expired URL's 403) means a
+/// fast URL refresh is the right remedy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CdnProbe {
+    Reachable,
+    /// The CDN answered with a non-success HTTP status.
+    Rejected,
+    /// The connection could not be established at all (refused/reset/timed out).
+    Unreachable,
+}
+
+async fn url_range_reachable(http: &Client, ua: &str, url: &str, range: Option<&str>) -> CdnProbe {
     let mut req = http
         .get(url)
         .header("User-Agent", ua)
@@ -345,12 +360,33 @@ async fn url_range_reachable(http: &Client, ua: &str, url: &str, range: Option<&
         req = req.header("Range", r);
     }
     let Ok(resp) = req.send().await else {
-        return false;
+        return CdnProbe::Unreachable;
     };
-    resp.status().is_success()
+    if resp.status().is_success() {
+        CdnProbe::Reachable
+    } else {
+        CdnProbe::Rejected
+    }
 }
 
-async fn audio_reachable(http: &Client, client: PlayerClient, audio: &MediaFormat) -> bool {
+/// Probe failure text used as the recovery reason. The transport variant deliberately
+/// avoids the "403" marker so `try_schedule_recovery` applies its non-403 outage spacing
+/// instead of the fast expired-URL retry cadence (WIN-FP1-001: the Windows transport test
+/// confirmed no actual HTTP 403 occurred during the fast-refusal blackout, yet the old
+/// single message carried the marker and collapsed the bounded budget mid-outage).
+fn cdn_probe_failure_message(probe: CdnProbe) -> Option<&'static str> {
+    match probe {
+        CdnProbe::Reachable => None,
+        CdnProbe::Rejected => {
+            Some("resolved stream URL rejected on CDN probe (HTTP 403 / unreachable)")
+        }
+        CdnProbe::Unreachable => {
+            Some("resolved stream URL unreachable on CDN probe (connection failed)")
+        }
+    }
+}
+
+async fn audio_probe(http: &Client, client: PlayerClient, audio: &MediaFormat) -> CdnProbe {
     let range = if audio.content_length.is_some_and(|len| len > 1_500_000) {
         "bytes=1200000-1201023"
     } else {
@@ -359,28 +395,34 @@ async fn audio_reachable(http: &Client, client: PlayerClient, audio: &MediaForma
     url_range_reachable(http, client.ua(), &audio.url, Some(range)).await
 }
 
+async fn audio_reachable(http: &Client, client: PlayerClient, audio: &MediaFormat) -> bool {
+    matches!(audio_probe(http, client, audio).await, CdnProbe::Reachable)
+}
+
 async fn streams_reachable_for_recovery(
     http: &Client,
     client: PlayerClient,
     streams: &PlayerStreams,
-) -> bool {
+) -> CdnProbe {
     let mut checked = false;
     if let Some(v) = pick_video(streams, 2160) {
         checked = true;
-        if !url_range_reachable(http, client.ua(), &v.url, Some("bytes=0-1023")).await {
-            return false;
+        match url_range_reachable(http, client.ua(), &v.url, Some("bytes=0-1023")).await {
+            CdnProbe::Reachable => {}
+            other => return other,
         }
     }
     if let Some(a) = pick_audio(streams) {
         checked = true;
-        if !audio_reachable(http, client, a).await {
-            return false;
+        match audio_probe(http, client, a).await {
+            CdnProbe::Reachable => {}
+            other => return other,
         }
     }
     if !checked && let Some(hls) = streams.hls_manifest_url.as_deref() {
         return url_range_reachable(http, client.ua(), hls, None).await;
     }
-    true
+    CdnProbe::Reachable
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -404,10 +446,10 @@ async fn try_player_client(
         ClientAttemptErr { message, terminal }
     })?;
     if verify_reachability {
-        if !streams_reachable_for_recovery(http, client, &streams).await {
+        let probe = streams_reachable_for_recovery(http, client, &streams).await;
+        if let Some(message) = cdn_probe_failure_message(probe) {
             return Err(ClientAttemptErr {
-                message: "resolved stream URL rejected on CDN probe (HTTP 403 / unreachable)"
-                    .to_owned(),
+                message: message.to_owned(),
                 terminal: false,
             });
         }
@@ -1169,5 +1211,65 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cdn_probe_separates_transport_refusal_from_http_rejection() {
+        // WIN-FP1-001: the recovery refresh's CDN probe must classify a transport-level
+        // connection refusal separately from an HTTP status rejection. The Windows
+        // fast-refusal blackout produced "HTTP 403 / unreachable" with no actual 403 on
+        // the wire, which collapsed the player's bounded outage retry budget.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("test client");
+
+        // A loopback port with no listener is connection-refused: Unreachable.
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+        let refused_url = format!("http://127.0.0.1:{dead_port}/videoplayback");
+        assert_eq!(
+            rt.block_on(url_range_reachable(&http, WEB_UA, &refused_url, None)),
+            CdnProbe::Unreachable
+        );
+
+        // A live server answering 403 is an HTTP rejection: fast URL-refresh semantics.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut sock, _)) = listener.accept() {
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf);
+                let _ = sock.write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                let _ = sock.flush();
+            }
+        });
+        let rejected_url = format!("http://127.0.0.1:{port}/videoplayback");
+        assert_eq!(
+            rt.block_on(url_range_reachable(
+                &http,
+                WEB_UA,
+                &rejected_url,
+                Some("bytes=0-1023")
+            )),
+            CdnProbe::Rejected
+        );
+        server.join().unwrap();
+
+        // Message mapping: the transport reason must not carry the "403" marker the
+        // player uses to select the fast expired-URL retry cadence; genuine HTTP
+        // rejections keep it.
+        let transport = cdn_probe_failure_message(CdnProbe::Unreachable).unwrap();
+        assert!(transport.contains("connection"));
+        assert!(!transport.contains("403"));
+        let rejected = cdn_probe_failure_message(CdnProbe::Rejected).unwrap();
+        assert!(rejected.contains("403"));
+        assert!(cdn_probe_failure_message(CdnProbe::Reachable).is_none());
     }
 }

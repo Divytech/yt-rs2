@@ -3077,6 +3077,272 @@ fn recovery_backoff_spaces_transient_io_outages_and_stops_at_max_recoveries() {
 }
 
 #[test]
+fn near_end_seek_at_genuine_eof_completes_without_recovery() {
+    // WIN-FP1-005 repro: a seek targeting the file's final moments (near-end launch
+    // link, skip or drag landing inside the last second) cannot pass the 600ms settle
+    // hold before `eof-reached` latches, so it stays "unsettled"; genuine completion
+    // was then misclassified as "stream interrupted before reaching target" and
+    // recovery was scheduled. Windows evidence: 5C_HPTJg5ek from the 141s mark
+    // reported that interruption at ~148.60s on a 148.58s video and retried through
+    // attempt 3 even though the video had genuinely completed.
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Near End Completion"))),
+    });
+    app.drain_messages(&ctx);
+
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 148.58;
+    app.status.seekable = true;
+    app.status.time_pos = 148.0;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+
+    // Near-end seek lands 0.38s before the end; EOF latches inside the settle hold.
+    app.issue_seek_absolute(148.2);
+    app.status.time_pos = 148.2;
+    app.status.eof_reached = true;
+    app.handle_mpv_signals(&[MpvSignal::PlaybackRestart, MpvSignal::EofReached(true)]);
+
+    // Genuine completion: Ended, no recovery scheduled, bounded budget untouched.
+    assert_eq!(app.playback.phase, PlaybackPhase::Ended);
+    assert!(app.playback.recovery_due.is_none());
+    assert_eq!(app.playback.recovery_attempts, 0);
+    assert!(!app.playback.has_unsettled_seek());
+}
+
+#[test]
+fn near_end_recovery_reload_terminates_at_ended_not_recovery_loop() {
+    // WIN-FP1-005 loop guard: once recovery was scheduled with a near-end target, the
+    // reload's restore seek re-arms a tail target that immediately hits EOF again;
+    // that completion must settle as Ended instead of scheduling a further recovery
+    // attempt (the pre-fix run looped attempt 1 -> 2 -> 3 -> Error).
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Near End Reload"))),
+    });
+    app.drain_messages(&ctx);
+
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 148.58;
+    app.status.seekable = true;
+    app.status.time_pos = 148.0;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+
+    // Near-end target pending when the stream is interrupted: attempt 1 scheduled.
+    app.issue_seek_absolute(148.2);
+    app.try_schedule_recovery("stream connection interrupted".into());
+    assert_eq!(app.playback.recovery_attempts, 1);
+    app.playback.recovery_due = None;
+
+    // Recovery reload restores the preserved near-end target.
+    let restore_pos = app.playback.recovery_pos.take();
+    app.playback.begin_load(
+        "ytchunk://2".into(),
+        2,
+        PendingRestore {
+            seek_pos: restore_pos,
+            paused: false,
+        },
+        false,
+        true,
+    );
+    app.status.eof_reached = false;
+    app.status.time_pos = 0.0;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 2,
+            path: "ytchunk://2".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://2".into(),
+        },
+    ]);
+    assert!(app.playback.has_unsettled_seek());
+
+    // Restored tail seek lands; EOF latches within the settle hold.
+    app.status.time_pos = 148.5;
+    app.status.eof_reached = true;
+    app.handle_mpv_signals(&[MpvSignal::EofReached(true)]);
+
+    // The reload completed the video: Ended, no second recovery attempt scheduled.
+    assert_eq!(app.playback.phase, PlaybackPhase::Ended);
+    assert_eq!(app.playback.recovery_attempts, 1);
+    assert!(app.playback.recovery_due.is_none());
+}
+
+#[test]
+fn cdn_probe_transport_refusal_keeps_outage_retry_spacing() {
+    // WIN-FP1-001 repro (playing fast-refusal variant): during a ~13s CDN blackout
+    // the recovery refresh's reachability probe fails at the transport layer. That
+    // reason must not carry the "403" marker (genuine HTTP rejections own it), so the
+    // bounded non-403 outage spacing applies and the 3-attempt budget spans the
+    // blackout instead of collapsing onto the fast expired-URL cadence (~4.6s) and
+    // erroring at the stale failure position mid-outage.
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "aqz-KE-bpKQ".into(),
+        res: Ok(Box::new(mock_watch("aqz-KE-bpKQ", "Fast Refusal Outage"))),
+    });
+    app.drain_messages(&ctx);
+
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 596.0;
+    app.status.seekable = true;
+    app.status.time_pos = 59.08;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    app.issue_seek_absolute(440.0);
+
+    // Initial demuxer failure (attempt 1, fast probe as always).
+    let transport = "resolved stream URL unreachable on CDN probe (connection failed)".to_owned();
+    app.try_schedule_recovery(transport.clone());
+    assert_eq!(app.playback.recovery_pos, Some(440.0));
+    let d1 = app.playback.recovery_due.expect("attempt 1 due");
+    let rem1 = d1.saturating_duration_since(std::time::Instant::now());
+    assert!(rem1 <= std::time::Duration::from_millis(600));
+    app.playback.recovering = false;
+
+    // Refresh 1 refused at the transport layer: attempt 2 keeps outage spacing.
+    app.try_schedule_recovery(transport.clone());
+    let d2 = app.playback.recovery_due.expect("attempt 2 due");
+    let rem2 = d2.saturating_duration_since(std::time::Instant::now());
+    assert!(rem2 >= std::time::Duration::from_millis(3000));
+    app.playback.recovering = false;
+
+    // Refresh 2 refused: attempt 3 spacing covers the remainder of the 13s blackout.
+    app.try_schedule_recovery(transport.clone());
+    let d3 = app.playback.recovery_due.expect("attempt 3 due");
+    let rem3 = d3.saturating_duration_since(std::time::Instant::now());
+    assert!(rem3 >= std::time::Duration::from_millis(8000));
+    app.playback.recovering = false;
+
+    // A 4th transport failure still ends in bounded Error: retry limits unchanged.
+    app.try_schedule_recovery(transport);
+    assert_eq!(app.playback.phase, PlaybackPhase::Error);
+    assert!(app.error.is_some());
+}
+
+#[test]
+fn expired_url_403_recovery_keeps_fast_refresh_cadence() {
+    // Contrast guard for WIN-FP1-001: a genuine HTTP 403 from the CDN means the URL
+    // is expired and a fresh URL can succeed immediately, so those reasons keep the
+    // fast retry cadence (400ms/1200ms/3000ms) rather than outage spacing.
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "aqz-KE-bpKQ".into(),
+        res: Ok(Box::new(mock_watch("aqz-KE-bpKQ", "Expired URL"))),
+    });
+    app.drain_messages(&ctx);
+
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 596.0;
+    app.status.time_pos = 59.08;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+
+    let expired = "stream URL expired (HTTP 403)".to_owned();
+    app.try_schedule_recovery(expired.clone());
+    let d1 = app.playback.recovery_due.expect("attempt 1 due");
+    let rem1 = d1.saturating_duration_since(std::time::Instant::now());
+    assert!(rem1 <= std::time::Duration::from_millis(600));
+    app.playback.recovering = false;
+
+    app.try_schedule_recovery(expired);
+    let d2 = app.playback.recovery_due.expect("attempt 2 due");
+    let rem2 = d2.saturating_duration_since(std::time::Instant::now());
+    assert!(rem2 <= std::time::Duration::from_millis(1300));
+}
+
+#[test]
 fn taskbar_shows_indeterminate_while_buffering_and_restores_progress_on_resume() {
     // WIN-FP3.1-001 regression: a mid-playback buffer underrun must surface as
     // TBPF_INDETERMINATE (activity without a progress proportion) instead of freezing

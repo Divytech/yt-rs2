@@ -1443,12 +1443,15 @@ impl YtApp {
             self.status.phase = self.playback.phase;
             self.record_error(AppError::Playback(reason));
         } else {
-            // For non-403 connection outages (e.g. fast TCP refusal windows), space retries 2/3 so
-            // MAX_RECOVERIES (3) spans a ~13s blackout without inflating retry budget.
+            // For non-403 connection outages (e.g. fast TCP refusal windows), space retries
+            // so MAX_RECOVERIES (3) spans the observed ~13s CDN blackout: 400ms + 3.5s +
+            // 8.5s plus per-attempt refresh latency (~13.5s+) instead of exhausting inside
+            // it and erroring at the stale failure position (WIN-FP1-001). Retry limits
+            // stay bounded at 3; only the schedule changes.
             if !reason.contains("403") {
                 let delay = match self.playback.recovery_attempts {
                     2 => Some(Duration::from_millis(3500)),
-                    3 => Some(Duration::from_millis(7000)),
+                    3 => Some(Duration::from_millis(8500)),
                     _ => None,
                 };
                 if let Some(d) = delay {

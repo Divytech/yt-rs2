@@ -14,6 +14,8 @@ The [Windows notification runtime outcome](#windows-notification-runtime-outcome
 
 The [Windows desktop notification corrective pass](#windows-desktop-notification-corrective-pass-2026-12-18) records the WIN-DESKTOP-003 fix and the pending DESK-W10 retest.
 
+The [manual Wi-Fi follow-up](#manual-wi-fi-follow-up-2026-12-19) records four user-verified passes. The [controlled FP1 Windows reverification](#win-fp1-windows-runtime-reverification-2026-12-19) records the CDN relay and EOF results. The [second corrective pass](#win-fp1-second-corrective-pass-2026-12-18) preserves the implementation and cloud test record.
+
 This handoff supersedes the previous one for the three corrective fixes. The prior runtime
 report ([WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md)) is preserved as evidence and is not
 modified. The new [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) contains the exact instructions
@@ -262,3 +264,32 @@ The [fresh Windows release](dist/windows-desktop-notify-83e012d58af6/yt-rs.exe) 
 Use the [reverification evidence](WINDOWS_TEST_RESULTS.md#win-desktop-003-windows-notification-reverification-2026-12-18) to reproduce the missing shortcut and delivery. Establish actual enabled delivery before using the disabled run as evidence of suppression. No source edits were made during verification.
 
 **VERDICT: FAIL** for WIN-DESKTOP-003 Windows delivery.
+
+## WIN-FP1 second corrective pass (2026-12-18)
+
+- **Scope (two single-issue commits on top of `3656ade`):** the two open FP1 playback defects from the Corrective Pass 2 Windows run. No rendering, VSync, hardware decode, notification, taskbar, FP4/FP5 or player-architecture changes; `reference/` untouched; no retry limits increased.
+- **What was fixed:**
+  - **WIN-FP1-001 (`120a19e`, `src/streams/resolver.rs` + `src/app/state.rs`):** the recovery refresh's CDN probe collapsed transport-level connection refusals and HTTP status rejections into one `"HTTP 403 / unreachable"` reason; the Windows transport test confirmed no actual HTTP 403 during the fast-refusal blackout, yet the marker made `try_schedule_recovery` pick the fast expired-URL cadence so the 3-attempt budget collapsed (~4.6s) inside the 13s outage and the player went `Error` at the stale 59.08s position. `url_range_reachable` now returns a classified `CdnProbe` and transport refusals report `"...unreachable on CDN probe (connection failed)"` (no `403` marker), so the bounded outage spacing applies; attempt-3 spacing rises 7000ms → 8500ms so the three attempts plus refresh latency span the observed 13s blackout. Genuine HTTP rejections keep the fast refresh cadence; `MAX_RECOVERIES`, pending-seek targets and `user_paused` preservation are unchanged.
+  - **WIN-FP1-005 (`dfd3d5f`, `src/mpv/state.rs`):** a pending seek targeting the file's final moments can never pass the 600ms settle hold before `eof-reached` latches (`evaluate_seek` holds on EOF), so genuine completion stayed "unsettled", was misclassified as "stream interrupted before reaching target", and every recovery reload restored the same near-end target straight back into immediate EOF — the Windows 5C_HPTJg5ek attempt-1→2→3 loop. `settle_eof_satisfied_seek` now runs at the top of both EOF handlers: at a genuinely-at-end position, a pending/restore target within `EOF_SEEK_TAIL_SECS` (1.5s, aligned with `seek_reached`'s overshoot boundary) is satisfied by reaching the end, so completion is `Ended`. Mid-file targets stay armed for recovery (WIN-FP1-001 semantics intact) and an EOF far from the position still recovers through the unchanged position rule.
+- **Tests:** 6 new focused regression tests (3 per fix), all negative-verified against the pre-fix code in the red phase: `cdn_probe_separates_transport_refusal_from_http_rejection`, `cdn_probe_transport_refusal_keeps_outage_retry_spacing`, `expired_url_403_recovery_keeps_fast_refresh_cadence`, `genuine_eof_settles_tail_seeks_but_preserves_mid_file_targets`, `near_end_seek_at_genuine_eof_completes_without_recovery`, `near_end_recovery_reload_terminates_at_ended_not_recovery_loop`.
+- **Gates (Linux sandbox, actual results):** `cargo fmt --check` exit 0; `cargo clippy --locked --all-targets -- -D warnings` exit 0; `cargo test --locked` **187 passed; 0 failed; 0 ignored** (181 prior + 6 new); `cargo build --release --locked` exit 0 (Linux `yt-rs` 19,600,752 bytes, SHA-256 `6177cb2dda1f0595765a9ac628a5887d69a34c853441f8afe09823c3531f8171`). Windows compilation cross-verified locally: `cargo check --locked --target x86_64-pc-windows-gnu --all-targets` exit 0 with zero warnings via the user-space mingw-w64 prefix (both prefixes were rebuilt from Debian `.deb`s after a sandbox recycle; `env.sh` in the workspace scripts dir). Pushing still needs credentials — push these two commits and run `.github/workflows/windows-build.yml`; expected **188 Windows tests**.
+- **Next agent (Windows):** run [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §8 — FP1-W07R (relay fast-refusal: `fp1_seek_fast_refusal` ∈ `[435, 470]`, `fp1_seek_repeated` ∈ `[195, 235]`, paused case unchanged; a transport-refused refresh must log the new `connection failed` reason and attempts must be spaced ~3.5s/~8.5s, surviving past t=32s) and FP1-W05R (public `5C_HPTJg5ek?t=141s` must end `Ended` at ~148.6s with zero recovery attempts; private near-end, ordinary EOF, ordinary seeks and the mid-video seek-through-outage guard unchanged). Mark `WIN-FP1-001`/`WIN-FP1-005` in KNOWN_ISSUES §7 closed only after both retest groups pass. Do not start FP5.
+
+**VERDICT: PASS (Linux gates 5/5 + mingw-w64 windows-gnu cross-check clean, 0 warnings + 6 negative-verified regression tests; native Windows re-verification of FP1-W07R/FP1-W05R PENDING)**
+
+
+## WIN-FP1 Windows runtime reverification (2026-12-19)
+
+- **Build passed.** [Fresh Windows EXE](dist/windows-fp1-reverify-3656ade5e5ba/yt-rs.exe), Git base `3656ade5e5ba5224156b2ed2a9e4edd5c0b20692` plus the existing corrective edits. SHA-256 `69f9e43842ec6fdef41342360ef771913484bb369fb8705c80613f629d2fc38e`. All six focused Windows tests passed.
+- **WIN-FP1-001 failed.** Fast refusal while Playing passed 2/3. Repeated seeks and fast refusal while Paused each passed 0/3. Failures ended at 59.08–62.18s with zero rendering and logged a terminal error before media access returned. Held-connection playback recovered. [Detailed results and traces](WINDOWS_TEST_RESULTS.md#win-fp1-001--cdn-outage-recovery)
+- **WIN-FP1-005 passed.** Public and private genuine EOF, a seek into the final second, ordinary EOF, and automatic queue advancement passed with zero unnecessary recovery. The middle-of-file interruption still scheduled and completed recovery in successful outage runs. The joint closure gate in the plan remains pending. [EOF and queue evidence](WINDOWS_TEST_RESULTS.md#win-fp1-005--genuine-eof-and-its-recovery-guard)
+- **WIN-FP1-007 remains open.** Held-connection pause intent was preserved. Both explicit Resume runs displayed Paused in diagnostics while decoded playback advanced. Visible play/pause controls were outside the check. [Known issues](KNOWN_ISSUES.md#latest-windows-fp1-reverification--2026-12-19)
+- Next cloud pass should first determine why an outage still reaches terminal Error ahead of restoration when the corrected transport reason is present. Compare the successful single-seek runs with the failed single, repeated and paused runs, including the timing of additional connection signals after a seek appears reached. Separately check playback-phase synchronization after Resume from the held-connection case. After changes, repeat all three fast-refusal variants three times each, both held-connection paths, explicit Resume phase and decoded progression, then the genuine EOF and queue guards.
+
+**VERDICT: FAIL** for the requested Windows reverification. FP1 remains incomplete.
+
+## Manual Wi-Fi follow-up (2026-12-19)
+
+The user manually disconnected and reconnected Wi-Fi and verified that network recovery, multiple seeks, paused recovery, and video completion with queue advancement all passed. [Manual results](WINDOWS_TEST_RESULTS.md#manual-wi-fi-reverification-2026-12-19)
+
+**VERDICT: PASS** for the manual scenarios. For the next development pass, retain the controlled CDN fast-refusal and diagnostic phase retests already listed above.

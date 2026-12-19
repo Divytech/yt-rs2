@@ -324,3 +324,71 @@ The expected portable Start Menu `yt-rs.lnk` was absent before and after both ru
 Evidence includes the [native observation and restoration log](target/windows-desktop-notify-83e012d58af6/evidence/windows-notification-test.log), [fixture and shortcut checks](target/windows-desktop-notify-83e012d58af6/evidence/fixture-verification.log), [fresh build log](target/windows-desktop-notify-83e012d58af6/build.log), and [focused test log](target/windows-desktop-notify-83e012d58af6/focused-tests.log).
 
 **VERDICT: FAIL** for WIN-DESKTOP-003 Windows delivery.
+
+
+## WIN-FP1-001 and WIN-FP1-005 Windows reverification (2026-12-19)
+
+Windows 11 x64 26H2 build `26300.10253`, Rust and Cargo `1.100.1`, MSVC target. The test build used Git base `3656ade5e5ba5224156b2ed2a9e4edd5c0b20692` plus the existing working-tree corrective changes described as `120a19e` and `dfd3d5f` in the cloud handoff. The 79 tracked build inputs fingerprint was `c37b6cd1ad1182ad1beef0559d8b2b96eac7c86c6b998915a06014f71bb2494d`.
+
+Fresh `cargo build --release --locked` exited 0 in 207.33s with zero warnings. The [staged Windows release](dist/windows-fp1-reverify-3656ade5e5ba/yt-rs.exe) matches `target/release/yt-rs.exe` at SHA-256 `69f9e43842ec6fdef41342360ef771913484bb369fb8705c80613f629d2fc38e`. The 17,420,288-byte output was written at `02:27:17.7679353Z` after the `02:23:51.901503Z` start. The staged DLL matches the libmpv pin. Formatting, Clippy with warnings denied, and all six focused Windows unit tests passed. The focused run filtered 182 unrelated tests. [Build log](target/windows-fp1-reverify-3656ade5e5ba/build.log) · [Clippy log](target/windows-fp1-reverify-3656ade5e5ba/clippy.log) · [Focused unit tests](target/windows-fp1-reverify-3656ade5e5ba/focused-tests.log)
+
+Each run used a separate signed-out portable store. The test runner reused the existing benchmark seek, pause and resume actions and collected elapsed time, decoded-frame dimensions, rendered frame progression, playback phase, and final position. It checked persisted history and queue state where applicable. The relay forwarded TLS without inspecting it and interrupted only the test process's media tunnels. A benchmark settlement or clean exit alone did not qualify as a pass. [Test runner](target/windows-fp1-reverify-3656ade5e5ba/run-fp1.py)
+
+### WIN-FP1-005 · Genuine EOF and its recovery guard
+
+| Case | Status | Expected and observed |
+| --- | --- | --- |
+| Public near-end EOF, runs 1–3 | PASS | Opened `5C_HPTJg5ek?t=141s` with a seeded incomplete history row. All three advanced with decoded video from about 141s and held Ended at 148.55s of 148.58s. Each stored `completed=1` and had zero recovery schedules. [Run 1](target/windows-fp1-reverify-3656ade5e5ba/public-near-end-1/trace.log) · [Run 2](target/windows-fp1-reverify-3656ade5e5ba/public-near-end-2/trace.log) · [Run 3](target/windows-fp1-reverify-3656ade5e5ba/public-near-end-3/trace.log) |
+| Private near-end control | PASS | The same link advanced with decoded video to 148.31s, then stayed Ended at 148.59s with zero recovery schedules and no history row. [Trace](target/windows-fp1-reverify-3656ade5e5ba/private-near-end/trace.log) · [Store check](target/windows-fp1-reverify-3656ade5e5ba/private-near-end/result.json) |
+| Seek into the final second during playback | PASS | Sought to 148.25s while Playing at 143.04s. The app ended at 148.59s, saved completion and scheduled zero recoveries. The first timing trial issued its seek after natural EOF, so the decisive run moved that action from 10s to 5s after launch. [Before-EOF trace](target/windows-fp1-reverify-3656ade5e5ba/tail-seek-before-eof/trace.log) · [Timing trial](target/windows-fp1-reverify-3656ade5e5ba/tail-seek-eof/trace.log) |
+| Ordinary EOF | PASS | `jNQXAC9IVRw` rendered through 18.67s and stayed Ended at 18.94s of 18.93s. History was complete and there were zero recovery schedules. [Trace](target/windows-fp1-reverify-3656ade5e5ba/ordinary-eof/trace.log) · [Store check](target/windows-fp1-reverify-3656ade5e5ba/ordinary-eof/result.json) |
+| Genuine EOF advances the queue | PASS | With `aqz-KE-bpKQ` at queue index 0, `jNQXAC9IVRw` rendered through 18.33s of 18.93s and history recorded it complete at 18.87s. With no input, the next title opened, decoded frames from 14.13s through 29.13s, and closed at 30.03s with queue index 0 active. Zero recovery schedules. [Trace](target/windows-fp1-reverify-3656ade5e5ba/queued-eof/trace.log) · [Store check](target/windows-fp1-reverify-3656ade5e5ba/queued-eof/result.json) |
+| Ordinary forward and backward seeking | PASS | At 720p, Playing samples advanced 76.02 to 83.02s after seeking to 75s and 36.05 to 44.05s after seeking back to 35s. Final position was 44.90s and there were zero recovery schedules. [Trace](target/windows-fp1-reverify-3656ade5e5ba/ordinary-seeks/trace.log) |
+| Interrupted mid-file playback is eligible for recovery | PASS | The first two 440s outage runs scheduled recovery with the mid-file target preserved, resumed rendering after restoration, and remained incomplete in history. The separate WIN-FP1-001 cases below record the outage recovery failures. [Run 1](target/windows-fp1-reverify-3656ade5e5ba/fast-playing-1/trace.log) · [Run 2](target/windows-fp1-reverify-3656ade5e5ba/fast-playing-2/trace.log) |
+
+
+### WIN-FP1-001 · CDN outage recovery
+
+To reproduce, open `aqz-KE-bpKQ?t=15s` at 1080p with the process-local relay. While the stream is rendering, close active media tunnels and reject new ones at approximately 19s. Restore service at 32s. Issue a seek to 440s at test time 20s. For the repeated-seek case add a seek to 200s at 25s. For paused cases pause at 18s. The stalled mode holds incoming media tunnel attempts for nine seconds during the cutoff. The two intermittent scenarios were each run three times with fresh stores. Each of those six runs had three active media tunnels closed and normal decoded playback before the fault.
+
+| Case | Status | Expected and observed |
+| --- | --- | --- |
+| Fast refusal while Playing, run 1 | PASS | Expected recovery at 440s and continued decoding. The relay reopened at 32.09s and accepted five new media tunnels. Playing samples progressed 440.93 to 455.02s, final position 455.37s. [Trace](target/windows-fp1-reverify-3656ade5e5ba/fast-playing-1/trace.log) · [Relay and store](target/windows-fp1-reverify-3656ade5e5ba/fast-playing-1/result.json) |
+| Fast refusal while Playing, run 2 | PASS | The relay reopened at 32.15s and accepted five media tunnels. Playing samples progressed 440.77 to 455.80s, final position 455.95s. [Trace](target/windows-fp1-reverify-3656ade5e5ba/fast-playing-2/trace.log) · [Relay and store](target/windows-fp1-reverify-3656ade5e5ba/fast-playing-2/result.json) |
+| Fast refusal while Playing, run 3 | FAIL | Logged a terminal stream interruption at 23.94s before restoration at 32.17s. Final Error at 59.08s, zero frames rendering and no new media tunnel after restoration. [Trace](target/windows-fp1-reverify-3656ade5e5ba/fast-playing-3/trace.log) · [Relay and store](target/windows-fp1-reverify-3656ade5e5ba/fast-playing-3/result.json) |
+| Repeated seek, run 1 | FAIL | Expected decoded playback near the newer 200s target. Reported reaching it, then logged a terminal error at 28.99s before restoration at 32.19s. Final Error at 59.08s with no resumed rendering. [Trace](target/windows-fp1-reverify-3656ade5e5ba/repeated-1/trace.log) · [Relay and store](target/windows-fp1-reverify-3656ade5e5ba/repeated-1/result.json) |
+| Repeated seek, run 2 | FAIL | Reported reaching 200s, then logged a terminal error at 27.12s before restoration at 32.32s. Final Error at 62.18s with no resumed rendering. [Trace](target/windows-fp1-reverify-3656ade5e5ba/repeated-2/trace.log) · [Relay and store](target/windows-fp1-reverify-3656ade5e5ba/repeated-2/result.json) |
+| Repeated seek, run 3 | FAIL | Reported reaching 200s, then logged a terminal error at 27.03s before restoration at 32.16s. Final Error at 62.18s with no resumed rendering. [Trace](target/windows-fp1-reverify-3656ade5e5ba/repeated-3/trace.log) · [Relay and store](target/windows-fp1-reverify-3656ade5e5ba/repeated-3/result.json) |
+| Fast refusal while Paused, run 1 | FAIL | Expected Paused at 440s. Recovery reported `paused=true` and briefly reached 440s. Error was logged at 25.78s while the relay was still down, and the final position was 59.08s with zero rendering. [Trace](target/windows-fp1-reverify-3656ade5e5ba/fast-paused/trace.log) · [Relay and store](target/windows-fp1-reverify-3656ade5e5ba/fast-paused/result.json) |
+| Fast refusal while Paused, run 2 | FAIL | Again retained `paused=true` in recovery and briefly reached 440s. Error at 28.71s before restoration at 32.17s, final 62.18s with zero rendering. [Trace](target/windows-fp1-reverify-3656ade5e5ba/fast-paused-2/trace.log) · [Relay and store](target/windows-fp1-reverify-3656ade5e5ba/fast-paused-2/result.json) |
+| Fast refusal while Paused, run 3 | FAIL | Again retained `paused=true` in recovery and briefly reached 440s. Error at 25.00s before restoration at 32.17s, final 62.18s with zero rendering. [Trace](target/windows-fp1-reverify-3656ade5e5ba/fast-paused-3/trace.log) · [Relay and store](target/windows-fp1-reverify-3656ade5e5ba/fast-paused-3/result.json) |
+| Held connection while Playing | PASS | The relay held two media attempts and accepted four after reopening. Playing samples advanced from 440.05s to 453.80s after recovery, and close reported 454.32s. [Trace](target/windows-fp1-reverify-3656ade5e5ba/stalled-playing/trace.log) · [Relay and store](target/windows-fp1-reverify-3656ade5e5ba/stalled-playing/result.json) |
+| Held connection while Paused, run 1 · playback and pause intent | PASS | The relay held two media attempts and accepted three after reopening. The app held at 440.00s until explicit Resume at 50s. Rendered playback then advanced through 452.02s. [Trace](target/windows-fp1-reverify-3656ade5e5ba/stalled-paused/trace.log) · [Relay and store](target/windows-fp1-reverify-3656ade5e5ba/stalled-paused/result.json) |
+| Held connection while Paused, run 1 · playback phase after Resume | FAIL | Expected the reported phase to become Playing when decoding resumed. All subsequent samples reported Paused even as frames rendered and the timeline advanced from 441.02s to 452.02s. This confirms a phase discrepancy in the diagnostics. The visible play/pause control was not checked. [Trace](target/windows-fp1-reverify-3656ade5e5ba/stalled-paused/trace.log) |
+| Held connection while Paused, run 2 · playback and pause intent | PASS | Again held 440.00s until explicit Resume at 50s. Decoded playback advanced through 451.83s. The relay held two media attempts and accepted three after reopening. [Trace](target/windows-fp1-reverify-3656ade5e5ba/stalled-paused-2/trace.log) · [Relay and store](target/windows-fp1-reverify-3656ade5e5ba/stalled-paused-2/result.json) |
+| Held connection while Paused, run 2 · playback phase after Resume | FAIL | Confirmed the same mismatch. All post-resume samples reported Paused while the timeline advanced 440.83 to 451.83s and frames rendered. [Trace](target/windows-fp1-reverify-3656ade5e5ba/stalled-paused-2/trace.log) |
+
+Every fast-refusal run logged the corrected transport reason `resolved stream URL unreachable on CDN probe (connection failed)`. The seven failures logged a terminal error before the 13-second outage ended. None reopened a media tunnel after restoration. The application logged a pre-outage HTTP 403 in some runs. The second and third repeated-seek failures reproduced without any such pre-outage recovery. The native traces establish the timing and symptom. The cause of the terminal failure with the corrected reason is unconfirmed. [Consolidated playback, relay and persistence evidence](target/windows-fp1-reverify-3656ade5e5ba/summary.log)
+
+All test instances exited and all relays stopped. The staged hash and 79-input fingerprint stayed unchanged. Only the requested tests ran in the native app.
+
+| Issue | Verdict |
+| --- | --- |
+| WIN-FP1-001 | **FAIL.** Fast refusal recovered in 2/3 playing runs, 0/3 repeated-seek runs and 0/3 paused runs. Held connections recovered on both playback paths. |
+| WIN-FP1-005 | **PASS.** Genuine EOF finished without recovery, history completion and queue advancement worked, and a mid-file interruption could still recover with its seek target intact. |
+| WIN-FP1-007 | **FAIL.** Two held-connection runs resumed decoded playback after explicit Resume while diagnostics remained Paused. |
+
+**VERDICT: FAIL** for the combined reverification. FP1 remains incomplete.
+
+## Manual Wi-Fi reverification (2026-12-19)
+
+The user manually disconnected and reconnected Wi-Fi during Windows playback testing and reported the following results.
+
+| Check | Manual result |
+| --- | --- |
+| Network recovery | **PASS** |
+| Multiple seeks | **PASS** |
+| Paused recovery | **PASS** |
+| Video completion and queue advancement | **PASS** |
+
+**VERDICT: PASS** for all four user-performed checks. The controlled CDN relay outcomes above still apply to CDN-only interruption and the diagnostic playback-phase check.

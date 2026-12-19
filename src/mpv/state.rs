@@ -273,6 +273,13 @@ pub const MAX_SEEK_REISSUES: u32 = 10;
 /// `ytchunk` retries cannot prematurely clear the pending target.
 pub const SEEK_SETTLE_HOLD: Duration = Duration::from_millis(600);
 
+/// WIN-FP1-005: end-of-file zone in which a pending seek target is considered satisfied by
+/// genuinely reaching the end. Aligned with `seek_reached`'s EOF-overshoot boundary
+/// (`duration - 1.5`): a seek landing this close to the end cannot pass the settle hold
+/// before `eof-reached` latches, so completion settles the target instead of treating it
+/// as evidence that the stream was interrupted before reaching the user's target.
+pub const EOF_SEEK_TAIL_SECS: f64 = 1.5;
+
 /// Backoff before re-issuing a lost seek, indexed by the re-issue count so far.
 const SEEK_RETRY_BACKOFF_MS: [u64; 10] = [350, 700, 1400, 2800, 2800, 2800, 2800, 2800, 2800, 2800];
 
@@ -463,6 +470,29 @@ impl PlaybackState {
         self.pending_seek.is_some() || self.restore.as_ref().is_some_and(|r| r.seek_pos.is_some())
     }
 
+    /// WIN-FP1-005: a pending seek (or recovery restore) whose target lies in the file's
+    /// final moments is satisfied by genuinely reaching the end: settle it so completion
+    /// is classified as `Ended` instead of "stream interrupted before reaching target",
+    /// which previously self-sustained a recovery loop (reload -> tail seek -> immediate
+    /// EOF -> unsettled again -> ... -> Error). Mid-file targets are preserved for
+    /// recovery, and an EOF far from the current position still counts as premature
+    /// through the position rule in the callers.
+    fn settle_eof_satisfied_seek(&mut self, st: &PlaybackStatus) {
+        let at_end = st.duration > 0.0 && st.time_pos >= st.duration - EOF_SEEK_TAIL_SECS;
+        if !at_end {
+            return;
+        }
+        let tail = st.duration - EOF_SEEK_TAIL_SECS;
+        if self.pending_seek.is_some_and(|p| p.target >= tail) {
+            self.pending_seek = None;
+        }
+        if let Some(restore) = &mut self.restore
+            && restore.seek_pos.is_some_and(|pos| pos >= tail)
+        {
+            restore.seek_pos = None;
+        }
+    }
+
     pub fn effective_recovery_pos(&self, current_pos: f64) -> f64 {
         recovery_restore_position(
             self.pending_seek
@@ -560,6 +590,7 @@ impl PlaybackState {
                 if !reached || self.active_entry_id.is_none() || !self.file_loaded {
                     return TransitionOutcome::None;
                 }
+                self.settle_eof_satisfied_seek(st);
                 let premature = self.has_unsettled_seek()
                     || (st.duration > 5.0 && st.time_pos < st.duration - 5.0);
                 if premature {
@@ -588,6 +619,7 @@ impl PlaybackState {
                         TransitionOutcome::None
                     }
                     EndReason::Eof => {
+                        self.settle_eof_satisfied_seek(st);
                         if self.has_unsettled_seek()
                             || (st.duration > 5.0 && st.time_pos < st.duration - 5.0)
                         {
@@ -990,5 +1022,133 @@ mod tests {
         // Fresh start / near-zero position -> no restore seek at all.
         assert_eq!(recovery_restore_position(None, None, 0.0), None);
         assert_eq!(recovery_restore_position(None, None, f64::NAN), None);
+    }
+
+    #[test]
+    fn genuine_eof_settles_tail_seeks_but_preserves_mid_file_targets() {
+        // WIN-FP1-005: a pending seek whose target lies in the file's final moments is
+        // satisfied by genuinely reaching the end, so completion is Ended (Windows:
+        // 5C_HPTJg5ek at ~148.60s on a 148.58s video retried recovery instead).
+        let mut sm = PlaybackState::default();
+        sm.begin_load(
+            "ytchunk://1".into(),
+            1,
+            PendingRestore {
+                seek_pos: None,
+                paused: false,
+            },
+            false,
+            false,
+        );
+        sm.on_signal(
+            &MpvSignal::StartFile {
+                playlist_entry_id: 7,
+                path: "ytchunk://1".into(),
+            },
+            &PlaybackStatus::default(),
+        );
+        sm.on_signal(
+            &MpvSignal::FileLoaded {
+                path: "ytchunk://1".into(),
+            },
+            &PlaybackStatus::default(),
+        );
+        sm.note_seek_requested(148.2, 148.0, true);
+        assert!(sm.has_unsettled_seek());
+
+        let at_end = PlaybackStatus {
+            duration: 148.58,
+            time_pos: 148.6,
+            eof_reached: true,
+            ..Default::default()
+        };
+        let out = sm.on_signal(&MpvSignal::EofReached(true), &at_end);
+        assert_eq!(out, TransitionOutcome::EndedEof);
+        assert_eq!(sm.phase, PlaybackPhase::Ended);
+        assert!(!sm.has_unsettled_seek());
+
+        // Mid-file target at genuine end position stays unsettled (recovery must
+        // preserve the user's target: WIN-FP1-001 semantics unchanged).
+        let mut sm2 = PlaybackState::default();
+        sm2.begin_load(
+            "ytchunk://2".into(),
+            2,
+            PendingRestore {
+                seek_pos: None,
+                paused: false,
+            },
+            false,
+            false,
+        );
+        sm2.on_signal(
+            &MpvSignal::StartFile {
+                playlist_entry_id: 8,
+                path: "ytchunk://2".into(),
+            },
+            &PlaybackStatus::default(),
+        );
+        sm2.on_signal(
+            &MpvSignal::FileLoaded {
+                path: "ytchunk://2".into(),
+            },
+            &PlaybackStatus::default(),
+        );
+        sm2.note_seek_requested(440.0, 48.05, true);
+        let eof_overshoot = PlaybackStatus {
+            duration: 596.0,
+            time_pos: 596.0,
+            eof_reached: true,
+            ..Default::default()
+        };
+        let out2 = sm2.on_signal(&MpvSignal::EofReached(true), &eof_overshoot);
+        assert_eq!(
+            out2,
+            TransitionOutcome::RecoverableError(
+                "stream interrupted before reaching target".to_owned()
+            )
+        );
+        assert!(sm2.pending_seek.is_some());
+
+        // Premature EOF far from the duration with a tail target still recovers via
+        // the position rule (truncated stream), and the target survives the reload.
+        let mut sm3 = PlaybackState::default();
+        sm3.begin_load(
+            "ytchunk://3".into(),
+            3,
+            PendingRestore {
+                seek_pos: None,
+                paused: false,
+            },
+            false,
+            false,
+        );
+        sm3.on_signal(
+            &MpvSignal::StartFile {
+                playlist_entry_id: 9,
+                path: "ytchunk://3".into(),
+            },
+            &PlaybackStatus::default(),
+        );
+        sm3.on_signal(
+            &MpvSignal::FileLoaded {
+                path: "ytchunk://3".into(),
+            },
+            &PlaybackStatus::default(),
+        );
+        sm3.note_seek_requested(148.2, 147.5, true);
+        let truncated = PlaybackStatus {
+            duration: 148.58,
+            time_pos: 120.0,
+            eof_reached: true,
+            ..Default::default()
+        };
+        let out3 = sm3.on_signal(&MpvSignal::EofReached(true), &truncated);
+        assert_eq!(
+            out3,
+            TransitionOutcome::RecoverableError(
+                "stream interrupted before reaching target".to_owned()
+            )
+        );
+        assert!(sm3.pending_seek.is_some());
     }
 }

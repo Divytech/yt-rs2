@@ -212,3 +212,57 @@ and `modern_standby_suspend_pauses_with_user_intent_and_wake_stays_paused_until_
 `WIN-DESKTOP-002` in KNOWN_ISSUES §7 closed only after DESK-W08 and DESK-W09
 pass fully. DESK-W010 (notifications, `WIN-DESKTOP-003`) is out of scope for
 this pass and must not block these two verdicts.
+
+## 8. WIN-FP1-001 / WIN-FP1-005 playback corrective retests (2026-12-18)
+
+These retests cover the second corrective pass for the two open FP1 playback defects
+(`120a19e` + `dfd3d5f`): WIN-FP1-001 (probe transport refusals were reported with the
+`403` marker, collapsing the bounded outage retry budget inside the 13s blackout) and
+WIN-FP1-005 (a pending tail-target seek can never settle once `eof-reached` latches, so
+genuine completion looped stream recovery). Run §1 gates and §3 seek cases first.
+
+### FP1-W07R retests — fast-refusal seek recovery (WIN-FP1-001)
+
+1. Relay in fast-refusal mode (t=19s→32s, media tunnels only). Run
+   `.\bench\verify_fp_fixes.ps1 -ExePath <staged exe> -SeekCases -RelayPort 12799`.
+   `fp1_seek_fast_refusal` must PASS (final position `[435, 470]`); previously it ended
+   **Error at 59.08s** with the 3-attempt budget drained in ~4.6s.
+2. `fp1_seek_repeated` must PASS (final position `[195, 235]`, latest target wins);
+   previously a `TRACE_SEEK action=reached target=200.00` was followed by Error at 59.08s.
+3. `fp1_seek_paused_fast_refusal` must stay PASS (`[435, 445]`, `phase=Paused`).
+4. In the TRACE evidence, a transport-refused refresh must now log the reason
+   `resolved stream URL unreachable on CDN probe (connection failed)` (no `403` marker)
+   and the recovery schedule must show the spaced cadence: attempt 2 ~3.5s and attempt
+   3 ~8.5s after each failed refresh, with the surviving attempt landing after t=32s.
+   A run that errors before t=32s is a FAIL.
+5. Stalled-connection variant (hold 9s): unchanged expectations (recover to ~445s).
+
+### FP1-W05R retests — genuine EOF completion (WIN-FP1-005)
+
+1. **Public near-end link (the failing case):** open
+   `https://youtu.be/5C_HPTJg5ek?t=141s` in a normal (non-private) profile with
+   existing watch history. Expect: playback from ~141s advances to the 148.58s
+   duration and ends **`phase=Ended`** at ~148.6s with **zero**
+   `TRACE_RECOVERY` lines (previously "stream interrupted before reaching target"
+   retried through attempt 3) and history marked complete.
+2. **Private near-end link (the passing guard):** the same URL in an isolated
+   private store must still end `Ended` at ~148.59s with no recovery.
+3. **Ordinary EOF:** play a short public clip to the end (e.g. `jNQXAC9IVRw`);
+   expect `Ended` at the duration, no recovery, history complete.
+4. **Ordinary seeks (regression):** forward and backward timeline seeks on a ~10min
+   video (e.g. the §3 `aqz-KE-bpKQ` fixture without the relay) land at the requested
+   position and keep rendering.
+5. **Premature EOF still recovers (regression guard):** with the relay in
+   fast-refusal mode, a mid-video seek (e.g. 440s on the 596s fixture) through the
+   outage must still schedule recovery with the 440s target preserved — the fix must
+   not turn interrupted playback into a false completion.
+
+Focused regression tests run inside `cargo test --locked` on every platform:
+`cdn_probe_separates_transport_refusal_from_http_rejection`,
+`cdn_probe_transport_refusal_keeps_outage_retry_spacing`,
+`expired_url_403_recovery_keeps_fast_refresh_cadence`,
+`near_end_seek_at_genuine_eof_completes_without_recovery`,
+`near_end_recovery_reload_terminates_at_ended_not_recovery_loop` and
+`genuine_eof_settles_tail_seeks_but_preserves_mid_file_targets` (all negative-verified
+against the pre-fix behavior). Mark `WIN-FP1-001` / `WIN-FP1-005` in KNOWN_ISSUES closed
+only after FP1-W07R and FP1-W05R pass fully; do not start FP5 from this pass.
