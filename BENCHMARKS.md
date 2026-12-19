@@ -372,3 +372,32 @@ Startup: `TRACE_FIRST_UI elapsed_ms=3 route=feed` (unchanged from baseline).
 Playback on this host IP is gated by YouTube's anonymous `LOGIN_REQUIRED`
 anti-bot challenge (pre-existing, documented in KNOWN_ISSUES), so watch-page
 measurements captured the error/retry path rather than live decode.
+
+
+## Windows 60-second AV1 and VSync comparison (2026-12-19)
+
+Reused the [verified Windows release](dist/windows-fp1-reverify-3656ade5e5ba/yt-rs.exe), SHA-256 `69f9e43842ec6fdef41342360ef771913484bb369fb8705c80613f629d2fc38e`. The EXE embeds Git base `3656ade5e5ba5224` and includes the corrective source edits now committed at `ff6655e35ac3a29bb5a7304e5ca8ceb5dfe23440`. The 79 build inputs matched their recorded SHA-256 fingerprint `c37b6cd1ad1182ad1beef0559d8b2b96eac7c86c6b998915a06014f71bb2494d`. The staged libmpv matched the recorded pin.
+
+Windows 11 26H2 build 26300.10253, 1920x1200 at 60 Hz, 16 logical CPUs, AC power, Windows Balanced plan with the Max Performance overlay, and the app's Balanced power and buffer settings. No Cargo, rustc, MSVC compiler or linker process was present at launch or during the measurement samples. Runs were sequential in fresh signed-out portable profiles, using the same window geometry and a 35s URL start. Each matched pair used the same video, quality, codec selector and default chunked transport. The 1080p SDR pair used `aqz-KE-bpKQ` with NV12. The 4K HDR pair used `LXb3EKWsInQ` with P010. All qualifying runs used AV1, `d3d11va-copy` and WASAPI Opus.
+
+The measurement window started after six consecutive stable one-second samples at the requested size and source cadence. The next full 60 seconds ran through the first trace sample at or after the deadline. FPS columns use interval-weighted averages. Drops are renderer/decoder counter changes during that window. CPU is process usage normalized across logical CPUs. RAM is sampled process working set. GPU percentages are per-process 3D and AMD driver-reported Video Codec 0 engine usage. The separate Video Decode 1 counter read 0% despite confirmed hardware decoding, so it does not establish decoder utilization. All qualifying windows reported zero rebuffer events, zero seconds rebuffering and zero decoder drops. [Samples and aggregate](target/windows-playback-bench-3656ade5e5ba/summary.json) and [runner](target/windows-playback-bench-3656ade5e5ba/run.py)
+
+| Video | VSync | Window s | Render / UI FPS | Render / decoder drops | CPU | GPU 3D / Video Codec 0 | RAM mean / peak MiB | Min. buffer s | Evidence |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1080p60 SDR | On | 60.11 | 59.9 / 59.9 | 4/0 | 1.83% | 14.9% / 28.7% | 288.4 / 304.6 | 30.00 | [Trace](target/windows-playback-bench-3656ade5e5ba/av1-1080-on/playback.log) |
+| 1080p60 SDR | Off | 60.22 | 60.0 / 136.3 | 0/0 | 2.99% | 20.1% / 28.5% | 291.9 / 307.1 | 30.00 | [Trace](target/windows-playback-bench-3656ade5e5ba/av1-1080-off-clean/playback.log) |
+| 4K60 HDR | On | 60.53 | 59.7 / 59.8 | 13/0 | 5.88% | 51.1% / 61.5% | 704.2 / 712.5 | 21.07 | [Trace](target/windows-playback-bench-3656ade5e5ba/av1-4k-on-hdr/playback.log) |
+| 4K60 HDR | Off | 60.21 | 59.4 / 168.4 | 35/0 | 11.20% | 66.4% / 60.6% | 680.9 / 690.5 | 21.14 | [Trace](target/windows-playback-bench-3656ade5e5ba/av1-4k-off-hdr-repeat/playback.log) |
+| 4K60 SDR, native HTTPS | On | 60.32 | 59.9 / 59.9 | 4/0 | 3.21% | 31.0% / 59.8% | 469.5 / 491.0 | 11.43 | [Trace](target/windows-playback-bench-3656ade5e5ba/av1-4k-on-native/playback.log) |
+
+The first four rows are the matched VSync comparisons. The native HTTPS 4K SDR row is a supplemental baseline. It reached 59.9 FPS with VSync on, close to Phase 6's ~60 FPS on the same SDR video. The Phase 9 matched 4K SDR diagnostic showed 49.9-50.3 FPS with default VSync. This run did not reproduce that sustained ~50 FPS result. The 4K HDR pair held 59.7/59.4 render FPS with sync on/off. VSync off raised UI FPS from 59.8 to 168.4, CPU from 5.88% to 11.20%, and GPU 3D usage from 51.1% to 66.4%. HDR renderer drops rose from 13 to 35, and the lowest one-second render sample fell from 56.6 to 39.8 FPS. This is a measured pacing and resource cost of disabling VSync on this host. The 1080p matched pair also showed extra UI work and CPU with VSync off. Historical run windows, transport and host load differed, so the reported results do not establish which code change or host condition produced Phase 9 pacing.
+
+**Startup and fallback evidence.** Both default-transport 4K SDR attempts reported HTTP 403 and dropped to 1080p. Native HTTPS yielded the qualifying 4K SDR VSync-on row. Its VSync-off attempts also fell back after load errors. The first HDR VSync-off attempt fell back after HTTP 403. The second completed the matched HDR run. The initial 1080p VSync-off pass completed after a startup refresh switched audio to AAC. The table uses the clean AV1/Opus rerun. These observations confirm a 4K startup/recovery issue in this sample. Its relationship to a particular build or VSync setting is unconfirmed. [4K SDR VSync on](target/windows-playback-bench-3656ade5e5ba/av1-4k-on/playback.log), [4K SDR VSync off](target/windows-playback-bench-3656ade5e5ba/av1-4k-off/playback.log), [HDR first attempt](target/windows-playback-bench-3656ade5e5ba/av1-4k-off-hdr/playback.log), [1080p startup refresh](target/windows-playback-bench-3656ade5e5ba/av1-1080-off/playback.log)
+
+### Manual verification
+
+1. Open Big Buck Bunny (`aqz-KE-bpKQ`) at 35 seconds in the [verified EXE](dist/windows-fp1-reverify-3656ade5e5ba/yt-rs.exe). Select 2160p60 and open Stats for Nerds. Check for 3840x2160, AV1 and hardware decoding throughout a minute of stable playback. A change to 1920x1080 following a recovery reproduces the observed fallback.
+2. For HDR pacing, open `LXb3EKWsInQ` at 35 seconds at 2160p60. Use a 60 Hz display on AC power, keep the window visible and leave compilation idle. Start from PowerShell with `YT_TRACE=1`, `YT_QUALITY=2160p60` and `YT_CODEC=av01`. In the first launch leave `YT_NO_VSYNC` unset. Close the app, set `YT_NO_VSYNC=1`, and repeat using the same window and quality.
+3. After playback stabilizes, compare 60 seconds of `render_fps`, `ui_fps` and the change in `drops`. Watch for extra render drops or short FPS dips with sync disabled. Confirm `rebuf` and the decoder-drop counter stay at zero.
+
+**VERDICT: PASS** for completing the four matched measurement windows. The 4K startup fallback and added HDR pacing cost with VSync off were observed.

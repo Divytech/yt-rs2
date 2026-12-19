@@ -293,3 +293,12 @@ Use the [reverification evidence](WINDOWS_TEST_RESULTS.md#win-desktop-003-window
 The user manually disconnected and reconnected Wi-Fi and verified that network recovery, multiple seeks, paused recovery, and video completion with queue advancement all passed. [Manual results](WINDOWS_TEST_RESULTS.md#manual-wi-fi-reverification-2026-12-19)
 
 **VERDICT: PASS** for the manual scenarios. For the next development pass, retain the controlled CDN fast-refusal and diagnostic phase retests already listed above.
+
+
+## Windows 60-second AV1 and VSync results (2026-12-19)
+
+The current [verified EXE](dist/windows-fp1-reverify-3656ade5e5ba/yt-rs.exe) passed the four matched benchmark windows. With VSync on, 1080p60 SDR averaged 59.9 render FPS and 4K60 HDR averaged 59.7. The supplemental 4K60 SDR run averaged 59.9. The historical sustained ~50 FPS result did not recur.
+
+With VSync off, HDR UI FPS rose to 168.4 and CPU rose to 11.20%, with 35 renderer drops versus 13 with VSync on. Video rendered at 59.4 FPS on average. Every qualifying window used hardware decode and recorded no decoder drops or rebuffers. The two initial 4K SDR runs fell back to 1080p after HTTP 403. Keep that startup issue separate from the confirmed steady playback measurements. The benchmark report includes manual reproduction and raw evidence. [Benchmarks](BENCHMARKS.md#windows-60-second-av1-and-vsync-comparison-2026-12-19)
+
+**VERDICT: PASS** for the requested measurement windows.

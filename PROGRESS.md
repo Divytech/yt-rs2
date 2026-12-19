@@ -446,3 +446,13 @@ VERDICT: PASS
 - Preserved the earlier controlled CDN and diagnostic phase outcomes. Restored punctuation in the prior report where it had been corrupted during the Windows documentation write.
 
 **VERDICT: PASS** for all four reported manual checks.
+
+## Windows AV1 playback and VSync benchmark (2026-12-19)
+
+- Read the Phase 6 and Phase 9 benchmarks and current handoff. Verified all 79 build inputs and the staged `windows-fp1-reverify-3656ade5e5ba` EXE and DLL against their recorded hashes. Reused the verified release.
+- Started the four sequential 60-second playback measurements on the same public clip and timestamp, using isolated stores. Windows reported 1920x1200 at 60 Hz, AC power, Balanced plan and the Max Performance overlay. An exploratory launch returned 4K VP9 with the wrong selector token. Corrected the benchmark input to `YT_CODEC=av01` and excluded that trial. The first measured run confirmed 1080p60 AV1 hardware decode.
+- Both 1080p60 measurements completed at about 60 render FPS. The VSync-off run averaged 149.4 UI FPS versus 59.9 with VSync on. Both default-transport 4K SDR attempts logged HTTP 403 before falling back to 1080p. The native HTTPS VSync-on 4K SDR run completed at 59.9 render FPS. VSync-off native attempts fell back, so started a separate matched pair on the historical 4K HDR fixture.
+- Completed the matched 1080p60 SDR and 4K60 HDR pairs plus the supplemental 4K60 SDR native HTTPS VSync-on run. The four matched windows lasted 60.1-60.6s, used AV1 hardware decode and had zero rebuffers and decoder drops. VSync-on video averaged 59.9 FPS at 1080p and 59.7 FPS at 4K HDR. HDR VSync-off playback increased render drops from 13 to 35 and CPU from 5.88% to 11.20%.
+- Added the environment, FPS, drops, CPU, GPU, RAM, buffering, historical comparisons and manual checks to `BENCHMARKS.md`. Updated `HANDOFF.md` with the startup fallback and pacing findings. Verified identical build inputs and staged release, and that all benchmark processes closed.
+
+**VERDICT: PASS** for the four matched benchmark windows.
