@@ -478,3 +478,29 @@ VERDICT: PASS
 - Verified the evidence links, binary hash, and unchanged 79 build inputs. Automated instances exited. Recorded both physical Wi-Fi checks as UNTESTED on this EXE because a fresh user result was unavailable.
 
 **VERDICT: FAIL** for FP4.1 Windows visual acceptance.
+
+## WIN-FP4.1-002 loadfile command corrective (2026-12-19)
+
+- Scope: the single invalid `loadfile` command only. No playback state machine, frame presentation, networking, UI or rendering code was touched. `WIN-FP4.1-001` and `WIN-FP4.1-003` were not attempted.
+- Verified the tested patch before changing anything: the FP4.1 fix is committed at `14e1021` and the working tree matched it, so the tested command form was available exactly (`loadfile <url> replace start=<pos>`).
+- Root cause: since mpv 0.38.0 the third `loadfile` argument is the playlist insertion index, and per-file options moved to the fourth argument with `-1` as the placeholder index. The pinned DLL is mpv v0.42.0 (`docs/LICENSING.md`), so it parsed `start=35.000` as an index and returned `-4` (`invalid parameter`), matching the Windows DLL-only reproduction. The no-start command was unaffected because it never used the argument. Source: [mpv manual, loadfile](https://mpv.io/manual/stable/#command-interface-loadfile).
+- Fix in `src/mpv/player.rs`: command construction moved into a pure `loadfile_args` builder that emits `loadfile <url> replace -1 start=<pos>` when a valid start position exists and keeps the previous three-argument form otherwise. The owner of the `start=` string is returned with the argv so it outlives the `mpv_command` call.
+- Added 3 focused regression tests for command construction: the index placeholder precedes the options, the no-start form is unchanged for `None`, `0`, NaN, infinity and negative positions, and the start value keeps its three-decimal form.
+- Gates on this sandbox: `cargo fmt --check` clean; `cargo check --locked --all-targets` exit 0; `cargo clippy --locked --all-targets -- -D warnings` zero warnings; `cargo test --locked` **194 passed / 0 failed** (191 prior + 3 new). One full run failed the unrelated `streams::chunked::tests::fetches_valid_206_and_handles_seek_across_chunks` (downloaded bytes 11808 vs 10000); it passes 5/5 in isolation and failed the same way on the baseline without this change, so it is a pre-existing intermittent test and not a regression.
+- Environment notes: this sandbox had no Rust toolchain and no GTK, WebKit or OpenSSL development packages. The toolchain was installed with rustup under the git-ignored `.cache` directory and the system packages with `apt`; no tracked build input was changed. No Windows build was produced here.
+- **Windows runtime verification remains PENDING.** No timestamped playback was run on a rebuilt EXE. Rebuild on Windows and confirm the 35s launch and the saved-resume queue entry start at the intended position before closing `WIN-FP4.1-002`.
+
+**VERDICT: PASS** for the Linux code gates and the command construction tests; Windows runtime verification pending.
+
+## WIN-FP4.1-002 corrective Windows reverification
+
+- Read the corrective handoff and the previous visual failures. `git pull --ff-only` reported current at `14e1021dec79ff4b8aed31c35c6cab64ba8e0d03`. The documented command correction and its tests were already present in working-tree `src/mpv/player.rs`. Started a fresh locked Windows build from these existing inputs.
+- Fresh Windows release build passed in 348.53s with no warnings. [Staged EXE](dist/windows-fp41-corrective-14e1021/yt-rs.exe) is 17,424,384 bytes with SHA-256 `eba27e8649d010c2b601a4f951e58290ad958523ded53b1609b73ca0ebcb5ef2`. The 79 build inputs fingerprint was `954f0a14bfffa45794ae2ff2119ae8087db63daae4b33d6409bf44e2e0bc5203`. Verified staged bytes against Cargo output and matched the pinned libmpv DLL.
+- Ordered test 1 passed. The corrected DLL command returned success and the synthetic 45s clip reported position 35.000s. No-start loaded at 0.000s and the old argv reproduced -4. Started the timestamped YouTube gate next.
+- Ordered test 2 passed. The window kept its loading thumbnail until the video appeared at 00:35. The first rendered 1080p60 AV1 segment advanced to 53.88s and no invalid-parameter error occurred. Reviewed the recording before starting tests 3 through 7. [Timestamped launch](target/windows-fp41-corrective-14e1021/timestamp/gate.png)
+- Test 3 started 1080p60 from 00:00 with visible progression. It later hit HTTP 403 and ended frozen in Recovering at 8.33s. Test 4 reached both spaced targets and rendered the expected scenes. The rapid pair issued from a buffering state and stayed frozen at 200s for the final 19.6s. No first-frame flash was observed in the reviewed seek frames. The saved-resume queue run is next.
+- Test 5 advanced the queue at EOF. The successor then showed a black viewport at its full duration during HTTP 403 recovery, briefly showed video near the saved 96s, and returned to loading. There was no invalid-parameter message. Test 6 playing fast refusal recovered the 440s seek. The recording retained a valid frame through reload, then showed moving video to 442.25s. The timeline briefly reset during reload.
+- The supplemental paused test did not reach playback because the watch-details request failed. Test 7 did not deliver a stable 4K60 window. Native HTTPS never produced a frame. The alternate 3840x2160 AV1 HDR run showed brief motion, with three rebuffers totaling 22.6s.
+- Formatting and all three focused Windows command-construction tests passed. Verified the staged binary, unchanged source fingerprint, evidence links and absence of the old invalid-parameter error in all new app traces. Updated the results, known issues and handoff, preserving the prior findings.
+
+**VERDICT: FAIL** for full FP4.1 visual acceptance. The WIN-FP4.1-002 command and timestamped startup gates passed.

@@ -369,3 +369,32 @@ Repeat timestamped startup first, then normal startup, spaced and rapid seeks, p
 Physical Wi-Fi while playing and while paused remains UNTESTED on this EXE. The automated relay results are recorded separately.
 
 **VERDICT: FAIL** for FP4.1 Windows visual acceptance.
+
+## FP4.1 loadfile command corrective (2026-12-19)
+
+**Scope (single commit on top of `14e1021`):** WIN-FP4.1-002 only — the `mpv loadfile: invalid parameter` error on every start-position launch. The tested patch was verified first: the FP4.1 fix is committed at `14e1021` and the working tree matched it, so the exact failing command form was corrected rather than reconstructed. No playback state machine, frame presentation, networking, UI or rendering code was changed. WIN-FP4.1-001 and WIN-FP4.1-003 were not attempted.
+
+**Root cause:** since mpv 0.38.0 the third `loadfile` argument is the playlist insertion index, and per-file options moved to the fourth argument with `-1` as the placeholder index ([mpv manual](https://mpv.io/manual/stable/#command-interface-loadfile)). The pinned DLL is mpv v0.42.0 (`docs/LICENSING.md`), so it parsed `start=35.000` as an index and returned `-4`, which matches the Windows DLL-only reproduction. The no-start command never used that argument and was unaffected.
+
+**What was fixed:** `MpvPlayer::load` in `src/mpv/player.rs` now builds its command through the pure `loadfile_args` helper, which emits `loadfile <url> replace -1 start=<pos>` when a valid start position exists and keeps the previous three-argument form otherwise. Three regression tests cover the command construction.
+
+**Linux gates (this sandbox):** `cargo fmt --check` clean; `cargo check --locked --all-targets` exit 0; Clippy `-D warnings` zero warnings; `cargo test --locked` **194 passed / 0 failed** (191 prior + 3 new). One unrelated test, `streams::chunked::tests::fetches_valid_206_and_handles_seek_across_chunks`, failed intermittently in one full run; it passes 5/5 in isolation and failed the same way on the baseline without this change. This sandbox had no Rust toolchain and no GTK, WebKit or OpenSSL development packages; rustup was installed under the git-ignored `.cache` directory and the system packages with `apt`. No Windows build was produced here.
+
+**Windows runtime verification remains PENDING.** No timestamped playback has run on a rebuilt EXE.
+
+**Next agent (Windows):** compile the EXE from this commit, then run the two checks that hit this error: open `https://youtu.be/aqz-KE-bpKQ?t=35s` (and the 4K fixture at 35s) and confirm moving video from the supplied position with no `mpv loadfile` error; repeat the saved-resume queue transition from the §9 FP4.1 matrix and confirm the successor stays visible past its resume position. Close `WIN-FP4.1-002` in KNOWN_ISSUES only after both pass. The black 1080p startup (WIN-FP4.1-003) and the remaining WIN-FP4.1-001 cases stay open and untouched.
+
+**VERDICT: PASS** for the Linux code gates and the command construction tests; Windows runtime verification pending.
+
+
+## FP4.1 corrective Windows runtime outcome
+
+The fresh Windows release passed the two stop gates. It includes the existing command correction over Git base `14e1021dec79ff4b8aed31c35c6cab64ba8e0d03`. [Tested EXE](dist/windows-fp41-corrective-14e1021/yt-rs.exe) and [build log](target/windows-fp41-corrective-14e1021/build.log)
+
+The pinned DLL accepted the corrected command and started a local clip at 35.000s. The timestamped YouTube launch showed the correct scene and reached 53.88s. Normal 1080p60 began correctly, spaced seeks progressed, and the playing fast-refusal reload retained a valid frame and moved from 440s after recovery.
+
+The remaining cases are the rapid seek freeze, an early HTTP 403 recovery stall after 1080p60 startup, and the automatic successor going black and briefly showing 10:35 instead of its saved 01:36. The queue subsequently showed the intended time for about one second and returned to loading. Neither 4K attempt produced stable playback. The paused replay was inconclusive because the watch-details request failed before playback. [Full results, visual frames and manual steps](WINDOWS_TEST_RESULTS.md#fp41-corrective-windows-results)
+
+For the next retest, prioritize the saved-resume queue transition and rapid seeks while the stream is actively playing. Then verify paused reconnection and repeat the 4K60 guard with adequate throughput. The local and timestamped command results are already verified. The joint saved-resume acceptance remains open.
+
+**VERDICT: FAIL** for the full visual runtime pass.

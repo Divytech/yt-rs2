@@ -440,3 +440,37 @@ For manual reproduction, launch the staged EXE and open Big Buck Bunny from the 
 Four focused Windows unit tests passed with 188 unrelated cases filtered out. Formatting and Clippy with warnings denied passed. [Focused test log](target/windows-fp41-7f19112/focused-tests.log) and [gate exit codes](target/windows-fp41-7f19112/gates.log)
 
 **VERDICT: FAIL** for FP4.1 Windows visual acceptance.
+
+
+## FP4.1 corrective Windows results
+
+The fast-forward pull reported current at `14e1021dec79ff4b8aed31c35c6cab64ba8e0d03`. The command correction was present as an existing working-tree edit in `src/mpv/player.rs`. The 79 tracked build inputs fingerprint was `954f0a14bfffa45794ae2ff2119ae8087db63daae4b33d6409bf44e2e0bc5203`. Windows x64 26H2 build 26300.10253.
+
+Fresh `cargo build --release --locked` exited 0 in 348.53s without warnings. [Staged EXE](dist/windows-fp41-corrective-14e1021/yt-rs.exe), 17,424,384 bytes, SHA-256 `eba27e8649d010c2b601a4f951e58290ad958523ded53b1609b73ca0ebcb5ef2`. The staged executable matched the new Cargo output and the staged libmpv DLL matched the pin. [Build log](target/windows-fp41-corrective-14e1021/build.log)
+
+Tests ran in the requested order using isolated portable stores and native window recordings. Contact sheets show representative frames with measured wall times from the recordings. The playback trace corroborates actual frame progression and timestamps. No physical Wi-Fi setting was changed.
+
+| Order | Case | Status | Evidence |
+| --- | --- | --- | --- |
+| 1 | Corrected command and local fixture | **PASS** | The pinned DLL accepted the corrected command and reported 35.000s of 45.000s. No-start playback reported 0.000s. The previous command reproduced `-4 (invalid parameter)` as a negative control. [DLL log](target/windows-fp41-corrective-14e1021/libmpv-check.log) |
+| 2 | YouTube launch at 35s | **PASS** | Loading art gave way to the correct 00:35 scene. Hardware-decoded 1080p60 AV1 advanced to 53.88s. No invalid-parameter error. [Visual evidence](target/windows-fp41-corrective-14e1021/timestamp/gate.png) and [trace](target/windows-fp41-corrective-14e1021/timestamp/trace.log) |
+| 3 | Normal 1080p60 startup | **PASS** | The thumbnail gave way to the opening from 00:00, and frame motion advanced for about eight seconds. A subsequent HTTP 403 triggered recovery. After brief additional motion, the viewport froze and the trace ended in Recovering at 8.33s. Startup itself passed. Continuous playback after the upstream error failed. [Visual evidence](target/windows-fp41-corrective-14e1021/startup/visual.png) and [trace](target/windows-fp41-corrective-14e1021/startup/trace.log) |
+| 4a | Spaced forward and backward seeks | **PASS** | The spaced seeks reached 155.00s and 55.03s and rendered moving scenes from each. No first-frame flash observed in the reviewed frames. [Visual evidence](target/windows-fp41-corrective-14e1021/seeks/visual.png) and [trace](target/windows-fp41-corrective-14e1021/seeks/trace.log) |
+| 4b | Rapid forward and backward seeks | **FAIL** | After playback buffered at 59s, the test sought to 320s and then to 200s about 0.4s later. The prior image stayed frozen with the clock at 03:20 for the final 19.6s, and decoded playback never resumed in that window. [Visual evidence](target/windows-fp41-corrective-14e1021/seeks/visual.png) |
+| 5 | Automatic queue advancement with saved resume | **FAIL** | The short clip completed and activated the queued successor automatically. During HTTP 403 recovery, the successor was black and showed its full duration of 10:35. It later displayed moving video near the saved 96s, buffered, and returned to the loading thumbnail. The previous invalid-parameter error did not recur. [Visual evidence](target/windows-fp41-corrective-14e1021/queue/reentry.png), [trace](target/windows-fp41-corrective-14e1021/queue/trace.log) and [queue and resume data](target/windows-fp41-corrective-14e1021/queue/result.json) |
+| 6a | Network recovery and first-frame retention | **PASS** | The 13s fast-refusal relay closed five live media tunnels and refused 219 connection attempts. During recovery the window retained a valid frame, then changed to the 440s scene when the hold released with `restart_seen=true`. Playback advanced to 442.25s. No first-frame flash or black frame observed in the reviewed transition. The clock briefly showed 00:00 while the prior frame was held. [Visual evidence](target/windows-fp41-corrective-14e1021/network-reload/visual.png), [trace](target/windows-fp41-corrective-14e1021/network-reload/trace.log) and [relay](target/windows-fp41-corrective-14e1021/network-reload/result.json) |
+| 6b | Supplemental paused interruption | **UNTESTED** | The watch-details request failed before any video played, so there was no valid paused starting frame. [Trace](target/windows-fp41-corrective-14e1021/network-paused/trace.log) |
+| 7 | Stable 4K60 AV1 | **FAIL** | The 4K SDR native-HTTPS attempt stayed on Loading at 00:00 without a first frame. The alternate HDR run displayed hardware-decoded 3840x2160 P010 AV1 with a 59.9 FPS source cadence, but buffering occupied 22.6s across three events and media position reached only 2.72s. The network estimator was near 1.7 Mbps late in the run. This verifies decoding and shows unstable delivery under the observed conditions. [SDR visual evidence](target/windows-fp41-corrective-14e1021/4k-native/visual.png), [HDR visual evidence](target/windows-fp41-corrective-14e1021/4k-hdr/visual.png) and [HDR trace](target/windows-fp41-corrective-14e1021/4k-hdr/trace.log) |
+
+### Manual checks still needed
+
+- Play Big Buck Bunny, allow the buffer to settle, then seek quickly to 05:20 and back to 03:20. Confirm the second target begins moving. The automated rapid pair was issued while buffering.
+- Queue Big Buck Bunny with a saved resume around 01:36 after a short clip. Watch the image and timestamp through EOF, the first queued frame, and at least the next 20 seconds. The automated successor went black and jumped to its duration before briefly returning to the correct timestamp.
+- To cover actual Wi-Fi and pause intent, start moving 720p video, pause, disconnect Wi-Fi, seek to 07:20, reconnect, and explicitly Resume. The paused relay run never obtained a playable starting frame.
+- Repeat the 4K HDR clip on a connection that can sustain the stream. Confirm the 2160p60 AV1 selection and steady movement in Stats for Nerds. In 1080p60, check that playback continues after any recovery instead of staying on a retained frame.
+
+No new user-manual outcomes were reported for this executable.
+
+Windows formatting and all three focused loadfile tests passed. [Focused test log](target/windows-fp41-corrective-14e1021/focused-tests.log)
+
+**VERDICT: FAIL** for the full visual runtime pass. The local and timestamped loadfile gates both passed and the original invalid-parameter error did not recur in the corrected application runs.

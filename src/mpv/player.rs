@@ -531,30 +531,11 @@ impl MpvPlayer {
         let c_url = CString::new(video_uri.as_str()).map_err(|e| e.to_string())?;
         // FP4.1: open the file directly at the intended position so the first decoded frame
         // is the correct one and the post-load restore seek (`ApplyRestore`) confirms the
-        // same target instead of re-buffering from the file start. Plain float values need
-        // no per-file option encoding.
-        let c_opts = start_pos
-            .filter(|p| p.is_finite() && *p > 0.0)
-            .map(|p| CString::new(format!("start={p:.3}")).map_err(|e| e.to_string()))
-            .transpose()?;
-        let args = if let Some(ref opts) = c_opts {
-            [
-                c"loadfile".as_ptr(),
-                c_url.as_ptr(),
-                c"replace".as_ptr(),
-                opts.as_ptr(),
-                null(),
-            ]
-        } else {
-            [
-                c"loadfile".as_ptr(),
-                c_url.as_ptr(),
-                c"replace".as_ptr(),
-                null(),
-                null(),
-            ]
-        };
-        // SAFETY: `args` is NULL-terminated and valid for the duration of `mpv_command`.
+        // same target instead of re-buffering from the file start. WIN-FP4.1-002: the
+        // per-file `start=` option is the fourth argument (see `loadfile_args`).
+        let (args, _start_opt) = Self::loadfile_args(&c_url, start_pos);
+        // SAFETY: `args` is NULL-terminated and valid for the duration of `mpv_command`;
+        // `_start_opt` keeps the per-file option string alive for that call.
         let rc = unsafe { (self.core.api.command)(self.core.mpv, args.as_ptr()) };
         if rc < 0 {
             Err(format!("mpv loadfile: {}", self.core.api.err(rc)))
@@ -1528,6 +1509,42 @@ impl MpvPlayer {
     pub fn shutdown(&mut self, gl: Option<&glow::Context>) {
         self.core.shutdown(gl);
     }
+
+    /// Builds the NULL-terminated `mpv_command` argv for `loadfile`.
+    ///
+    /// WIN-FP4.1-002: since mpv 0.38.0 the third argument is the playlist insertion
+    /// index (used only by `insert-at`), so per-file options must be passed as the
+    /// **fourth** argument with `-1` as a placeholder index:
+    /// `loadfile <url> <flags> <index> <options>`. The pinned DLL (mpv 0.42) rejected the
+    /// FP4.1 form that passed `start=<pos>` in the index slot with `-4` (invalid
+    /// parameter). <https://mpv.io/manual/stable/#command-interface-loadfile>
+    /// The returned `CString` (when present) owns the `start=` string that the argv
+    /// points into and must outlive the `mpv_command` call.
+    fn loadfile_args(url: &CStr, start_pos: Option<f64>) -> ([*const c_char; 6], Option<CString>) {
+        let start = start_pos
+            .filter(|p| p.is_finite() && *p > 0.0)
+            .map(|p| CString::new(format!("start={p:.3}")).expect("start= value has no NUL"));
+        // SAFETY: `url` is a valid NUL-terminated C string outliving the returned argv.
+        let args = match start {
+            Some(ref opts) => [
+                c"loadfile".as_ptr(),
+                url.as_ptr(),
+                c"replace".as_ptr(),
+                c"-1".as_ptr(),
+                opts.as_ptr(),
+                null(),
+            ],
+            None => [
+                c"loadfile".as_ptr(),
+                url.as_ptr(),
+                c"replace".as_ptr(),
+                null(),
+                null(),
+                null(),
+            ],
+        };
+        (args, start)
+    }
 }
 
 /// # Safety
@@ -1601,4 +1618,77 @@ unsafe fn parse_seekable_ranges(root: &MpvNode) -> Vec<BufferedRange> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod loadfile_tests {
+    use super::*;
+
+    fn argv(url: &CStr, start_pos: Option<f64>) -> Vec<String> {
+        let (args, _start) = MpvPlayer::loadfile_args(url, start_pos);
+        args.iter()
+            // Stop at the NULL terminator; the unused trailing slots are also NULL.
+            .take_while(|p| !p.is_null())
+            .map(|p| unsafe { CStr::from_ptr(*p) }.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn url() -> CString {
+        CString::new("ytchunk://1/video").unwrap()
+    }
+
+    /// Regression for WIN-FP4.1-002: the exact tested command form returned
+    /// `mpv loadfile: invalid parameter` (-4) on the pinned mpv 0.42 DLL because
+    /// `start=` occupied the insertion-index slot.
+    #[test]
+    fn loadfile_with_start_passes_index_placeholder_then_options() {
+        assert_eq!(
+            argv(&url(), Some(35.0)),
+            [
+                "loadfile",
+                "ytchunk://1/video",
+                "replace",
+                "-1",
+                "start=35.000"
+            ]
+        );
+    }
+
+    #[test]
+    fn loadfile_without_start_keeps_legacy_three_argument_form() {
+        assert_eq!(
+            argv(&url(), None),
+            ["loadfile", "ytchunk://1/video", "replace"]
+        );
+        assert_eq!(
+            argv(&url(), Some(0.0)),
+            ["loadfile", "ytchunk://1/video", "replace"]
+        );
+        assert_eq!(
+            argv(&url(), Some(f64::NAN)),
+            ["loadfile", "ytchunk://1/video", "replace"]
+        );
+        assert_eq!(
+            argv(&url(), Some(f64::INFINITY)),
+            ["loadfile", "ytchunk://1/video", "replace"]
+        );
+        assert_eq!(
+            argv(&url(), Some(-3.0)),
+            ["loadfile", "ytchunk://1/video", "replace"]
+        );
+    }
+
+    #[test]
+    fn loadfile_start_value_is_a_bounded_decimal() {
+        assert_eq!(
+            argv(&url(), Some(96.1234)),
+            [
+                "loadfile",
+                "ytchunk://1/video",
+                "replace",
+                "-1",
+                "start=96.123"
+            ]
+        );
+    }
 }
