@@ -3733,3 +3733,163 @@ fn modern_standby_suspend_pauses_with_user_intent_and_wake_stays_paused_until_pl
     assert_eq!(app.playback.phase, PlaybackPhase::Paused);
     assert!(app.playback.user_paused);
 }
+
+#[test]
+fn video_texture_presentation_gates_premature_frames() {
+    use super::state::video_texture_visible as vis;
+
+    // FP4.1 video switch: the loading presentation covers the viewport until the new
+    // file is loaded AND a valid frame at the intended start position exists — no
+    // first-frame flash behind the loading indicator and no stale frame from the
+    // previous video.
+    assert!(!vis(false, true, false, false, false));
+    assert!(!vis(false, true, true, false, false));
+    assert!(!vis(false, true, false, false, true));
+    assert!(vis(false, true, true, false, true));
+
+    // Watch details still resolving: never present a video texture.
+    assert!(!vis(true, true, true, false, true));
+    assert!(!vis(true, true, true, true, true));
+
+    // FP4.1 recovery reload of the same video: the player retained the last valid
+    // frame, so the frozen frame stays presented (no thumbnail/first-frame flash)
+    // while the replacement file is still loading.
+    assert!(vis(false, true, false, true, true));
+
+    // A quality switch is not a recovery: the existing loading presentation stays
+    // (file not yet loaded, frame reset by the load).
+    assert!(!vis(false, true, false, false, false));
+
+    // No watch target at all: never present.
+    assert!(!vis(false, false, true, false, true));
+}
+
+#[test]
+fn recovery_reload_preserves_presentation_gate_and_intent_until_target_lands() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Frame Hold Test"))),
+    });
+    app.drain_messages(&ctx);
+    app.loading_watch = false;
+
+    // Playing at 440s (last valid frame presented).
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 634.57;
+    app.status.seekable = true;
+    app.status.time_pos = 440.0;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    // Frame gate open: file loaded with a valid frame (player-side has_video_frame).
+    assert!(super::state::video_texture_visible(
+        false,
+        true,
+        app.playback.file_loaded,
+        app.playback.recovering,
+        true
+    ));
+
+    // Stream failure during a 440s seek -> recovery scheduled with the pending target.
+    app.issue_seek_absolute(440.0);
+    app.status.eof_reached = true;
+    app.status.time_pos = 48.05;
+    app.handle_mpv_signals(&[MpvSignal::EofReached(true)]);
+    app.status.eof_reached = false;
+    assert_eq!(app.playback.phase, PlaybackPhase::Recovering);
+    assert!(app.playback.recovering);
+    // During the outage the last valid frame stays retained (the player keeps
+    // has_video_frame across the reload; the render hold keeps it in the FBO).
+    assert!(super::state::video_texture_visible(
+        false,
+        true,
+        app.playback.file_loaded,
+        app.playback.recovering,
+        true
+    ));
+
+    // Recovery reload begins: begin_load clears file_loaded for the replacement file
+    // while `recovering` keeps the retained frame presented.
+    app.playback.begin_load(
+        "ytchunk://2".into(),
+        2,
+        PendingRestore {
+            seek_pos: Some(440.0),
+            paused: false,
+        },
+        false,
+        true,
+    );
+    assert_eq!(app.playback.phase, PlaybackPhase::Recovering);
+    assert!(!app.playback.file_loaded);
+    assert!(super::state::video_texture_visible(
+        false,
+        true,
+        app.playback.file_loaded,
+        app.playback.recovering,
+        true
+    ));
+
+    // FileLoaded arms the restore seek (ApplyRestore); the premature start frame is
+    // still held back by the player's presentation hold, so the retained frame gate
+    // stays the same presentation.
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 2,
+            path: "ytchunk://2".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://2".into(),
+        },
+    ]);
+    assert!(app.playback.file_loaded);
+    assert!(app.playback.restore.is_none());
+    assert!(app.playback.pending_seek.is_some());
+    assert_eq!(app.playback.pending_seek.map(|p| p.target), Some(440.0));
+
+    // Restart at the file start (position 0) must NOT settle the pending target and
+    // the presentation gate must not flip on a premature restart (player hold stays
+    // armed: position 0.0 is not the 440s target). The phase stays Recovering (the
+    // reload is still converging on the pending target).
+    app.status.time_pos = 0.0;
+    app.handle_mpv_signals(&[MpvSignal::PlaybackRestart]);
+    assert!(app.playback.pending_seek.is_some_and(|p| p.target == 440.0));
+    assert_eq!(app.playback.phase, PlaybackPhase::Recovering);
+
+    // Restart at the restore target: the hold releases, the correct frame presents,
+    // recovery clears and playback continues from the target position.
+    app.status.time_pos = 440.25;
+    app.handle_mpv_signals(&[MpvSignal::PlaybackRestart]);
+    assert!(app.playback.pending_seek.is_none());
+    assert!(!app.playback.recovering);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    assert!(super::state::video_texture_visible(
+        false,
+        true,
+        app.playback.file_loaded,
+        app.playback.recovering,
+        true
+    ));
+}

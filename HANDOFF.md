@@ -302,3 +302,70 @@ The current [verified EXE](dist/windows-fp1-reverify-3656ade5e5ba/yt-rs.exe) pas
 With VSync off, HDR UI FPS rose to 168.4 and CPU rose to 11.20%, with 35 renderer drops versus 13 with VSync on. Video rendered at 59.4 FPS on average. Every qualifying window used hardware decode and recorded no decoder drops or rebuffers. The two initial 4K SDR runs fell back to 1080p after HTTP 403. Keep that startup issue separate from the confirmed steady playback measurements. The benchmark report includes manual reproduction and raw evidence. [Benchmarks](BENCHMARKS.md#windows-60-second-av1-and-vsync-comparison-2026-12-19)
 
 **VERDICT: PASS** for the requested measurement windows.
+
+## FP4.1 stale-frame presentation fix (2026-12-19)
+
+**Scope (single commit on top of `7f19112`):** the manual Windows visual glitch — the
+player briefly displayed the video's first frame behind the loading indicator while
+recovering from a network interruption, seeking, or switching to the next queued video.
+Presentation-layer only; no networking, CDN recovery, quality selection, buffering, HDR,
+hardware-decoding, rendering, VSync, audio, autoplay or desktop-integration changes; no
+new dependencies; no retry-limit changes; `reference/` untouched.
+
+**What was fixed (evidence in [PROGRESS.md](PROGRESS.md)):**
+
+1. `MpvPlayer::load` opened every replacement stream at position 0 and
+   `render_if_needed` presented that frame before the app's post-`FileLoaded` restore or
+   resume seek landed (`ApplyRestore` in `src/app/state.rs`, `maybe_apply_pending_resume`
+   in `src/app/library.rs`). `loadfile` now carries the per-file `start=<pos>` option so
+   the first decoded frame is already at the intended position.
+2. A bounded presentation hold in `src/mpv/player.rs` arms on every load and skips
+   `mpv_render_context_render` (without consuming render-update flags) until the pure
+   `presentation_hold_released` predicate in `src/mpv/state.rs` confirms playback is
+   initialized at the latest intent position: a playback restart (or genuine EOF) was
+   observed, no seek is in flight, and any pending seek target is reached — or settled at
+   the end via the existing WIN-FP1-005 `EOF_SEEK_TAIL_SECS` semantics. Safety releases:
+   bounded 10s timeout and pending-seek abandonment. `stop()` clears the hold.
+3. Recovery reloads of the same video retain `has_video_frame`, and the new
+   `video_texture_visible` gate in `src/app/runner.rs` keeps presenting the retained last
+   valid frame while the phase is `Recovering`; a fresh video switch keeps the existing
+   loading presentation (thumbnail + "Loading...") with no frame from either video.
+
+**Seek targets, user pause intent and bounded retry behaviour are unchanged** (the
+WIN-FP1-001 pending-seek tracker and WIN-FP1-005 tail settlement semantics are reused, not
+altered). Verified 60 FPS playback performance is untouched (the hold only affects loads).
+
+**Linux gates (this sandbox):** fmt clean, check exit 0, Clippy `-D warnings` clean,
+**191 passed / 0 failed** (187 prior + 4 new focused regression tests), release build exit
+0 with `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` env overrides
+(fat LTO is OOM-killed at this sandbox's 4 GB RAM; profile files unchanged; binary SHA-256
+`8a5373012de07d0964fd55f7f80c8cbb8c729e1cd671ecca39ee6a18e81c5873`). The sandbox lacks root,
+GTK dev headers and webkit2gtk, so pkg-config stubs and stub shared libraries generated from
+the sys-crate FFI symbol lists (never invoked by any test) satisfied the link. Windows
+cross-compilation is unsupported here (no mingw) — use GitHub Actions `windows-build.yml` or
+the local Windows agent. **Windows visual verification is PENDING: no runtime success is
+claimed from Linux tests.**
+
+**Next agent (Windows):** compile the EXE from this commit, then run
+[WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §9 FP4.1-W01..W04 (seek last-frame retention,
+recovery retention with `TRACE_FRAME_HOLD action=release` evidence under `YT_TRACE=1`,
+video-switch loading presentation including a resume-position queue entry, and position +
+pause-intent regression) and re-run the §8 WIN-FP1 expectations unchanged. Close
+`WIN-FP4.1-001` in KNOWN_ISSUES only after the §4 visual checks pass. Record the user's
+manual 4K/500 MB finding separately (already appended to WINDOWS_TEST_RESULTS.md). Do not
+start any other phase from this pass.
+
+
+## FP4.1 Windows runtime outcome
+
+The fast-forward pull reported current at `7f191122def1dc38762400f8d70e232c537e018e`. The successful Windows build included the existing uncommitted FP4.1 patch. [EXE](dist/windows-fp41-7f19112/yt-rs.exe) and [build log](target/windows-fp41-7f19112/build.log)
+
+The highest-priority failure is WIN-FP4.1-002. The app's start-position command returned `mpv loadfile: invalid parameter` on the pinned DLL. The DLL-only check reproduced the exact error with a local fixture while the no-start command succeeded. WIN-FP4.1-003 tracks the black 1080p startup at 00:13. WIN-FP4.1-001 remains open from the rapid seek freeze, fast-refusal recovery failure, and the queued video returning to its loading thumbnail after an initially correct resume.
+
+The spaced seeks displayed the intended segments, and both held-connection cases retained a valid frame then rendered from the correct target. The queue advanced at EOF and first presented the saved 96s position. The separate 4K check confirmed hardware decoding at 3840x2160 AV1 and also recorded repeated buffering. [Visual results](WINDOWS_TEST_RESULTS.md#fp41-windows-visual-runtime-verification)
+
+Repeat timestamped startup first, then normal startup, spaced and rapid seeks, playing and paused reconnection through an actual reload, the saved-resume queue transition, and a short stable 4K60 sample. Verify moving video and the visible clock after every transition. The focused Windows unit tests passed 4/4. [Unit test log](target/windows-fp41-7f19112/focused-tests.log)
+
+Physical Wi-Fi while playing and while paused remains UNTESTED on this EXE. The automated relay results are recorded separately.
+
+**VERDICT: FAIL** for FP4.1 Windows visual acceptance.

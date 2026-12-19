@@ -360,6 +360,43 @@ pub fn recovery_restore_position(
         .or((current_pos.is_finite() && current_pos > 0.5).then_some(current_pos))
 }
 
+/// FP4.1 (stale/premature frame presentation): decide whether the presentation hold armed by
+/// `MpvPlayer::load` may release so the frame at the intended position can be rendered into
+/// the shared GL FBO. While the hold is armed, rendering is skipped, so the FBO retains the
+/// last valid frame (recovery/seek) or the loading presentation stays untouched (video
+/// switch) instead of flashing the newly loaded file's start frame before the restore or
+/// resume seek has landed. Release requires `libmpv` to be initialized at a position
+/// consistent with the latest intent: a playback restart (or genuine end-of-file) must have
+/// been observed, no seek may be in flight, and any pending seek target must be confirmed
+/// reached — or genuinely settled at the end (WIN-FP1-005 tail semantics) so completion
+/// still presents the final frame. The caller enforces a bounded safety timeout.
+pub fn presentation_hold_released(
+    saw_restart: bool,
+    seeking: bool,
+    eof_reached: bool,
+    time_pos: f64,
+    duration: f64,
+    pending: Option<&PendingSeek>,
+) -> bool {
+    if !saw_restart && !eof_reached {
+        // Playback is not initialized at the intended position yet.
+        return false;
+    }
+    if seeking {
+        // A seek is converging; the retained frame stays until it lands.
+        return false;
+    }
+    let Some(p) = pending else {
+        // No target pending: the frame at the initialized position is the correct one.
+        return true;
+    };
+    seek_reached(p, time_pos, duration, eof_reached)
+        || (eof_reached
+            && duration > 0.0
+            && time_pos >= duration - EOF_SEEK_TAIL_SECS
+            && p.target >= duration - EOF_SEEK_TAIL_SECS)
+}
+
 impl PlaybackState {
     pub fn begin_resolving(&mut self) {
         self.expected_uri = None;
@@ -1150,5 +1187,118 @@ mod tests {
             )
         );
         assert!(sm3.pending_seek.is_some());
+    }
+
+    fn seek(target: f64, origin: f64) -> PendingSeek {
+        PendingSeek {
+            target,
+            origin,
+            exact: true,
+            reissues: 0,
+        }
+    }
+
+    #[test]
+    fn presentation_hold_waits_for_restart_and_latest_target() {
+        // FP4.1: a freshly loaded file must not present its start frame while playback is
+        // still initializing (the loading presentation / retained frame stays up).
+        assert!(!presentation_hold_released(
+            false, false, false, 0.0, 600.0, None
+        ));
+        // Playback initialized with no pending intent: the frame at the start position is
+        // the correct one, so present as soon as it is ready.
+        assert!(presentation_hold_released(
+            true, false, false, 0.0, 600.0, None
+        ));
+
+        let pending = seek(440.0, 48.05);
+        // A seek (restore/resume/user) in flight keeps the hold even after a restart.
+        assert!(!presentation_hold_released(
+            true,
+            true,
+            false,
+            44.0,
+            600.0,
+            Some(&pending)
+        ));
+        // Restart at the file start while the 440s target is pending: the premature
+        // first frame must stay held back (the observed defect).
+        assert!(!presentation_hold_released(
+            true,
+            false,
+            false,
+            0.5,
+            600.0,
+            Some(&pending)
+        ));
+        // Restart at the target: release so the correct frame presents immediately.
+        assert!(presentation_hold_released(
+            true,
+            false,
+            false,
+            440.25,
+            600.0,
+            Some(&pending)
+        ));
+        // Newer user intent wins: a later target replaces the restore target and keeps
+        // holding until playback reaches it (WIN-FP1-001 latest-target semantics).
+        let newer = seek(200.0, 44.0);
+        assert!(!presentation_hold_released(
+            true,
+            false,
+            false,
+            440.25,
+            600.0,
+            Some(&newer)
+        ));
+        assert!(presentation_hold_released(
+            true,
+            false,
+            false,
+            201.5,
+            600.0,
+            Some(&newer)
+        ));
+    }
+
+    #[test]
+    fn presentation_hold_settles_only_at_genuine_completion() {
+        let tail = seek(633.5, 600.0);
+        // WIN-FP1-005 tail target: genuine completion settles the hold so the final frame
+        // can present (no frozen presentation at the end of the video).
+        assert!(presentation_hold_released(
+            true,
+            false,
+            true,
+            633.8,
+            634.57,
+            Some(&tail)
+        ));
+        // EOF overshoot far from a mid-file target is an interrupted stream: keep holding
+        // (bounded safety timeout / recovery re-arm handles it).
+        let mid = seek(440.0, 48.05);
+        assert!(!presentation_hold_released(
+            true,
+            false,
+            true,
+            48.0,
+            634.57,
+            Some(&mid)
+        ));
+        // Genuine completion without pending intent presents the final frame.
+        assert!(presentation_hold_released(
+            true, false, true, 634.5, 634.57, None
+        ));
+        // Truncated stream (EOF with a tail target but position far from the end) stays
+        // held: the end was not genuinely reached.
+        let tail_far = seek(633.5, 100.0);
+        assert!(!presentation_hold_released(
+            true,
+            false,
+            true,
+            120.0,
+            634.57,
+            Some(&tail_far)
+        ));
     }
 }

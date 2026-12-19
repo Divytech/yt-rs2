@@ -134,3 +134,22 @@ See [the verification matrix and archive location](WINDOWS_TEST_RESULTS.md#fp4-w
 | `WIN-FP4-001` | Low | **Confirmed.** Search for Big Buck Bunny and click the visible Blender result with motion enabled. At about 40–50ms in `card-to-watch-frames.png`, the moving thumbnail overlays a full-size copy of the same art. The duplication clears when the viewport settles. |
 | `WIN-FP4-002` | Medium | **Confirmed in UI Automation.** Enter a Search query, focus the populated header Edit and inspect its UIA properties. Both Name and HelpText are empty, although adjacent controls have names. The user reported clear Narrator speech in the prompted sample. The precise Search-field utterance was unrecorded. |
 | `WIN-FP4-003` | Low | **Coverage gap.** The native Load more comments focus request brought the button into view, but retained OS focus and a keyboard-only activation were unverified. Mixed-DPI monitor moves and a broader Narrator audit also remain open. |
+
+### FP4.1 stale frame presentation · 2026-12-19
+
+| ID | Severity | Status and evidence |
+| --- | --- | --- |
+| `WIN-FP4.1-001` | Medium | **Code fix complete; Windows visual verification PENDING.** Manual Windows testing reported the player briefly displaying the video's first frame behind the loading indicator while recovering from a network interruption, seeking, or switching to the next queued video. Root cause: `loadfile` opened every replacement stream at position 0 and `render_if_needed` presented that frame before the post-`FileLoaded` restore/resume seek landed; recovery reloads also dropped the last valid frame to the loading thumbnail. Fixed in `src/mpv/player.rs` (loadfile `start=` at the intended position; bounded presentation hold released by `presentation_hold_released`), `src/mpv/state.rs` (pure release predicate + `EOF_SEEK_TAIL_SECS` settlement) and `src/app/{state,runner}.rs` (`video_texture_visible` retains the last frame while `Recovering`). Covered by 4 deterministic regression tests; `191` Cargo tests pass on Linux. Await the [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §9 FP4.1-W01..W04 visual checks on a freshly compiled Windows EXE before closing. |
+
+The agent's intermittent HTTP 403 fallback on 4K startup (see the 2026-12-19 benchmark section) remains a known issue and is outside FP4.1's scope. No other behavior was changed in this pass.
+
+
+#### FP4.1 Windows runtime findings
+
+| ID | Severity | Current status and evidence |
+| --- | --- | --- |
+| `WIN-FP4.1-001` | Medium | **Open.** No premature first frame was seen in the sampled held-connection, ordinary seek or initial queue loading transitions. A rapid seek froze despite showing the new target, the fast-refusal run fell back to a frozen 59.08s, and the queued video returned to its loading thumbnail after initially starting at 96s. Full visual acceptance failed. [Runtime evidence](WINDOWS_TEST_RESULTS.md#fp41-windows-visual-runtime-verification) |
+| `WIN-FP4.1-002` | High | **Confirmed, open.** On the fresh Windows release, open `https://youtu.be/aqz-KE-bpKQ?t=35s` or the 4K fixture at 35s. Expected playback at the supplied position. The player shows `mpv loadfile: invalid parameter` and stays at 00:00. The pinned DLL accepts the no-start command, while the exact FP4.1 command form with a start position returns `-4`. [Windows capture](target/windows-fp41-7f19112/seek-visual/invalid-load.png) and [command result](target/windows-fp41-7f19112/libmpv-command-check.log) |
+| `WIN-FP4.1-003` | Medium | **Observed, open.** In a fresh signed-out profile, open Big Buck Bunny from its beginning at 1080p60. One recorded run moved from loading art to a black viewport and stayed at 00:13 with no decoded progression through 37.39s. Other fixtures started. The cause and frequency are unconfirmed. [Startup images](target/windows-fp41-7f19112/startup/timeline.png) and [trace](target/windows-fp41-7f19112/startup/trace.log) |
+
+Physical Wi-Fi checks on the FP4.1 release remain untested. The controlled relay results and prior user observations are attributed separately.

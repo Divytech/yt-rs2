@@ -266,3 +266,50 @@ Focused regression tests run inside `cargo test --locked` on every platform:
 `genuine_eof_settles_tail_seeks_but_preserves_mid_file_targets` (all negative-verified
 against the pre-fix behavior). Mark `WIN-FP1-001` / `WIN-FP1-005` in KNOWN_ISSUES closed
 only after FP1-W07R and FP1-W05R pass fully; do not start FP5 from this pass.
+
+## 9. FP4.1 stale-frame presentation retests (2026-12-19)
+
+The user reported that while recovering from a network interruption, seeking, or switching
+to the next queued video, the player briefly displayed the video's first frame behind the
+loading indicator before playback was ready. The fix (commit on `main` after `7f19112`)
+opens `loadfile` directly at the intended position, holds rendering until the frame at the
+latest intent position is presentable, and retains the last valid frame across recovery
+reloads. Windows visual verification is **PENDING** until the local agent tests the newly
+compiled EXE; do not close `WIN-FP4.1-001` on Linux test results alone.
+
+1. **FP4.1-W01 · Seek holds the last valid frame.** Play any video, then drag the timeline
+   to a distant position (e.g. from ~30s to ~440s on a 10-minute video). Expect: the video
+   area keeps showing the pre-seek frame until the frame at the new position is ready, then
+   switches directly to it — no flash of the video's first frame at any point. Repeat with
+   rapid consecutive seeks (latest target wins).
+2. **FP4.1-W02 · Recovery retains the last frame (no first-frame flash).** Play a video,
+   disconnect Wi-Fi, seek while the stream stalls, then reconnect. Expect: the last valid
+   frame stays presented during the outage and recovery (no thumbnail swap, no first-frame
+   flash), and playback resumes at the pending seek target. The §8 relay fast-refusal
+   variants (`fp1_seek_fast_refusal`, `fp1_seek_repeated`, paused case) should show the same
+   retained frame with `TRACE_FRAME_HOLD action=release` appearing only after the target
+   lands (set `YT_TRACE=1`).
+3. **FP4.1-W03 · Video switch uses the loading presentation only.** Let a video finish with
+   autoplay enabled, or click Next in the queue. Expect: the loading presentation (thumbnail
+   + "Loading...") covers the viewport with no frame from the previous video and no
+   premature first frame of the new video; the first video frame appears only when playback
+   actually starts. Repeat with a queued video that has a resume position (partially watched
+   history): the first presented frame must be at the resume position, not position 0.
+4. **FP4.1-W04 · Position and pause intent preserved (regression).** Pause a video, disconnect
+   Wi-Fi, seek while paused, reconnect, then Resume. Expect: playback continues from the
+   pending seek target with the pause intent honored through the recovery (the §8 WIN-FP1
+   expectations are unchanged). Also verify ordinary EOF completion still ends `Ended` with
+   queue advancement and no recovery (§8 FP1-W05R) and that `TRACE_FIRST_FRAME` still logs
+   once per video.
+
+Focused regression tests run inside `cargo test --locked` on every platform:
+`presentation_hold_waits_for_restart_and_latest_target`,
+`presentation_hold_settles_only_at_genuine_completion`,
+`video_texture_presentation_gates_premature_frames` and
+`recovery_reload_preserves_presentation_gate_and_intent_until_target_lands`.
+
+### Manual finding to record (user report, 2026-12-19)
+
+The user separately reported that 4K playback maintained its resolution with approximately
+500 MB RAM usage. Record this observation verbatim in the results file; the agent's
+intermittent HTTP 403 fallback remains a known issue outside this phase.

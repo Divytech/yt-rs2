@@ -30,7 +30,7 @@ use super::ffi::{
 };
 use super::state::{
     AudioDeviceEntry, BufferedRange, EndReason, MpvSignal, PendingSeek, PlaybackStatus,
-    SeekDecision, ToneMapping, evaluate_seek,
+    SeekDecision, ToneMapping, evaluate_seek, presentation_hold_released,
 };
 
 const OBS_PAUSE: u64 = 1;
@@ -62,6 +62,11 @@ const OBS_COLORLEVELS: u64 = 26;
 const OBS_SIG_PEAK: u64 = 27;
 const OBS_PIXFMT: u64 = 28;
 const OBS_EOF_REACHED: u64 = 29;
+
+/// FP4.1: bounded safety release for the presentation hold so a pathological load (no
+/// `PLAYBACK_RESTART`, no end-of-file) can never freeze frame presentation forever. Normal
+/// releases happen via [`presentation_hold_released`] on the event drain.
+const PRESENTATION_HOLD_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct WakeupState {
     egui_ctx: egui::Context,
@@ -163,6 +168,14 @@ pub struct MpvPlayer {
     next_seek_reply_id: u64,
     active_seek_reply_id: Option<u64>,
     seek_abandoned: bool,
+    /// FP4.1: while armed, `render_if_needed` skips `mpv_render_context_render` so the GL FBO
+    /// retains the last valid frame (recovery/seek) or stays untouched behind the loading
+    /// presentation (video switch) until the frame at the intended position is presentable.
+    presentation_hold: bool,
+    /// FP4.1: a `PLAYBACK_RESTART` was observed since the hold was armed.
+    hold_saw_restart: bool,
+    /// FP4.1: when the hold was armed, for the bounded safety release.
+    hold_armed_at: Instant,
     pub last_render_ms: f32,
 }
 
@@ -376,6 +389,9 @@ impl MpvPlayer {
             next_seek_reply_id: 1,
             active_seek_reply_id: None,
             seek_abandoned: false,
+            presentation_hold: false,
+            hold_saw_restart: false,
+            hold_armed_at: Instant::now(),
             last_render_ms: 0.0,
         })
     }
@@ -420,12 +436,25 @@ impl MpvPlayer {
         audio_size: Option<u64>,
         audio_bitrate: u64,
         is_live: bool,
+        start_pos: Option<f64>,
+        retain_frame: bool,
     ) -> Result<(String, u64), String> {
         let stream_epoch = self.streams.bump_epoch();
-        self.has_video_frame = false;
+        // FP4.1: a recovery reload of the same video keeps presenting the last valid frame
+        // (the render hold below keeps it in the FBO); any other load returns to the loading
+        // presentation until the frame at the intended position renders.
+        if !retain_frame {
+            self.has_video_frame = false;
+        }
         // A new stream supersedes any pending seek; the restore path re-arms the tracker with
         // its own position once the file loads.
         self.clear_pending_seek();
+        // FP4.1: arm the presentation hold — no frame from the newly loaded file may reach the
+        // FBO until playback is initialized at the intended position (see
+        // `presentation_hold_released`). Bounded by `PRESENTATION_HOLD_TIMEOUT`.
+        self.presentation_hold = true;
+        self.hold_saw_restart = false;
+        self.hold_armed_at = Instant::now();
         self.observed.buffered_ranges.clear();
         self.observed.time_pos = 0.0;
         self.observed.duration = 0.0;
@@ -500,12 +529,31 @@ impl MpvPlayer {
         }
 
         let c_url = CString::new(video_uri.as_str()).map_err(|e| e.to_string())?;
-        let args = [
-            c"loadfile".as_ptr(),
-            c_url.as_ptr(),
-            c"replace".as_ptr(),
-            null(),
-        ];
+        // FP4.1: open the file directly at the intended position so the first decoded frame
+        // is the correct one and the post-load restore seek (`ApplyRestore`) confirms the
+        // same target instead of re-buffering from the file start. Plain float values need
+        // no per-file option encoding.
+        let c_opts = start_pos
+            .filter(|p| p.is_finite() && *p > 0.0)
+            .map(|p| CString::new(format!("start={p:.3}")).map_err(|e| e.to_string()))
+            .transpose()?;
+        let args = if let Some(ref opts) = c_opts {
+            [
+                c"loadfile".as_ptr(),
+                c_url.as_ptr(),
+                c"replace".as_ptr(),
+                opts.as_ptr(),
+                null(),
+            ]
+        } else {
+            [
+                c"loadfile".as_ptr(),
+                c_url.as_ptr(),
+                c"replace".as_ptr(),
+                null(),
+                null(),
+            ]
+        };
         // SAFETY: `args` is NULL-terminated and valid for the duration of `mpv_command`.
         let rc = unsafe { (self.core.api.command)(self.core.mpv, args.as_ptr()) };
         if rc < 0 {
@@ -791,6 +839,9 @@ impl MpvPlayer {
                 }
                 self.seek_abandoned = true;
                 self.clear_pending_seek();
+                // FP4.1: the target was dropped by policy; the frame at the current position
+                // is now the intended presentation, so stop holding it back.
+                self.presentation_hold = false;
             }
             SeekDecision::Retry => {
                 pending.reissues += 1;
@@ -812,6 +863,9 @@ impl MpvPlayer {
         let _ = self.streams.bump_epoch();
         self.streams.set_paused(true);
         self.has_video_frame = false;
+        // FP4.1: stopping presents nothing further; drop any armed presentation hold.
+        self.presentation_hold = false;
+        self.hold_saw_restart = false;
         self.clear_pending_seek();
         self.observed.buffered_ranges.clear();
         self.observed.time_pos = 0.0;
@@ -1289,6 +1343,9 @@ impl MpvPlayer {
                 MPV_EVENT_PLAYBACK_RESTART => {
                     self.observed.seeking = false;
                     self.observed_dirty = true;
+                    // FP4.1: playback is initialized at a position; latch it so the
+                    // presentation hold can release once the pending intent is confirmed.
+                    self.hold_saw_restart = true;
                     signals.push(MpvSignal::PlaybackRestart);
                 }
                 MPV_EVENT_END_FILE if !data.is_null() => {
@@ -1352,7 +1409,37 @@ impl MpvPlayer {
             }
         }
         self.supervise_pending_seek();
+        self.evaluate_presentation_hold();
         signals
+    }
+
+    /// FP4.1: release the armed presentation hold when the frame `libmpv` currently holds is
+    /// the correct one to present (see [`presentation_hold_released`]), or when the bounded
+    /// safety timeout expires so presentation can never freeze. Runs on every event drain.
+    fn evaluate_presentation_hold(&mut self) {
+        if !self.presentation_hold {
+            return;
+        }
+        let released = presentation_hold_released(
+            self.hold_saw_restart,
+            self.observed.seeking,
+            self.observed.eof_reached,
+            self.observed.time_pos,
+            self.observed.duration,
+            self.pending_seek.as_ref(),
+        );
+        if released || self.hold_armed_at.elapsed() >= PRESENTATION_HOLD_TIMEOUT {
+            if crate::diagnostics::trace_enabled() {
+                println!(
+                    "TRACE_FRAME_HOLD action=release restart_seen={} timeout={} pos={:.2} target={:?}",
+                    self.hold_saw_restart,
+                    self.hold_armed_at.elapsed() >= PRESENTATION_HOLD_TIMEOUT,
+                    self.observed.time_pos,
+                    self.pending_seek.map(|p| p.target)
+                );
+            }
+            self.presentation_hold = false;
+        }
     }
 
     pub fn set_visibility(&self, ui_visible: bool, video_visible: bool) {
@@ -1370,6 +1457,13 @@ impl MpvPlayer {
         video_visible: bool,
     ) -> bool {
         if !video_visible {
+            return false;
+        }
+        if self.presentation_hold {
+            // FP4.1: hold the last valid frame in the FBO (or keep the loading presentation
+            // for a fresh load) until the frame at the intended position is presentable.
+            // Returns before `prepare_fbo` so pending render-update flags and resize state
+            // are not consumed and the held frame renders immediately after release.
             return false;
         }
         let Some(surface) = &mut self.core.surface else {

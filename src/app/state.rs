@@ -1337,6 +1337,9 @@ impl YtApp {
                         is_live,
                     } => {
                         mpv.set_video_enabled(true);
+                        // FP4.1: open at the intended position (restore target / quality
+                        // switch keep-pos / URL start) and retain the last valid frame
+                        // across a recovery reload of the same video.
                         let res = mpv.load(
                             &video_url,
                             video_size,
@@ -1345,6 +1348,8 @@ impl YtApp {
                             audio_size,
                             audio_bitrate,
                             is_live,
+                            seek_pos,
+                            is_recovery,
                         );
                         if res.is_ok() {
                             self.stream_summary = summary;
@@ -2398,6 +2403,22 @@ pub(super) fn effective_desktop_config(
         out.custom_shortcuts.clear();
     }
     out
+}
+
+/// FP4.1 (stale/premature frame presentation): whether the shared GL video texture may be
+/// presented this frame. A fresh video load keeps the existing loading presentation (no
+/// texture) until the file is loaded and a valid frame at the intended start position
+/// exists; a same-video recovery reload retains the last valid frame — the player kept
+/// `has_video_frame` across the reload and holds rendering until the restore target's frame
+/// is ready — instead of flashing the loading thumbnail or a premature first frame.
+pub(crate) fn video_texture_visible(
+    loading_watch: bool,
+    watch_present: bool,
+    file_loaded: bool,
+    recovering: bool,
+    has_video_frame: bool,
+) -> bool {
+    !loading_watch && watch_present && has_video_frame && (file_loaded || recovering)
 }
 
 fn append_comments(comments: &mut Vec<Comment>, batch: Vec<Comment>, limit: usize) {

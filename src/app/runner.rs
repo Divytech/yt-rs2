@@ -925,11 +925,16 @@ impl eframe::App for YtApp {
             }
         }
 
+        // FP4.1: gate the shared GL texture on the presentation policy (loading
+        // presentation during a video switch, retained last frame during recovery).
         let show_video_tex = video_visible
-            && !self.loading_watch
-            && self.watch.is_some()
-            && self.playback.file_loaded
-            && self.mpv.as_ref().is_some_and(|m| m.has_video_frame());
+            && super::state::video_texture_visible(
+                self.loading_watch,
+                self.watch.is_some(),
+                self.playback.file_loaded,
+                self.playback.recovering,
+                self.mpv.as_ref().is_some_and(|m| m.has_video_frame()),
+            );
         let tex_id = if show_video_tex {
             self.mpv.as_mut().and_then(|m| m.ensure_texture_id(frame))
         } else {

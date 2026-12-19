@@ -392,3 +392,51 @@ The user manually disconnected and reconnected Wi-Fi during Windows playback tes
 | Video completion and queue advancement | **PASS** |
 
 **VERDICT: PASS** for all four user-performed checks. The controlled CDN relay outcomes above still apply to CDN-only interruption and the diagnostic playback-phase check.
+
+## User manual finding — 4K resolution and memory (2026-12-19)
+
+The user reported that 4K playback maintained its resolution during manual testing, with
+approximately 500 MB of RAM usage. This is consistent with the recorded 4K SDR benchmark
+window (`469.5 / 491.0 MiB` mean/peak working set in
+[BENCHMARKS.md](BENCHMARKS.md#windows-60-second-av1-and-vsync-comparison-2026-12-19)).
+The agent's intermittent HTTP 403 fallback on 4K startup remains a known issue and is
+outside the FP4.1 phase. No visual claim is made from this finding; FP4.1-W01..W04 remain
+pending on a freshly compiled EXE.
+
+
+## FP4.1 Windows visual runtime verification
+
+Windows 11 26H2 x64 build 26300.10253. `git pull --ff-only` reported already up to date at `7f191122def1dc38762400f8d70e232c537e018e`. The existing FP4.1 patch was still in the working tree, so the tested build includes it. The 79 build inputs fingerprint was `1fc5087697dd32c12f14bac0a5e7c239ffe1a934c865b014191f53248831a215`.
+
+Fresh `cargo build --release --locked` exited 0 after 277.97s with no warnings. The [Windows EXE](dist/windows-fp41-7f19112/yt-rs.exe) is 17,423,872 bytes with SHA-256 `5f8ec0b44d987e8eefe6b4b50f46f760c71d3a2f49d4d1855cea5cf440f17473`. It matches the newly written Cargo output and uses the pinned libmpv DLL. [Build log](target/windows-fp41-7f19112/build.log)
+
+### Automated Windows runs with visual review
+
+Fresh signed-out portable profiles were used. Recordings captured only the candidate window. Frame times are read from the accompanying CSV. The contact sheets show representative frames from those recordings, and trace positions and frame progression corroborate the visible results. The two relay modes only interrupted the test player's media connections. They did not switch off Windows Wi-Fi.
+
+| Case | Status | Expected and observed |
+| --- | --- | --- |
+| 1. Normal startup | **FAIL** | Expected loading art followed by moving video. Big Buck Bunny at 1080p showed the thumbnail through about 28s, then a black player fixed at 00:13 to close at 37.39s. A no-timestamp 720p run and the short queue fixture did start. Timestamped 1080p and 4K launches displayed `mpv loadfile: invalid parameter` and did not start. [Black-start images](target/windows-fp41-7f19112/startup/timeline.png) and [timestamped launch images](target/windows-fp41-7f19112/seek-visual/invalid-load.png) |
+| 2. Forward, backward and rapid seeking | **FAIL** | The spaced 720p seeks landed near 155s and 55s and showed motion after each, with the old frame visible while waiting and no first-frame flash observed. Later playback buffered at 59s until close. In the rapid 320s then 200s run, the viewport retained its prior frame and the clock stayed at 200s with zero rendering for the final 11.6s. Expected moving video at the latest target. [Spaced seeks](target/windows-fp41-7f19112/seeks-spaced/spaced.png) and [rapid-seek freeze](target/windows-fp41-7f19112/plain-seek/seeking.png) |
+| 3a. Playing, seek through held connections | **PASS** | The recorded last frame remained visible through the 13s relay interruption and until the new position was ready. After restoration it moved at 440s and closed at 442.90s. No black screen or first-frame flash was observed. [Frames](target/windows-fp41-7f19112/plain-playing/outage.png) and [relay counts](target/windows-fp41-7f19112/plain-playing/result.json) |
+| 3b. Playing, seek through fast refusal | **FAIL** | The recording initially retained the pre-seek image, then jumped to a different frozen image with the clock at 00:59. After three recovery attempts and media service restoration it stayed in Recovering at 59.08s with zero rendering at close. Expected 440s and decoded progression. No successful reload was established. [Frames](target/windows-fp41-7f19112/reload-visual/reload.png), [trace](target/windows-fp41-7f19112/reload-visual/trace.log) and [relay counts](target/windows-fp41-7f19112/reload-visual/result.json) |
+| 4. Paused recovery and explicit Resume, held connections | **PASS** | The paused image held through the interruption and the player remained paused near 440s. After explicit Resume at test time 58s, the video moved and reached 451.00s. No black screen or first-frame flash was observed. This sample did not exercise a successful stream reload. [Frames](target/windows-fp41-7f19112/plain-paused/paused.png) and [trace](target/windows-fp41-7f19112/plain-paused/trace.log) |
+| 5. Automatic queue transition and saved resume | **FAIL** | The short clip completed, queue index 0 activated automatically, and loading showed only the new thumbnail. The first visible successor frames advanced near the seeded 96s resume position. Around player time 99s the viewport returned to the loading thumbnail with `mpv loadfile: invalid parameter`; the clock continued while video rendering stayed at zero. Expected the queued video to remain visible and moving. [Frames](target/windows-fp41-7f19112/queue-confirm/saved-resume.png), [trace](target/windows-fp41-7f19112/queue-confirm/trace.log) and [store check](target/windows-fp41-7f19112/queue-confirm/result.json) |
+| 6. Short 4K60 AV1 check | **FAIL** | The timestamped 4K60 launch hit the libmpv error. The no-timestamp run decoded 3840x2160 AV1 at a 59.9 FPS source cadence with `d3d11va-copy`, kept the 4K resolution, and showed changing images. It repeatedly buffered, recorded seven rebuffers totaling 12.2s, and closed at 11.29s. Expected continuous short playback. This sample does not isolate presentation changes from upstream throughput. [Frames](target/windows-fp41-7f19112/4k-plain/playback.png) and [trace](target/windows-fp41-7f19112/4k-plain/trace.log) |
+
+**Confirmed command failure.** A test-only call to the exact pinned libmpv DLL with a local fixture returned `0 (success)` for the existing load command without a start position. The FP4.1 command form with `start=35.000` returned `-4 (invalid parameter)`. This confirms the invalid command independently of the network. A separate real-video run of the prior EXE hit `next: error sending request`, so that control did not establish a live startup timing comparison. [DLL command check](target/windows-fp41-7f19112/libmpv-command-check.log) and [prior EXE trace](target/windows-fp41-7f19112/startup-control/trace.log)
+
+The earlier user observation about 4K and approximately 500 MB RAM remains above in its original manual record.
+
+### User-manual verification on the FP4.1 EXE
+
+| Check | Status | Result |
+| --- | --- | --- |
+| Physical Wi-Fi disconnect, seek and reconnect while playing | **UNTESTED** | No user-performed result was available for this EXE. |
+| Physical Wi-Fi disconnect and seek while paused, then Resume | **UNTESTED** | No user-performed result was available for this EXE. |
+
+For manual reproduction, launch the staged EXE and open Big Buck Bunny from the beginning at 720p. Start playback before toggling Wi-Fi. Seek to 7:20 while disconnected, reconnect, and watch the current image and timestamp until video is visibly moving. Repeat while paused and use explicit Resume only after reconnecting. For the start-position failure, open the same video with `?t=35s`. For the queue failure, first save Big Buck Bunny's resume position around 1:36, queue it after a short clip, and watch through EOF and the successor's first 20 seconds. A resolution and codec read in Stats for Nerds can distinguish a stable 4K60 result from an upstream downgrade or a buffered frame.
+
+Four focused Windows unit tests passed with 188 unrelated cases filtered out. Formatting and Clippy with warnings denied passed. [Focused test log](target/windows-fp41-7f19112/focused-tests.log) and [gate exit codes](target/windows-fp41-7f19112/gates.log)
+
+**VERDICT: FAIL** for FP4.1 Windows visual acceptance.
