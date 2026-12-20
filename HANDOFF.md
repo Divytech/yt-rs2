@@ -16,6 +16,8 @@ The [Windows desktop notification corrective pass](#windows-desktop-notification
 
 The [manual Wi-Fi follow-up](#manual-wi-fi-follow-up-2026-12-19) records four user-verified passes. The [controlled FP1 Windows reverification](#win-fp1-windows-runtime-reverification-2026-12-19) records the CDN relay and EOF results. The [second corrective pass](#win-fp1-second-corrective-pass-2026-12-18) preserves the implementation and cloud test record.
 
+The [FP4.2 quality fallback fix](#fp42-quality-fallback-fix-2026-12-20) records the unavailable-resolution fallback correction and its pending Windows retests.
+
 This handoff supersedes the previous one for the three corrective fixes. The prior runtime
 report ([WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md)) is preserved as evidence and is not
 modified. The new [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) contains the exact instructions
@@ -398,3 +400,28 @@ The remaining cases are the rapid seek freeze, an early HTTP 403 recovery stall 
 For the next retest, prioritize the saved-resume queue transition and rapid seeks while the stream is actively playing. Then verify paused reconnection and repeat the 4K60 guard with adequate throughput. The local and timestamped command results are already verified. The joint saved-resume acceptance remains open.
 
 **VERDICT: FAIL** for the full visual runtime pass.
+
+## FP4.2 quality fallback fix (2026-12-20)
+
+**Scope (single defect, commit `0be4c3d` on top of `6e2cad1`):** WIN-FP4.2-001 only — a previously selected 2160p quality prevented another video from playing because that video supports a maximum resolution of 1080p. No networking, CDN recovery, seeking, buffering, HDR, hardware decoding, rendering, autoplay, audio or animation code was touched; the ABR algorithm and the quality selector UI structure are unchanged; no new dependencies.
+
+**Root cause:** `load_stream_quality` applied the strict WIN-FP1-006 manual-selection error (`requested 2160p is unavailable for this video`) to the new-video load path (`BgMessage::Watch`, queue/playlist transitions, ended-video replay), so a carried-over preference the new video cannot satisfy produced `PlaybackPhase::Error` and no playback instead of a fallback.
+
+**What was fixed:** `src/streams/quality.rs` gained the pure `manual_fallback_mode` (highest available height within the preferred limit; lowest height above it when every variant exceeds the preference; fps pin dropped when its variant is missing, best fps at the height is then used). `src/app/state.rs` applies it only when `!is_quality_switch && !is_recovery`, preserves `self.quality` as the stored preference for later videos, tracks the actual selection in the new `effective_quality` field, and emits a status note naming both (e.g. `2160p60 unavailable on this video; playing 1080p`). `src/app/runner.rs` shows the actual selection in the quality menu; profile persistence still stores the preference. Explicit in-video quality switches (`UiAction::SelectQuality`, `YT_QUALITY`) and same-video recovery reloads keep the strict WIN-FP1-006 handling.
+
+**Linux gates (this sandbox):** `cargo fmt --check` clean; `cargo check --locked --all-targets` exit 0; Clippy `-D warnings` zero warnings; `cargo test --locked` **198 passed / 0 failed** (194 prior + 4 new focused regression tests, negative-verified by disabling the fallback); `cargo build --release --locked` exit 0 with `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` env overrides (fat LTO is OOM-killed at this sandbox's 4 GB RAM; profile files unchanged; Linux binary 25,524,928 B, SHA-256 `aef65a1dabb3816f2bb407a415dbee9ef45bcf0122229ad4b4099276e97e0637`). The sandbox lacks root, GTK dev headers and webkit2gtk; pkg-config stubs and stub shared libraries (real runtime libs via dev symlinks where present, FFI symbols from the sys-crate lists; never invoked by any test) satisfied the link. Windows cross-compilation is unsupported here (no mingw) — use GitHub Actions `windows-build.yml` or the local Windows agent. **Windows runtime verification is PENDING: no runtime success is claimed from Linux tests.**
+
+**Next agent (Windows):** compile the EXE from `0be4c3d`, then run [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §10 FP4.2-W01..W04 (4K preferred → 1080p-max video plays at 1080p with the fallback note and accurate menu display, preference restored on the next 4K video, queue/playlist transition fallback, strict explicit switch plus fps-variant regression unchanged). The user's 2026-12-20 manual outcomes are recorded verbatim and separately in [WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md#user-manual-verification-round-2026-12-20). The other manual findings (rapid seeking freezing on ~4/10 attempts, seek-bar reset during buffering, temporary freeze on quality switching, partial auto-quality adaptation, 4K60 buffering during poor connectivity) stay open for subsequent phases. Do not start any other phase from this pass.
+
+**VERDICT: PASS** for the Linux code gates; Windows runtime verification pending.
+
+
+## FP4.2 Windows runtime outcome
+
+Fresh locked release passed on base `6e2cad193ca3d263f9ec3e3cce7138587d7059f6` with the existing FP4.2 patch. [Tested EXE](dist/windows-fp42-6e2cad1/yt-rs.exe) and [build log](target/windows-fp42-6e2cad1/build.log)
+
+The native 2160p menu selection played 4K. The 1080p-max fixture automatically played at 1080p; direct, queue and local playlist transitions showed the fallback notice. The next 4K clip restored the original preference. 1080p60 fell back to 1080p24 and restored on the next capable clip. The explicit unavailable request preserved playback and displayed the correct notice.
+
+WIN-FP4.2-002 remains open. The Quality label reverted to 2160p after rejecting an explicit request while video continued at 1080p. Reverify that label against Stats through the rejected switch on a fallback stream. [Windows results and evidence](WINDOWS_TEST_RESULTS.md#fp42-windows-runtime-verification)
+
+**VERDICT: FAIL** for full FP4.2 acceptance. WIN-FP4.2-001's original fallback failure is verified fixed.

@@ -408,6 +408,8 @@ impl YtApp {
         self.lib.saved_quality = crate::diagnostics::quality_env_set().then_some(s.quality_mode);
         if self.lib.saved_quality.is_none() {
             self.quality = s.quality_mode.into();
+            // FP4.2: keep the displayed selection in sync with the loaded preference.
+            self.effective_quality = self.quality;
         }
         self.quality_user_pinned = self.quality != crate::streams::quality::QualityMode::Auto;
         self.lib.saved_decode = self.safe_mode.then_some((s.hwdec_enabled, s.interpolation));

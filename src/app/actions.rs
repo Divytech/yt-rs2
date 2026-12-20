@@ -530,6 +530,7 @@ impl YtApp {
                                 self.load_stream_quality(next_q, keep_pos, true, false);
                             } else {
                                 self.quality = next_q;
+                                self.effective_quality = next_q;
                             }
                         }
                     }

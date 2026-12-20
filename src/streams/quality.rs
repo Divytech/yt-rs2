@@ -57,6 +57,44 @@ pub fn available_heights(streams: &PlayerStreams) -> Vec<u64> {
     set.into_iter().rev().collect()
 }
 
+/// FP4.2: fallback for a manual quality preference carried over from a previous
+/// video onto a newly opened video that cannot satisfy it. Returns `Some(mode)`
+/// with the closest available selection when the exact request is missing: the
+/// highest available height within the preferred limit (or the lowest height
+/// above it when every variant exceeds the preference), with the fps pin
+/// dropped so the best fps at that height is used. Returns `None` when the
+/// request is not a manual mode, already has an exact match, or no variant can
+/// satisfy it — explicit in-video requests keep the strict WIN-FP1-006 error.
+pub fn manual_fallback_mode(streams: &PlayerStreams, mode: QualityMode) -> Option<QualityMode> {
+    let QualityMode::Manual { height, fps } = mode else {
+        return None;
+    };
+    let variants = available_quality_variants(streams);
+    if variants.is_empty() {
+        return None;
+    }
+    if variants.iter().any(|(h, _)| *h == height) {
+        let exact = fps.is_none_or(|f| {
+            let target = normalize_fps(f);
+            variants
+                .iter()
+                .any(|(h, fps_list)| *h == height && fps_list.contains(&target))
+        });
+        // Height exists: only an unmatched fps pin falls back (best fps at height).
+        return (!exact).then_some(QualityMode::Manual { height, fps: None });
+    }
+    let target = variants
+        .iter()
+        .map(|(h, _)| *h)
+        .filter(|&h| h <= height)
+        .max()
+        .unwrap_or_else(|| variants.iter().map(|(h, _)| *h).min().unwrap_or(height));
+    (target != height).then_some(QualityMode::Manual {
+        height: target,
+        fps: None,
+    })
+}
+
 pub fn available_quality_variants(streams: &PlayerStreams) -> Vec<(u64, Vec<u64>)> {
     let mut map = std::collections::BTreeMap::<u64, BTreeSet<u64>>::new();
     for v in &streams.videos {
@@ -451,6 +489,141 @@ mod tests {
                 HwProfile::HwSupported
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn manual_fallback_picks_highest_variant_within_preferred_limit() {
+        // FP4.2: a 2160p60 preference carried onto a 1080p-max video must fall
+        // back to 1080p (highest available within the limit) instead of erroring.
+        let mut s = sample_streams();
+        s.videos.retain(|v| v.height <= 1080);
+        let fallback = manual_fallback_mode(
+            &s,
+            QualityMode::Manual {
+                height: 2160,
+                fps: Some(60),
+            },
+        );
+        assert_eq!(
+            fallback,
+            Some(QualityMode::Manual {
+                height: 1080,
+                fps: None
+            })
+        );
+        // The fallback selection itself resolves to a playable 1080p60 stream.
+        assert_eq!(
+            pick_video_for_mode(&s, fallback.unwrap(), HwProfile::HwSupported)
+                .unwrap()
+                .unwrap()
+                .itag,
+            299
+        );
+        // An exact request needs no fallback.
+        assert_eq!(
+            manual_fallback_mode(
+                &s,
+                QualityMode::Manual {
+                    height: 1080,
+                    fps: Some(60)
+                }
+            ),
+            None
+        );
+        // Unpinned height present at any fps is already exact.
+        assert_eq!(
+            manual_fallback_mode(
+                &s,
+                QualityMode::Manual {
+                    height: 480,
+                    fps: None
+                }
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn manual_fallback_handles_missing_fps_variants_and_all_heights_above() {
+        // Preferred fps missing at the preferred height: keep the height, drop
+        // the fps pin (best fps at that height is used).
+        let mut s = sample_streams();
+        s.videos.retain(|v| v.height != 2160);
+        s.videos
+            .push(vfmt(313, "vp9", 2160, 30, 15_000_000, DynamicRange::Sdr));
+        assert_eq!(
+            manual_fallback_mode(
+                &s,
+                QualityMode::Manual {
+                    height: 2160,
+                    fps: Some(60)
+                }
+            ),
+            Some(QualityMode::Manual {
+                height: 2160,
+                fps: None
+            })
+        );
+        // Normalized 59fps request matches a 60fps variant exactly (WIN-FP1-006).
+        assert_eq!(
+            manual_fallback_mode(
+                &sample_streams(),
+                QualityMode::Manual {
+                    height: 2160,
+                    fps: Some(59)
+                }
+            ),
+            None
+        );
+
+        // 1080p60 preferred but only 1080p30 exists.
+        let mut s2 = sample_streams();
+        s2.videos.retain(|v| v.height != 1080 || v.fps <= 30);
+        assert_eq!(
+            manual_fallback_mode(
+                &s2,
+                QualityMode::Manual {
+                    height: 1080,
+                    fps: Some(60)
+                }
+            ),
+            Some(QualityMode::Manual {
+                height: 1080,
+                fps: None
+            })
+        );
+
+        // Every available height exceeds the preference: pick the closest (lowest).
+        let mut s3 = sample_streams();
+        s3.videos.retain(|v| v.height > 480);
+        assert_eq!(
+            manual_fallback_mode(
+                &s3,
+                QualityMode::Manual {
+                    height: 480,
+                    fps: None
+                }
+            ),
+            Some(QualityMode::Manual {
+                height: 1080,
+                fps: None
+            })
+        );
+
+        // Non-manual modes and empty stream sets never fall back.
+        assert_eq!(manual_fallback_mode(&s, QualityMode::Auto), None);
+        let mut empty = sample_streams();
+        empty.videos.clear();
+        assert_eq!(
+            manual_fallback_mode(
+                &empty,
+                QualityMode::Manual {
+                    height: 2160,
+                    fps: None
+                }
+            ),
+            None
         );
     }
 }

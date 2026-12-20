@@ -474,3 +474,46 @@ No new user-manual outcomes were reported for this executable.
 Windows formatting and all three focused loadfile tests passed. [Focused test log](target/windows-fp41-corrective-14e1021/focused-tests.log)
 
 **VERDICT: FAIL** for the full visual runtime pass. The local and timestamped loadfile gates both passed and the original invalid-parameter error did not recur in the corrected application runs.
+
+
+## User manual verification round (2026-12-20)
+
+The user reported the following outcomes from manual Windows testing. They are recorded separately from agent results and no visual or runtime claim is made from them.
+
+| Check | Manual result |
+| --- | --- |
+| Queue transition | **PASS** |
+| 4K60 | **PASS**, with buffering during poor connectivity |
+| Rapid seeking | **FAIL**, approximately 4/10 attempts freeze |
+| Auto quality adaptation | **PARTIAL PASS** |
+| Seek bar temporarily resets during buffering | Observed |
+| Quality switching causes a noticeable temporary freeze | Observed |
+| Unavailable resolution fallback | **FAIL** |
+
+Only the last issue (unavailable resolution fallback — a previously selected 2160p quality preventing another video whose maximum is 1080p from playing) is addressed by the FP4.2 fix in this phase. All other findings are preserved for subsequent phases. Windows runtime verification of the FP4.2 fix remains pending until the local agent compiles and tests the corrected EXE.
+
+
+## FP4.2 Windows runtime verification
+
+Windows 11 26H2 x64 build 26300.10253. The tested checkout was Git base `6e2cad193ca3d263f9ec3e3cce7138587d7059f6` plus the existing FP4.2 edits in the working tree. The 79 tracked build inputs fingerprint was `31b7b7a8f42534e208c81ede819ac84c722e5667c4e1ad680c00f58ea88b9f95`. Fresh `cargo build --release --locked` exited 0 after 230.34s with zero warnings. The [tested Windows EXE](dist/windows-fp42-6e2cad1/yt-rs.exe) is 17,427,456 bytes at SHA-256 `52bb0ffc79213340cefd0bcd02a4a365c54e6345619c9c794ae976d05df0556a`. Its bytes match the new Cargo output and it ran with the pinned libmpv DLL. [Build log](target/windows-fp42-6e2cad1/build.log)
+
+The isolated signed-out test profiles used `aqz-KE-bpKQ` and the 4K Rick Astley remaster `dQw4w9WgXcQ` as 4K sources. The alternate Big Buck Bunny upload `YE7VzlLtp-4` advertises no tiers above 1080p and has 24 FPS at 1080p. Both the public format listing and the app's Quality menu confirmed the available tiers. The test captured the native app window and compared labels and descriptions with decoded dimensions, visible motion and persisted preference. The selector was exercised through the native menu and the existing benchmark action. An unavailable option is omitted from the menu, so the strict test used the same in-video selection action through the benchmark hook. [Fixture format evidence](target/windows-fp42-6e2cad1/fixture-modes.json)
+
+| Case | Result | Runtime evidence |
+| --- | --- | --- |
+| 1. Select 2160p on a 4K-capable video | **PASS** | The 4K source first played at 1280x720. The benchmark switch selected 2160p and the native Playback > Quality menu's 2160p item was then invoked. Following the native selection reload, the video rendered at 3840x2160 and about 60 FPS and progressed through 1:30. [Frames and Stats](target/windows-fp42-6e2cad1/direct/after-menu-selection.png), [trace](target/windows-fp42-6e2cad1/direct/trace.log) |
+| 2. Open a video with maximum 1080p | **PASS** | The successor opened at 1920x1080 AV1 at 24 FPS. Playback progressed without a manual change. The app displayed `2160p unavailable on this video; playing 1080p` and the menu showed 1080p as the current setting and highest available entry. [Notice and Stats](target/windows-fp42-6e2cad1/direct/direct-fallback.png), [Quality menu](target/windows-fp42-6e2cad1/direct/fallback-variants.png) |
+| 3. Open the next 4K video | **PASS** | The 4K remaster immediately decoded at 3840x2160, 25 FPS, restoring the 2160p preference automatically. Playback advanced to 36.44s and there was no fallback notice. The menu showed 2160p and the profile still stored `manual:2160p`. [Menu and moving video](target/windows-fp42-6e2cad1/direct/restored-4k.png), [profile and trace outcome](target/windows-fp42-6e2cad1/direct/result.json) |
+| 4. Missing frame-rate variant | **PASS** | Starting with stored 1080p60, opening the 1080p24 fixture played at 1920x1080 at 24 FPS and showed `1080p60 unavailable on this video; playing 1080p`. On the next capable video, 1080p60 resumed and advanced to 36.23s. [24 FPS fallback](target/windows-fp42-6e2cad1/fps/fallback-24fps.png), [60 FPS restoration](target/windows-fp42-6e2cad1/fps/restored-60fps.png), [trace](target/windows-fp42-6e2cad1/fps/trace.log) |
+| 5a. Automatic queue fallback | **PASS** | The short starter reached genuine completion. Without interaction the 1080p successor decoded at 1920x1080, showed the fallback notice and advanced to 51.58s. The profile still stored 2160p. [Frames](target/windows-fp42-6e2cad1/queue/queue-fallback.png), [queue state](target/windows-fp42-6e2cad1/queue/result.json) |
+| 5b. Automatic playlist fallback | **PASS** | Invoked the seeded local playlist's Play Playlist button. Item 1 completed and item 2 automatically started at 1920x1080. The fallback notice and Quality 1080p were visible. Playback reached 53.71s and the stored preference remained 2160p. [Playlist invocation](target/windows-fp42-6e2cad1/playlist/play.log), [successor](target/windows-fp42-6e2cad1/playlist/fallback.png), [playlist queue state](target/windows-fp42-6e2cad1/playlist/result.json) |
+| 6. Explicit unavailable request preserves playback and notice | **PASS** | While the 1080p fallback was playing at 27.96s, requested 4320p120. 1920x1080 at 24 FPS kept moving and reached 44.96s before navigation. The app displayed `requested 4320p@120fps is unavailable for this video`. [Accessible notice and decoded size](target/windows-fp42-6e2cad1/direct/strict-uia.log) |
+| 7. Displayed resolution matches actual playback | **FAIL** | Before the explicit request the Quality menu correctly showed 1080p. After rejecting the request, it showed 2160p although Stats and decoded playback still reported 1920x1080. The 1080p video was not interrupted. Subsequent 4K restored the actual 2160p stream. [Before](target/windows-fp42-6e2cad1/direct/fallback-menu.png), [after](target/windows-fp42-6e2cad1/direct/strict-while-playing.png), [accessible comparison](target/windows-fp42-6e2cad1/direct/strict-uia.log) |
+
+### Manual verification still needed
+
+Only the case 7 display mismatch needs manual confirmation. Use the staged EXE to select 2160p, open the 1080p-max upload, and keep Playback > Quality and Stats for Nerds visible. Issue the unavailable `switch:93:4320p120` through the existing benchmark action while the lower video is playing. The recorded test first used `switch:32:2160p` and `openvid:63:YE7VzlLtp-4` on the 4K clip. After the unavailable notice, both Quality and Stats should still indicate 1080p. The staged EXE instead showed Quality 2160p and decoded 1920x1080. No user-manual outcomes on this build were supplied.
+
+Windows formatting, Clippy with warnings denied and all five focused tests passed. [Focused tests](target/windows-fp42-6e2cad1/focused-tests.log)
+
+**VERDICT: FAIL** for full FP4.2 acceptance because the effective-quality label is incorrect after rejection. The carried-over fallback itself passed.

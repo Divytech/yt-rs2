@@ -26,7 +26,7 @@ use crate::streams::abr::{AbrController, AbrDecision, AbrInputs};
 use crate::streams::net::{BufferProfile, NetTelemetry, PowerMode};
 use crate::streams::quality::{
     AudioTrackChoice, HwProfile, QualityMode, available_audio_languages,
-    available_quality_variants, pick_audio_for_policy, pick_video_for_mode,
+    available_quality_variants, manual_fallback_mode, pick_audio_for_policy, pick_video_for_mode,
 };
 use crate::thumbs::ThumbCache;
 use crate::ui::LibrarySection;
@@ -157,6 +157,10 @@ pub struct YtApp {
     pub(super) account_liked_state: Option<bool>,
 
     pub(super) quality: QualityMode,
+    /// FP4.2: the quality actually selected for the current video (equals
+    /// `quality` unless a manual preference fell back to the closest variant
+    /// this video can satisfy). `quality` stays the stored preference.
+    pub(super) effective_quality: QualityMode,
     pub(super) audio_lang: Option<String>,
     pub(super) hwdec_on: bool,
     pub(super) fullscreen: bool,
@@ -360,6 +364,7 @@ impl YtApp {
             last_ended_stream_epoch: 0,
             account_liked_state: None,
             quality,
+            effective_quality: quality,
             audio_lang: None,
             hwdec_on,
             fullscreen: false,
@@ -545,6 +550,7 @@ impl YtApp {
             last_ended_stream_epoch: 0,
             account_liked_state: None,
             quality: QualityMode::Auto,
+            effective_quality: QualityMode::Auto,
             audio_lang: None,
             hwdec_on: !safe_mode,
             fullscreen: false,
@@ -1119,6 +1125,7 @@ impl YtApp {
         self.status_note = None;
         if self.watch.is_none() {
             self.quality = mode;
+            self.effective_quality = mode;
             return;
         }
         // WIN-FP1-001: a recovery reload must not clobber a newer pending user seek with the
@@ -1181,6 +1188,28 @@ impl YtApp {
             &filtered_streams
         } else {
             raw_s
+        };
+        // FP4.2: a manual quality preference carried over from a previous video
+        // must not block a newly opened video that cannot satisfy it. Fall back
+        // to the closest variant within the preferred limit, keep the stored
+        // preference for later videos that support it, and surface the actual
+        // selection. Explicit in-video requests (is_quality_switch) and
+        // same-video recovery reloads (is_recovery) keep the strict WIN-FP1-006
+        // error handling.
+        let requested_mode = mode;
+        let mut fallback_note = None;
+        let mode = if !is_quality_switch
+            && !is_recovery
+            && let Some(fallback) = manual_fallback_mode(s, requested_mode)
+        {
+            fallback_note = Some(format!(
+                "{} unavailable on this video; playing {}",
+                requested_mode.label(),
+                fallback.label()
+            ));
+            fallback
+        } else {
+            requested_mode
         };
         let hw = if self.hwdec_on {
             HwProfile::HwSupported
@@ -1294,7 +1323,9 @@ impl YtApp {
         let result: Result<(String, u64), String> = match plan {
             Ok(planned) => {
                 let Some(mpv) = &mut self.mpv else {
-                    self.quality = mode;
+                    self.quality = requested_mode;
+                    self.effective_quality = mode;
+                    self.status_note = fallback_note;
                     return;
                 };
                 mpv.set_user_agent(&playback_ua);
@@ -1368,7 +1399,9 @@ impl YtApp {
 
         match result {
             Ok((uri, stream_epoch)) => {
-                self.quality = mode;
+                self.quality = requested_mode;
+                self.effective_quality = mode;
+                self.status_note = fallback_note;
                 self.error = None;
                 let restore = PendingRestore {
                     seek_pos,
@@ -1391,14 +1424,17 @@ impl YtApp {
                     )
                 {
                     self.quality = prev_quality;
+                    self.effective_quality = prev_quality;
                     self.status_note = Some(e);
                 } else if self.mpv.is_some() {
-                    self.quality = mode;
+                    self.quality = requested_mode;
+                    self.effective_quality = requested_mode;
                     self.playback.mark_error();
                     self.status.phase = self.playback.phase;
                     self.record_error(AppError::Playback(e));
                 } else {
-                    self.quality = mode;
+                    self.quality = requested_mode;
+                    self.effective_quality = requested_mode;
                 }
             }
         }

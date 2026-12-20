@@ -164,3 +164,21 @@ Physical Wi-Fi checks on the FP4.1 release remain untested. The controlled relay
 | `WIN-FP4.1-003` | **Open.** The black initial 1080p60 startup did not recur. This run instead started visibly at 00:00 and later froze in recovery following an upstream 403. The frequency of the prior startup symptom remains unverified. [Startup images](target/windows-fp41-corrective-14e1021/startup/visual.png) |
 
 The short 4K HDR run decoded the requested AV1 resolution but buffered for 22.6s. The SDR native-HTTPS attempt never produced a video frame. The current run did not establish a stable 4K result or identify a new 4K-specific cause. [4K evidence](target/windows-fp41-corrective-14e1021/4k-hdr/visual.png)
+
+### FP4.2 unavailable quality fallback · 2026-12-20
+
+The user's latest manual round (recorded separately in [WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md#user-manual-verification-round-2026-12-20)) reported that a previously selected 2160p quality prevented another video from playing because that video supports a maximum resolution of 1080p.
+
+| ID | Severity | Status and evidence |
+| --- | --- | --- |
+| `WIN-FP4.2-001` | High | **Code fix complete; Windows runtime verification PENDING.** With 2160p selected, opening a 1080p-max video produced `requested 2160p is unavailable for this video` on the new-video load path and left the player in `PlaybackPhase::Error` instead of playing. Root cause: the strict WIN-FP1-006 manual-selection error also governed carried-over preferences on newly opened videos (queue/playlist transitions included). Fixed in `src/streams/quality.rs` (pure `manual_fallback_mode`: highest available height within the preferred limit, lowest height above it when every variant exceeds the preference, fps pin dropped when its variant is missing) and `src/app/state.rs` (`load_stream_quality` applies the fallback only on `!is_quality_switch && !is_recovery`; the stored preference is preserved, `effective_quality` tracks the actual selection and a status note names both; the quality menu shows the actual selection via `src/app/runner.rs`). Explicit in-video quality requests and same-video recovery reloads keep the strict WIN-FP1-006 error. Covered by 4 deterministic regression tests (4K preferred → 1080p max → 4K available again, missing fps variants, queue transition) plus the extended strict-switch guard; `198` Cargo tests pass on Linux. Await the [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §10 FP4.2-W01..W04 checks on a freshly compiled Windows EXE before closing. |
+
+The remaining user-manual findings from the same round — rapid seeking freezing on approximately 4/10 attempts, the seek bar temporarily resetting during buffering, a noticeable temporary freeze on quality switching, partial auto-quality adaptation, and 4K60 buffering during poor connectivity — are preserved for subsequent phases and were not touched by this fix.
+
+
+#### FP4.2 Windows runtime results
+
+| ID | Severity | Current status |
+| --- | --- | --- |
+| `WIN-FP4.2-001` | High | **Verified fixed on Windows** for the reported new-video failure. Direct, queue and local playlist transitions to a 1080p-max video played at 1080p, and the 2160p preference returned on a later 4K video. A missing FPS variant also fell back and restored. [Results](WINDOWS_TEST_RESULTS.md#fp42-windows-runtime-verification) |
+| `WIN-FP4.2-002` | Medium | **Confirmed, open.** With 2160p preferred, open `YE7VzlLtp-4` and wait for 1080p playback. Issue an unavailable 4320p120 request via the in-video benchmark switch. Expected the Quality menu to remain at 1080p. The notice appeared and 1920x1080 playback continued, but the Quality menu changed to 2160p. [Before](target/windows-fp42-6e2cad1/direct/fallback-menu.png), [after](target/windows-fp42-6e2cad1/direct/strict-while-playing.png), [exact notice and decoded size](target/windows-fp42-6e2cad1/direct/strict-uia.log) |

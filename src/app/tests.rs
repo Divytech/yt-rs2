@@ -2987,7 +2987,259 @@ fn quality_switch_failure_preserves_active_playback_and_previous_quality() {
         &ctx,
     );
     assert_eq!(app.quality, QualityMode::Auto);
+    assert_eq!(app.effective_quality, QualityMode::Auto);
     assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    assert!(app.error.is_none());
+    assert!(app.status_note.is_some());
+}
+
+#[test]
+fn stale_4k_preference_falls_back_on_lower_max_video_and_restores_on_4k_video() {
+    // FP4.2 regression: a previously selected 2160p60 quality must not block
+    // another video whose maximum resolution is 1080p (or 2160p30 only);
+    // the stored preference must apply again once a 4K-capable video opens.
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+
+    let vfmt = |itag: u64, codec: &str, h: u64, fps: u64| MediaFormat {
+        itag,
+        is_video: true,
+        codec: codec.into(),
+        width: h * 16 / 9,
+        height: h,
+        fps,
+        bitrate: 4_000_000,
+        content_length: Some(20_000_000),
+        dynamic_range: DynamicRange::Sdr,
+        bit_depth: 8,
+        audio_lang: None,
+        audio_label: None,
+        is_default_audio: false,
+        url: format!("https://example.invalid/{itag}"),
+    };
+    let load_with = |id: &str, title: &str, videos: Vec<MediaFormat>| {
+        let mut load = mock_watch(id, title);
+        load.streams.videos = videos;
+        load.streams.audios.push(MediaFormat {
+            itag: 251,
+            is_video: false,
+            codec: "opus".into(),
+            width: 0,
+            height: 0,
+            fps: 0,
+            bitrate: 160_000,
+            content_length: Some(2_000_000),
+            dynamic_range: DynamicRange::Sdr,
+            bit_depth: 0,
+            audio_lang: Some("en".into()),
+            audio_label: Some("English".into()),
+            is_default_audio: true,
+            url: "https://example.invalid/audio".into(),
+        });
+        load
+    };
+    let open = |app: &mut YtApp, ctx: &egui::Context, id: &str, videos: Vec<MediaFormat>| {
+        app.navigate(Route::Watch(id.into()), ctx);
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: id.into(),
+            res: Ok(Box::new(load_with(id, id, videos))),
+        });
+        app.drain_messages(ctx);
+    };
+
+    // Video A supports 2160p60: the manual 4K preference applies exactly.
+    open(
+        &mut app,
+        &ctx,
+        "AAAAAAAAAAA",
+        vec![vfmt(701, "av01", 2160, 60), vfmt(299, "avc1", 1080, 60)],
+    );
+    app.apply_actions(
+        vec![UiAction::SelectQuality(QualityMode::Manual {
+            height: 2160,
+            fps: Some(60),
+        })],
+        &ctx,
+    );
+    assert_eq!(
+        app.quality,
+        QualityMode::Manual {
+            height: 2160,
+            fps: Some(60)
+        }
+    );
+    assert_eq!(
+        app.effective_quality,
+        QualityMode::Manual {
+            height: 2160,
+            fps: Some(60)
+        }
+    );
+
+    // Video B maxes out at 1080p: the new-video path must fall back to 1080p
+    // and keep playing instead of erroring, with the preference preserved.
+    open(
+        &mut app,
+        &ctx,
+        "BBBBBBBBBBB",
+        vec![vfmt(299, "avc1", 1080, 60), vfmt(135, "avc1", 480, 30)],
+    );
+    assert_eq!(
+        app.quality,
+        QualityMode::Manual {
+            height: 2160,
+            fps: Some(60)
+        }
+    );
+    assert_eq!(
+        app.effective_quality,
+        QualityMode::Manual {
+            height: 1080,
+            fps: None
+        }
+    );
+    assert!(app.error.is_none());
+    assert!(
+        app.status_note
+            .as_deref()
+            .is_some_and(|note| note.contains("2160p60") && note.contains("1080p"))
+    );
+
+    // Video D offers 2160p at 30fps only: the fps pin falls back, height stays.
+    open(
+        &mut app,
+        &ctx,
+        "DDDDDDDDDDD",
+        vec![vfmt(313, "vp9", 2160, 30), vfmt(137, "avc1", 1080, 30)],
+    );
+    assert_eq!(
+        app.quality,
+        QualityMode::Manual {
+            height: 2160,
+            fps: Some(60)
+        }
+    );
+    assert_eq!(
+        app.effective_quality,
+        QualityMode::Manual {
+            height: 2160,
+            fps: None
+        }
+    );
+
+    // Video C supports 2160p60 again: the original preference applies exactly.
+    open(
+        &mut app,
+        &ctx,
+        "CCCCCCCCCCC",
+        vec![vfmt(701, "av01", 2160, 60), vfmt(299, "avc1", 1080, 60)],
+    );
+    assert_eq!(
+        app.quality,
+        QualityMode::Manual {
+            height: 2160,
+            fps: Some(60)
+        }
+    );
+    assert_eq!(
+        app.effective_quality,
+        QualityMode::Manual {
+            height: 2160,
+            fps: Some(60)
+        }
+    );
+    assert!(app.status_note.is_none());
+    assert!(app.error.is_none());
+}
+
+#[test]
+fn queue_transition_applies_quality_fallback_for_next_video() {
+    // FP4.2 regression: the same fallback must apply when the queue advances
+    // to a successor whose maximum resolution is below the preferred quality.
+    use crate::storage::QueueEntry;
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+
+    let vfmt = |itag: u64, h: u64, fps: u64| MediaFormat {
+        itag,
+        is_video: true,
+        codec: "avc1".into(),
+        width: h * 16 / 9,
+        height: h,
+        fps,
+        bitrate: 4_000_000,
+        content_length: Some(20_000_000),
+        dynamic_range: DynamicRange::Sdr,
+        bit_depth: 8,
+        audio_lang: None,
+        audio_label: None,
+        is_default_audio: false,
+        url: format!("https://example.invalid/{itag}"),
+    };
+    let entry = |id: &str| QueueEntry {
+        video_id: id.into(),
+        title: id.into(),
+        ..Default::default()
+    };
+
+    // Queue: a 4K-capable current video followed by a 1080p-max successor.
+    app.start_collection_queue(vec![entry("AAAAAAAAAAA"), entry("BBBBBBBBBBB")], &ctx);
+    assert_eq!(app.current_route().watch_id(), Some("AAAAAAAAAAA"));
+    let mut load_a = mock_watch("AAAAAAAAAAA", "4K Source");
+    load_a.streams.videos = vec![vfmt(701, 2160, 60), vfmt(299, 1080, 60)];
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "AAAAAAAAAAA".into(),
+        res: Ok(Box::new(load_a)),
+    });
+    app.drain_messages(&ctx);
+    app.apply_actions(
+        vec![UiAction::SelectQuality(QualityMode::Manual {
+            height: 2160,
+            fps: Some(60),
+        })],
+        &ctx,
+    );
+    assert_eq!(
+        app.effective_quality,
+        QualityMode::Manual {
+            height: 2160,
+            fps: Some(60)
+        }
+    );
+
+    // Advance the queue and deliver the successor's watch payload.
+    app.play_next_video(&ctx);
+    assert_eq!(app.lib.queue_idx, Some(1));
+    assert_eq!(app.current_route().watch_id(), Some("BBBBBBBBBBB"));
+    let mut load_b = mock_watch("BBBBBBBBBBB", "1080p Max");
+    load_b.streams.videos = vec![vfmt(299, 1080, 60), vfmt(135, 480, 30)];
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "BBBBBBBBBBB".into(),
+        res: Ok(Box::new(load_b)),
+    });
+    app.drain_messages(&ctx);
+
+    // The successor plays at the fallback quality while the preference stays 4K.
+    assert_eq!(
+        app.quality,
+        QualityMode::Manual {
+            height: 2160,
+            fps: Some(60)
+        }
+    );
+    assert_eq!(
+        app.effective_quality,
+        QualityMode::Manual {
+            height: 1080,
+            fps: None
+        }
+    );
     assert!(app.error.is_none());
     assert!(app.status_note.is_some());
 }

@@ -313,3 +313,49 @@ Focused regression tests run inside `cargo test --locked` on every platform:
 The user separately reported that 4K playback maintained its resolution with approximately
 500 MB RAM usage. Record this observation verbatim in the results file; the agent's
 intermittent HTTP 403 fallback remains a known issue outside this phase.
+
+## 10. FP4.2 quality fallback retests (2026-12-20)
+
+The user reported that a previously selected 2160p quality prevented another video from
+playing because that video supports a maximum resolution of 1080p. The fix (commit
+`0be4c3d` on `main` after `6e2cad1`) falls back to the highest available resolution within
+the preferred limit on newly opened videos, keeps the stored preference for later videos
+that support it, and displays the actually selected quality. Windows runtime verification
+is **PENDING** until the local agent compiles and tests the corrected EXE; do not close
+`WIN-FP4.2-001` on Linux test results alone.
+
+1. **FP4.2-W01 · 4K preferred, 1080p-max video plays.** Play a 4K60 video (e.g. the §6 4K
+   fixture), select 2160p60 in the Quality menu, then open a video whose maximum is 1080p
+   (e.g. the §3 `aqz-KE-bpKQ` fixture). Expect: the new video plays automatically at 1080p
+   (confirm the resolution in Stats for Nerds), no playback error, and a status note
+   `2160p60 unavailable on this video; playing 1080p` near the player. The Quality menu
+   header and active entry must show 1080p, not 2160p.
+2. **FP4.2-W02 · Preference restored on the next 4K video.** From FP4.2-W01, open another
+   4K60-capable video. Expect: it plays at 2160p60 (Stats for Nerds), the Quality menu
+   shows 2160p60 active, and no fallback note remains.
+3. **FP4.2-W03 · Queue/playlist transition.** With 2160p60 preferred and a 1080p-max video
+   queued next, let the current video finish (autoplay enabled) or press Next. Expect: the
+   successor starts playing at its fallback quality with the note; the stored preference
+   still applies when a 4K video follows.
+4. **FP4.2-W04 · Strict explicit switch and fps variants unchanged (regression).** While a
+   1080p-max video is playing, open the Quality menu and request a resolution the video
+   does not have (e.g. 1440p). Expect: the existing strict WIN-FP1-006 behavior — a note
+   that the request is unavailable, playback continues at the current quality, and the
+   selection reverts. Separately, open a fresh video that offers 1080p30 only while
+   1080p60 is preferred: it must play at 1080p30 with the fallback note.
+
+Focused regression tests run inside `cargo test --locked` on every platform:
+`manual_fallback_picks_highest_variant_within_preferred_limit`,
+`manual_fallback_handles_missing_fps_variants_and_all_heights_above`,
+`stale_4k_preference_falls_back_on_lower_max_video_and_restores_on_4k_video` and
+`queue_transition_applies_quality_fallback_for_next_video` (all negative-verified against
+the pre-fix behavior).
+
+### Manual findings to record (user report, 2026-12-20)
+
+Record the user's latest manual outcomes verbatim in the results file, separately from
+agent results: queue transition PASS; 4K60 PASS, with buffering during poor connectivity;
+rapid seeking FAIL, approximately 4/10 attempts freeze; auto quality adaptation PARTIAL
+PASS; seek bar temporarily resets during buffering; quality switching causes a noticeable
+temporary freeze; unavailable resolution fallback FAIL. Only the last issue is addressed
+in this phase; preserve all other findings for subsequent phases.

@@ -310,7 +310,7 @@ impl YtApp {
             live_chat_open: self.live_chat_open,
             live_chat_messages: &self.live_chat_messages,
             has_live_chat: self.live_chat_token.is_some() || !self.live_chat_messages.is_empty(),
-            quality: self.quality,
+            quality: self.effective_quality,
             audio_lang: self.audio_lang.as_deref(),
             status: &self.status,
             render_fps: self.render_fps,
