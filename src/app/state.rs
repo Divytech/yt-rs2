@@ -197,6 +197,12 @@ pub struct YtApp {
     pub(super) quick_recoveries: u32,
     pub(super) last_recovery_at: Option<Instant>,
     pub(super) streams_clock_sane: bool,
+    /// FP4.4: the `loadfile` `start=` position the current stream was asked to open at
+    /// (`None` when the current stream opened without a start position, e.g. audio-only or
+    /// a fresh load from 0). Lets the post-load restore logic recognize a stream already
+    /// opened at the restore target and skip the redundant confirm seek
+    /// (`mpv::state::restore_seek_skippable`).
+    pub(super) stream_loaded_at: Option<f64>,
     pub(super) last_abr_eval: Instant,
     pub(super) status_note: Option<String>,
     pub(super) pending_autoplay: Option<String>,
@@ -405,6 +411,7 @@ impl YtApp {
             quick_recoveries: 0,
             last_recovery_at: None,
             streams_clock_sane: false,
+            stream_loaded_at: None,
             last_abr_eval: Instant::now(),
             status_note: None,
             pending_autoplay: None,
@@ -591,6 +598,7 @@ impl YtApp {
             quick_recoveries: 0,
             last_recovery_at: None,
             streams_clock_sane: false,
+            stream_loaded_at: None,
             last_abr_eval: Instant::now(),
             status_note: None,
             pending_autoplay: None,
@@ -1326,6 +1334,10 @@ impl YtApp {
                     self.quality = requested_mode;
                     self.effective_quality = mode;
                     self.status_note = fallback_note;
+                    // FP4.4 (headless/no player): mirror the recorded open position for the
+                    // restore bookkeeping exactly as the real load path does.
+                    self.stream_loaded_at =
+                        crate::mpv::player::MpvPlayer::effective_start_pos(seek_pos);
                     return;
                 };
                 mpv.set_user_agent(&playback_ua);
@@ -1351,6 +1363,9 @@ impl YtApp {
                             self.dynamic_range = DynamicRange::Sdr;
                             self.bit_depth = 8;
                             self.current_video_height = 0;
+                            // FP4.4: audio-only opens without a `start=` position, so a
+                            // post-load restore still needs its seek.
+                            self.stream_loaded_at = None;
                         }
                         res
                     }
@@ -1371,6 +1386,12 @@ impl YtApp {
                         // FP4.1: open at the intended position (restore target / quality
                         // switch keep-pos / URL start) and retain the last valid frame
                         // across a recovery reload of the same video.
+                        // FP4.4 (quality-switch interruption): a same-video quality switch
+                        // also retains the last valid frame and keeps the timeline
+                        // presentation, so the viewport briefly freezes on the old quality
+                        // at the current position instead of tearing down to the loading
+                        // thumbnail with the clock reset to 0:00. Only a genuinely new
+                        // video resets both.
                         let res = mpv.load(
                             &video_url,
                             video_size,
@@ -1380,7 +1401,8 @@ impl YtApp {
                             audio_bitrate,
                             is_live,
                             seek_pos,
-                            is_recovery,
+                            is_recovery || is_quality_switch,
+                            is_quality_switch,
                         );
                         if res.is_ok() {
                             self.stream_summary = summary;
@@ -1389,6 +1411,11 @@ impl YtApp {
                             self.dynamic_range = dynamic_range;
                             self.bit_depth = bit_depth;
                             self.current_video_height = height;
+                            // FP4.4: record where this stream was actually opened so the
+                            // post-load restore can skip a redundant confirm seek
+                            // (mpv::state::restore_seek_skippable).
+                            self.stream_loaded_at =
+                                crate::mpv::player::MpvPlayer::effective_start_pos(seek_pos);
                         }
                         res
                     }
@@ -1537,15 +1564,23 @@ impl YtApp {
         let Some(w) = &self.watch else {
             return;
         };
+        // FP4.4: `Recovering` is a transient same-video reload state, not a user halt.
+        // Feed it to the controller as `recovery_hold` (hold decisions, retain the
+        // starvation window) instead of folding it into `paused` (which resets it), so
+        // sustained poor connectivity that fails reads and loops recoveries still
+        // downgrades once the reload completes.
+        let phase = self.playback.phase;
+        let recovery_hold = phase == PlaybackPhase::Recovering;
         let inputs = AbrInputs {
             mode: self.quality,
             is_live: w.streams.is_live,
             paused: self.playback.user_paused
                 || self.status.paused
                 || !matches!(
-                    self.playback.phase,
-                    PlaybackPhase::Playing | PlaybackPhase::Buffering
+                    phase,
+                    PlaybackPhase::Playing | PlaybackPhase::Buffering | PlaybackPhase::Recovering
                 ),
+            recovery_hold,
             hw: if self.hwdec_on {
                 HwProfile::HwSupported
             } else {
@@ -1602,7 +1637,29 @@ impl YtApp {
                             } else {
                                 pos
                             };
-                            self.issue_seek_absolute(target);
+                            // FP4.4 (quality-switch interruption): `loadfile` already opened
+                            // this stream at the restore target via its `start=` option
+                            // (verified on the pinned DLL by WIN-FP4.1-002), so re-issuing
+                            // the exact restore seek would only flush the freshly primed
+                            // demuxer and re-run a keyframe/exact seek plus a full
+                            // SEEK -> PLAYBACK_RESTART cycle, keeping the presentation hold
+                            // and the switch/recovery phase armed for a second restart.
+                            // Skipped loads arm the WIN-FP1-001 pending-seek tracker
+                            // without a command: a mid-load failure still recovers to the
+                            // recorded target, and the first restart at the target
+                            // satisfies it.
+                            if crate::mpv::state::restore_seek_skippable(
+                                self.stream_loaded_at,
+                                target,
+                            ) {
+                                self.playback.note_seek_requested(
+                                    target,
+                                    self.status.time_pos,
+                                    true,
+                                );
+                            } else {
+                                self.issue_seek_absolute(target);
+                            }
                         }
                         if let Some(mpv) = self.mpv.as_mut() {
                             mpv.set_paused(restore.paused);
@@ -2447,14 +2504,21 @@ pub(super) fn effective_desktop_config(
 /// exists; a same-video recovery reload retains the last valid frame — the player kept
 /// `has_video_frame` across the reload and holds rendering until the restore target's frame
 /// is ready — instead of flashing the loading thumbnail or a premature first frame.
+/// FP4.4: a same-video quality switch (`switching_quality`) also retains the last valid
+/// frame so the viewport briefly freezes on the old quality instead of tearing down to the
+/// loading thumbnail for the whole reload.
 pub(crate) fn video_texture_visible(
     loading_watch: bool,
     watch_present: bool,
     file_loaded: bool,
     recovering: bool,
+    switching_quality: bool,
     has_video_frame: bool,
 ) -> bool {
-    !loading_watch && watch_present && has_video_frame && (file_loaded || recovering)
+    !loading_watch
+        && watch_present
+        && has_video_frame
+        && (file_loaded || recovering || switching_quality)
 }
 
 fn append_comments(comments: &mut Vec<Comment>, batch: Vec<Comment>, limit: usize) {

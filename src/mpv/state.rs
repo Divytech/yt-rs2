@@ -283,6 +283,17 @@ pub const EOF_SEEK_TAIL_SECS: f64 = 1.5;
 /// Backoff before re-issuing a lost seek, indexed by the re-issue count so far.
 const SEEK_RETRY_BACKOFF_MS: [u64; 10] = [350, 700, 1400, 2800, 2800, 2800, 2800, 2800, 2800, 2800];
 
+/// FP4.3: bound on how long the supervisor keeps waiting while `libmpv` reports an in-flight
+/// seek (`seeking` = true) before treating the seek as stalled and re-issuing the latest
+/// target under the same bounded budget. Healthy seeks — including slow 4K keyframe fetches
+/// on poor connectivity — complete well inside this window, while the observed rapid-seek
+/// freeze held `seeking` for 19.6 s+ with the clock already at the target and no frames
+/// decoding (Windows FP4.1-corrective case 4b; user manual round 2026-12-20, ~4/10 attempts).
+/// Re-issuing the same target is exactly the manual remedy users applied to unstick the
+/// freeze ("another seek"), and mpv coalesces it with the in-flight seek to the same target
+/// without restarting a covering range fetch, so alive seeks are not disturbed.
+pub const SEEK_IN_FLIGHT_STALL: Duration = Duration::from_secs(8);
+
 /// Direction-aware seek confirmation: rejects EOF overshoot (e.g. jump to video duration during
 /// read error) and unexecuted backward seeks still at `origin`, while allowing moderate forward
 /// playback advancement past the target after stalled-connection recovery.
@@ -325,8 +336,22 @@ pub fn evaluate_seek(
     duration: f64,
     since_attempt: Duration,
 ) -> SeekDecision {
-    if seeking || eof_reached {
+    if eof_reached {
         return SeekDecision::Hold;
+    }
+    if seeking {
+        // FP4.3: `seeking` alone is no longer an unbounded hold — a seek stuck in flight past
+        // `SEEK_IN_FLIGHT_STALL` is re-issued under the same bounded budget. A seek whose
+        // position already reports the target while `seeking` stays latched (no
+        // PLAYBACK_RESTART, no decoded frames) is the observed freeze, not a completed seek,
+        // so the stalled path never confirms `Reached`.
+        if since_attempt < SEEK_IN_FLIGHT_STALL {
+            return SeekDecision::Hold;
+        }
+        if p.reissues >= MAX_SEEK_REISSUES {
+            return SeekDecision::Abandon;
+        }
+        return SeekDecision::Retry;
     }
     if seek_reached(p, time_pos, duration, eof_reached) {
         if since_attempt < SEEK_SETTLE_HOLD {
@@ -347,6 +372,28 @@ pub fn evaluate_seek(
     }
 }
 
+/// FP4.4: same-position tolerance for [`restore_seek_skippable`] — a restore target this
+/// close to the position the stream was opened at is served by the `loadfile` `start=`
+/// option itself, so a confirm seek would only re-run mpv's seek machinery.
+pub const RESTORE_SKIP_EPSILON_SECS: f64 = 0.5;
+
+/// FP4.4 (quality-switch interruption): decide whether the post-`FileLoaded` restore seek
+/// is redundant because the replacement stream was already opened at the restore target via
+/// the per-file `loadfile` `start=<pos>` option ([`crate::mpv::player`] `load`). While a
+/// load opened at the target plays its first decoded frame at that position, re-issuing the
+/// exact restore seek forces a demuxer flush plus a keyframe/exact seek and a full
+/// `SEEK` -> `PLAYBACK_RESTART` cycle, which keeps the presentation hold and the
+/// `SwitchingQuality` phase armed for a second restart. Skipped loads instead arm the
+/// WIN-FP1-001 pending-seek tracker without a command; the first restart at the target
+/// satisfies it, and a failure mid-load still recovers to the recorded target.
+pub fn restore_seek_skippable(loaded_start: Option<f64>, target: f64) -> bool {
+    loaded_start.is_some_and(|opened| {
+        opened.is_finite()
+            && target.is_finite()
+            && (opened - target).abs() <= RESTORE_SKIP_EPSILON_SECS
+    })
+}
+
 /// WIN-FP1-001 restore policy: a recovery reload must not drag playback back to the stale
 /// position captured when the failure was scheduled; the pending-seek target (latest user
 /// intent) wins over the older recovery position, then the current position.
@@ -358,6 +405,41 @@ pub fn recovery_restore_position(
     pending_seek
         .or(recovery_pos)
         .or((current_pos.is_finite() && current_pos > 0.5).then_some(current_pos))
+}
+
+/// FP4.3: timeline values `MpvPlayer::load` should keep while a reload is in flight so the
+/// seek bar does not reset during buffering, recovery or quality switching. A same-video
+/// reload (`retain_frame`) holds the intended position — the restore/seek target
+/// when one is known (mpv opens the file at `start=<pos>`, so that is where playback will
+/// resume), otherwise the last observed position — and the last known duration. Any other
+/// load is a different file and resets the timeline to zero exactly as before.
+pub fn reload_timeline(
+    start_pos: Option<f64>,
+    retain_frame: bool,
+    prev_pos: f64,
+    prev_dur: f64,
+) -> (f64, f64) {
+    if retain_frame {
+        (
+            start_pos
+                .filter(|p| p.is_finite() && *p >= 0.0)
+                .unwrap_or(prev_pos),
+            prev_dur,
+        )
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+/// FP4.3: `time-pos`/`duration` observed-property policy. `libmpv` emits property changes
+/// with no payload (the property is unavailable) while a file is reloading or transiently
+/// unset; "unavailable" must preserve the last known timeline value instead of resetting it
+/// to 0 (the seek-bar reset observed during buffering and recovery reloads). A genuine
+/// payload (finite and non-negative) always applies.
+pub fn observed_timeline_value(prev: f64, update: Option<f64>) -> f64 {
+    update
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(prev)
 }
 
 /// FP4.1 (stale/premature frame presentation): decide whether the presentation hold armed by
@@ -968,11 +1050,134 @@ mod tests {
             evaluate_seek(&p, false, false, 48.05, 596.0, Duration::from_millis(400)),
             SeekDecision::Retry
         );
-        // While mpv is actively seeking, never re-issue.
+        // FP4.3: while mpv is actively seeking, hold only up to the bounded in-flight stall
+        // window (previously this held forever — the rapid-seek freeze).
         assert_eq!(
-            evaluate_seek(&p, true, false, 48.05, 596.0, Duration::from_secs(10)),
+            evaluate_seek(&p, true, false, 48.05, 596.0, Duration::from_secs(2)),
             SeekDecision::Hold
         );
+        assert_eq!(
+            evaluate_seek(&p, true, false, 48.05, 596.0, Duration::from_secs(10)),
+            SeekDecision::Retry
+        );
+    }
+
+    #[test]
+    fn stalled_in_flight_seek_is_reissued_under_the_bounded_budget() {
+        // FP4.3 repro (Windows FP4.1-corrective 4b / user manual 2026-12-20): playback buffered
+        // at 59 s, a rapid seek to 320 s was followed ~0.4 s later by a seek to 200 s. mpv
+        // reported the seek in flight (`seeking` = true) with the clock already at 200 s and no
+        // frames decoding for 19.6 s+. The supervisor must re-issue the latest target after the
+        // bounded stall window and finally abandon within the existing budget.
+        let mut p = PendingSeek {
+            target: 200.0,
+            origin: 320.0,
+            exact: true,
+            reissues: 0,
+        };
+        // Inside the stall window: wait while the seek is converging.
+        assert_eq!(
+            evaluate_seek(
+                &p,
+                true,
+                false,
+                200.0,
+                596.0,
+                SEEK_IN_FLIGHT_STALL - Duration::from_millis(1)
+            ),
+            SeekDecision::Hold
+        );
+        // Past the stall window with the position already at the target: this is the frozen
+        // clock symptom, not a completed seek — re-issue instead of confirming Reached.
+        assert_eq!(
+            evaluate_seek(
+                &p,
+                true,
+                false,
+                200.0,
+                596.0,
+                SEEK_IN_FLIGHT_STALL + Duration::from_millis(1)
+            ),
+            SeekDecision::Retry
+        );
+        // Each stall re-issue consumes the shared bounded budget.
+        p.reissues = MAX_SEEK_REISSUES;
+        assert_eq!(
+            evaluate_seek(&p, true, false, 200.0, 596.0, Duration::from_secs(30)),
+            SeekDecision::Abandon
+        );
+    }
+
+    #[test]
+    fn eof_hold_semantics_are_unchanged_for_stalled_in_flight_seeks() {
+        // WIN-FP1-005 guard: eof-reached still holds unconditionally (the tail-seek settlement
+        // runs in the EOF signal handlers, not here), even when the seek is also in flight.
+        let p = PendingSeek {
+            target: 200.0,
+            origin: 59.0,
+            exact: true,
+            reissues: 0,
+        };
+        assert_eq!(
+            evaluate_seek(&p, true, true, 200.0, 596.0, Duration::from_secs(30)),
+            SeekDecision::Hold
+        );
+        assert_eq!(
+            evaluate_seek(&p, false, true, 200.0, 596.0, Duration::from_secs(30)),
+            SeekDecision::Hold
+        );
+    }
+
+    // FP4.3: timeline stability through recovery reloads and unavailable property updates.
+
+    #[test]
+    fn recovery_reload_keeps_intended_timeline_instead_of_resetting_to_zero() {
+        // Repro (Windows FP4.1-corrective case 6a): during a recovery reload the window
+        // retained the last frame but the clock briefly showed 00:00. A recovery reload of
+        // the same video must hold the intended position and duration.
+        assert_eq!(
+            reload_timeline(Some(440.0), true, 440.05, 596.0),
+            (440.0, 596.0)
+        );
+        // Without a known target the last observed position is the intended one.
+        assert_eq!(reload_timeline(None, true, 96.4, 635.0), (96.4, 635.0));
+        // A pending seek target further from the current position still wins: mpv opens the
+        // replacement at start=<target>, so that is where the timeline should sit.
+        assert_eq!(
+            reload_timeline(Some(200.0), true, 59.0, 596.0),
+            (200.0, 596.0)
+        );
+        // Invalid targets fall back to the last observed position, never below it.
+        assert_eq!(
+            reload_timeline(Some(f64::NAN), true, 96.4, 635.0),
+            (96.4, 635.0)
+        );
+        assert_eq!(
+            reload_timeline(Some(-3.0), true, 96.4, 635.0),
+            (96.4, 635.0)
+        );
+        // A fresh video (or quality switch) still resets the timeline as before.
+        assert_eq!(
+            reload_timeline(Some(35.0), false, 440.05, 596.0),
+            (0.0, 0.0)
+        );
+        assert_eq!(reload_timeline(None, false, 440.05, 596.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn unavailable_timeline_property_updates_preserve_last_known_value() {
+        // Repro: during buffering/recovery `libmpv` emits time-pos/duration property changes
+        // with no payload while the file reloads; the old `unwrap_or(0.0)` reset the seek bar
+        // to 00:00 until the intended timestamp returned. "Unavailable" must keep the last
+        // known value.
+        assert_eq!(observed_timeline_value(96.4, None), 96.4);
+        assert_eq!(observed_timeline_value(635.0, None), 635.0);
+        // Non-finite / negative payloads are equally unavailable.
+        assert_eq!(observed_timeline_value(96.4, Some(f64::NAN)), 96.4);
+        assert_eq!(observed_timeline_value(96.4, Some(-1.0)), 96.4);
+        // Genuine payloads always apply, including a legitimate zero duration.
+        assert_eq!(observed_timeline_value(96.4, Some(200.2)), 200.2);
+        assert_eq!(observed_timeline_value(635.0, Some(0.0)), 0.0);
     }
 
     #[test]
@@ -1059,6 +1264,43 @@ mod tests {
         // Fresh start / near-zero position -> no restore seek at all.
         assert_eq!(recovery_restore_position(None, None, 0.0), None);
         assert_eq!(recovery_restore_position(None, None, f64::NAN), None);
+    }
+
+    #[test]
+    fn restore_seek_skippable_only_for_the_position_the_stream_opened_at() {
+        // FP4.4: a load opened at the restore target (`loadfile start=`) does not need the
+        // post-FileLoaded confirm seek — issuing it would flush the freshly primed demuxer
+        // and re-run a keyframe/exact seek cycle for a second PLAYBACK_RESTART.
+        assert!(restore_seek_skippable(Some(35.0), 35.0));
+        assert!(restore_seek_skippable(Some(35.0), 35.25));
+        assert!(restore_seek_skippable(Some(35.0), 34.55));
+        // Just outside the same-position tolerance: the file opened elsewhere, so the
+        // restore seek is genuinely needed to reach the target.
+        assert!(!restore_seek_skippable(Some(35.0), 35.6));
+        assert!(!restore_seek_skippable(Some(35.0), 120.0));
+        assert!(!restore_seek_skippable(Some(200.0), 35.0));
+        // No recorded start position (fresh load, audio-only, or start= filtered out at
+        // position 0): keep the explicit restore seek.
+        assert!(!restore_seek_skippable(None, 35.0));
+        // Degenerate positions never skip.
+        assert!(!restore_seek_skippable(Some(f64::NAN), 35.0));
+        assert!(!restore_seek_skippable(Some(35.0), f64::NAN));
+        // A near-EOF restore target clamped to the duration still matches the open
+        // position within tolerance (mpv clamps `start=` the same way).
+        assert!(restore_seek_skippable(Some(148.58), 148.58));
+    }
+
+    #[test]
+    fn restore_seek_skippable_requires_both_positions_finite_and_within_half_second() {
+        // Boundary of the documented RESTORE_SKIP_EPSILON_SECS tolerance.
+        assert!(restore_seek_skippable(
+            Some(10.0),
+            10.0 + RESTORE_SKIP_EPSILON_SECS
+        ));
+        assert!(!restore_seek_skippable(
+            Some(10.0),
+            10.0 + RESTORE_SKIP_EPSILON_SECS + 0.001
+        ));
     }
 
     #[test]

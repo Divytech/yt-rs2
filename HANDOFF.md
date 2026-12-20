@@ -18,6 +18,8 @@ The [manual Wi-Fi follow-up](#manual-wi-fi-follow-up-2026-12-19) records four us
 
 The [FP4.2 quality fallback fix](#fp42-quality-fallback-fix-2026-12-20) records the unavailable-resolution fallback correction and its pending Windows retests.
 
+The [FP4.3 rapid-seek and timeline fixes](#fp43-rapid-seek-freeze-and-timeline-stability-fixes-2026-12-20) record the bounded in-flight seek hold and the recovery-reload timeline preservation, with their pending Windows retests.
+
 This handoff supersedes the previous one for the three corrective fixes. The prior runtime
 report ([WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md)) is preserved as evidence and is not
 modified. The new [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) contains the exact instructions
@@ -425,3 +427,118 @@ The native 2160p menu selection played 4K. The 1080p-max fixture automatically p
 WIN-FP4.2-002 remains open. The Quality label reverted to 2160p after rejecting an explicit request while video continued at 1080p. Reverify that label against Stats through the rejected switch on a fallback stream. [Windows results and evidence](WINDOWS_TEST_RESULTS.md#fp42-windows-runtime-verification)
 
 **VERDICT: FAIL** for full FP4.2 acceptance. WIN-FP4.2-001's original fallback failure is verified fixed.
+
+## FP4.3 rapid-seek freeze and timeline-stability fixes (2026-12-20)
+
+**Scope (two single-issue commits on top of `e624e50`):** the two user-reported playback defects from the 2026-12-20 manual round — (1) rapid seeking intermittently freezing playback (~4/10 attempts, requiring another seek or reopening) and (2) the seek bar temporarily resetting to an incorrect position during buffering/recovery. No adaptive bitrate, networking-architecture, recovery-schedule, quality-fallback, HDR, hardware-decoding, rendering, animation, autoplay or desktop-integration changes; no retry limits increased; no errors suppressed; `reference/` untouched; no new dependencies. Both corrections are bounded and cancellable by any newer user seek.
+
+**Root causes (diagnosed independently, evidence-backed):**
+
+1. **WIN-FP4.3-001 (commit `c599f51`, `src/mpv/state.rs` + `src/app/tests.rs`):** `evaluate_seek`'s first branch returned `Hold` unconditionally while `libmpv` reported `seeking = true`, so a seek stuck in flight (rapid double-seek: the superseded fetch is aborted and the replacement range fetch can stall inside its bounded retries; `time-pos` already reports the target while no `PLAYBACK_RESTART` and no decoded frames arrive — Windows FP4.1-corrective case 4b held this state for 19.6 s+) never reached the WIN-FP1-001 re-issue budget. The freeze persisted until the user manually issued another seek — precisely the remedy the supervisor should have applied itself. The in-flight hold is now bounded by `SEEK_IN_FLIGHT_STALL` (8 s: above every recorded healthy seek completion, well below the observed freeze); past it the latest target is re-issued under the existing `MAX_SEEK_REISSUES`/backoff budget (mpv coalesces a re-issued same-target seek without restarting a covering range fetch) and finally abandons. The stalled path never confirms `Reached` — position-at-target without a restart is the frozen-clock symptom — and the `eof_reached` hold (WIN-FP1-005 tail semantics) is unchanged.
+2. **WIN-FP4.3-002 (commit `889d633`, `src/mpv/state.rs` + `src/mpv/player.rs`):** `MpvPlayer::load` zeroed `observed.time_pos`/`duration` on every load — including recovery reloads of the same video, where the retained frame proves the file did not change — and `apply_observed_property` reset `time-pos`/`duration` to 0.0 on every null-payload property change (libmpv's "unavailable" signal while a file reloads). Both flashed 00:00 on the seek bar through the reload window (Windows case 6a: "the clock briefly showed 00:00 while the prior frame was held"). The new pure `reload_timeline` keeps the intended position (restore/seek target when known, else the last observed position) and last duration for recovery reloads only; the new pure `observed_timeline_value` keeps the last known value for unavailable/non-finite/negative payloads while genuine payloads (including a legitimate zero duration) always apply. Fresh videos reset the timeline exactly as before.
+
+**Tests:** 6 new/updated deterministic regression tests, each fix's tests negative-verified by reverting the fix and observing the failure: `stalled_in_flight_seek_is_reissued_under_the_bounded_budget`, `eof_hold_semantics_are_unchanged_for_stalled_in_flight_seeks`, the updated `lost_seek_from_fast_refusal_is_reissued_after_backoff`, `recovery_reload_keeps_intended_timeline_instead_of_resetting_to_zero`, `unavailable_timeline_property_updates_preserve_last_known_value`, plus the app-level guards `rapid_consecutive_seeks_track_latest_target_and_ignore_stale_completion` and `paused_rapid_seek_keeps_pause_intent_while_latest_target_settles` (consecutive seeks, stale seek completion, paused seeking).
+
+**Linux gates (this sandbox):** `cargo fmt --check` clean; `cargo check --locked --all-targets` exit 0; Clippy `-D warnings` zero warnings; `cargo test --locked` **204 passed / 0 failed** (198 baseline re-verified before editing + 6 new); `cargo build --release --locked` exit 0 with `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` (fat LTO is OOM-killed at this sandbox's 4 GB RAM; profile files unchanged; Linux binary 25,536,704 B, SHA-256 `d1a65d4fa00a6513a363c8fea2edfb48070a8a91c06b6ad199ecd2ccea148749`). The sandbox lost its Rust toolchain and stub setup to a recycle; rustup 1.100.1 (+rustfmt+clippy) was reinstalled under `my-project/.cargo`, the half-extracted registry pruned and re-fetched, and `.build-stubs/` regenerated via `scripts/make_stubs.py`. Windows cross-compilation is unsupported here — use GitHub Actions `windows-build.yml` or the local Windows agent. **Windows runtime verification is PENDING: no runtime success is claimed from Linux tests.**
+
+**Next agent (Windows):** compile the EXE from `889d633` (or push both commits and let `windows-build.yml` run), then execute [WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §11 FP4.3-W01..W05 (at least 10 rapid-seek attempts with the clock settling on the latest target and no frozen window past ~10 s; a seek issued while buffering; paused rapid seeking with pause intent preserved; timeline stability through a recovery reload with no 00:00 flash; and the short playback regression checks). Close `WIN-FP4.3-001` and `WIN-FP4.3-002` in KNOWN_ISSUES only after their §11 checks pass. `WIN-FP4.2-001` is already Windows-verified (FP4.2 run); `WIN-FP4.2-002` (incorrect quality label after an artificial unavailable request) is deferred to FP4.5 as directed. If a rapid-seek freeze still reproduces on Windows past the bounded re-issue window, capture `YT_TRACE=1` `TRACE_SEEK` lines — a stall that survives 10 bounded re-issues points at the demuxer/stream layer and belongs in FP4.4 (documented there as a candidate, not expanded in this phase). Do not start any other phase from this pass.
+
+**VERDICT: PASS** for the Linux code gates; Windows runtime verification pending.
+
+
+## FP4.3 Windows runtime outcome
+
+The fresh Windows release compiled successfully from base `e624e500374ae0c31b81bb39e64ded343baef933` with the existing FP4.3 changes. [Tested EXE](dist/windows-fp43-e624e50/yt-rs.exe) and [build log](target/windows-fp43-e624e50/build.log)
+
+All 10 normal rapid pairs resumed at the final target in 0.60-2.14s. The buffered pair recovered after bandwidth returned. The paused pair stayed paused until explicit Resume. Genuine beginning and tail seeks passed, and a short hardware-decoded 4K60 AV1 run completed with zero rebuffers. No opening title flash appeared in the reviewed seek and recovery captures.
+
+WIN-FP4.3-002 remains open. In the fast-refusal case the window displayed 03:20, fell back to 01:19 with a stale earlier scene for about 10s, then advanced from 03:20 after recovery. The buffer seek held its timeline. The remaining manual retest is the recovery clock and seek bar after the latest target is accepted. [Results, frames and manual steps](WINDOWS_TEST_RESULTS.md#fp43-windows-runtime-results)
+
+**VERDICT: FAIL** for FP4.3 overall because the recovery timeline rollback remains.
+
+## FP4.4 quality-switch interruption and ABR recovery-window fix (2026-12-20)
+
+**Historical independent FP4.4 branch (two commits on top of `e624e50`, before the missing FP4.3 fixes were integrated):** the user-reported manual quality-switch
+freeze (`00bbb56`) and the inconsistent Auto resolution downgrading during sustained poor
+connectivity (`11f462d`). No streaming-engine rewrite, no new dependencies, no ABR
+cooldown/margin/tier changes, no timeout, cache-size or retry-limit changes; quality
+fallback (FP4.2), rapid-seeking behavior (FP4.3), HDR, hardware decoding, rendering,
+VSync, UI animations, autoplay and desktop integrations are untouched.
+
+**Root causes (evidence in [PROGRESS.md](PROGRESS.md)):**
+
+1. A same-video quality switch dropped the last valid frame (`retain_frame` was
+   recovery-only) so the viewport tore down to the loading thumbnail with the clock
+   reset to 0:00, and `ApplyRestore` re-issued an exact seek to the position the
+   replacement stream was ALREADY opened at (`loadfile ... start=<pos>`), adding a full
+   demuxer-flush + keyframe seek + `SEEK` -> `PLAYBACK_RESTART` cycle to every switch
+   (and keeping the FP4.1 presentation hold armed for a second restart).
+2. `AbrController::evaluate` treated the `Recovering` phase as `paused`, which RESETS
+   the 2 s starvation window. Poor connectivity that fails reads (slow-drip rotation /
+   idle deadlines -> `StreamFailure::Io` -> recovery reloads) therefore looped
+   same-quality recoveries instead of downgrading, while slow-but-steady links
+   downgraded — the observed "Auto downgrades on some videos but not others".
+
+**What was fixed:** `MpvPlayer::load` retains the last frame and the timeline
+presentation across same-video quality switches (`video_texture_visible` gained a
+`switching_quality` gate), and the new `restore_seek_skippable` + recorded
+`stream_loaded_at` skip the redundant restore seek when the stream was opened at the
+restore target (guard-rail: the WIN-FP1-001 pending-seek tracker is still armed, so a
+mid-load failure recovers to the target; the first restart at the target completes the
+switch). `AbrInputs` gained `recovery_hold`: decisions hold during a recovery reload but
+the starvation window is retained, so the first post-recovery evaluation downgrades
+immediately; a user pause still invalidates the window.
+
+**Linux gates (this sandbox):** fmt clean, check exit 0, Clippy `-D warnings` clean,
+**205 passed / 0 failed** (198 prior + 7 new focused regression tests, each
+negative-verified), release build exit 0 with `CARGO_PROFILE_RELEASE_LTO=off
+CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` env overrides (fat LTO is OOM-killed at this
+sandbox's 4 GB RAM; profile files unchanged). The sandbox lacked a Rust toolchain and
+GTK/WebKit/dbus development packages; rustup (stable 1.100.1) and the git-ignored
+`.build-stubs/` pkg-config/link stubs were regenerated for the build. Windows
+cross-compilation is unsupported here — use GitHub Actions `windows-build.yml` or the
+local Windows agent. **Windows runtime verification is PENDING: no runtime success and
+no performance improvement is claimed from Linux tests.**
+
+**Next agent (Windows):** compile the EXE from the merged FP4.3+FP4.4 source (the independent FP4.4 commit `11f462d` is not the complete integrated candidate), then run
+[WINDOWS_TEST_PLAN.md](WINDOWS_TEST_PLAN.md) §12 FP4.4-W01..W06 — the matched
+before/after quality-switch latency (previous `e624e50` EXE vs the new one, using the
+`YT_BENCH` switch steps' `BENCH_SETTLED` timings), the controlled bandwidth reduction
+and recovery downgrade/upgrade cycle, the stable 4K60 regression, and the switch
+position/pause-intent plus rapid-seek regression checks. Record the numbers before
+closing WIN-FP4.4-001/WIN-FP4.4-002. The user's targeted FP4.3 Wi-Fi recovery follow-up is recorded as
+PASS; keep the agent-controlled timeline-rollback failure (`WIN-FP4.3-002`) separate and
+open. WIN-FP4.2-002 stays open for FP4.5. Do not start any other phase from this pass.
+
+**VERDICT: PASS** for the Linux code gates; Windows runtime verification pending.
+
+## FP4.3 + FP4.4 merge recovery (2026-12-20)
+
+**Base:** GitHub commit `e624e500374ae0c31b81bb39e64ded343baef933` (FP4.2). Both modified-file archives were compared independently against this exact base. Each of the 11 affected base blobs was retrieved through GitHub and matched its Git blob SHA.
+
+**Inputs:** FP4.3 archive SHA-256 `6139c11c8c0ee6f700278c56caf74ba546a4eb6b13d2341815083127916af410`; FP4.4 archive SHA-256 `c16c5a04b6dd2c467822bf0d691112e2e0edd0097cbbc3615077a0e94717e6e5`.
+
+**Merged source:** 6 Rust source files. Three-way merge of common files; the only source conflict was in `src/mpv/player.rs` within `MpvPlayer::load`. The resolution reuses FP4.3's `reload_timeline` for recovery and quality switches (`retain_frame || keep_timeline`), preserving the latest restore/start position and duration while resetting genuinely new videos; retains FP4.4's aspect/dimension preservation on quality switches only. Both phases' other changes are preserved: bounded stalled-seek reissue, missing timeline property retention, redundant restore seek elimination, quality-switch frame retention, ABR starvation-window retention and playback presentation guards. The 13 additional regression test names from the two branches (6 FP4.3 + 7 FP4.4) are preserved, including extended existing tests. No dependency or unrelated source changes.
+
+**Documentation:** restored the actual FP4.3 Windows agent run from the subsequently supplied logs, including 10/10 successful rapid pair tests and the controlled 79.35s rollback. Replaced the FP4.4 branch's mistaken attribution of the FP4.3 pass to pre-FP4.3 code. User manual physical Wi-Fi check recorded separately. Both independent development histories retained. FP4.4 test plan renumbered to §12; §11 retains FP4.3. Primary latency baseline now uses the prior verified FP4.3-only EXE so FP4.4's improvement can be isolated.
+
+**Verification performed in this merge workspace:** authenticated GitHub blob hashes matched; three-way merge and static integration checks passed; the union of original new regression test names is intact; git diff whitespace and patch round-trip checks passed. The sandbox has no Rust compiler/Cargo; full Git checkout over HTTPS failed certificate verification, so Cargo fmt, check, Clippy, unit tests, release build and Windows runtime are **NOT RUN on the merged candidate**. Prior independent branch PASS counts are historical, not proof of the merged build.
+
+**Safe apply / next Windows agent:**
+1. Back up both input ZIPs and the existing local workspace; inspect git status. Do not discard uncommitted changes. If possible use a fresh local recovery branch from `e624e50`; if local code is already at FP4.3 or FP4.4, compare/back up the changed paths before replacing them with the integrated files.
+2. Extract the merged archive into the yt-rs repository root (only the eleven provided files; no other files should be changed). Inspect the resulting diff before building. No GitHub branch or main was changed by this merge.
+3. Run `cargo fmt --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, and `cargo build --release --locked` on the integrated code. Do not change source if compilation fails; return the exact failure. Run §11+§12 combined verification as detailed in the test plan and stage a fresh EXE with the pinned DLL. Validate the prior build hashes and record the merged commit and EXE hash. Commit only after appropriate review and checks; do not force-push.
+4. Windows runtime verification and FP4.4 latency/ABR measurements are pending. Do not close earlier controlled timeline rollback or untested issues on historical results.
+
+**VERDICT: PASS** for merge integrity only; Cargo and runtime verification pending.
+
+## Integrated FP4.3 and FP4.4 Windows handoff (2026-12-20)
+
+The merged working tree over `e624e500374ae0c31b81bb39e64ded343baef933` passed formatting, locked all-target check and Clippy, all 212 tests, and the locked release build in 226.75s. The build-input fingerprint is `d67ed784041fecb5038413a75232cb8fc7527f5faccd5f4c11820eb60dd69499`. The [staged EXE](dist/windows-fp43-fp44-merged-e624e50/yt-rs.exe) is 17,428,480 bytes at SHA-256 `ebff86ac7f774ec68dd470b96b96f33e82fe295700b5588f24d845b716cc58c6`, beside the pinned DLL. Windows verification preserved the merged source and lockfile. [Full Windows evidence](WINDOWS_TEST_RESULTS.md#integrated-fp43-and-fp44-windows-verification-2026-12-20)
+
+1. **FP4.3 priority.** Reproduce `WIN-FP4.3-002` with a 13s media refusal and seeks to 440s then 200s. The merged frame and timeline showed 68.18s for about 14s before recovering at 200s. `WIN-FP4.3-003` is a separate ordinary-seek position failure. Pair six of ten requested 115s then 176s from about 170s and decoded from 185.07s despite no rebuffer or retries. Retest with actual advancing video and verify the latest intended source position. The serial buffered pair, paused rapid pair, and genuine start and tail seeks passed. The earlier manual physical Wi-Fi pass belongs to the FP4.3-only EXE. [Issue evidence](KNOWN_ISSUES.md#integrated-fp43-and-fp44-windows-findings-2026-12-20)
+2. **FP4.4 priority.** `WIN-FP4.4-001` retained the frame and timeline in both directions and shortened both 1080p transitions. Both 4K returns took longer to reach sustained motion and rebuffered. Recheck both directions using an equivalent CDN/cache condition. `WIN-FP4.4-003` stalled the paused 1080p switch at 37.15s following a prior playback recovery. Recheck both a stable paused switch and a pause/switch/resume during a reload. The absence of 1080p motion for 16s after explicit Resume is confirmed. The reason for the stalled reload is open. [Switch timings](BENCHMARKS.md#manual-quality-switch-latency), [paused evidence](target/windows-fp43-fp44-merged-e624e50/merged-switch-paused-margin/pause-switch.png)
+3. **Auto acceptance gap.** `WIN-FP4.4-002` remains open. The timed cap started after both SDR downgrades and the later HDR trials could not establish the required starting tier. The 1080p HLS fallback also invalidated the manual 4K controls. Repeat the capped and refusal tests on a verified moving 4K60 stream, including at least 40 seconds of stable restored delivery. Compare the first decoded tiers and timestamps after a real recovery reload. [Controlled-delivery results](BENCHMARKS.md#auto-quality-and-controlled-media-delivery)
+4. **Accepted shared playback checks.** The native HTTPS queue run proved genuine EOF, automatic advancement, saved 96s position in the 1080p successor, and restoration of the stored 2160p preference on another clip. The recorded manual quality switches and controlled seek recovery showed no sampled opening-frame flash. The earlier scene at 01:08 during refusal is captured under `WIN-FP4.3-002`. The native SDR VSync-on sample sustained AV1 4K60 for 60.26s at 59.84 render FPS with zero decoder drops and zero in-window rebuffers. This qualifying run was on battery. [Shared results](WINDOWS_TEST_RESULTS.md#shared-regression-checks), [4K measurements](BENCHMARKS.md#shared-60-second-4k60-check)
+
+**VERDICT: FAIL** for FP4.3 and **VERDICT: FAIL** for FP4.4. Both remain open. The integrated release build passed, and all source files and dependencies remained at the tested inputs. [Focused manual retests](WINDOWS_TEST_RESULTS.md#failed-or-inconclusive-cases-for-manual-verification)

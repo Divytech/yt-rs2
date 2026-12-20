@@ -2798,6 +2798,135 @@ fn eof_seek_interruption_triggers_recovery_preserving_target_and_pause() {
 }
 
 #[test]
+fn rapid_consecutive_seeks_track_latest_target_and_ignore_stale_completion() {
+    // FP4.3 repro: a seek to 320 s followed ~0.4 s later by a seek to 200 s. The app-level
+    // tracker must hold the latest (200 s) target, a stale PLAYBACK_RESTART landing at the
+    // superseded 320 s position must not settle it, and only a restart at the actual target
+    // clears the tracker and returns the phase to Playing.
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "aqz-KE-bpKQ".into(),
+        res: Ok(Box::new(mock_watch("aqz-KE-bpKQ", "Rapid Seek Test"))),
+    });
+    app.drain_messages(&ctx);
+
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 596.0;
+    app.status.seekable = true;
+    app.status.time_pos = 59.0;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+
+    // Rapid pair: 320 s first, then 200 s ~0.4 s later.
+    app.issue_seek_mode(320.0, true);
+    app.status.time_pos = 320.0;
+    app.issue_seek_mode(200.0, true);
+    assert_eq!(
+        app.playback.pending_seek.map(|p| p.target),
+        Some(200.0),
+        "the latest seek target must win"
+    );
+    assert_eq!(app.playback.phase, PlaybackPhase::Seeking);
+
+    // Stale completion for the superseded 320 s seek: still not settled.
+    app.handle_mpv_signals(&[MpvSignal::PlaybackRestart]);
+    assert_eq!(app.playback.pending_seek.map(|p| p.target), Some(200.0));
+    assert_eq!(app.playback.phase, PlaybackPhase::Seeking);
+
+    // The seek to the latest target settles: tracker clears, phase resumes.
+    app.status.time_pos = 200.2;
+    app.handle_mpv_signals(&[MpvSignal::PlaybackRestart]);
+    assert!(!app.playback.has_unsettled_seek());
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+}
+
+#[test]
+fn paused_rapid_seek_keeps_pause_intent_while_latest_target_settles() {
+    // FP4.3 paused seeking: a rapid seek issued while paused must keep the pause intent
+    // through the seek window; when the latest target lands the phase returns to Paused,
+    // not Playing.
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "aqz-KE-bpKQ".into(),
+        res: Ok(Box::new(mock_watch("aqz-KE-bpKQ", "Paused Seek Test"))),
+    });
+    app.drain_messages(&ctx);
+
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 596.0;
+    app.status.seekable = true;
+    app.status.time_pos = 18.0;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    app.playback.user_paused = true;
+    app.status.paused = true;
+    app.playback.sync_from_mpv(&app.status);
+    assert_eq!(app.playback.phase, PlaybackPhase::Paused);
+
+    // Rapid pair while paused: 440 s then 200 s.
+    app.issue_seek_mode(440.0, true);
+    app.status.time_pos = 440.0;
+    app.issue_seek_mode(200.0, true);
+    assert_eq!(app.playback.pending_seek.map(|p| p.target), Some(200.0));
+    assert!(app.playback.user_paused);
+
+    // Stale completion at the superseded 440 s position must not settle the 200 s target.
+    app.handle_mpv_signals(&[MpvSignal::PlaybackRestart]);
+    assert!(app.playback.has_unsettled_seek());
+    assert!(app.playback.user_paused);
+
+    // Latest target lands while still paused: settle and return to Paused.
+    app.status.time_pos = 200.3;
+    app.handle_mpv_signals(&[MpvSignal::PlaybackRestart]);
+    assert!(!app.playback.has_unsettled_seek());
+    assert!(app.playback.user_paused);
+    assert_eq!(app.playback.phase, PlaybackPhase::Paused);
+}
+
+#[test]
 fn startup_search_waits_for_snapshot_to_enable_offline_cache_unless_private() {
     use std::sync::atomic::Ordering;
 
@@ -3994,26 +4123,32 @@ fn video_texture_presentation_gates_premature_frames() {
     // file is loaded AND a valid frame at the intended start position exists — no
     // first-frame flash behind the loading indicator and no stale frame from the
     // previous video.
-    assert!(!vis(false, true, false, false, false));
-    assert!(!vis(false, true, true, false, false));
-    assert!(!vis(false, true, false, false, true));
-    assert!(vis(false, true, true, false, true));
+    assert!(!vis(false, true, false, false, false, false));
+    assert!(!vis(false, true, true, false, false, false));
+    assert!(!vis(false, true, false, false, false, true));
+    assert!(vis(false, true, true, false, false, true));
 
     // Watch details still resolving: never present a video texture.
-    assert!(!vis(true, true, true, false, true));
-    assert!(!vis(true, true, true, true, true));
+    assert!(!vis(true, true, true, false, false, true));
+    assert!(!vis(true, true, true, true, true, true));
 
     // FP4.1 recovery reload of the same video: the player retained the last valid
     // frame, so the frozen frame stays presented (no thumbnail/first-frame flash)
     // while the replacement file is still loading.
-    assert!(vis(false, true, false, true, true));
+    assert!(vis(false, true, false, true, false, true));
 
-    // A quality switch is not a recovery: the existing loading presentation stays
-    // (file not yet loaded, frame reset by the load).
-    assert!(!vis(false, true, false, false, false));
+    // FP4.4 same-video quality switch: the player also retains the last valid frame
+    // across the reload, so the frozen old-quality frame stays presented instead of
+    // tearing down to the loading thumbnail for the whole switch.
+    assert!(vis(false, true, false, false, true, true));
+    // Without a retained frame (e.g. audio-only transition) the loading presentation
+    // stays in force even mid-switch.
+    assert!(!vis(false, true, false, false, true, false));
+    // A quality switch while the watch details are still resolving never presents.
+    assert!(!vis(true, true, false, false, true, true));
 
     // No watch target at all: never present.
-    assert!(!vis(false, false, true, false, true));
+    assert!(!vis(false, false, true, false, false, true));
 }
 
 #[test]
@@ -4061,6 +4196,7 @@ fn recovery_reload_preserves_presentation_gate_and_intent_until_target_lands() {
         true,
         app.playback.file_loaded,
         app.playback.recovering,
+        app.playback.switching_quality,
         true
     ));
 
@@ -4079,6 +4215,7 @@ fn recovery_reload_preserves_presentation_gate_and_intent_until_target_lands() {
         true,
         app.playback.file_loaded,
         app.playback.recovering,
+        app.playback.switching_quality,
         true
     ));
 
@@ -4101,6 +4238,7 @@ fn recovery_reload_preserves_presentation_gate_and_intent_until_target_lands() {
         true,
         app.playback.file_loaded,
         app.playback.recovering,
+        app.playback.switching_quality,
         true
     ));
 
@@ -4142,6 +4280,311 @@ fn recovery_reload_preserves_presentation_gate_and_intent_until_target_lands() {
         true,
         app.playback.file_loaded,
         app.playback.recovering,
+        app.playback.switching_quality,
         true
     ));
+}
+
+#[test]
+fn quality_switch_restore_skips_redundant_confirm_seek_and_keeps_recovery_target() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    let now = crate::streams::resolver::now_unix_secs().unwrap();
+    let mut load = mock_watch("5C_HPTJg5ek", "Switch Latency Test");
+    load.streams.videos = vec![MediaFormat {
+        itag: 399,
+        is_video: true,
+        codec: "av01".into(),
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        bitrate: 4_500_000,
+        content_length: Some(15_000_000),
+        dynamic_range: DynamicRange::Sdr,
+        bit_depth: 8,
+        audio_lang: None,
+        audio_label: None,
+        is_default_audio: false,
+        url: format!(
+            "https://rr1.googlevideo.com/videoplayback?expire={}",
+            now + 3600
+        ),
+    }];
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(load)),
+    });
+    app.drain_messages(&ctx);
+    app.loading_watch = false;
+
+    // Manual quality switch at the current position: the replacement stream is asked to
+    // open at that position (`loadfile <uri> replace -1 start=35.000`), which
+    // `stream_loaded_at` records for the post-load restore logic.
+    app.status.time_pos = 35.0;
+    app.status.duration = 634.57;
+    app.load_stream_quality(
+        QualityMode::Manual {
+            height: 1080,
+            fps: Some(60),
+        },
+        Some(35.0),
+        true,
+        false,
+    );
+    assert_eq!(
+        app.quality,
+        QualityMode::Manual {
+            height: 1080,
+            fps: Some(60)
+        }
+    );
+    assert_eq!(app.stream_loaded_at, Some(35.0));
+
+    // Player-side load completed: `begin_load` + StartFile + FileLoaded arm the restore.
+    // Because the stream was opened exactly at the restore target, ApplyRestore skips the
+    // redundant confirm seek (a demuxer flush + keyframe/exact seek + second
+    // PLAYBACK_RESTART cycle) and arms only the WIN-FP1-001 pending target.
+    app.playback.begin_load(
+        "ytchunk://2".into(),
+        2,
+        PendingRestore {
+            seek_pos: Some(35.0),
+            paused: false,
+        },
+        true,
+        false,
+    );
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 2,
+            path: "ytchunk://2".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://2".into(),
+        },
+    ]);
+    assert!(app.playback.restore.is_none());
+    let pending = app
+        .playback
+        .pending_seek
+        .expect("pending target armed without a confirm seek command");
+    assert_eq!(pending.target, 35.0);
+    assert!(pending.exact);
+
+    // A failure mid-switch still recovers to the recorded target (WIN-FP1-001 policy:
+    // pending target wins over recovery position and stale time_pos).
+    let resume = crate::mpv::state::recovery_restore_position(
+        app.playback.pending_seek.map(|p| p.target),
+        app.playback.recovery_pos,
+        app.status.time_pos,
+    );
+    assert_eq!(resume, Some(35.0));
+
+    // The first PLAYBACK_RESTART at the open position completes the switch without a
+    // second seek cycle: the pending target is satisfied and playback continues.
+    app.status.time_pos = 35.1;
+    app.handle_mpv_signals(&[MpvSignal::PlaybackRestart]);
+    assert!(app.playback.pending_seek.is_none());
+    assert!(!app.playback.switching_quality);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+
+    // Contrast: a restore whose target differs from where the stream opened (a resume
+    // applied to a fresh load from 0, or an audio-only reload without `start=`) still
+    // issues the real restore seek through the exact tracker.
+    app.playback.begin_load(
+        "ytchunk://3".into(),
+        3,
+        PendingRestore {
+            seek_pos: Some(96.0),
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.stream_loaded_at = None;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 3,
+            path: "ytchunk://3".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://3".into(),
+        },
+    ]);
+    assert_eq!(app.playback.pending_seek.map(|p| p.target), Some(96.0));
+}
+
+#[test]
+fn quality_switch_retains_presentation_until_the_new_quality_lands() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Switch Hold Test"))),
+    });
+    app.drain_messages(&ctx);
+    app.loading_watch = false;
+
+    // Playing (frame presented, phase Playing).
+    app.playback.begin_load(
+        "ytchunk://1".into(),
+        1,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.duration = 634.57;
+    app.status.time_pos = 35.0;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://1".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+
+    // Same-video quality switch begins: `file_loaded` is cleared for the replacement
+    // while `switching_quality` keeps the retained last frame presented (the player kept
+    // `has_video_frame` across this reload) instead of the loading thumbnail.
+    app.playback.begin_load(
+        "ytchunk://2".into(),
+        2,
+        PendingRestore {
+            seek_pos: Some(35.0),
+            paused: false,
+        },
+        true,
+        false,
+    );
+    assert_eq!(app.playback.phase, PlaybackPhase::SwitchingQuality);
+    assert!(!app.playback.file_loaded);
+    assert!(super::state::video_texture_visible(
+        false,
+        true,
+        app.playback.file_loaded,
+        app.playback.recovering,
+        app.playback.switching_quality,
+        true
+    ));
+    // Timeline presentation is preserved across the switch: the seek bar keeps showing
+    // the current position/duration of the same video instead of flashing to 0:00.
+    assert_eq!(app.status.time_pos, 35.0);
+    assert_eq!(app.status.duration, 634.57);
+
+    // The replacement lands at the same position: the switch completes and normal
+    // presentation gating resumes.
+    app.stream_loaded_at = Some(35.0);
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 2,
+            path: "ytchunk://2".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://2".into(),
+        },
+    ]);
+    app.handle_mpv_signals(&[MpvSignal::PlaybackRestart]);
+    assert!(!app.playback.switching_quality);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+}
+
+#[test]
+fn abr_starvation_window_survives_recovery_and_downgrades_after_reload_completes() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    let mut load = mock_watch("5C_HPTJg5ek", "Recovery ABR Test");
+    load.streams.videos = vec![
+        MediaFormat {
+            itag: 401,
+            is_video: true,
+            codec: "av01".into(),
+            width: 3840,
+            height: 2160,
+            fps: 60,
+            bitrate: 18_000_000,
+            content_length: Some(50_000_000),
+            dynamic_range: DynamicRange::Sdr,
+            bit_depth: 8,
+            audio_lang: None,
+            audio_label: None,
+            is_default_audio: false,
+            url: "https://rr1.googlevideo.com/videoplayback?sig=SECRET_4K".into(),
+        },
+        MediaFormat {
+            itag: 399,
+            is_video: true,
+            codec: "av01".into(),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate: 4_500_000,
+            content_length: Some(15_000_000),
+            dynamic_range: DynamicRange::Sdr,
+            bit_depth: 8,
+            audio_lang: None,
+            audio_label: None,
+            is_default_audio: false,
+            url: "https://rr1.googlevideo.com/videoplayback?sig=SECRET_1080".into(),
+        },
+    ];
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(load)),
+    });
+    app.drain_messages(&ctx);
+
+    // Auto mode, 4K playing, starved (7 Mbps estimate against an 18 Mbps stream).
+    app.current_video_height = 2160;
+    app.video_bitrate = 18_000_000;
+    app.audio_bitrate = 128_000;
+    app.status.cache_secs = 2.0;
+    app.status.paused = false;
+    app.playback.user_paused = false;
+    app.net_telemetry.est_bps = 7_000_000.0;
+    app.net_telemetry.downloaded_bytes = 2_000_000;
+    let t0 = std::time::Instant::now();
+
+    // Starved while playing: the 2s window arms but nothing fires yet.
+    app.playback.phase = PlaybackPhase::Playing;
+    app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
+    app.evaluate_abr(t0);
+    assert_eq!(app.abr_max_height, None);
+
+    // Sustained poor connectivity fails the reads and playback enters recovery reloads.
+    // Evaluations during Recovering hold decisions (no switch mid-reload)...
+    app.playback.phase = PlaybackPhase::Recovering;
+    app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
+    app.evaluate_abr(t0 + std::time::Duration::from_secs(2));
+    app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
+    app.evaluate_abr(t0 + std::time::Duration::from_secs(3));
+    assert_eq!(app.abr_max_height, None);
+
+    // ...but the starvation window is retained across the reload, so the first
+    // evaluation after it completes (Buffering on the replacement stream) downgrades
+    // immediately instead of restarting the 2s clock and looping recoveries at 4K.
+    app.playback.phase = PlaybackPhase::Buffering;
+    app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
+    app.evaluate_abr(t0 + std::time::Duration::from_secs(4));
+    assert_eq!(app.abr_max_height, Some(1080));
+    assert!(
+        app.abr_note
+            .as_deref()
+            .is_some_and(|n| n.contains("2160p -> 1080p"))
+    );
 }

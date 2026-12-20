@@ -18,6 +18,13 @@ pub struct AbrInputs {
     pub mode: QualityMode,
     pub is_live: bool,
     pub paused: bool,
+    /// FP4.4: true while a same-video recovery reload is in flight (phase `Recovering`).
+    /// The controller holds all decisions but RETAINS its starvation window so that
+    /// sustained poor connectivity which fails reads (slow-drip rotation / idle
+    /// deadlines -> `StreamFailure::Io` -> recovery) still downgrades after the reload
+    /// completes instead of looping same-quality recoveries with a reset window.
+    /// Distinguished from `paused` (a user halt), which invalidates the window.
+    pub recovery_hold: bool,
     pub hw: HwProfile,
     pub current_height: u64,
     pub current_media_bps: u64,
@@ -80,6 +87,17 @@ impl AbrController {
         {
             self.low_since = None;
             self.stable_since = None;
+            return None;
+        }
+        if inputs.recovery_hold {
+            // FP4.4 (sustained poor connectivity): a same-video recovery reload is a
+            // transient machinery state, not evidence of usable network. Hold all
+            // decisions but retain the starvation window — resetting it here let
+            // poor-network playback that fails reads loop same-quality recoveries
+            // indefinitely (the observed "Auto downgrades on some videos but not on
+            // others" inconsistency), because each reload restarted the 2 s window
+            // before the next failure interrupted it again. The first evaluation after
+            // the reload completes can then downgrade immediately.
             return None;
         }
 
@@ -283,6 +301,7 @@ mod tests {
             mode: QualityMode::Auto,
             is_live: false,
             paused: false,
+            recovery_hold: false,
             hw: HwProfile::HwSupported,
             current_height: 2160,
             current_media_bps: 18_128_000,
@@ -323,6 +342,75 @@ mod tests {
         // After >=2s sustained low throughput at 8 Mbps, safety margin (0.78*8M = 6.24M) picks 1080p.
         assert_eq!(
             abr.evaluate(&streams, &low, t0 + Duration::from_secs(3)),
+            Some(AbrDecision::Switch {
+                target_height: 1080,
+                is_upgrade: false,
+                reason: "low network throughput",
+            })
+        );
+    }
+
+    #[test]
+    fn recovery_cycles_retain_the_starvation_window_for_post_recovery_downgrade() {
+        let streams = sample_streams();
+        let t0 = Instant::now();
+        let mut abr = AbrController::new();
+        let mut low = base_inputs();
+        low.est_bps = 6_000_000.0;
+        // Starved while playing: the 2s window arms at t0.
+        assert_eq!(abr.evaluate(&streams, &low, t0), None);
+
+        // FP4.4: sustained poor connectivity fails the reads (slow-drip rotation / idle
+        // deadline -> StreamFailure::Io) and playback enters recovery reloads. Those
+        // evaluations hold decisions...
+        let mut recovering = low.clone();
+        recovering.recovery_hold = true;
+        assert_eq!(
+            abr.evaluate(&streams, &recovering, t0 + Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(
+            abr.evaluate(&streams, &recovering, t0 + Duration::from_secs(4)),
+            None
+        );
+
+        // ...but the window is retained, so the first post-recovery evaluation downgrades
+        // immediately instead of restarting the 2s clock (0.78*6M = 4.68M picks 1080p).
+        assert_eq!(
+            abr.evaluate(&streams, &low, t0 + Duration::from_secs(5)),
+            Some(AbrDecision::Switch {
+                target_height: 1080,
+                is_upgrade: false,
+                reason: "low network throughput",
+            })
+        );
+    }
+
+    #[test]
+    fn user_pause_still_invalidates_the_starvation_window() {
+        let streams = sample_streams();
+        let t0 = Instant::now();
+        let mut abr = AbrController::new();
+        let low = base_inputs();
+        // Window arms at t0.
+        assert_eq!(abr.evaluate(&streams, &low, t0), None);
+
+        // The user pauses: the window resets (a stale starvation start must never fire a
+        // downgrade minutes later after an unpause on a recovered link).
+        let mut paused = low.clone();
+        paused.paused = true;
+        assert_eq!(
+            abr.evaluate(&streams, &paused, t0 + Duration::from_secs(1)),
+            None
+        );
+
+        // Unpause still starved: the window must re-arm from the resume, not from t0.
+        assert_eq!(
+            abr.evaluate(&streams, &low, t0 + Duration::from_secs(5)),
+            None
+        );
+        assert_eq!(
+            abr.evaluate(&streams, &low, t0 + Duration::from_secs(7)),
             Some(AbrDecision::Switch {
                 target_height: 1080,
                 is_upgrade: false,

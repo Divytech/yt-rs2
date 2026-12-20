@@ -359,3 +359,148 @@ rapid seeking FAIL, approximately 4/10 attempts freeze; auto quality adaptation 
 PASS; seek bar temporarily resets during buffering; quality switching causes a noticeable
 temporary freeze; unavailable resolution fallback FAIL. Only the last issue is addressed
 in this phase; preserve all other findings for subsequent phases.
+
+## 11. FP4.3 rapid-seek and timeline retests (2026-12-20)
+
+The user reported (1) rapid seeking intermittently freezing playback on approximately 4 of
+10 attempts, requiring another seek or reopening the video, and (2) the seek bar temporarily
+resetting to an incorrect position during buffering or recovery before returning to the
+intended timestamp. The fixes (commits `c599f51` and `889d633` on `main` after `e624e50`)
+bound the pending-seek in-flight hold (`SEEK_IN_FLIGHT_STALL`, 8 s, re-issued under the
+existing `MAX_SEEK_REISSUES` budget) and preserve the intended timeline through recovery
+reloads plus unavailable `time-pos`/`duration` property updates. Windows runtime
+verification is **PENDING** until the local agent compiles and tests the corrected EXE; do
+not close `WIN-FP4.3-001` or `WIN-FP4.3-002` on Linux test results alone.
+
+Status carry-over from FP4.2: `WIN-FP4.2-001` is **Windows-verified and closed** (the §10
+run); `WIN-FP4.2-002` (the Quality label showing the preference instead of the actual
+stream after rejecting an artificial unavailable request) is **deferred to FP4.5** and is
+not retested here.
+
+Run all cases with `YT_TRACE=1` and capture the trace so `TRACE_SEEK` re-issue evidence is
+available. Use the §3 `aqz-KE-bpKQ` 1080p fixture unless noted.
+
+1. **FP4.3-W01 · Rapid-seek barrage (at least 10 attempts).** Start playback, let it render
+   for ~15 s, then issue at least 10 rapid seek pairs (seek to a forward target, then
+   ~0.3–0.5 s later to a different backward/forward target, mixing directions; vary the
+   dwell between pairs from immediate to ~2 s). Expect: every attempt settles at the latest
+   requested position with moving video; no attempt leaves a frozen frame past ~10 s; the
+   visible clock never lags the last requested target once a pair completes. Record the
+   number of attempts, any freeze longer than 10 s, and the `TRACE_SEEK` lines (expect
+   `action=reached` or bounded `action=retry` after a stall, never an unbounded hold).
+2. **FP4.3-W02 · Seek while buffering.** Begin playback, wait for a buffering state (poor
+   connectivity or the §8 relay), and issue a seek to an unbuffered position during it.
+   Expect: playback resumes automatically when media becomes available, at the requested
+   position; superseded requests do not drag the position back.
+3. **FP4.3-W03 · Paused rapid seeking.** Pause during playback, issue a rapid seek pair,
+   and confirm (a) the pause intent is preserved through the seek window (no unexpected
+   unpause), (b) the latest target lands and the phase returns to Paused, and (c) a
+   subsequent explicit Resume plays from the latest target.
+4. **FP4.3-W04 · Timeline stability during buffering and recovery.** While playing, force a
+   recovery (§8 relay fast-refusal, or disconnect/reconnect Wi-Fi) and seek during the
+   outage. Expect: the seek bar and clock hold the intended timestamp through the reload
+   window — no temporary 00:00 or incorrect-position flash before the intended timestamp
+   returns. Genuine seeks to the very beginning (00:00) and to the end still work and are
+   not clamped.
+5. **FP4.3-W05 · Short playback regression.** Replay a normal 1080p60 fixture for ~60 s
+   after the seek tests: ordinary spaced seeks, pause/resume, genuine EOF completion and
+   queue advancement all still behave as in the §4/§8 passing baselines (the first-frame
+   flash fix from FP4.1 still holds).
+
+Focused regression tests run inside `cargo test --locked` on every platform:
+`stalled_in_flight_seek_is_reissued_under_the_bounded_budget`,
+`eof_hold_semantics_are_unchanged_for_stalled_in_flight_seeks`,
+`rapid_consecutive_seeks_track_latest_target_and_ignore_stale_completion`,
+`paused_rapid_seek_keeps_pause_intent_while_latest_target_settles`,
+`recovery_reload_keeps_intended_timeline_instead_of_resetting_to_zero` and
+`unavailable_timeline_property_updates_preserve_last_known_value` (all negative-verified
+against the pre-fix behavior).
+
+If any rapid-seek freeze still reproduces past the bounded re-issue window, record the
+`TRACE_SEEK` trace and stop: a stall surviving 10 bounded re-issues points at the
+demuxer/stream layer and is a documented FP4.4 candidate — do not expand this phase.
+
+## 12. FP4.4 quality-switch latency and ABR recovery retests (2026-12-20)
+
+Two commits on top of `e624e50`: `00bbb56` (quality-switch interruption: retained last
+frame + timeline across a same-video switch, and the redundant exact restore seek after
+the `loadfile start=` open is skipped when the stream was opened at the restore target)
+and `11f462d` (ABR starvation window retained across `Recovering`-phase reloads so poor
+connectivity that fails reads downgrades after the reload instead of looping
+same-quality recoveries). All measurements below are **matched before/after**: run each
+case once on the previous verified FP4.3-only EXE (
+`dist/windows-fp43-e624e50/yt-rs.exe`, SHA-256
+`d65eb27d7ba18fb2177ffb1aff4c24552bd7a74d0c54fb4f0f779afd9a981eb6`)
+and once on the freshly built merged FP4.3+FP4.4 EXE, on the same machine, display,
+power plan, network path and fixtures, and record both numbers. **No improvement may be
+claimed without the measured pair.** Windows runtime verification is PENDING until
+these run; WIN-FP4.4-001 and WIN-FP4.4-002 stay open until then.
+
+1. **FP4.4-W01 · Matched quality-switch latency (before/after).** Signed-out portable
+   profile, `YT_TRACE=1`, the §3 `aqz-KE-bpKQ` fixture. Start playback at 35s in Auto
+   (or `YT_QUALITY=2160p60`), then run the benchmark switch steps
+   `YT_BENCH="openvid:10:aqz-KE-bpKQ,switch:40:1080p,switch:70:2160p"`. Record every
+   `BENCH_SETTLED op=switch` `latency_ms` line from the trace, plus what the viewport
+   shows during the gap (frame retained vs loading thumbnail). Expect on the new EXE:
+   both switches settle at the requested quality at the current position (Stats for
+   Nerds confirms 1920x1080 / 3840x2160), the last frame stays presented through the
+   switch (no thumbnail, no "Loading..." overlay, no 0:00 clock flash), and the measured
+   `latency_ms` pair shows the new EXE at or below the previous EXE under the same
+   conditions. Record the raw numbers; do not close on a single run.
+2. **FP4.4-W02 · Controlled bandwidth reduction and downgrade (before/after).** On the
+   4K fixture in Auto with Stats for Nerds visible, throttle the connection to roughly
+   3–5 Mbps for 90s (use the same mechanism for both EXEs: e.g. the test relay used by
+   §8, a local rate-limiting proxy, or Windows hotspot/second-adapter throttling —
+   whatever is used must be identical for both runs). Expect: Auto downgrades from
+   2160p to a sustainable tier (the `abr_note` line and the Stats resolution show it),
+   playback continues with at most bounded rebuffering, and at most two downgrades
+   during the window (no oscillation). On the previous EXE, record how often the
+   downgrade does not happen within 90s of sustained starvation (the reported
+   inconsistency). Then restore full bandwidth and confirm no quality changes occur for
+   at least 40s (upgrade hysteresis intact).
+3. **FP4.4-W03 · Bandwidth reduction that fails reads (the recovery path).** Same
+   fixture; apply a hard interruption long enough to trigger a recovery reload (the
+   §8 13s relay blackout is suitable) while playback is starved. Expect on the new EXE:
+   after the reload completes, the ABR downgrade lands within the next evaluation
+   (about 1–2s, `abr_note` visible) instead of another same-quality recovery cycle;
+   recovery attempt counts stay within MAX_RECOVERIES, and position/pause intent are
+   preserved across the reload (existing WIN-FP1 expectations unchanged).
+4. **FP4.4-W04 · Manual quality switch preserves position and pause intent.** Pause the
+   video at a known position (e.g. 2:00), switch quality manually (2160p -> 1080p ->
+   720p), and confirm: the player stays paused, the clock stays at the same position
+   through the switch, and the first presented frame after explicit Resume is at that
+   position in the new quality. Repeat once while playing. Expect the retained-frame
+   presentation (no loading thumbnail) in both cases.
+5. **FP4.4-W05 · Stable 4K60 regression (unchanged performance).** Re-run the §4 60s
+   4K60 window on the new EXE under the same conditions as the recorded baseline
+   (BENCHMARKS.md 2026-12-19: 59.7 render FPS, zero rebuffers, zero decoder drops at
+   3840x2160 AV1). Expect the same steady-state numbers within run-to-run variance:
+   the switch-path changes must not affect sustained decode/render performance or RAM.
+6. **FP4.4-W06 · Seek and presentation regression (FP4.3/FP4.1 preservation).** On the
+   new EXE, repeat the FP4.1 spaced and rapid seek pair, one Wi-Fi reconnect while
+   playing, and one paused recovery with explicit Resume. Expect the existing verified
+   behavior: no first-frame flash, the last frame retained during recovery, rapid seeks
+   settle at the latest target, and the queue/resume flow still starts at the saved
+   position.
+
+Focused regression tests run inside `cargo test --locked` on every platform:
+`restore_seek_skippable_only_for_the_position_the_stream_opened_at`,
+`restore_seek_skippable_requires_both_positions_finite_and_within_half_second`,
+`recovery_cycles_retain_the_starvation_window_for_post_recovery_downgrade`,
+`user_pause_still_invalidates_the_starvation_window`,
+`quality_switch_restore_skips_redundant_confirm_seek_and_keeps_recovery_target`,
+`quality_switch_retains_presentation_until_the_new_quality_lands`,
+`abr_starvation_window_survives_recovery_and_downgrades_after_reload_completes`
+(all negative-verified against the pre-fix behavior).
+
+### FP4.3 record note
+
+The actual FP4.3 Windows run passed 10/10 normal rapid seek pairs, buffering and paused
+seeking, edge seeks, first-frame guard and 4K60. Its controlled relay showed a 200s →
+79.35s → 200s timeline rollback (~10s), not a 00:00 reset. The user separately passed
+the requested physical Wi-Fi recovery check. WIN-FP4.3-002 remains open; retest it
+on the merged executable. FP4.4-W06 covers the remaining seek/presentation guards.
+
+### Integrated FP4.3 + FP4.4 verification
+
+Use the merged candidate only after all Windows build gates pass. The primary comparison for FP4.4 is the verified FP4.3-only EXE above; the FP4.2-only EXE is a historical comparison if the former is unavailable (label that comparison as confounded by FP4.3). Run §11 W01–W04 and §12 W01–W05 once on the integrated build; combine overlapping regressions (§11 W05/§12 W06) into one check, rather than re-running them twice. Check genuine beginning/end seeks, queue/resume, no premature opening frame, accurate time and effective quality, pause intent, same-video reloads, and a slow/stalled restore path after skipping the redundant seek. If the controlled recovery still rolls back the timeline, preserve the earlier and new failures separately from the user's passing physical Wi-Fi check. Retain latency measurements and ABR downgrade/upgrade evidence; do not assume the independent branches' pass results are valid on the merged executable.

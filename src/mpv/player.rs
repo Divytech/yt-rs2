@@ -30,7 +30,8 @@ use super::ffi::{
 };
 use super::state::{
     AudioDeviceEntry, BufferedRange, EndReason, MpvSignal, PendingSeek, PlaybackStatus,
-    SeekDecision, ToneMapping, evaluate_seek, presentation_hold_released,
+    SeekDecision, ToneMapping, evaluate_seek, observed_timeline_value, presentation_hold_released,
+    reload_timeline,
 };
 
 const OBS_PAUSE: u64 = 1;
@@ -438,11 +439,15 @@ impl MpvPlayer {
         is_live: bool,
         start_pos: Option<f64>,
         retain_frame: bool,
+        keep_timeline: bool,
     ) -> Result<(String, u64), String> {
         let stream_epoch = self.streams.bump_epoch();
         // FP4.1: a recovery reload of the same video keeps presenting the last valid frame
         // (the render hold below keeps it in the FBO); any other load returns to the loading
         // presentation until the frame at the intended position renders.
+        // FP4.4: a same-video quality switch also retains the last frame (the replacement is
+        // the same video), so the viewport briefly freezes on the old quality instead of
+        // tearing down to the loading thumbnail; only a genuinely new video resets it.
         if !retain_frame {
             self.has_video_frame = false;
         }
@@ -456,10 +461,22 @@ impl MpvPlayer {
         self.hold_saw_restart = false;
         self.hold_armed_at = Instant::now();
         self.observed.buffered_ranges.clear();
-        self.observed.time_pos = 0.0;
-        self.observed.duration = 0.0;
-        self.observed.width = 0;
-        self.observed.height = 0;
+        // FP4.3/FP4.4: same-video recovery and quality switches keep the intended
+        // timeline (the restore target when known, otherwise the last position).
+        // Fresh videos reset it. Quality switches additionally retain the dimensions
+        // so the existing video presentation does not change aspect during reload.
+        let (keep_pos, keep_dur) = reload_timeline(
+            start_pos,
+            retain_frame || keep_timeline,
+            self.observed.time_pos,
+            self.observed.duration,
+        );
+        self.observed.time_pos = keep_pos;
+        self.observed.duration = keep_dur;
+        if !keep_timeline {
+            self.observed.width = 0;
+            self.observed.height = 0;
+        }
         self.observed.eof_reached = false;
         self.active_seek_reply_id = None;
         self.seek_abandoned = false;
@@ -1179,10 +1196,14 @@ impl MpvPlayer {
                 }
             }
             OBS_TIME_POS => {
-                self.observed.time_pos = f64_val().unwrap_or(0.0);
+                // FP4.3: `time-pos` becomes unavailable (null payload) while a file reloads;
+                // keep the last known position instead of resetting the timeline to 0.
+                self.observed.time_pos = observed_timeline_value(self.observed.time_pos, f64_val());
             }
             OBS_DURATION => {
-                self.observed.duration = f64_val().unwrap_or(0.0);
+                // FP4.3: same policy for `duration` — an unavailable update keeps the last
+                // known value so the seek bar stays seekable through recovery reloads.
+                self.observed.duration = observed_timeline_value(self.observed.duration, f64_val());
             }
             OBS_CACHE_SECS => {
                 self.observed.cache_secs = f64_val().unwrap_or(0.0);
@@ -1508,6 +1529,14 @@ impl MpvPlayer {
 
     pub fn shutdown(&mut self, gl: Option<&glow::Context>) {
         self.core.shutdown(gl);
+    }
+
+    /// FP4.4: the effective `loadfile` per-file `start=` position for this load — the
+    /// caller records it so the post-load restore logic can recognize a stream that was
+    /// already opened at the restore target ([`crate::mpv::state::restore_seek_skippable`]).
+    /// Mirrors the validity filter of [`Self::loadfile_args`].
+    pub fn effective_start_pos(start_pos: Option<f64>) -> Option<f64> {
+        start_pos.filter(|p| p.is_finite() && *p > 0.0)
     }
 
     /// Builds the NULL-terminated `mpv_command` argv for `loadfile`.

@@ -517,3 +517,125 @@ Only the case 7 display mismatch needs manual confirmation. Use the staged EXE t
 Windows formatting, Clippy with warnings denied and all five focused tests passed. [Focused tests](target/windows-fp42-6e2cad1/focused-tests.log)
 
 **VERDICT: FAIL** for full FP4.2 acceptance because the effective-quality label is incorrect after rejection. The carried-over fallback itself passed.
+
+
+## FP4.3 Windows runtime results
+
+Windows 11 26H2 x64 build 26300.10253. `git pull --ff-only` was current at `e624e500374ae0c31b81bb39e64ded343baef933`. The tested worktree included the existing FP4.3 corrections. The 79 tracked build inputs fingerprint was `74e8abd948485bf70ddcc16e873ce4b4268f2463ab2282fe75a1137bcdc1634f`.
+
+Fresh `cargo build --release --locked` exited 0 in 242.02s with zero warnings. The [tested EXE](dist/windows-fp43-e624e50/yt-rs.exe) is 17,427,456 bytes, SHA-256 `d65eb27d7ba18fb2177ffb1aff4c24552bd7a74d0c54fb4f0f779afd9a981eb6`. It matched the fresh Cargo output and used the pinned libmpv DLL. [Build log](target/windows-fp43-e624e50/build.log)
+
+The test used isolated signed-out profiles, the public Big Buck Bunny 60 FPS fixture and window-only recordings with wall timestamps. Seek-to-playing latency is from the final seek command to the first of two advancing Playing samples with rendered frames near the target. Samples are roughly one second apart, so this is an observed latency rather than a frame-exact measurement. Frame sheets corroborate movement. Network cases use process-local relays to throttle media or refuse connections. They do not change system Wi-Fi.
+
+| Case | Result | Expected and observed |
+| --- | --- | --- |
+| 1. Ten rapid seek pairs during normal playback | **PASS** | 10/10 reached the latest target and moved. Each pair was issued about 0.4s apart. Observed latency 0.60-2.14s, median 1.54s. No freeze over 10s and no seek re-issue in these ten attempts. Per-pair figures below. [Visible progression](target/windows-fp43-e624e50/normal/moving-pairs.png), [trace](target/windows-fp43-e624e50/normal/trace.log) |
+| 2. Rapid seek while buffering | **PASS** | The first setup sought before the buffer emptied. The adjusted run confirmed Buffering at 113.53s before the 175s then 130s pair. Video moved at 130.37s and 131.38s after throttle release. Observed 7.62s from the final seek; reached 150.43s by the last trace sample. [Frames](target/windows-fp43-e624e50/buffering-confirm/buffered-seek.png), [trace](target/windows-fp43-e624e50/buffering-confirm/trace.log) |
+| 3. Seek while paused, then resume | **PASS** | Paused at 57.37s, then sought to 155s and 55s. The final target settled at 55.00s within 0.71s, held still for about 21s and resumed only on explicit Resume. The first confirmed Playing sample was at 56.02s, about 1.01s after Resume. Close reported 69.98s. [Frames](target/windows-fp43-e624e50/paused/paused-resume.png), [trace](target/windows-fp43-e624e50/paused/trace.log) |
+| 4. Seek bar stability in buffering and recovery | **FAIL** | During buffering the seek bar held the 130s target. During fast-refusal recovery the bar reached 200s, then dropped to 79.35s before returning to 200s. The wrong thumb location persisted for about 10.0s across 320 captured frames. There was no 00:00 reset in the checked recovery interval. Playback eventually moved from 200.47s to 201.47s, with 15.90s observed seek-to-playing including the media interruption. [Frames](target/windows-fp43-e624e50/recovery/visual.png), [wrong clock](target/windows-fp43-e624e50/recovery/recovering-frame.png), [visible bar samples](target/windows-fp43-e624e50/recovery/visible-timeline.csv), [trace](target/windows-fp43-e624e50/recovery/trace.log) |
+| 5. Genuine beginning and near-end seeks | **PASS** | The seek to zero displayed 00:00 and reached the real opening frames. First advancing samples were 1.18s and 2.17s, latency 1.24s. The 632.10s seek rendered the final scene, with advancing samples at 633.18s and 634.20s, latency 1.61s. Video ended at 634.57s and history saved completion. [Frames](target/windows-fp43-e624e50/edges/beginning-end.png), [trace](target/windows-fp43-e624e50/edges/trace.log), [history](target/windows-fp43-e624e50/edges/result.json) |
+| 6. First-frame flash guard | **PASS** | No opening title frame was seen on the sampled rapid, paused, buffered and recovery transitions. A matching check using the intentional zero-seek title frames found zero matches in 6,271 other captured frames. The recovery did show a wrong earlier scene around 79s, tracked in test 4. The recordings cannot rule out events shorter than their roughly 32-38ms sampling interval. [Frame comparison](target/windows-fp43-e624e50/flash-check.log), [recovery frames](target/windows-fp43-e624e50/recovery/visual.png) |
+| 7. Short 4K60 playback regression | **PASS** | 3840x2160 AV1 at a 60 FPS source cadence with `d3d11va-copy`. Decoded playback advanced from 35.50s to 75.77s, sustained through the 76.00s close. Zero rebuffer events. [Visual evidence](target/windows-fp43-e624e50/4k/visual.png), [trace](target/windows-fp43-e624e50/4k/trace.log) |
+
+### Normal-playback pair results
+
+| Pair | First target s | Latest target s | Advancing decoded positions s | Latency s | Result |
+| --- | ---: | ---: | --- | ---: | --- |
+| 1 | 85 | 55 | 56.00 then 57.00 | 2.143 | PASS |
+| 2 | 25 | 100 | 100.37 then 101.37 | 1.365 | PASS |
+| 3 | 146 | 110 | 111.00 then 112.00 | 1.548 | PASS |
+| 4 | 75 | 132 | 132.42 then 133.43 | 0.604 | PASS |
+| 5 | 185 | 160 | 160.45 then 161.45 | 1.729 | PASS |
+| 6 | 115 | 176 | 176.13 then 177.13 | 0.951 | PASS |
+| 7 | 229 | 206 | 206.55 then 207.53 | 1.300 | PASS |
+| 8 | 150 | 215 | 215.92 then 216.92 | 1.541 | PASS |
+| 9 | 265 | 236 | 236.17 then 237.17 | 1.802 | PASS |
+| 10 | 201 | 250 | 250.98 then 252.02 | 1.922 | PASS |
+
+### Network delivery and application state
+
+The throttled case entered Buffering with an empty cache. The final seek resumed after bandwidth was restored, with no need for another user seek. In the fast-refusal case the relay closed four live media tunnels and refused 47 connection attempts for about 13s. Seven media connections opened after restoration. The outage explains the delay in delivery in that run. The clock and thumb still displayed an incorrect earlier position after the application had accepted the 200s target. That is a confirmed application-state symptom. Its remaining cause was not diagnosed in this testing pass. The live runs did not leave an ordinary seek latched through the bounded retry budget. The focused tests exercised the in-flight retry and timeline retention logic separately. [Throttle log](target/windows-fp43-e624e50/buffering-confirm/result.json), [refusal log](target/windows-fp43-e624e50/recovery/result.json), [focused tests](target/windows-fp43-e624e50/focused-tests.log)
+
+### Manual verification still needed
+
+Only the recovery timeline rollback needs manual follow-up. In the staged EXE, play Big Buck Bunny, interrupt Wi-Fi while playing, seek forward to about 07:20 and quickly back to 03:20, then reconnect. Once the clock acknowledges 03:20, watch whether the thumb or clock jumps to an earlier time before playback resumes. The relay capture showed 01:19 for about ten seconds. No user-manual result on this build was supplied.
+
+**VERDICT: FAIL** for FP4.3 overall because the timeline rollback remains. The ten normal-playback pairs, buffering and paused recovery, edge seeks, first-frame guard and 4K60 guard passed in this run.
+
+## FP4.3 user-manual recovery follow-up (2026-12-20)
+
+The user reported **PASS** on the staged FP4.3 EXE (`dist/windows-fp43-e624e50/yt-rs.exe`) for the requested physical Wi-Fi recovery check: play a long video, disconnect Wi-Fi, seek to 7:20 and then quickly back to 3:20, reconnect and observe the seek bar. The user did not reproduce the earlier-position rollback. This is a user-reported result, not an independently measured trace. The agent's separate controlled relay test above did reproduce the 200s → 79.35s → 200s rollback for about 10s. WIN-FP4.3-002 remains open for that case. The agent's ten normal rapid-seek pairs passed (10/10); do not attribute that pass to a manual ten-pair run.
+
+**VERDICT: PASS** for the requested manual scenario; **FAIL** for full agent FP4.3 acceptance (controlled rollback).
+
+## FP4.3 + FP4.4 integration candidate (pre-verification record)
+
+No merged-build Windows tests have been run. The FP4.3 agent results and separate user-manual follow-up above apply only to the earlier tested FP4.3 build. FP4.4's original Linux build excluded FP4.3; neither independent build proves the integrated candidate. Run the combined plan and append fresh evidence (do not overwrite the previous outcomes).
+
+## Integrated FP4.3 and FP4.4 Windows verification (2026-12-20)
+
+Tested both merged patches over Git base `e624e500374ae0c31b81bb39e64ded343baef933`. The working tree included six merged Rust paths and existing documentation changes. Its 79 build inputs hashed to `d67ed784041fecb5038413a75232cb8fc7527f5faccd5f4c11820eb60dd69499` using sorted Git paths, each followed by NUL and the raw SHA-256 of the file. Cargo manifests and lockfile matched the base. Formatting, locked all-target check, locked all-target Clippy with warnings denied, and all 212 Windows tests passed. Locked release compilation passed in 226.75s. The fresh staged copy is 17,428,480 bytes, matches the Cargo output, and hashes to `ebff86ac7f774ec68dd470b96b96f33e82fe295700b5588f24d845b716cc58c6`. The pinned `libmpv-2.dll` SHA-256 is `0cdea144d82472c0fa7b74e6184d30cbea123d2bcad9f4f8dec9bded4fccb62a`. [Fresh EXE](dist/windows-fp43-fp44-merged-e624e50/yt-rs.exe), [gate log](target/windows-fp43-fp44-merged-e624e50/gates.log), [staging log](target/windows-fp43-fp44-merged-e624e50/staging.log)
+
+The agent used isolated signed-out portable profiles and public video fixtures. Interruptions and throttling applied to the test process's media tunnels. The three initial FP4.3 runners overlapped, so the recovery timings include upstream and host contention in this test. Quality comparisons and the steady measurement use serial players. No new user-manual result was supplied for the merged executable. The prior user Wi-Fi PASS remains recorded above for the FP4.3-only build.
+
+### FP4.3 seek stability
+
+| Test | Result | Expected and observed behavior |
+| --- | --- | --- |
+| Ten ordinary rapid seek pairs | FAIL | All should decode and advance from the latest target. Nine did so in 0.71–2.31s. The sixth pair, 115s then 176s, jumped to 185.07s, advanced from there and recorded zero CDN retries or rebuffering. [Trace](target/windows-fp43-fp44-merged-e624e50/normal/trace.log), [frames](target/windows-fp43-fp44-merged-e624e50/normal/wrong-seek.png) |
+| Rapid seeks while actually buffering | PASS | With an empty cache and a visible stall at 37.87s, the serial repeat issued 155s then 110s, 0.449s apart. The clock held 110s until media recovered. After one automatic retry, moving samples advanced from 110.93s to 111.93s without another manual input, 9.43s after the last seek and about 7.2s after bandwidth restoration. The first attempt had an upstream HTTP 403 after the 110s request and was superseded by another pair. That run advanced from its new 130s target after throughput returned and closed cleanly. [Serial trace](target/windows-fp43-fp44-merged-e624e50/buffering-isolated/trace.log), [serial frames](target/windows-fp43-fp44-merged-e624e50/buffering-isolated/buffered-seek.png), [first trace](target/windows-fp43-fp44-merged-e624e50/buffering-confirm/trace.log) |
+| Rapid paused seeks | PASS | After Pause, 155s then 55s settled at 55.00s in 3.71s and stayed there through Resume. The first confirmed moving sample came 1.00s after Resume at 56.00s, followed by 57.00s. The scene also advanced in the recording. The session had already been recovering from an upstream stream error when the pause was requested. [Trace](target/windows-fp43-fp44-merged-e624e50/paused/trace.log), [frames](target/windows-fp43-fp44-merged-e624e50/paused/pause-intent.png) |
+| Fast-refusal recovery timeline | FAIL | After the 440s then 200s pair, the clock and thumb should hold 200s until playback resumes. Both instead rolled back to 68.18s (01:08) for about 14s before returning to 200s. The 13.01s refusal reset six live media tunnels and refused 34 new attempts. Playback did resume without another seek at decoded positions 200.80s then 201.80s, 26.20s after the final seek. The outage explains missing media delivery. The earlier displayed time and scene remain incorrect even though the recovery target stayed 200s. [Frames](target/windows-fp43-fp44-merged-e624e50/recovery/recovery-evidence.png), [trace](target/windows-fp43-fp44-merged-e624e50/recovery/trace.log), [relay](target/windows-fp43-fp44-merged-e624e50/recovery/result.json) |
+| Genuine seek to zero and near EOF | PASS | Zero reached 0.03s with three earlier command reissues while recovering. Moving samples at 0.78s and 1.78s arrived after 9.17s. The 632.10s seek reached 632.12s, with moving samples at 632.98s then 633.98s after 6.12s. The video completed at 634.58s. [Trace](target/windows-fp43-fp44-merged-e624e50/edges/trace.log), [frames](target/windows-fp43-fp44-merged-e624e50/edges/edge-seeks.png) |
+
+| Pair | First then latest target (s) | First two advancing positions (s) | Latency to first confirmed moving sample (s) |
+| --- | --- | --- | ---: |
+| 1 | 85 then 55 | 55.07, 56.07 | 0.714 |
+| 2 | 25 then 100 | 100.88, 101.88 | 1.806 |
+| 3 | 146 then 110 | 110.67, 111.67 | 1.005 |
+| 4 | 75 then 132 | 132.95, 133.95 | 1.118 |
+| 5 | 185 then 160 | 160.83, 161.85 | 2.306 |
+| 6 | 115 then 176 | 185.87, 186.87 (wrong position) | 1.399 |
+| 7 | 229 then 206 | 207.02, 208.02 | 1.499 |
+| 8 | 150 then 215 | 216.23, 217.23 | 1.582 |
+| 9 | 265 then 236 | 236.70, 237.70 | 1.802 |
+| 10 | 201 then 250 | 250.45, 251.45 | 0.852 |
+
+In the serial buffered seek repeat, playback advanced at 60 FPS to 124.98s. The trace and screen capture stopped at about 68.5s of wall time, before the scheduled close, while the process and relay were still alive. The harness terminated the process at 100.17s. The post-recovery responsiveness observation is **UNTESTED** beyond the last captured movement, with an occlusion or capture issue and an app hang both unconfirmed. The buffered seek itself had already completed. [Evidence and harness timeout](target/windows-fp43-fp44-merged-e624e50/buffering-isolated/result.json)
+
+### FP4.4 quality switching
+
+| Test | Result | Expected and observed behavior |
+| --- | --- | --- |
+| Switch down to 1080p and back to 2160p while playing | PASS | In two matched comparisons, the merged EXE returned moving video at both decoded resolutions and resumed near the selection position. The measured merged decoded positions were 39.95s and 54.97s from 39.77s and 52.77s, then 56.87s and 76.55s from 56.67s and 74.12s. [Timings and traces](BENCHMARKS.md#manual-quality-switch-latency) |
+| Switch latency compared with FP4.3-only | FAIL | The plan expects both directions to be at or below the baseline. The 1080p transitions improved from 9.90s to 6.16s and from 6.86s to 4.72s. Sustained 2160p return instead rose from 10.40s to 13.91s and from 12.59s to 20.45s. Both merged 4K returns rebuffered. Live delivery varied throughout the comparisons. The second original merged attempt did not establish startup video and was replaced with the extended-startup pair. [Benchmark methodology and raw timings](BENCHMARKS.md#manual-quality-switch-latency) |
+| Retained frame and timeline while switching | PASS | The merged EXE retained the last video scene through both switch pairs. The clock and thumb continued from the selection positions. The sampled merged windows showed no loading thumbnail, black viewport or opening-title frame. Both baseline runs displayed the loading thumbnail. [Baseline frames](target/windows-fp43-fp44-merged-e624e50/baseline-switch-margin/extended-switches.png), [merged frames](target/windows-fp43-fp44-merged-e624e50/merged-switch-margin/extended-switches.png) |
+| Pause, switch to 1080p during recovery, and explicitly resume | FAIL | The expected behavior is a fixed position while paused and moving 1080p video after Resume. The merged EXE was recovering after an upstream HTTP 403 and held the 37.15s scene during the switch. After Resume, it remained in `Switching quality` at 37.15s, with zero decoded dimensions and no motion, for the remaining 16s. The matched baseline held at 51.17s and advanced at 1080p 1.01s after Resume. Their pre-switch recovery states differed. The original merged paused attempt had no startup video. [Merged frames](target/windows-fp43-fp44-merged-e624e50/merged-switch-paused-margin/pause-switch.png), [merged trace](target/windows-fp43-fp44-merged-e624e50/merged-switch-paused-margin/trace.log), [baseline trace](target/windows-fp43-fp44-merged-e624e50/baseline-switch-paused-margin/trace.log) |
+| Pause and switch during steady playback | UNTESTED | The merged trials had no decoded startup video or had already entered recovery before Pause. The clean paused-switch case still needs a stable starting stream. |
+
+### FP4.4 Automatic quality and fixed-quality control
+
+| Test | Result | Expected and observed behavior |
+| --- | --- | --- |
+| Auto downgrade under sustained cap from moving 4K60 | UNTESTED | The timed SDR pair selected 1080p before the 4 Mbps cap began. In the HDR repeat, both EXEs decoded an initial 4K frame, then lowered quality before steady moving 4K was established. The cap trigger expired without imposing a limit. [Measured rates, buffer and tier changes](BENCHMARKS.md#auto-quality-and-controlled-media-delivery) |
+| Stability on restored bandwidth | PASS | Both timed SDR runs continued at 1080p for more than 46s with about 30s of buffer after cap removal. There were no further stalls or quality changes in that interval. Upgrade hysteresis under a measured surplus from established 4K remains unproven. [Metrics](BENCHMARKS.md#auto-quality-and-controlled-media-delivery) |
+| Auto downgrade shortly after a recovery reload | UNTESTED | The first merged refusal test was already stuck in startup recovery after HTTP 403 and received no media after the relay reopened. The alternate baseline established 4K, downgraded during the initial cap, and entered two recovery attempts after refusal without reaching moving video before it closed. The alternate merged run lowered quality before establishing moving 4K, so its refusal trigger never fired. These runs do not establish whether the starvation history survives a completed reload. [Baseline refusal](target/windows-fp43-fp44-merged-e624e50/baseline-abr-refusal-triggered/evaluation.json), [merged refusal](target/windows-fp43-fp44-merged-e624e50/merged-abr-refusal-triggered/result.json) |
+| Manual 2160p stays outside Auto adaptation | UNTESTED | Both manual 2160p60 trials opened a 1080p H.264 HLS stream and reported ABR off. The timed SDR cap averaged 3.39 Mbps and produced 8.1s of rebuffering at 1080p. The HDR cap trigger never fired. No already-playing manual 4K stream was available for the capped control. [SDR metrics](target/windows-fp43-fp44-merged-e624e50/merged-abr-manual/evaluation.json), [HDR trace](target/windows-fp43-fp44-merged-e624e50/merged-abr-manual-triggered/trace.log) |
+
+### Shared regression checks
+
+| Test | Result | Expected and observed behavior |
+| --- | --- | --- |
+| Opening-frame flash during recovery and quality switching | PASS | In the captured 13s refusal and two matched merged switch pairs, the sampled video region showed no video-opening title frame, black viewport or loading thumbnail. The sampling interval was about 30–31ms. During the refusal, an unrelated earlier scene appeared along with the confirmed 01:08 timeline rollback. That continuity defect remains a failure above. [Recovery frames](target/windows-fp43-fp44-merged-e624e50/recovery/recovery-evidence.png), [switch frames](target/windows-fp43-fp44-merged-e624e50/merged-switch-margin/extended-switches.png) |
+| Genuine EOF, automatic queue advance and saved resume | PASS | The initial `Me at the zoo` fixture completed and selected queued `Big Buck Bunny` automatically. The original chunked run recorded completion and queue index 0, but capture and trace stopped during successor loading. In the native HTTPS repeat the queued video began actual 1920x1080 AV1 decoding at the saved 96.00s and advanced past 119s. [First run](target/windows-fp43-fp44-merged-e624e50/shared-queue/result.json), [native trace](target/windows-fp43-fp44-merged-e624e50/shared-queue-native/trace.log) |
+| FP4.2 playback fallback and preference restoration | PASS | The portable profile retained `manual:2160p`. Its queued 1080p-max fixture decoded at 1920x1080 AV1 and advanced from 96.25s to 151.50s. Opening the separate 4K-capable video then yielded 3840x2160 AV1 and visible advancement at the restored 2160p preference. The 4K clip is 25 FPS. It later buffered and the harness timed out before a clean close. The quality restoration had already occurred. [Native frames](target/windows-fp43-fp44-merged-e624e50/shared-queue-native/queue-resume-restore.png), [trace](target/windows-fp43-fp44-merged-e624e50/shared-queue-native/trace.log), [native result](target/windows-fp43-fp44-merged-e624e50/shared-queue-native/result.json) |
+| Stable 4K60 AV1 with VSync | PASS | The initial HDR attempt started 1080p HLS. The SDR native HTTPS retry qualified on Windows 11 `26300.10253`, 1920x1200 at 60 Hz, Balanced on battery, without concurrent compilation. It advanced from 49.90s to 110.15s in a 60.26s window at 3840x2160 AV1, 59.84 render FPS, 59.88 UI FPS, 9 renderer drops and 0 decoder drops, 3.61% CPU and 463.7 MiB mean working set. There were zero in-window rebuffers. [Metrics and environment](BENCHMARKS.md#shared-60-second-4k60-check) |
+
+### Failed or inconclusive cases for manual verification
+
+1. Play `aqz-KE-bpKQ` at 1080p60. From around 02:50 seek to 01:55 then to 02:56 about 0.4s apart. Verify that moving video starts at the final position. The wrong-target run advanced from about 03:05.
+2. Interrupt Wi-Fi while playing and seek to 07:20 then quickly back to 03:20. Reconnect. Watch for an earlier scene and thumb rollback to about 01:08 after the clock first accepts 03:20. After movement resumes, continue watching for another stall.
+3. From stable 4K60, switch to 1080p and back to 2160p using both EXEs under similar network conditions. Time sustained motion at the decoded size. Repeat while paused, first from a stable stream and then during a recovery, and verify moving 1080p only after explicit Resume.
+4. With confirmed moving 4K60 in Auto, apply approximately 4 Mbps for up to 90s, restore full bandwidth, and watch the decoded tier and buffer for at least 40s. Repeat with a brief refusal during starvation and with 2160p manually selected. Record the first decoded quality after recovery and any fallback notice.
+
+**VERDICT: FAIL** for FP4.3 acceptance due to the wrong final seek position and controlled timeline rollback. **VERDICT: FAIL** for FP4.4 acceptance due to the slower 4K return, failed paused recovery switch and open Auto verification gaps.

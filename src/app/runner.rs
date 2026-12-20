@@ -927,12 +927,16 @@ impl eframe::App for YtApp {
 
         // FP4.1: gate the shared GL texture on the presentation policy (loading
         // presentation during a video switch, retained last frame during recovery).
+        // FP4.4: a same-video quality switch also retains the last frame (the player
+        // kept `has_video_frame` across the reload) so the switch freezes briefly on
+        // the old quality instead of tearing down to the loading thumbnail.
         let show_video_tex = video_visible
             && super::state::video_texture_visible(
                 self.loading_watch,
                 self.watch.is_some(),
                 self.playback.file_loaded,
                 self.playback.recovering,
+                self.playback.switching_quality,
                 self.mpv.as_ref().is_some_and(|m| m.has_video_frame()),
             );
         let tex_id = if show_video_tex {
