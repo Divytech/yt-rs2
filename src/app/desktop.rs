@@ -327,46 +327,84 @@ impl YtApp {
             return;
         }
         if self.current_route().watch_id().is_some() {
-            if !self.global_cfg.desktop.reduced_motion
-                && !self.desktop.pip_open
-                && let Some(from) = ctx
-                    .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("last-watch-stage-rect")))
-            {
-                let content = ctx.content_rect();
-                let to = if self.desktop.audio_only {
-                    ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("audio-mini-last-rect")))
-                        .unwrap_or_else(|| {
-                            egui::Rect::from_min_size(
-                                egui::pos2(content.right() - 292.0, content.bottom() - 102.0),
-                                vec2(292.0, 82.0),
+            if !self.global_cfg.desktop.reduced_motion && !self.desktop.pip_open {
+                // If interrupting an incoming morph mid-flight, start from its live rect/radius.
+                let interrupted = self.morph_seed.take().and_then(|m| {
+                    let elapsed = m.started.elapsed().as_secs_f32();
+                    if elapsed >= m.duration {
+                        return None;
+                    }
+                    let (_, t) = crate::ui::morph_progress(elapsed, m.duration);
+                    let watch_rect = ctx.data(|d| {
+                        d.get_temp::<egui::Rect>(egui::Id::unique("last-watch-stage-rect"))
+                    })?;
+                    let cur = egui::Rect::from_min_max(
+                        egui::pos2(
+                            m.from.min.x + (watch_rect.min.x - m.from.min.x) * t,
+                            m.from.min.y + (watch_rect.min.y - m.from.min.y) * t,
+                        ),
+                        egui::pos2(
+                            m.from.max.x + (watch_rect.max.x - m.from.max.x) * t,
+                            m.from.max.y + (watch_rect.max.y - m.from.max.y) * t,
+                        ),
+                    );
+                    Some((cur, m.start_radius * (1.0 - t)))
+                });
+                let from_pair = interrupted.or_else(|| {
+                    ctx.data(|d| {
+                        d.get_temp::<egui::Rect>(egui::Id::unique("last-watch-stage-rect"))
+                    })
+                    .map(|r| (r, 0.0))
+                });
+                let browse_bounds =
+                    ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("last-browse-bounds")));
+                let dest = browse_bounds.and_then(|bounds| {
+                    if self.desktop.audio_only {
+                        crate::ui::audio_mini_card_rect(ctx, bounds).map(|(_, cd)| {
+                            (super::state::ExitMorphTarget::AudioMini { cd }, 32.0, false)
+                        })
+                    } else {
+                        crate::ui::video_mini_card_rect(
+                            ctx,
+                            bounds,
+                            self.status.width,
+                            self.status.height,
+                        )
+                        .map(|(_, stage)| {
+                            (
+                                super::state::ExitMorphTarget::VideoMini { stage },
+                                12.0,
+                                true,
                             )
                         })
-                } else {
-                    ctx.data(|d| {
-                        d.get_temp::<egui::Rect>(egui::Id::unique("mini-player-last-rect"))
-                    })
-                    .unwrap_or_else(|| {
-                        egui::Rect::from_min_size(
-                            egui::pos2(content.right() - 356.0, content.bottom() - 255.0),
-                            vec2(340.0, 239.0),
-                        )
-                    })
-                };
-                let thumb_url = self
-                    .watch
-                    .as_ref()
-                    .map(|w| w.streams.video_id.as_str())
-                    .filter(|vid| is_video_id(vid))
-                    .map(|vid| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"))
-                    .unwrap_or_default();
-                self.morph_seed = None;
-                self.exit_morph = Some(super::state::ExitMorph {
-                    from,
-                    to,
-                    thumb_url,
-                    audio_only: self.desktop.audio_only,
-                    started: std::time::Instant::now(),
+                    }
                 });
+                if let (Some((from, start_radius)), Some((target, end_radius, top_corners_only))) =
+                    (from_pair, dest)
+                {
+                    let thumb_url = self
+                        .watch
+                        .as_ref()
+                        .map(|w| w.streams.video_id.as_str())
+                        .filter(|vid| is_video_id(vid))
+                        .map(|vid| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"))
+                        .unwrap_or_default();
+                    self.exit_morph = Some(super::state::ExitMorph {
+                        from,
+                        target,
+                        thumb_url,
+                        start_radius,
+                        end_radius,
+                        top_corners_only,
+                        started: std::time::Instant::now(),
+                        duration: crate::ui::MORPH_SECS,
+                    });
+                } else {
+                    self.exit_morph = None;
+                }
+            } else {
+                self.morph_seed = None;
+                self.exit_morph = None;
             }
             if self.fullscreen {
                 self.fullscreen = false;
@@ -378,25 +416,89 @@ impl YtApp {
             if !self.global_cfg.desktop.reduced_motion
                 && let Some(vid) = self.watch.as_ref().map(|w| w.streams.video_id.clone())
             {
-                let key = if self.desktop.audio_only {
-                    "audio-mini-last-rect"
-                } else {
-                    "mini-player-last-rect"
-                };
-                if let Some(from) = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(key))) {
-                    let thumb_url = if self.desktop.audio_only && is_video_id(&vid) {
+                let bounds =
+                    ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("last-browse-bounds")));
+                // Interrupt an active Watch -> Mini morph seamlessly from its current rect.
+                let interrupted = self.exit_morph.take().and_then(|em| {
+                    let elapsed = em.started.elapsed().as_secs_f32();
+                    if elapsed >= em.duration {
+                        return None;
+                    }
+                    let (_, t) = crate::ui::morph_progress(elapsed, em.duration);
+                    let to = match &em.target {
+                        super::state::ExitMorphTarget::VideoMini { stage } => *stage,
+                        super::state::ExitMorphTarget::AudioMini { cd } => *cd,
+                        super::state::ExitMorphTarget::Card { .. } => return None,
+                    };
+                    let cur = egui::Rect::from_min_max(
+                        egui::pos2(
+                            em.from.min.x + (to.min.x - em.from.min.x) * t,
+                            em.from.min.y + (to.min.y - em.from.min.y) * t,
+                        ),
+                        egui::pos2(
+                            em.from.max.x + (to.max.x - em.from.max.x) * t,
+                            em.from.max.y + (to.max.y - em.from.max.y) * t,
+                        ),
+                    );
+                    let cur_r = em.start_radius + (em.end_radius - em.start_radius) * t;
+                    Some((
+                        cur,
+                        cur_r,
+                        em.top_corners_only,
+                        matches!(em.target, super::state::ExitMorphTarget::AudioMini { .. }),
+                    ))
+                });
+                let start = interrupted.or_else(|| {
+                    if self.desktop.audio_only {
+                        ctx.data(|d| {
+                            d.get_temp::<egui::Rect>(egui::Id::unique("audio-mini-last-cd-rect"))
+                        })
+                        .or_else(|| {
+                            bounds.and_then(|b| {
+                                crate::ui::audio_mini_card_rect(ctx, b).map(|(_, cd)| cd)
+                            })
+                        })
+                        .map(|r| (r, 32.0, false, true))
+                    } else {
+                        ctx.data(|d| {
+                            d.get_temp::<egui::Rect>(egui::Id::unique(
+                                "mini-player-last-stage-rect",
+                            ))
+                        })
+                        .or_else(|| {
+                            bounds.and_then(|b| {
+                                crate::ui::video_mini_card_rect(
+                                    ctx,
+                                    b,
+                                    self.status.width,
+                                    self.status.height,
+                                )
+                                .map(|(_, stage)| stage)
+                            })
+                        })
+                        .map(|r| (r, 12.0, true, false))
+                    }
+                });
+                if let Some((from, start_radius, top_corners_only, is_audio_mini)) = start {
+                    let thumb_url = if is_audio_mini && is_video_id(&vid) {
                         format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
                     } else {
                         String::new()
                     };
-                    self.exit_morph = None;
                     self.morph_seed = Some(super::state::MorphSeed {
                         video_id: vid.clone(),
                         thumb_url,
                         from,
+                        start_radius,
+                        top_corners_only,
+                        is_audio_mini,
                         started: std::time::Instant::now(),
+                        duration: crate::ui::MORPH_SECS,
                     });
                 }
+            } else {
+                self.morph_seed = None;
+                self.exit_morph = None;
             }
             self.desktop.pip_open = false;
             self.restore_main_window(ctx);
@@ -1293,7 +1395,8 @@ impl YtApp {
                     && !self.global_cfg.desktop.reduced_motion
                     && let Some(vid) = self.watch.as_ref().map(|w| w.streams.video_id.clone())
                 {
-                    let thumb_url = if self.desktop.audio_only && is_video_id(&vid) {
+                    let is_audio = self.desktop.audio_only;
+                    let thumb_url = if is_audio && is_video_id(&vid) {
                         format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
                     } else {
                         String::new()
@@ -1303,7 +1406,11 @@ impl YtApp {
                         video_id: vid,
                         thumb_url,
                         from: *from,
+                        start_radius: if is_audio { 32.0 } else { 12.0 },
+                        top_corners_only: !is_audio,
+                        is_audio_mini: is_audio,
                         started: std::time::Instant::now(),
+                        duration: crate::ui::MORPH_SECS,
                     });
                 }
                 self.desktop.pip_open = false;

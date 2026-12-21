@@ -318,13 +318,26 @@ impl YtApp {
                     thumb_url,
                     from,
                 } => {
+                    self.exit_morph = None;
+                    if self.current_route().watch_id().is_none() {
+                        self.last_origin_card =
+                            Some((id.clone(), thumb_url.clone(), self.hist_idx));
+                    }
+                    self.pending_thumb_xfade = (!thumb_url.is_empty()).then(|| id.clone());
+                    self.first_frame_fade = None;
                     if !self.global_cfg.desktop.reduced_motion {
                         self.morph_seed = Some(super::state::MorphSeed {
                             video_id: id.clone(),
                             thumb_url,
                             from,
+                            start_radius: 6.0,
+                            top_corners_only: false,
+                            is_audio_mini: false,
                             started: std::time::Instant::now(),
+                            duration: crate::ui::MORPH_SECS,
                         });
+                    } else {
+                        self.morph_seed = None;
                     }
                     self.open_watch(id, ctx);
                 }
@@ -345,6 +358,10 @@ impl YtApp {
                     self.status.phase = self.playback.phase;
                 }
                 UiAction::Stop | UiAction::CloseMini => {
+                    self.morph_seed = None;
+                    self.exit_morph = None;
+                    self.first_frame_fade = None;
+                    self.pending_thumb_xfade = None;
                     self.flush_playback_progress(true);
                     if let Some(mpv) = &mut self.mpv {
                         mpv.stop();

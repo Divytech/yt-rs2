@@ -308,4 +308,10 @@ Unchanged open items in this pass: `WIN-FP4.5A-005` (mini-player clipping/contro
 | --- | --- | --- |
 | `WIN-FP4.5A-005` | Medium | **CLOSED — fixed locally and user manually verified working on Windows (2026-12-21); unpushed.** Replaced `egui::Window` with `egui::Area` + explicit stage/footer vertical allocation (`META_H = 48`), `12 px` rounded top video corners, soft top scrim, hairline divider, and separated `28×28` `Mute`/`Close` buttons (**6 px gap**, UIA-verified). Added 4-corner drag/snap, aspect-locked resizing (`mini_player_snaps_to_all_four_corners_and_resizes_locked_aspect`), slightly more translucent overlay icon backgrounds, and hover-only overlay icons disappearing 1 s after cursor leave (`mini_player_overlay_icons_show_on_hover_and_hide_after_one_second`; `231/231` tests pass). Verified on `dist/windows-fp45a1-miniplayer-hover/yt-rs.exe` (SHA-256 `1D759E8BB7A5F95F96DC6E185762816E46C9E4081986B5D20A30F0C84B02AAC8`). |
 
+### FP4.5C shared-element morph synchronization status (2026-12-21)
+
+| ID | Severity | Status and evidence |
+| --- | --- | --- |
+| `WIN-FP4.5C-001` | Low | **Code complete & Windows release compiled (`dist/windows-fp45c-morph-sync/yt-rs.exe`, SHA-256 `C7E26ED903979DB9E753D32B801ACBD2712721B4A763960CF2A50ABAB2F8B8D7`); live visual verification PENDING user manual testing.** Unified Watch page transition, destination controls fade (final `80 ms`), and moving media surface onto one smoothstep elapsed-time clock (`280 ms` Card → Watch & Watch ↔ mini-players; `260 ms` Watch → original card; `100 ms` newly opened thumbnail → first-frame crossfade; `0 ms` reduced motion). Removed hardcoded destination fallback rects and duplicate under-rendered media/thumbnails/CDs; removed the outer pill frame from `audio-mini-popover`. Live runtime/visual checks were not executed per user instruction; keep open until manually verified (including `WIN-FP4-001` duplicate-art check during Card → Watch morph). |
+
 

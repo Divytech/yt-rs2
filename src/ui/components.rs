@@ -302,7 +302,11 @@ fn paint_card(
         super::design::scroll_focused_into_view(ui, &resp);
     }
     let thumb_rect = Rect::from_min_size(card_rect.min, vec2(width, thumb_h));
-    if card.unavailable || card.thumbnail_url.is_empty() {
+    let hide_thumb = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(egui::Id::unique("morph-hide-card-id")))
+        .is_some_and(|id| id == card.id);
+    if card.unavailable || card.thumbnail_url.is_empty() || hide_thumb {
         ui.painter().rect_filled(
             thumb_rect,
             CornerRadius::same(8),
@@ -316,6 +320,16 @@ fn paint_card(
             CornerRadius::same(8),
             ui.visuals().faint_bg_color,
         );
+    }
+    if !card.unavailable {
+        ui.ctx().data_mut(|d| {
+            let key = egui::Id::unique("visible-card-rects");
+            let mut map = d
+                .get_temp::<std::collections::HashMap<String, Rect>>(key)
+                .unwrap_or_default();
+            map.insert(card.id.clone(), thumb_rect);
+            d.insert_temp(key, map);
+        });
     }
     draw_duration_badge(
         ui,
@@ -472,7 +486,11 @@ fn paint_related_row(
     }
 
     let thumb_rect = Rect::from_min_size(rect.min, vec2(thumb_w, thumb_h));
-    if let Some(cache) = thumbs {
+    let hide_thumb = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(egui::Id::unique("morph-hide-card-id")))
+        .is_some_and(|id| id == card.id);
+    if !hide_thumb && let Some(cache) = thumbs {
         cache.paint(ui, thumb_rect, &card.thumbnail_url, 6.0);
     } else {
         ui.painter().rect_filled(
@@ -481,6 +499,14 @@ fn paint_related_row(
             ui.visuals().faint_bg_color,
         );
     }
+    ui.ctx().data_mut(|d| {
+        let key = egui::Id::unique("visible-card-rects");
+        let mut map = d
+            .get_temp::<std::collections::HashMap<String, Rect>>(key)
+            .unwrap_or_default();
+        map.insert(card.id.clone(), thumb_rect);
+        d.insert_temp(key, map);
+    });
     draw_duration_badge(
         ui,
         thumb_rect,

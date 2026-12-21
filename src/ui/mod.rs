@@ -3,7 +3,10 @@ mod design;
 mod icons;
 mod shell;
 mod timeline;
-pub use design::{MORPH_SECS, appear_on_change, ease_out_cubic, install as install_design, motion};
+pub use design::{
+    MORPH_BACK_CARD_SECS, MORPH_SECS, MORPH_THUMB_XFADE_SECS, appear_on_change,
+    install as install_design, morph_controls_alpha, morph_progress, motion,
+};
 pub use shell::{NavBarProps, nav_bar};
 mod controls;
 mod discovery;
@@ -17,8 +20,9 @@ pub use discovery::{QueuePageProps, browse_controls, queue_page, remote_page, se
 pub use helpers::{LibraryFormState, LibrarySection, UiAction, fit_aspect, fmt_time};
 pub use library_views::{LibraryPageProps, library_page};
 pub use pages::{
-    SearchPageProps, ViewportFx, WatchPageProps, audio_mini_player_window, feed_page,
-    fullscreen_watch_page, mini_player_bar, mini_player_window, search_page, watch_page,
+    SearchPageProps, ViewportFx, WatchPageProps, audio_mini_card_rect, audio_mini_player_window,
+    feed_page, fullscreen_watch_page, mini_player_bar, mini_player_window, search_page,
+    square_crop_uv, video_mini_card_rect, watch_page,
 };
 // FP4.4.1: re-exported for the regression tests only (the display gate itself is
 // exercised through `paint_telemetry_line`; the bin target never imports it directly).
@@ -1249,6 +1253,12 @@ mod tests {
             placeholder_url: Some("https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg"),
             morph_from: Some(Rect::from_min_size(pos2(10.0, 10.0), vec2(120.0, 68.0))),
             morph_t: 0.4,
+            morph_start_radius: 8.0,
+            morph_top_corners_only: false,
+            morph_square_crop: false,
+            hide_media: false,
+            controls_alpha: 1.0,
+            thumb_xfade_t: 1.0,
             suppress_thumb: true,
             retained_size: None,
         };
@@ -1294,6 +1304,12 @@ mod tests {
             placeholder_url: Some("https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg"),
             morph_from: None,
             morph_t: 1.0,
+            morph_start_radius: 0.0,
+            morph_top_corners_only: false,
+            morph_square_crop: false,
+            hide_media: false,
+            controls_alpha: 1.0,
+            thumb_xfade_t: 1.0,
             suppress_thumb: false,
             retained_size: None,
         };

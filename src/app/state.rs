@@ -87,18 +87,32 @@ pub(super) struct MorphSeed {
     pub(super) video_id: String,
     pub(super) thumb_url: String,
     pub(super) from: egui::Rect,
+    pub(super) start_radius: f32,
+    pub(super) top_corners_only: bool,
+    pub(super) is_audio_mini: bool,
     pub(super) started: Instant,
+    pub(super) duration: f32,
 }
 
-/// Shared-element morph captured when leaving Watch for the mini-player
-/// (`watch -> video mini` or `watch -> audio mini`).
+#[derive(Clone)]
+pub(super) enum ExitMorphTarget {
+    VideoMini { stage: egui::Rect },
+    AudioMini { cd: egui::Rect },
+    Card { video_id: String },
+}
+
+/// Shared-element morph captured when leaving Watch (`watch -> video mini`,
+/// `watch -> audio mini`, or `watch -> original video card`).
 #[derive(Clone)]
 pub(super) struct ExitMorph {
     pub(super) from: egui::Rect,
-    pub(super) to: egui::Rect,
+    pub(super) target: ExitMorphTarget,
     pub(super) thumb_url: String,
-    pub(super) audio_only: bool,
+    pub(super) start_radius: f32,
+    pub(super) end_radius: f32,
+    pub(super) top_corners_only: bool,
     pub(super) started: Instant,
+    pub(super) duration: f32,
 }
 
 pub struct YtApp {
@@ -238,6 +252,9 @@ pub struct YtApp {
     pub(super) shot_requested: bool,
     pub(super) morph_seed: Option<MorphSeed>,
     pub(super) exit_morph: Option<ExitMorph>,
+    pub(super) last_origin_card: Option<(String, String, usize)>,
+    pub(super) first_frame_fade: Option<(String, Instant)>,
+    pub(super) pending_thumb_xfade: Option<String>,
     /// Increments on every fullscreen enter/exit; keys the fullscreen fade.
     pub(super) fullscreen_seq: u64,
     pub(super) bench_steps: Vec<diagnostics::BenchStep>,
@@ -449,6 +466,9 @@ impl YtApp {
             shot_requested: false,
             morph_seed: None,
             exit_morph: None,
+            last_origin_card: None,
+            first_frame_fade: None,
+            pending_thumb_xfade: None,
             fullscreen_seq: 0,
             bench_steps: diagnostics::bench_steps_env(),
             bench_idx: 0,
@@ -638,6 +658,9 @@ impl YtApp {
             shot_requested: false,
             morph_seed: None,
             exit_morph: None,
+            last_origin_card: None,
+            first_frame_fade: None,
+            pending_thumb_xfade: None,
             fullscreen_seq: 0,
             bench_steps: Vec::new(),
             bench_idx: 0,
@@ -666,8 +689,32 @@ impl YtApp {
 
     pub(super) fn go_back(&mut self, ctx: &egui::Context) {
         if self.hist_idx > 0 {
+            let leaving_watch_id = self.current_route().watch_id().map(str::to_owned);
             self.hist_idx -= 1;
             let route = self.current_route().clone();
+            // FP4.5C: Watch -> original video card (260 ms smoothstep), resolved
+            // against the actual visible card rect on the destination browse frame.
+            if let Some(vid) = leaving_watch_id
+                && route.watch_id().is_none()
+                && !self.global_cfg.desktop.reduced_motion
+                && let Some((origin_vid, thumb_url, origin_idx)) = self.last_origin_card.clone()
+                && origin_vid == vid
+                && origin_idx == self.hist_idx
+                && let Some(from) = ctx
+                    .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("last-watch-stage-rect")))
+            {
+                self.morph_seed = None;
+                self.exit_morph = Some(ExitMorph {
+                    from,
+                    target: ExitMorphTarget::Card { video_id: vid },
+                    thumb_url,
+                    start_radius: 0.0,
+                    end_radius: 8.0,
+                    top_corners_only: false,
+                    started: Instant::now(),
+                    duration: crate::ui::MORPH_BACK_CARD_SECS,
+                });
+            }
             self.activate_route(route, ctx);
         }
     }

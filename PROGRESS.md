@@ -754,4 +754,26 @@ VERDICT: PASS
 
 **VERDICT: PASS** (automated gates 234/234, fresh Windows release EXE, and user manual verification passed; uncommitted).
 
+## FP4.5C — synchronized shared-element morph animations & pill-less audio popup (2026-12-21)
+
+- **Preflight & scope:** Verified exact base HEAD `2cfa6d4ba8b2a09909de22263ec46bb608b77eb0` with clean working tree. Reused existing `MorphSeed`/`ExitMorph`/`MORPH_SECS` infrastructure across 8 scoped files (`src/ui/{design,components,pages,mod}.rs`, `src/app/{state,actions,desktop,runner}.rs`). Zero new dependencies; locked video mini-player, audio mini-player (except explicitly requested removal of the popup pill frame), PiP, playback, networking, ABR, buffering, recovery, and autoplay untouched. FP4.5D not started.
+- **Numerical specifications (`src/ui/design.rs`):**
+  - `MORPH_SECS = 0.28` (`280 ms`): Video card → Watch, Watch ↔ video mini-player, Watch ↔ audio mini-player.
+  - `MORPH_BACK_CARD_SECS = 0.26` (`260 ms`): Watch → original video card.
+  - `MORPH_CONTROLS_FADE_SECS = 0.08` (`80 ms`): destination controls/metadata fade-in over the final 80 ms (`200..280 ms` for 280 ms morphs, `180..260 ms` for 260 ms morphs).
+  - `MORPH_THUMB_XFADE_SECS = 0.10` (`100 ms`): thumbnail-to-decoded-frame crossfade only for newly opened videos transitioning from cached thumbnail to first frame (not already-playing video mini-player returns).
+  - Reduced-motion mode: `0 ms` (clears active morph seeds/overlays immediately).
+  - Shared elapsed-time smoothstep clock: `u = clamp(elapsed / duration, 0, 1)`, `t = u * u * (3 - 2 * u)`, `value = start + (end - start) * t` applied identically to position, dimensions, and corner radius.
+- **Synchronization, visual correctness & audio popup pill removal:**
+  - Bypassed the separate `150 ms` `route-fade` whenever a shared-element morph is active so Watch page content/controls and the moving media surface run on **one shared `Instant` clock** (`0..280 ms`, controls fade `200..280 ms`).
+  - Replaced hardcoded destination fallback geometry with pure layout helpers `video_mini_card_rect` and `audio_mini_card_rect` reading live `MiniPlayerState`/`AudioMiniState` and measured `last-browse-bounds`/`last-watch-stage-rect`; Watch → original video card resolves against freshly populated `visible-card-rects` on the destination browse frame and cancels immediately (`0 ms`) if the card is unavailable/off-screen.
+  - Enforced a single transitioning media surface: hides destination `tex_id`/thumbnail underneath during incoming Watch morphs (`ViewportFx.hide_media`), hides mini-player video/CD underneath during outgoing Watch → mini morphs (`morph-hide-mini-media`), and hides the target card thumbnail underneath during Watch → card morphs (`morph-hide-card-id`). Uses `square_crop_uv` for Watch ↔ audio CD artwork so thumbnails never stretch; interpolates exact corner radii (`0 ↔ 12` top corners for video mini, `0 ↔ 32` for audio CD, `8 ↔ 0` for grid cards).
+  - Handles rapid repeated `I` presses/interrupts by seeding the new morph from the currently interpolated rect and radius; clears stale overlays on Stop/CloseMini/reduced-motion and stops requesting animation repaints once `elapsed >= duration`.
+  - Removed the outer pill container (`fill`, `corner_radius(20)`, `stroke`, `shadow`, outer margin) from `audio-mini-popover` (`src/ui/pages.rs`, `POP_W = 130.0`, `POP_H = 28.0`), leaving only the four translucent circular icons.
+- **Automated build & check results:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings (`6.56s`); `cargo test --locked` **`234 passed; 0 failed; 0 ignored`** (`2.82s`, updated `design::tests::morph_window_is_short_and_sane` asserts exact smoothstep/duration/controls-fade math); `cargo build --release --locked` passed (`4m 05s`).
+- **Staged artifact:** `dist/windows-fp45c-morph-sync/yt-rs.exe` (`17,608,192` B, SHA-256 `C7E26ED903979DB9E753D32B801ACBD2712721B4A763960CF2A50ABAB2F8B8D7`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Pending verification:** Live Windows runtime/visual testing and screenshot verification were **NOT executed** (per user instruction); timing sync (`<= 16.67 ms`), duplicate-frame absence, rapid `I` interrupts, Watch → card return, 100 ms thumbnail crossfade, reduced-motion instant cut, and pill-less audio popup remain **PENDING** user manual verification before push approval.
+
+**VERDICT: PASS** (code, formatting, locked Clippy, 234/234 unit tests, and fresh Windows release EXE passed; live visual/runtime verification **PENDING** user manual testing; unpushed).
+
 

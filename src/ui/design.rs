@@ -6,8 +6,11 @@ pub const GAP: f32 = 14.0;
 pub const CARD_META: f32 = 80.0;
 pub const RAIL_BREAKPOINT: f32 = 1060.0;
 pub const WATCH_BREAKPOINT: f32 = 920.0;
-/// Shared-element morph window (`card -> watch`, `mini -> watch`, `watch -> mini`).
-pub const MORPH_SECS: f32 = 0.22;
+/// Shared-element morph durations (seconds) — FP4.5C locked specifications.
+pub const MORPH_SECS: f32 = 0.28; // Card -> Watch, Watch <-> Video/Audio mini-player
+pub const MORPH_BACK_CARD_SECS: f32 = 0.26; // Watch -> original video card
+pub const MORPH_CONTROLS_FADE_SECS: f32 = 0.08; // Destination controls fade-in (final 80 ms)
+pub const MORPH_THUMB_XFADE_SECS: f32 = 0.10; // Thumbnail -> decoded frame crossfade (when required)
 /// Seekbar accent color used across Watch timeline and mini-players (`#FF0033`).
 pub const SEEKBAR_COLOR: Color32 = Color32::from_rgb(0xFF, 0x00, 0x33);
 
@@ -88,9 +91,39 @@ pub fn motion(ui: &Ui, id: egui::Id, active: bool) -> f32 {
     ui.ctx().animate_bool_responsive(id, active)
 }
 
-/// Easing shared by every custom transition (matches `animate_bool_responsive`).
+/// Easing shared by non-morph UI transitions (matches `animate_bool_responsive`).
 pub fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// Smoothstep easing for FP4.5C shared-element morphs (`u * u * (3 - 2 * u)`).
+pub fn smoothstep(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Normalized linear progress `u` and smoothstep eased factor `t` for a morph clock.
+pub fn morph_progress(elapsed: f32, duration: f32) -> (f32, f32) {
+    if duration <= 0.0 {
+        return (1.0, 1.0);
+    }
+    let u = (elapsed / duration).clamp(0.0, 1.0);
+    (u, smoothstep(u))
+}
+
+/// Destination controls opacity ramp over the final `MORPH_CONTROLS_FADE_SECS` (80 ms).
+pub fn morph_controls_alpha(elapsed: f32, duration: f32) -> f32 {
+    if duration <= 0.0 {
+        return 1.0;
+    }
+    let start = (duration - MORPH_CONTROLS_FADE_SECS).max(0.0);
+    if elapsed <= start {
+        0.0
+    } else if elapsed >= duration {
+        1.0
+    } else {
+        smoothstep((elapsed - start) / (duration - start).max(0.001))
+    }
 }
 
 fn animation_secs(ui: &Ui) -> f32 {
@@ -156,7 +189,10 @@ pub fn scroll_focused_into_view(ui: &Ui, resp: &Response) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MORPH_SECS, ease_out_cubic};
+    use super::{
+        MORPH_BACK_CARD_SECS, MORPH_CONTROLS_FADE_SECS, MORPH_SECS, MORPH_THUMB_XFADE_SECS,
+        ease_out_cubic, morph_controls_alpha, morph_progress, smoothstep,
+    };
 
     #[test]
     fn easing_is_monotonic_and_bounded() {
@@ -175,6 +211,20 @@ mod tests {
 
     #[test]
     fn morph_window_is_short_and_sane() {
-        const { assert!(MORPH_SECS >= 0.15 && MORPH_SECS <= 0.3) };
+        const { assert!(MORPH_SECS == 0.28) };
+        const { assert!(MORPH_BACK_CARD_SECS == 0.26) };
+        const { assert!(MORPH_CONTROLS_FADE_SECS == 0.08) };
+        const { assert!(MORPH_THUMB_XFADE_SECS == 0.10) };
+        assert_eq!(smoothstep(0.0), 0.0);
+        assert_eq!(smoothstep(0.5), 0.5);
+        assert_eq!(smoothstep(1.0), 1.0);
+        assert_eq!(smoothstep(-1.0), 0.0);
+        assert_eq!(smoothstep(2.0), 1.0);
+        assert_eq!(morph_progress(0.28, 0.28), (1.0, 1.0));
+        assert_eq!(morph_controls_alpha(0.0, 0.28), 0.0);
+        assert_eq!(morph_controls_alpha(0.20, 0.28), 0.0);
+        let mid = morph_controls_alpha(0.24, 0.28);
+        assert!(mid > 0.4 && mid < 0.6, "expected ~0.5 mid-fade, got {mid}");
+        assert_eq!(morph_controls_alpha(0.28, 0.28), 1.0);
     }
 }

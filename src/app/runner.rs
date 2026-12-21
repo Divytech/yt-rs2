@@ -183,36 +183,79 @@ impl YtApp {
             nav_bar(ui, &nav, &mut self.search_input, &mut acts);
         }
 
-        let reveal = crate::ui::appear_on_change(
-            ui,
-            egui::Id::unique("mini-video-reveal"),
-            u64::from(tex_id.is_some() && self.current_route().watch_id().is_none()),
-        );
-        // Active Watch -> Mini-player morph overlay (`exit_morph`).
-        let exit_morph_t = if self.current_route().watch_id().is_none()
+        // Measure actual browse content bounds on every non-fullscreen frame
+        // so Watch -> mini-player morphs always use exact live geometry.
+        let browse_bounds = ui.available_rect_before_wrap();
+        if !self.fullscreen {
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::unique("last-browse-bounds"), browse_bounds);
+            });
+        }
+        let reduced_motion = self.global_cfg.desktop.reduced_motion;
+        if reduced_motion {
+            self.morph_seed = None;
+            self.exit_morph = None;
+            self.first_frame_fade = None;
+        }
+        // Single shared elapsed-time smoothstep clock for Watch -> mini-player morphs.
+        let exit_morph_info = if self.current_route().watch_id().is_none()
             && let Some(em) = &self.exit_morph
         {
             let elapsed = em.started.elapsed().as_secs_f32();
-            if elapsed < crate::ui::MORPH_SECS {
-                Some(crate::ui::ease_out_cubic(
-                    (elapsed / crate::ui::MORPH_SECS).clamp(0.0, 1.0),
-                ))
+            if elapsed < em.duration {
+                let (_, t) = crate::ui::morph_progress(elapsed, em.duration);
+                let ctrl_a = crate::ui::morph_controls_alpha(elapsed, em.duration);
+                Some((t, ctrl_a))
             } else {
                 None
             }
         } else {
             None
         };
-        if exit_morph_t.is_none() {
+        if exit_morph_info.is_none() {
             self.exit_morph = None;
         }
+        let hiding_mini_media = exit_morph_info.is_some()
+            && matches!(
+                self.exit_morph.as_ref().map(|e| &e.target),
+                Some(
+                    super::state::ExitMorphTarget::VideoMini { .. }
+                        | super::state::ExitMorphTarget::AudioMini { .. }
+                )
+            );
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::unique("morph-hide-mini-media"), hiding_mini_media);
+        });
+        let hide_card_id = if exit_morph_info.is_some()
+            && let Some(super::state::ExitMorphTarget::Card { video_id }) =
+                self.exit_morph.as_ref().map(|e| &e.target)
+        {
+            Some(video_id.clone())
+        } else {
+            None
+        };
+        ctx.data_mut(|d| {
+            if let Some(id) = hide_card_id {
+                d.insert_temp(egui::Id::unique("morph-hide-card-id"), id);
+            } else {
+                d.remove::<String>(egui::Id::unique("morph-hide-card-id"));
+            }
+            if self.current_route().watch_id().is_none() {
+                d.remove::<std::collections::HashMap<String, egui::Rect>>(egui::Id::unique(
+                    "visible-card-rects",
+                ));
+            }
+        });
         // Floating video mini-player for normal video browsing, edge-docked CD
         // mini-player for Audio-Only browsing, and legacy bottom bar for PiP.
         let mini_visible =
             !self.fullscreen && self.current_route().watch_id().is_none() && self.watch.is_some();
         if mini_visible && let Some(w) = &self.watch {
-            let browse_bounds = ui.available_rect_before_wrap();
-            let mini_reveal = exit_morph_t.map_or(reveal, |t| t.max(0.15));
+            let mini_reveal = if hiding_mini_media {
+                exit_morph_info.map_or(1.0, |(_, ctrl_a)| ctrl_a)
+            } else {
+                1.0
+            };
             if self.desktop.pip_open {
                 mini_player_bar(
                     ui,
@@ -250,57 +293,50 @@ impl YtApp {
                 );
             }
         }
-        if let (Some(t), Some(em)) = (exit_morph_t, self.exit_morph.as_ref()) {
-            let lerp = |a: f32, b: f32| a + (b - a) * t;
-            let m_rect = egui::Rect::from_min_max(
-                egui::pos2(
-                    lerp(em.from.min.x, em.to.min.x),
-                    lerp(em.from.min.y, em.to.min.y),
-                ),
-                egui::pos2(
-                    lerp(em.from.max.x, em.to.max.x),
-                    lerp(em.from.max.y, em.to.max.y),
-                ),
-            );
-            let rounding = if em.audio_only { 41.0 * t } else { 12.0 * t };
-            egui::Area::new(egui::Id::unique("mini-exit-morph"))
-                .order(egui::Order::Tooltip)
-                .interactable(false)
-                .fixed_pos(m_rect.min)
-                .show(&ctx, |ui| {
-                    let (r, _) = ui.allocate_exact_size(m_rect.size(), egui::Sense::hover());
-                    if em.audio_only {
-                        ui.painter().rect_filled(
-                            r,
-                            rounding,
-                            egui::Color32::from_rgb(20, 22, 27).gamma_multiply(1.0 - t * 0.35),
-                        );
-                        if !em.thumb_url.is_empty() {
-                            self.thumbs.paint(ui, r, &em.thumb_url, rounding);
-                        }
-                    } else if let Some(id) = tex_id {
-                        egui::Image::new(egui::load::SizedTexture::new(id, r.size()))
-                            .corner_radius(rounding)
-                            .paint_at(ui, r);
-                    } else {
-                        ui.painter()
-                            .rect_filled(r, rounding, egui::Color32::from_rgb(20, 22, 27));
-                    }
-                });
-            ctx.request_repaint();
-        }
 
         let route = self.current_route().clone();
-        // FixPhase 4 viewport effects: expire stale morph seeds, then derive
-        // the cached placeholder URL (clicked card / queue entry) and the
-        // shared-element morph progress for the current watch video.
+        // Expire completed incoming morph seeds immediately so zero stale overlays survive.
         if self
             .morph_seed
             .as_ref()
-            .is_some_and(|m| m.started.elapsed().as_secs_f64() > 0.5)
+            .is_some_and(|m| m.started.elapsed().as_secs_f32() >= m.duration)
         {
             self.morph_seed = None;
         }
+        // Trigger a 100 ms thumbnail -> decoded-frame crossfade only for newly opened
+        // videos that showed a thumbnail before their first decoded frame arrived.
+        if let Some(vid) = route.watch_id()
+            && tex_id.is_some()
+            && !self.desktop.audio_only
+            && !reduced_motion
+            && self.pending_thumb_xfade.as_deref() == Some(vid)
+        {
+            self.pending_thumb_xfade = None;
+            self.first_frame_fade = Some((vid.to_owned(), Instant::now()));
+        }
+        let thumb_xfade_t = if let (Some(vid), Some((fv, at))) =
+            (route.watch_id(), self.first_frame_fade.as_ref())
+            && fv == vid
+            && !reduced_motion
+        {
+            let elapsed = at.elapsed().as_secs_f32();
+            if elapsed < crate::ui::MORPH_THUMB_XFADE_SECS {
+                ctx.request_repaint();
+                crate::ui::morph_progress(elapsed, crate::ui::MORPH_THUMB_XFADE_SECS).1
+            } else {
+                self.first_frame_fade = None;
+                1.0
+            }
+        } else {
+            if self
+                .first_frame_fade
+                .as_ref()
+                .is_some_and(|(fv, _)| route.watch_id() != Some(fv.as_str()))
+            {
+                self.first_frame_fade = None;
+            }
+            1.0
+        };
         let suppress_thumb =
             self.neutral_video_load || self.playback.switching_quality || self.playback.recovering;
         let retained_size = tex_id
@@ -310,9 +346,14 @@ impl YtApp {
             .filter(|&(w, h)| {
                 w > 0 && h > 0 && (self.status.width <= 0 || self.status.height <= 0)
             });
+        let incoming_morph_active = !reduced_motion
+            && !suppress_thumb
+            && self
+                .morph_seed
+                .as_ref()
+                .is_some_and(|m| route.watch_id() == Some(m.video_id.as_str()));
         let viewport_fx = {
             let vid = route.watch_id();
-            let reduced = self.global_cfg.desktop.reduced_motion;
             let seed = self
                 .morph_seed
                 .as_ref()
@@ -328,19 +369,19 @@ impl YtApp {
                             .and_then(|e| (!e.thumb_url.is_empty()).then_some(e.thumb_url.as_str()))
                     })
             };
-            let morph = if reduced || suppress_thumb {
+            let morph = if reduced_motion || suppress_thumb {
                 None
             } else {
                 seed.and_then(|m| {
                     let elapsed = m.started.elapsed().as_secs_f32();
-                    (elapsed < crate::ui::MORPH_SECS).then(|| {
-                        (
-                            m.from,
-                            crate::ui::ease_out_cubic(
-                                (elapsed / crate::ui::MORPH_SECS).clamp(0.0, 1.0),
-                            ),
-                        )
-                    })
+                    if elapsed < m.duration {
+                        ctx.request_repaint();
+                        let (_, t) = crate::ui::morph_progress(elapsed, m.duration);
+                        let ctrl_a = crate::ui::morph_controls_alpha(elapsed, m.duration);
+                        Some((m, t, ctrl_a))
+                    } else {
+                        None
+                    }
                 })
             };
             (placeholder, morph)
@@ -349,11 +390,30 @@ impl YtApp {
             || viewport_fx.1.is_some()
             || suppress_thumb
             || retained_size.is_some()
+            || thumb_xfade_t < 1.0
         {
+            let (from, t, start_r, top_only, sq_crop, hide_m, ctrl_a) = match viewport_fx.1 {
+                Some((m, t, ctrl_a)) => (
+                    Some(m.from),
+                    t,
+                    m.start_radius,
+                    m.top_corners_only,
+                    m.is_audio_mini,
+                    true,
+                    ctrl_a,
+                ),
+                None => (None, 1.0, 0.0, false, false, false, 1.0),
+            };
             Some(crate::ui::ViewportFx {
                 placeholder_url: viewport_fx.0,
-                morph_from: viewport_fx.1.map(|(from, _)| from),
-                morph_t: viewport_fx.1.map_or(1.0, |(_, t)| t),
+                morph_from: from,
+                morph_t: t,
+                morph_start_radius: start_r,
+                morph_top_corners_only: top_only,
+                morph_square_crop: sq_crop,
+                hide_media: hide_m,
+                controls_alpha: ctrl_a,
+                thumb_xfade_t,
                 suppress_thumb,
                 retained_size,
             })
@@ -499,13 +559,17 @@ impl YtApp {
                     .inner_margin(14),
             );
             panel.show(ui, |ui| {
-                // Crossfade page content on route changes (Back/Forward/navigate);
-                // instant under reduced motion.
-                let route_fade = crate::ui::appear_on_change(
-                    ui,
-                    egui::Id::unique("route-fade"),
-                    self.hist_idx as u64,
-                );
+                // Bypass the separate 150 ms route fade when a shared-element morph
+                // drives the transition so page and media finish on one clock.
+                let route_fade = if incoming_morph_active || exit_morph_info.is_some() {
+                    1.0
+                } else {
+                    crate::ui::appear_on_change(
+                        ui,
+                        egui::Id::unique("route-fade"),
+                        self.hist_idx as u64,
+                    )
+                };
                 if route_fade < 1.0 {
                     ui.multiply_opacity(route_fade);
                 }
@@ -803,6 +867,84 @@ impl YtApp {
             });
         }
 
+        // Single moving media overlay for Watch -> Video mini, Watch -> Audio mini,
+        // and Watch -> original video card morphs. Resolved against measured live
+        // geometry after the destination page renders; cancels immediately if the
+        // original visible card is unavailable.
+        if let (Some((t, _)), Some(em)) = (exit_morph_info, self.exit_morph.clone()) {
+            let dest = match &em.target {
+                super::state::ExitMorphTarget::VideoMini { stage } => Some((*stage, false)),
+                super::state::ExitMorphTarget::AudioMini { cd } => Some((*cd, true)),
+                super::state::ExitMorphTarget::Card { video_id } => ctx
+                    .data(|d| {
+                        d.get_temp::<std::collections::HashMap<String, egui::Rect>>(
+                            egui::Id::unique("visible-card-rects"),
+                        )
+                    })
+                    .and_then(|map| map.get(video_id).copied())
+                    .map(|rect| (rect, false)),
+            };
+            if let Some((to, square_crop)) = dest {
+                let lerp = |a: f32, b: f32| a + (b - a) * t;
+                let m_rect = egui::Rect::from_min_max(
+                    egui::pos2(lerp(em.from.min.x, to.min.x), lerp(em.from.min.y, to.min.y)),
+                    egui::pos2(lerp(em.from.max.x, to.max.x), lerp(em.from.max.y, to.max.y)),
+                );
+                let r_px = lerp(em.start_radius, em.end_radius).max(0.0).round() as u8;
+                let rounding = if em.top_corners_only {
+                    egui::CornerRadius {
+                        nw: r_px,
+                        ne: r_px,
+                        sw: 0,
+                        se: 0,
+                    }
+                } else {
+                    egui::CornerRadius::same(r_px)
+                };
+                egui::Area::new(egui::Id::unique("mini-exit-morph"))
+                    .order(egui::Order::Tooltip)
+                    .interactable(false)
+                    .fixed_pos(m_rect.min)
+                    .show(&ctx, |ui| {
+                        let (r, _) = ui.allocate_exact_size(m_rect.size(), egui::Sense::hover());
+                        if !square_crop && let Some(id) = tex_id {
+                            egui::Image::new(egui::load::SizedTexture::new(id, r.size()))
+                                .corner_radius(rounding)
+                                .paint_at(ui, r);
+                        } else if !em.thumb_url.is_empty() {
+                            if square_crop {
+                                if let Some((tid, sz)) = self.thumbs.texture(ui, r, &em.thumb_url) {
+                                    egui::Image::new(egui::load::SizedTexture::new(tid, r.size()))
+                                        .uv(crate::ui::square_crop_uv(sz))
+                                        .corner_radius(rounding)
+                                        .paint_at(ui, r);
+                                } else {
+                                    ui.painter().rect_filled(
+                                        r,
+                                        rounding,
+                                        egui::Color32::from_rgb(20, 22, 27),
+                                    );
+                                }
+                            } else {
+                                self.thumbs.paint(ui, r, &em.thumb_url, f32::from(r_px));
+                            }
+                        } else {
+                            ui.painter().rect_filled(
+                                r,
+                                rounding,
+                                egui::Color32::from_rgb(20, 22, 27),
+                            );
+                        }
+                    });
+                ctx.request_repaint();
+            } else {
+                // Original card not visible or invalid destination: immediate transition.
+                self.exit_morph = None;
+                ctx.data_mut(|d| {
+                    d.remove::<String>(egui::Id::unique("morph-hide-card-id"));
+                });
+            }
+        }
         self.draw_close_dialog(&ctx, &mut acts);
         self.apply_actions(acts, &ctx);
     }

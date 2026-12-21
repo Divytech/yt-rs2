@@ -33,14 +33,41 @@ pub struct ViewportFx<'a> {
     pub placeholder_url: Option<&'a str>,
     /// Shared-element start rect (`None` once the morph settles).
     pub morph_from: Option<egui::Rect>,
-    /// Eased morph progress in `0.0..=1.0`.
+    /// Smoothstep morph progress in `0.0..=1.0`.
     pub morph_t: f32,
+    /// Starting corner radius for the active incoming morph.
+    pub morph_start_radius: f32,
+    /// When true, interpolate top corners only (matches video mini-player stage).
+    pub morph_top_corners_only: bool,
+    /// When true, center-crop thumbnail UV square (matches audio CD artwork).
+    pub morph_square_crop: bool,
+    /// When true, hide the destination stage media while the morph flies in.
+    pub hide_media: bool,
+    /// Controls/metadata opacity fade-in over the final 80 ms of the morph.
+    pub controls_alpha: f32,
+    /// Thumbnail -> decoded frame crossfade progress (`0.0..=1.0`, `1.0` when done).
+    pub thumb_xfade_t: f32,
     /// When true, show the neutral loading surface instead of a video thumbnail
     /// if no retained frame texture is available (e.g. Audio-Only -> Video switch).
     pub suppress_thumb: bool,
     /// Retained frame dimensions used when libmpv has not yet reported video-params
     /// (e.g. right after switching back from Audio-Only mode).
     pub retained_size: Option<(i64, i64)>,
+}
+
+/// Center-cropped square UV rectangle so non-square thumbnails never stretch.
+pub fn square_crop_uv(size: Vec2) -> egui::Rect {
+    let (half_u, half_v) = if size.x >= size.y && size.x > 0.0 {
+        (0.5 * (size.y / size.x), 0.5)
+    } else if size.y > 0.0 {
+        (0.5, 0.5 * (size.x / size.y))
+    } else {
+        (0.5, 0.5)
+    };
+    egui::Rect::from_min_max(
+        egui::pos2(0.5 - half_u, 0.5 - half_v),
+        egui::pos2(0.5 + half_u, 0.5 + half_v),
+    )
 }
 
 fn lerp_point(a: egui::Pos2, b: egui::Pos2, t: f32) -> egui::Pos2 {
@@ -190,7 +217,12 @@ pub fn video_viewport(
         .data_mut(|d| d.insert_temp(egui::Id::unique("last-watch-stage-rect"), stage_rect));
     let rect = egui::Rect::from_center_size(stage_rect.center(), draw_size);
     ui.painter().rect_filled(stage_rect, 0.0, Color32::BLACK);
-    if audio_only {
+    let hide_media = fx.is_some_and(|f| f.hide_media);
+    let suppress_thumb = fx.is_some_and(|f| f.suppress_thumb);
+    let thumb_xfade_t = fx.map_or(1.0, |f| f.thumb_xfade_t);
+    if hide_media {
+        // Leave only the clean backdrop underneath so a single media surface flies in.
+    } else if audio_only {
         ui.painter().text(
             stage_rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -208,9 +240,27 @@ pub fn video_viewport(
         );
     } else if let Some(id) = tex_id {
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-        ui.painter().image(id, rect, uv, Color32::WHITE);
+        // When a newly opened video transitions from its cached thumbnail to its
+        // first decoded frame, crossfade cleanly over `MORPH_THUMB_XFADE_SECS` (100 ms).
+        if thumb_xfade_t < 1.0
+            && !suppress_thumb
+            && let Some(cache) = thumbs.as_mut()
+            && let Some(vid) = video_id.filter(|v| crate::api::is_video_id(v))
+        {
+            let url = fx
+                .and_then(|f| f.placeholder_url)
+                .filter(|u| !u.is_empty())
+                .map_or_else(
+                    || format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
+                    str::to_owned,
+                );
+            cache.paint(ui, rect, &url, 0.0);
+            ui.painter()
+                .image(id, rect, uv, Color32::WHITE.gamma_multiply(thumb_xfade_t));
+        } else {
+            ui.painter().image(id, rect, uv, Color32::WHITE);
+        }
     } else if let Some(vid) = video_id.filter(|v| crate::api::is_video_id(v)) {
-        let suppress_thumb = fx.is_some_and(|f| f.suppress_thumb);
         // Reuse an already-cached thumbnail when one is known (clicked card,
         // queue entry) instead of fetching `hqdefault.jpg` fresh. During mode
         // switches/reloads with no retained frame, show the neutral loading surface.
@@ -237,10 +287,9 @@ pub fn video_viewport(
             );
         }
     }
-    // Shared-element morph (card -> watch, mini -> watch, audio mini -> watch):
-    // fly the cached thumbnail (or dark card) from its source rect into the
-    // viewport rect and crossfade the video texture on top. Skipped for PiP,
-    // mode-switch reloads (`suppress_thumb`), and reduced motion.
+    // Single shared-element morph surface (card -> watch, mini -> watch, audio mini -> watch):
+    // interpolates position, size and corner radius with smoothstep using the same clock
+    // as destination controls fade-in.
     if let Some(fx) = fx
         && !fx.suppress_thumb
         && let Some(from) = fx.morph_from
@@ -253,18 +302,41 @@ pub fn video_viewport(
             lerp_point(from.max, target.max, t),
         );
         if t < 1.0 {
-            let rounding = if audio_only { 41.0 * (1.0 - t) } else { 6.0 };
-            let url = fx.placeholder_url.filter(|u| !u.is_empty());
-            if let (Some(cache), Some(url)) = (thumbs.as_mut(), url) {
-                cache.paint(ui, m_rect, url, rounding);
+            let r_px = (fx.morph_start_radius * (1.0 - t)).max(0.0).round() as u8;
+            let rounding = if fx.morph_top_corners_only {
+                egui::CornerRadius {
+                    nw: r_px,
+                    ne: r_px,
+                    sw: 0,
+                    se: 0,
+                }
+            } else {
+                egui::CornerRadius::same(r_px)
+            };
+            if !audio_only && let Some(id) = tex_id {
+                egui::Image::new(egui::load::SizedTexture::new(id, m_rect.size()))
+                    .corner_radius(rounding)
+                    .paint_at(ui, m_rect);
+            } else if let (Some(cache), Some(url)) = (
+                thumbs.as_mut(),
+                fx.placeholder_url.filter(|u| !u.is_empty()),
+            ) {
+                if fx.morph_square_crop {
+                    if let Some((tid, sz)) = cache.texture(ui, m_rect, url) {
+                        egui::Image::new(egui::load::SizedTexture::new(tid, m_rect.size()))
+                            .uv(square_crop_uv(sz))
+                            .corner_radius(rounding)
+                            .paint_at(ui, m_rect);
+                    } else {
+                        ui.painter()
+                            .rect_filled(m_rect, rounding, ui.visuals().faint_bg_color);
+                    }
+                } else {
+                    cache.paint(ui, m_rect, url, f32::from(r_px));
+                }
             } else {
                 ui.painter()
                     .rect_filled(m_rect, rounding, ui.visuals().faint_bg_color);
-            }
-            if !audio_only && let Some(id) = tex_id {
-                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                ui.painter()
-                    .image(id, m_rect, uv, Color32::WHITE.gamma_multiply(t));
             }
         }
     }
@@ -656,6 +728,16 @@ pub fn mini_player_window(
     let mut resize_active = false;
     let mut resize_stopped = false;
 
+    let hide_media = ctx
+        .data(|d| d.get_temp::<bool>(egui::Id::unique("morph-hide-mini-media")))
+        .unwrap_or(false);
+    let fade_card = |c: Color32| {
+        if reveal >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(reveal)
+        }
+    };
     egui::Area::new(egui::Id::unique("mini-player-window"))
         .order(egui::Order::Foreground)
         .fixed_pos(card_pos)
@@ -663,17 +745,20 @@ pub fn mini_player_window(
             ui.set_width(card_size.x);
             ui.set_height(card_size.y);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if reveal < 1.0 {
+                ui.multiply_opacity(reveal);
+            }
 
             let card_frame = egui::Frame::NONE
-                .fill(card_bg)
+                .fill(fade_card(card_bg))
                 .inner_margin(egui::Margin::ZERO)
                 .corner_radius(egui::CornerRadius::same(RADIUS))
-                .stroke(Stroke::new(1.0, Color32::from_white_alpha(30)))
+                .stroke(Stroke::new(1.0, fade_card(Color32::from_white_alpha(30))))
                 .shadow(egui::Shadow {
                     offset: [0, 8],
                     blur: 28,
                     spread: 0,
-                    color: Color32::from_black_alpha(190),
+                    color: fade_card(Color32::from_black_alpha(190)),
                 });
 
             card_frame.show(ui, |ui| {
@@ -685,7 +770,11 @@ pub fn mini_player_window(
                     let (stage_rect, stage_resp) =
                         ui.allocate_exact_size(stage_size, Sense::click_and_drag());
                     let p = ui.painter();
-                    p.rect_filled(stage_rect, top_radius, Color32::from_rgb(10, 11, 14));
+                    p.rect_filled(
+                        stage_rect,
+                        top_radius,
+                        fade_card(Color32::from_rgb(10, 11, 14)),
+                    );
 
                     // Locked aspect fills the stage edge-to-edge; rounded top corners
                     // keep the video neatly tucked inside the card border.
@@ -695,7 +784,7 @@ pub fn mini_player_window(
                         *video_size_px =
                             [(draw.x * ppp).round() as i32, (draw.y * ppp).round() as i32];
                     }
-                    if let Some(texture) = texture {
+                    if !hide_media && let Some(texture) = texture {
                         let target = egui::Rect::from_center_size(stage_rect.center(), draw);
                         let img = egui::Image::new(egui::load::SizedTexture::new(texture, draw))
                             .corner_radius(top_radius)
@@ -950,10 +1039,81 @@ pub fn mini_player_window(
     {
         state.resizing = false;
     }
+    let stage_bounds = egui::Rect::from_min_size(card_pos, vec2(width, stage_h));
     ctx.data_mut(|d| {
         d.insert_temp(state_id, state);
         d.insert_temp(egui::Id::unique("mini-player-last-rect"), card_bounds);
+        d.insert_temp(
+            egui::Id::unique("mini-player-last-stage-rect"),
+            stage_bounds,
+        );
     });
+}
+
+/// Measured `(card_rect, stage_rect)` for the video mini-player using live state
+/// and actual browse bounds (zero hardcoded destination geometry).
+pub fn video_mini_card_rect(
+    ctx: &egui::Context,
+    bounds: egui::Rect,
+    video_w: i64,
+    video_h: i64,
+) -> Option<(egui::Rect, egui::Rect)> {
+    const MARGIN: f32 = 16.0;
+    const META_H: f32 = 48.0;
+    if bounds.width() < 200.0 || bounds.height() < 180.0 {
+        return None;
+    }
+    let state = ctx
+        .data(|d| d.get_temp::<MiniPlayerState>(egui::Id::unique("mini-player-state")))
+        .unwrap_or_default();
+    let aspect = mini_video_aspect(video_w, video_h);
+    let (width, stage_h) = mini_card_size(state.width, bounds, aspect, META_H, MARGIN);
+    let card_size = vec2(width, stage_h + META_H);
+    let pos = state.corner.pos_in(bounds, card_size, MARGIN);
+    Some((
+        egui::Rect::from_min_size(pos, card_size),
+        egui::Rect::from_min_size(pos, vec2(width, stage_h)),
+    ))
+}
+
+/// Measured `(card_rect, cd_rect)` for the audio mini-player using live state
+/// and actual browse bounds (zero hardcoded destination geometry).
+pub fn audio_mini_card_rect(
+    ctx: &egui::Context,
+    bounds: egui::Rect,
+) -> Option<(egui::Rect, egui::Rect)> {
+    const CARD_H: f32 = 82.0;
+    const CD_DIAM: f32 = 64.0;
+    const PAD: f32 = 9.0;
+    if bounds.width() < 200.0 || bounds.height() < 120.0 {
+        return None;
+    }
+    let state = ctx
+        .data(|d| d.get_temp::<AudioMiniState>(egui::Id::unique("audio-mini-player-state")))
+        .unwrap_or_default();
+    let card_w = 292.0_f32.min((bounds.width() - 24.0).max(200.0));
+    let min_y = bounds.top() + 12.0;
+    let max_y = (bounds.bottom() - CARD_H - 12.0).max(min_y);
+    let y = state
+        .y_pos
+        .unwrap_or(bounds.bottom() - CARD_H - 20.0)
+        .clamp(min_y, max_y);
+    let x = if state.wall == AudioMiniWall::Right {
+        (bounds.right() - card_w).max(bounds.left())
+    } else {
+        bounds.left()
+    };
+    let card = egui::Rect::from_min_size(egui::pos2(x, y), vec2(card_w, CARD_H));
+    let cd_x = if state.wall == AudioMiniWall::Right {
+        card.left() + PAD
+    } else {
+        card.right() - PAD - CD_DIAM
+    };
+    let cd = egui::Rect::from_min_size(
+        egui::pos2(cd_x, card.center().y - CD_DIAM * 0.5),
+        vec2(CD_DIAM, CD_DIAM),
+    );
+    Some((card, cd))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1012,8 +1172,8 @@ pub fn audio_mini_player_window(
     const CD_DIAM: f32 = 64.0;
     const PAD: f32 = 9.0;
     const RADIUS: u8 = 41;
-    const POP_W: f32 = 146.0;
-    const POP_H: f32 = 40.0;
+    const POP_W: f32 = 130.0;
+    const POP_H: f32 = 28.0;
     const POP_GAP: f32 = 8.0;
     const HOVER_HOLD_SECS: f64 = 0.85;
     const HOVER_HIDE_SECS: f64 = 1.0;
@@ -1270,16 +1430,21 @@ pub fn audio_mini_player_window(
                 };
 
                 // Rotating circular CD crop of the video thumbnail.
+                let hide_cd = ctx
+                    .data(|d| d.get_temp::<bool>(egui::Id::unique("morph-hide-mini-media")))
+                    .unwrap_or(false);
                 let thumb = thumbs.texture(ui, cd_rect, &thumb_url);
-                draw_rotating_cd(
-                    ui.painter(),
-                    cd_rect.center(),
-                    CD_DIAM * 0.5,
-                    state.disc_angle,
-                    thumb,
-                    card_bg,
-                    card_alpha,
-                );
+                if !hide_cd {
+                    draw_rotating_cd(
+                        ui.painter(),
+                        cd_rect.center(),
+                        CD_DIAM * 0.5,
+                        state.disc_angle,
+                        thumb,
+                        card_bg,
+                        card_alpha,
+                    );
+                }
 
                 // Metadata column mirrored to match the docked wall.
                 let align = if dock_right {
@@ -1426,34 +1591,22 @@ pub fn audio_mini_player_window(
                 if cd_resp.clicked() && !state.dragging && !drag_stopped {
                     acts.push(UiAction::TogglePause);
                 } else if card_resp.clicked() && !state.dragging && !drag_stopped {
-                    acts.push(UiAction::ReturnToWatchMorph { from: rect });
+                    acts.push(UiAction::ReturnToWatchMorph { from: cd_rect });
                 }
             });
         });
 
-    // Fluid hover popover bar: Expand, Video mode, Mute/Unmute, Close.
+    // Fluid hover popover icons (Expand, Video mode, Mute/Unmute, Close) — no pill container.
     if eased_hover > 0.01 {
         let slide = (1.0 - eased_hover) * if pop_above { 10.0 } else { -10.0 };
         let pop_pos = egui::pos2(pop_x, pop_base_y + slide);
         let a = eased_hover * card_alpha;
-        let fade_p = |c: Color32| {
-            if a >= 1.0 { c } else { c.gamma_multiply(a) }
-        };
         egui::Area::new(egui::Id::unique("audio-mini-popover"))
             .order(egui::Order::Tooltip)
             .fixed_pos(pop_pos)
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(fade_p(Color32::from_rgb(24, 26, 32)))
-                    .corner_radius(egui::CornerRadius::same(20))
-                    .inner_margin(egui::Margin::symmetric(8, 6))
-                    .stroke(Stroke::new(1.0, fade_p(Color32::from_white_alpha(38))))
-                    .shadow(egui::Shadow {
-                        offset: [0, 4],
-                        blur: 14,
-                        spread: 0,
-                        color: fade_p(Color32::from_black_alpha(150)),
-                    })
+                    .inner_margin(egui::Margin::ZERO)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
@@ -1479,7 +1632,16 @@ pub fn audio_mini_player_window(
                                     p.rect_filled(inner, 1.0, col);
                                 },
                             ) {
-                                acts.push(UiAction::ReturnToWatchMorph { from: card_bounds });
+                                let cd_x = if dock_right {
+                                    card_bounds.left() + PAD
+                                } else {
+                                    card_bounds.right() - PAD - CD_DIAM
+                                };
+                                let cd = egui::Rect::from_min_size(
+                                    egui::pos2(cd_x, card_bounds.center().y - CD_DIAM * 0.5),
+                                    vec2(CD_DIAM, CD_DIAM),
+                                );
+                                acts.push(UiAction::ReturnToWatchMorph { from: cd });
                             }
                             if audio_popover_button(
                                 ui,
@@ -1535,9 +1697,19 @@ pub fn audio_mini_player_window(
         state.dragging = false;
     }
 
+    let cd_x = if active_wall == AudioMiniWall::Right {
+        card_bounds.left() + PAD
+    } else {
+        card_bounds.right() - PAD - CD_DIAM
+    };
+    let cd_bounds = egui::Rect::from_min_size(
+        egui::pos2(cd_x, card_bounds.center().y - CD_DIAM * 0.5),
+        vec2(CD_DIAM, CD_DIAM),
+    );
     ctx.data_mut(|d| {
         d.insert_temp(state_id, state);
         d.insert_temp(egui::Id::unique("audio-mini-last-rect"), card_bounds);
+        d.insert_temp(egui::Id::unique("audio-mini-last-cd-rect"), cd_bounds);
     });
 }
 
@@ -2661,6 +2833,10 @@ pub fn watch_page(
             );
             ui.add_space(6.0);
 
+            let controls_alpha = props.fx.as_ref().map_or(1.0, |f| f.controls_alpha);
+            if controls_alpha < 1.0 {
+                ui.multiply_opacity(controls_alpha);
+            }
             let ctrl = build_watch_controls(props);
             watch_controls(ui, &ctrl, acts);
 
@@ -3131,8 +3307,10 @@ pub fn watch_page(
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         right_ui.set_clip_rect(right);
-        if rail_alpha < 1.0 {
-            right_ui.set_opacity(rail_alpha);
+        let controls_alpha = props.fx.as_ref().map_or(1.0, |f| f.controls_alpha);
+        let combined = rail_alpha * controls_alpha;
+        if combined < 1.0 {
+            right_ui.set_opacity(combined);
         }
         right_ui.label(RichText::new("Related").size(15.0).strong());
         right_ui.add_space(4.0);

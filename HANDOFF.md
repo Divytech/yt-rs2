@@ -688,4 +688,15 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 
 **VERDICT: PASS** (automated gates 234/234, fresh release EXE, and user manual verification passed; uncommitted).
 
+## FP4.5C handoff — synchronized shared-element morphs & pill-less audio popup (2026-12-21)
+
+- **Base HEAD:** `2cfa6d4ba8b2a09909de22263ec46bb608b77eb0` (clean at preflight; uncommitted edits in 8 files, unpushed pending user approval).
+- **Staged Windows release EXE:** [dist/windows-fp45c-morph-sync/yt-rs.exe](dist/windows-fp45c-morph-sync/yt-rs.exe) (`17,608,192` B, SHA-256 `C7E26ED903979DB9E753D32B801ACBD2712721B4A763960CF2A50ABAB2F8B8D7`), pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Changed files (8):** `src/ui/{design,components,pages,mod}.rs`, `src/app/{state,actions,desktop,runner}.rs`.
+- **Specifications:** Smoothstep `t = u * u * (3 - 2 * u)` on one shared clock: Card → Watch `280 ms`, Watch → original card `260 ms`, Watch ↔ video/audio mini-player `280 ms`, destination controls fade final `80 ms` (`200..280 ms`), newly opened video thumbnail → first-frame crossfade `100 ms`, reduced-motion `0 ms`. Zero hardcoded destination rects (`video_mini_card_rect` / `audio_mini_card_rect` + live `visible-card-rects`); single transitioning media surface; mid-flight `I` interruption continuity; outer pill container removed from `audio-mini-popover`.
+- **Compilation & checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings (`6.56s`); `cargo test --locked` **`234 passed; 0 failed`** (`2.82s`); `cargo build --release --locked` passed (`4m 05s`).
+- **Pending manual verification:** Live Windows visual verification was **NOT executed** (per user instruction). Verify sync on Watch ↔ video/audio mini-player, Card → Watch + 100 ms first-frame crossfade, Watch → visible card Back return (and instant cut when scrolled away), rapid `I` interrupts, resized/relocated mini-players, reduced-motion mode, and pill-less audio popup icons. Await approval before pushing; do not start FP4.5D.
+
+**VERDICT: PASS** (build/lint/unit-test gates passed; live runtime/visual verification **PENDING** user manual testing).
+
 
