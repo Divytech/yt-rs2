@@ -134,11 +134,6 @@ impl YtApp {
                     crate::ui::install_design(ctx, prefs, self.global_cfg.desktop.reduced_motion);
                     self.save_appearance();
                 }
-                UiAction::ToggleMiniVideo => {
-                    self.global_cfg.mini_video = !self.global_cfg.mini_video;
-                    self.save_appearance();
-                    ctx.request_repaint();
-                }
                 UiAction::ToggleSidebar => {
                     self.global_cfg.sidebar_visible = !self.global_cfg.sidebar_visible;
                     self.save_appearance();

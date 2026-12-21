@@ -133,6 +133,13 @@ pub fn watch_controls(ui: &mut Ui, ctrl: &WatchControls<'_>, acts: &mut Vec<UiAc
         {
             acts.push(UiAction::TogglePip);
         }
+        if ui
+            .button("Miniplayer")
+            .on_hover_text("Switch to the floating mini-player while browsing (I)")
+            .clicked()
+        {
+            acts.push(UiAction::ToggleMiniPlayer);
+        }
 
         ui.menu_button("Playback", |ui| {
             ui.set_min_width(205.0);

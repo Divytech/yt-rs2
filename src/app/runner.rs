@@ -8,8 +8,8 @@ use crate::api::VideoCard;
 use crate::diagnostics;
 use crate::ui::{
     CardViewCtx, LibraryPageProps, NavBarProps, QueuePageProps, SearchPageProps, UiAction,
-    WatchPageProps, feed_page, fullscreen_watch_page, library_page, mini_player_bar, nav_bar,
-    search_page, watch_page,
+    WatchPageProps, feed_page, fullscreen_watch_page, library_page, mini_player_bar,
+    mini_player_window, nav_bar, search_page, watch_page,
 };
 
 use super::library::CardFilter;
@@ -188,22 +188,35 @@ impl YtApp {
             egui::Id::unique("mini-video-reveal"),
             u64::from(tex_id.is_some() && self.current_route().watch_id().is_none()),
         );
-        if !self.fullscreen
-            && self.current_route().watch_id().is_none()
-            && let Some(w) = &self.watch
-        {
-            mini_player_bar(
-                ui,
-                &w.details.title,
-                self.global_cfg.mini_video,
-                reveal,
-                tex_id,
-                &mut self.video_size_px,
-                &self.status,
-                self.desktop.pip_open,
-                self.desktop.audio_only,
-                &mut acts,
-            );
+        // FP4.5A: normal video playback browsing shows the floating bottom-right
+        // mini-player with the live video texture; the audio-style bottom bar
+        // remains for the Audio-Only and Picture-in-Picture browsing states.
+        let mini_floating = !self.desktop.pip_open && !self.desktop.audio_only;
+        let mini_visible =
+            !self.fullscreen && self.current_route().watch_id().is_none() && self.watch.is_some();
+        if mini_visible && let Some(w) = &self.watch {
+            if mini_floating {
+                mini_player_window(
+                    &ctx,
+                    &w.details.title,
+                    &w.details.channel,
+                    tex_id,
+                    reveal,
+                    &mut self.video_size_px,
+                    &self.status,
+                    w.streams.is_live,
+                    &mut acts,
+                );
+            } else {
+                mini_player_bar(
+                    ui,
+                    &w.details.title,
+                    &self.status,
+                    self.desktop.pip_open,
+                    self.desktop.audio_only,
+                    &mut acts,
+                );
+            }
         }
 
         let route = self.current_route().clone();

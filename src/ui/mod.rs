@@ -18,14 +18,19 @@ pub use helpers::{LibraryFormState, LibrarySection, UiAction, fit_aspect, fmt_ti
 pub use library_views::{LibraryPageProps, library_page};
 pub use pages::{
     SearchPageProps, ViewportFx, WatchPageProps, feed_page, fullscreen_watch_page, mini_player_bar,
-    search_page, watch_page,
+    mini_player_window, search_page, watch_page,
 };
+// FP4.4.1: re-exported for the regression tests only (the display gate itself is
+// exercised through `paint_telemetry_line`; the bin target never imports it directly).
+#[cfg(test)]
+pub use pages::audio_loss_indicated;
 
 #[cfg(test)]
 mod tests {
     use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 
     use super::UiAction;
+    use super::audio_loss_indicated;
     use super::components::{chapters_bar, paint_caption_overlay, video_grid};
     use super::controls::watch_controls;
     use super::helpers::{WatchControls, fit_aspect, fmt_time};
@@ -168,9 +173,74 @@ mod tests {
     }
 
     #[test]
-    fn mini_player_video_click_requests_return_morph() {
-        use super::mini_player_bar;
+    fn mini_player_window_click_and_controls_emit_actions() {
+        use super::mini_player_window;
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let status = PlaybackStatus {
+            duration: 150.0,
+            time_pos: 30.0,
+            seekable: true,
+            ..Default::default()
+        };
+        let mut acts = Vec::new();
+        let mut video_size = [0i32; 2];
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+            ..Default::default()
+        };
+        let draw = |ui: &mut egui::Ui, acts: &mut Vec<UiAction>, video_size: &mut [i32; 2]| {
+            mini_player_window(
+                ui.ctx(),
+                "Test title",
+                "Test channel",
+                None,
+                1.0,
+                video_size,
+                &status,
+                false,
+                acts,
+            )
+        };
+        // A new egui window is laid out in an invisible sizing pass on its
+        // first frame; the controls are exposed from the second frame on.
+        let mut warmup = ctx.run_ui(raw.clone(), |ui| draw(ui, &mut acts, &mut video_size));
+        warmup.textures_delta.clear();
+        let mut out = ctx.run_ui(raw, |ui| draw(ui, &mut acts, &mut video_size));
+        out.textures_delta.clear();
+        let close_center =
+            center_for_label(&out, "Close mini player").expect("mini-player close button missing");
+        // The video surface (stage, away from the overlay buttons) toggles pause.
+        let stage_point = pos2(close_center.x - 200.0, close_center.y + 30.0);
+        click_pos(&ctx, stage_point, |ui| draw(ui, &mut acts, &mut video_size));
+        assert!(
+            acts.contains(&UiAction::TogglePause),
+            "stage click must toggle pause: {acts:?}"
+        );
+        // The mini-player renders at live-video aspect: the render target is
+        // derived from the 340x191 stage, not zero.
+        assert!(video_size[0] > 0 && video_size[1] > 0, "{video_size:?}");
+        acts.clear();
+        // The center play/pause pill toggles pause.
+        let play_center = center_for_label(&out, "Pause").expect("pause pill missing");
+        click_pos(&ctx, play_center, |ui| draw(ui, &mut acts, &mut video_size));
+        assert!(
+            acts.contains(&UiAction::TogglePause),
+            "pause pill must toggle pause: {acts:?}"
+        );
+        acts.clear();
+        // Close stops playback.
+        click_pos(&ctx, close_center, |ui| {
+            draw(ui, &mut acts, &mut video_size)
+        });
+        assert!(acts.contains(&UiAction::CloseMini), "{acts:?}");
+    }
+
+    #[test]
+    fn mini_player_window_expand_emits_return_morph_from_stage() {
+        use super::mini_player_window;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         let status = PlaybackStatus::default();
         let mut acts = Vec::new();
         let mut video_size = [0i32; 2];
@@ -178,40 +248,38 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
             ..Default::default()
         };
-        let mut out = ctx.run_ui(raw, |ui| {
-            mini_player_bar(
-                ui,
+        let mut draw = |ui: &mut egui::Ui| {
+            mini_player_window(
+                ui.ctx(),
                 "Test title",
-                true,
-                1.0,
+                "Test channel",
                 None,
+                1.0,
                 &mut video_size,
                 &status,
                 false,
-                false,
                 &mut acts,
             )
-        });
+        };
+        // A new egui window is laid out in an invisible sizing pass on its
+        // first frame; the controls are exposed from the second frame on.
+        let mut warmup = ctx.run_ui(raw.clone(), |ui| draw(ui));
+        warmup.textures_delta.clear();
+        let mut out = ctx.run_ui(raw, |ui| draw(ui));
         out.textures_delta.clear();
-        click_pos(&ctx, pos2(50.0, 630.0), |ui| {
-            mini_player_bar(
-                ui,
-                "Test title",
-                true,
-                1.0,
-                None,
-                &mut video_size,
-                &status,
-                false,
-                false,
-                &mut acts,
-            )
-        });
+        let expand_center =
+            center_for_label(&out, "Expand").expect("mini-player expand button missing");
+        click_pos(&ctx, expand_center, |ui| draw(ui));
         match acts.as_slice() {
             [UiAction::ReturnToWatchMorph { from }] => {
-                // Source rect is the mini video thumbnail inside the bottom bar.
-                assert!(from.min.y > 500.0, "from={from:?}");
-                assert!(from.width() > 50.0 && from.height() > 25.0, "from={from:?}");
+                // Source rect is the mini-player video stage in the
+                // bottom-right corner (HTML reference geometry).
+                assert!(from.right() > 500.0, "from={from:?}");
+                assert!(from.bottom() > 400.0, "from={from:?}");
+                assert!(
+                    from.width() > 200.0 && from.height() > 100.0,
+                    "from={from:?}"
+                );
             }
             other => panic!("expected ReturnToWatchMorph, got {other:?}"),
         }
@@ -543,5 +611,44 @@ mod tests {
             height: 2160,
             fps: Some(60),
         })));
+    }
+
+    #[test]
+    fn audio_loss_indication_is_suppressed_during_reload_windows() {
+        use crate::mpv::state::PlaybackPhase;
+
+        // FP4.4.1: a same-video quality switch (or recovery reload) retains the observed
+        // timeline while `aid` is 0 until the replacement stream initializes its audio
+        // track. The red "NO AUDIO" indication must stay off through that window, or a
+        // slow-connection downgrade reports a false missing-audio state for as long as
+        // the reload takes (the reported Stats for Nerds symptom).
+        let reloading = |phase| PlaybackStatus {
+            duration: 634.57,
+            time_pos: 35.0,
+            aid: 0,
+            phase,
+            ..Default::default()
+        };
+        assert!(!audio_loss_indicated(&reloading(
+            PlaybackPhase::SwitchingQuality
+        )));
+        assert!(!audio_loss_indicated(&reloading(PlaybackPhase::Recovering)));
+        assert!(!audio_loss_indicated(&reloading(PlaybackPhase::Loading)));
+
+        // Once the replacement lands, the track selection is settled: playing with an
+        // audio track selected shows nothing, and a genuinely silent stream (a video
+        // with no audio formats, aid stays 0) still reports the audio loss.
+        let mut settled = reloading(PlaybackPhase::Playing);
+        settled.aid = 1;
+        assert!(!audio_loss_indicated(&settled));
+        assert!(audio_loss_indicated(&reloading(PlaybackPhase::Playing)));
+        assert!(audio_loss_indicated(&reloading(PlaybackPhase::Buffering)));
+
+        // A fresh load (timeline reset to 0, no track yet) never reports a loss.
+        let fresh = PlaybackStatus {
+            phase: PlaybackPhase::Loading,
+            ..Default::default()
+        };
+        assert!(!audio_loss_indicated(&fresh));
     }
 }

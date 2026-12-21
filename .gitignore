@@ -18,3 +18,4 @@ yt-rs-data/
 *.ytdb
 bench/results/*.png
 bench/results/*.log
+.build-stubs/

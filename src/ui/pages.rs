@@ -347,23 +347,20 @@ pub fn video_viewport(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+/// FP4.5A: the audio-style bottom bar, now reserved for the Audio-Only and
+/// Picture-in-Picture browsing states (normal video playback browsing is
+/// owned by [`mini_player_window`]). It keeps its pre-FP4.5A controls in
+/// those states: Return to Watch, transport, PiP/Audio toggles and Close.
 pub fn mini_player_bar(
     ui: &mut Ui,
     title: &str,
-    mini_video: bool,
-    reveal: f32,
-    texture: Option<egui::TextureId>,
-    video_size_px: &mut [i32; 2],
     status: &PlaybackStatus,
     pip_open: bool,
     audio_only: bool,
     acts: &mut Vec<UiAction>,
 ) {
-    let available = !pip_open && !audio_only;
-    let show_video = mini_video && available;
     // Reserve the final height immediately so a resize never shifts a pressed button.
-    let height = if show_video || ui.available_width() < 650.0 {
+    let height = if ui.available_width() < 650.0 {
         110.0
     } else {
         76.0
@@ -372,46 +369,11 @@ pub fn mini_player_bar(
         .exact_size(height)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if show_video {
-                    let size = if ui.available_width() < 720.0 {
-                        vec2(112.0, 63.0)
-                    } else {
-                        vec2(160.0, 90.0)
-                    };
-                    let draw = fit_aspect(size, status.width, status.height);
-                    let px = draw * ui.ctx().pixels_per_point();
-                    *video_size_px = [px.x.round() as i32, px.y.round() as i32];
-                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                    ui.painter().rect_filled(rect, 4.0, Color32::BLACK);
-                    if let Some(texture) = texture {
-                        let target = egui::Rect::from_center_size(
-                            rect.center(),
-                            draw * (0.96 + 0.04 * reveal),
-                        );
-                        ui.painter().image(
-                            texture,
-                            target,
-                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                            Color32::WHITE.gamma_multiply(reveal),
-                        );
-                    }
-                    if response.on_hover_text("Return to Watch").clicked() {
-                        acts.push(UiAction::ReturnToWatchMorph { from: rect });
-                    }
-                }
                 ui.vertical(|ui| {
                     ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Return to Watch").clicked() {
                             acts.push(UiAction::ReturnToWatch);
-                        }
-                        if available
-                            && ui
-                                .selectable_label(mini_video, "Video")
-                                .on_hover_text("Show video while browsing")
-                                .clicked()
-                        {
-                            acts.push(UiAction::ToggleMiniVideo);
                         }
                         if super::icons::Icon::PrevTrack.button(ui, "Previous") {
                             acts.push(UiAction::PrevQueue);
@@ -452,6 +414,312 @@ pub fn mini_player_bar(
                 });
             });
         });
+}
+
+/// FP4.5A: floating bottom-right mini-player presenting the live video
+/// texture while browsing. Controls follow the supplied HTML reference —
+/// expand (top-left), close (top-right), a centered play/pause pill, a thin
+/// scrubber at the stage bottom and a title + channel metadata row — plus
+/// mute. Clicking the video surface toggles play/pause. No dragging,
+/// resizing, morphing, PiP or audio-only redesign (deferred by scope).
+#[allow(clippy::too_many_arguments)]
+pub fn mini_player_window(
+    ctx: &egui::Context,
+    title: &str,
+    channel: &str,
+    texture: Option<egui::TextureId>,
+    reveal: f32,
+    video_size_px: &mut [i32; 2],
+    status: &PlaybackStatus,
+    is_live: bool,
+    acts: &mut Vec<UiAction>,
+) {
+    let screen = ctx.input(|i| i.viewport_rect());
+    let width = 340.0f32.min((screen.width() - 24.0).max(220.0));
+    let meta_h = 44.0;
+    let stage_h = (width * 9.0 / 16.0).round();
+    let seekable = status.seekable && status.duration > 0.0 && !is_live;
+    egui::Window::new("Mini-Player")
+        .id(egui::Id::unique("mini-player-window"))
+        .title_bar(false)
+        .resizable(false)
+        .collapsible(false)
+        // No egui fade-in: the reveal fade is handled by the `reveal` video
+        // cross-fade, and the controls must be interactive on the first frame.
+        .fade_in(false)
+        .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-20.0, -16.0))
+        .fixed_size(egui::vec2(width, stage_h + meta_h))
+        .frame(
+            egui::Frame::NONE
+                .fill(Color32::BLACK)
+                .inner_margin(egui::Margin::ZERO)
+                .corner_radius(12.0)
+                .stroke(egui::Stroke::new(1.0, Color32::from_gray(39)))
+                .shadow(egui::Shadow {
+                    offset: [0, 6],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(180),
+                }),
+        )
+        .show(ctx, |ui| {
+            let total = ui.available_size();
+            let stage_size = vec2(total.x, (total.y - meta_h).max(0.0));
+            let (stage_rect, stage_resp) = ui.allocate_exact_size(stage_size, Sense::click());
+            ui.painter().rect_filled(stage_rect, 0.0, Color32::BLACK);
+            let draw = fit_aspect(stage_size, status.width, status.height);
+            if draw.x > 0.0 && draw.y > 0.0 {
+                let ppp = ui.ctx().pixels_per_point();
+                *video_size_px = [(draw.x * ppp).round() as i32, (draw.y * ppp).round() as i32];
+            }
+            if let Some(texture) = texture {
+                let target = egui::Rect::from_center_size(stage_rect.center(), draw);
+                ui.painter().image(
+                    texture,
+                    target,
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                    Color32::WHITE.gamma_multiply(reveal),
+                );
+            }
+
+            // Overlay controls: expand (top-left), mute + close (top-right),
+            // centered play/pause pill, thin scrubber at the stage bottom.
+            mini_expand_button(ui, stage_rect, acts);
+            mini_mute_button(ui, stage_rect, status.muted, acts);
+            mini_close_button(ui, stage_rect, acts);
+            mini_play_pause_pill(ui, stage_rect, status.paused, acts);
+            mini_scrubber(ui, stage_rect, status, seekable, acts);
+
+            // The video surface toggles play/pause (outside the controls).
+            if stage_resp.clicked() {
+                acts.push(UiAction::TogglePause);
+            }
+
+            // Metadata row: title + channel (truncated).
+            let meta_rect =
+                egui::Rect::from_min_size(stage_rect.left_bottom(), vec2(total.x, meta_h));
+            let mut row = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_size(
+                        meta_rect.min + vec2(12.0, 6.0),
+                        vec2((total.x - 24.0).max(10.0), meta_h - 12.0),
+                    ))
+                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+            );
+            row.add(egui::Label::new(RichText::new(title).strong().size(13.0)).truncate());
+            row.add(egui::Label::new(RichText::new(channel).size(11.5).weak()).truncate());
+        });
+}
+
+/// Overlay button drawn over the mini-player stage; returns `true` on click.
+fn mini_overlay_button(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    label: &str,
+    draw_icon: impl FnOnce(&egui::Painter, egui::Pos2, f32, egui::Color32),
+) -> bool {
+    let resp = ui
+        .interact(rect, egui::Id::unique(label), Sense::click())
+        .on_hover_text(label);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let p = ui.painter();
+    let bg = if resp.hovered() {
+        Color32::from_black_alpha(230)
+    } else {
+        Color32::from_black_alpha(165)
+    };
+    p.circle_filled(rect.center(), rect.width() * 0.5, bg);
+    let color = Color32::from_gray(245);
+    draw_icon(p, rect.center(), rect.width() * 0.18, color);
+    resp.clicked()
+}
+
+fn mini_expand_button(ui: &mut Ui, stage: egui::Rect, acts: &mut Vec<UiAction>) {
+    let rect = egui::Rect::from_min_size(stage.min + vec2(8.0, 8.0), vec2(26.0, 26.0));
+    let clicked = mini_overlay_button(ui, rect, "Expand", |p, c, r, color| {
+        // Screen-with-corner-rect glyph (HTML reference expand icon).
+        let outer = egui::Rect::from_center_size(c, vec2(r * 3.4, r * 2.4));
+        p.rect_stroke(
+            outer,
+            1.5,
+            egui::Stroke::new(1.4, color),
+            egui::StrokeKind::Middle,
+        );
+        let inner = egui::Rect::from_min_size(
+            outer.min + vec2(outer.width() * 0.12, outer.height() * 0.16),
+            vec2(outer.width() * 0.32, outer.height() * 0.34),
+        );
+        p.rect_filled(inner, 1.0, color);
+    });
+    if clicked {
+        // Reuse the existing mini -> watch shared-element morph.
+        acts.push(UiAction::ReturnToWatchMorph { from: stage });
+    }
+}
+
+fn mini_mute_button(ui: &mut Ui, stage: egui::Rect, muted: bool, acts: &mut Vec<UiAction>) {
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(stage.right() - 66.0, stage.top() + 8.0),
+        egui::pos2(stage.right() - 8.0, stage.top() + 34.0),
+    );
+    let label = if muted { "Unmute" } else { "Mute" };
+    let clicked = mini_overlay_button(ui, rect, label, |p, c, r, color| {
+        // Speaker glyph; waves when unmuted, slash when muted.
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                c + vec2(-r * 1.6, -r * 0.5),
+                c + vec2(-r * 0.6, -r * 0.5),
+                c + vec2(r * 0.4, -r * 1.4),
+                c + vec2(r * 0.4, r * 1.4),
+                c + vec2(-r * 0.6, r * 0.5),
+                c + vec2(-r * 1.6, r * 0.5),
+            ],
+            color,
+            egui::Stroke::NONE,
+        ));
+        let stroke = egui::Stroke::new(1.3, color);
+        if muted {
+            p.line_segment(
+                [c + vec2(r * 0.8, -r * 1.1), c + vec2(r * 2.0, r * 1.1)],
+                stroke,
+            );
+        } else {
+            for (dx, h) in [(1.0, 0.55), (1.7, 1.0)] {
+                let mid = c + vec2(r * (dx + 0.45), 0.0);
+                p.line_segment([c + vec2(r * dx, -r * h), mid], stroke);
+                p.line_segment([mid, c + vec2(r * dx, r * h)], stroke);
+            }
+        }
+    });
+    if clicked {
+        acts.push(UiAction::ToggleMute);
+    }
+}
+
+fn mini_close_button(ui: &mut Ui, stage: egui::Rect, acts: &mut Vec<UiAction>) {
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(stage.right() - 34.0, stage.top() + 8.0),
+        egui::pos2(stage.right() - 8.0, stage.top() + 34.0),
+    );
+    let clicked = mini_overlay_button(ui, rect, "Close mini player", |p, c, r, color| {
+        p.line_segment(
+            [c + vec2(-r, -r), c + vec2(r, r)],
+            egui::Stroke::new(1.5, color),
+        );
+        p.line_segment(
+            [c + vec2(-r, r), c + vec2(r, -r)],
+            egui::Stroke::new(1.5, color),
+        );
+    });
+    if clicked {
+        acts.push(UiAction::CloseMini);
+    }
+}
+
+fn mini_play_pause_pill(ui: &mut Ui, stage: egui::Rect, paused: bool, acts: &mut Vec<UiAction>) {
+    let rect = egui::Rect::from_center_size(stage.center(), vec2(44.0, 44.0));
+    let label = if paused { "Play" } else { "Pause" };
+    let resp = ui
+        .interact(rect, egui::Id::unique(label), Sense::click())
+        .on_hover_text("Play/Pause");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let p = ui.painter();
+    p.circle_filled(
+        rect.center(),
+        rect.width() * 0.5,
+        Color32::from_black_alpha(200),
+    );
+    let color = Color32::from_gray(245);
+    let c = rect.center();
+    if paused {
+        // Play triangle.
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                c + vec2(-5.0, -9.0),
+                c + vec2(9.0, 0.0),
+                c + vec2(-5.0, 9.0),
+            ],
+            color,
+            egui::Stroke::NONE,
+        ));
+    } else {
+        p.rect_filled(
+            egui::Rect::from_center_size(c + vec2(-5.5, 0.0), vec2(4.5, 15.0)),
+            1.0,
+            color,
+        );
+        p.rect_filled(
+            egui::Rect::from_center_size(c + vec2(5.5, 0.0), vec2(4.5, 15.0)),
+            1.0,
+            color,
+        );
+    }
+    if resp.clicked() {
+        acts.push(UiAction::TogglePause);
+    }
+}
+
+/// Thin red scrubber pinned to the bottom of the mini-player stage (HTML
+/// reference). Click seeks, drag scrubs.
+fn mini_scrubber(
+    ui: &mut Ui,
+    stage: egui::Rect,
+    status: &PlaybackStatus,
+    seekable: bool,
+    acts: &mut Vec<UiAction>,
+) {
+    let track_h = 3.0;
+    let hit = egui::Rect::from_min_max(
+        egui::pos2(stage.left(), stage.bottom() - 12.0),
+        egui::pos2(stage.right(), stage.bottom()),
+    );
+    let resp = ui.interact(
+        hit,
+        egui::Id::unique("mini-scrubber"),
+        Sense::click_and_drag(),
+    );
+    let fraction = if status.duration > 0.0 {
+        (status.time_pos / status.duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let v = ui.visuals();
+    let accent = v.selection.stroke.color;
+    let cy = stage.bottom() - track_h * 0.5 - 1.5;
+    let p = ui.painter();
+    p.line_segment(
+        [egui::pos2(stage.left(), cy), egui::pos2(stage.right(), cy)],
+        egui::Stroke::new(track_h, Color32::from_white_alpha(70)),
+    );
+    p.line_segment(
+        [
+            egui::pos2(stage.left(), cy),
+            egui::pos2(stage.left() + fraction * stage.width(), cy),
+        ],
+        egui::Stroke::new(track_h, accent),
+    );
+    p.circle_filled(
+        egui::pos2(stage.left() + fraction * stage.width(), cy),
+        3.5,
+        accent,
+    );
+    resp.widget_info(|| egui::WidgetInfo::slider(seekable, f64::from(fraction), "Seek"));
+    if seekable {
+        let target = |point: egui::Pos2| {
+            ((point.x - stage.left()) / stage.width().max(1.0)).clamp(0.0, 1.0) as f64
+                * status.duration
+        };
+        if let Some(point) = resp.interact_pointer_pos() {
+            if resp.dragged() {
+                acts.push(UiAction::ScrubSeek(target(point)));
+            } else if resp.clicked() {
+                acts.push(UiAction::Seek(target(point)));
+            }
+        }
+        if let Some(point) = resp.hover_pos() {
+            resp.on_hover_text(fmt_time(target(point)));
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -729,13 +997,37 @@ pub fn fullscreen_watch_page(
         });
 }
 
+/// FP4.4.1 (missing-audio report during auto downgrading): the red audio-loss
+/// indication must not fire while a same-video reload is in flight. Since FP4.3/FP4.4
+/// a quality switch or recovery reload RETAINS the observed timeline
+/// (`duration`/`time_pos` keep the pre-reload values), while `aid` is 0 until the
+/// replacement file initializes its audio track (libmpv resets track selection on
+/// `loadfile replace` and selects the external `audio-files` track at playback
+/// init). The old `duration > 0 && time_pos > 2 && aid <= 0` gate — designed for
+/// fresh playback where the timeline resets to 0 — therefore reported "NO AUDIO"
+/// through the whole reload window; on a slow connection that window is long, so
+/// Stats for Nerds showed a persistent false `NO AUDIO (aid=0)` while the video
+/// stayed in the loading state (the reported symptom). The audio is merely not
+/// yet initialized there. Only a settled phase with no selected audio track is a
+/// genuine audio loss, so the indication stays available for legitimately silent
+/// videos once playback is actually running.
+pub fn audio_loss_indicated(status: &PlaybackStatus) -> bool {
+    status.duration > 0.0
+        && status.time_pos > 2.0
+        && status.aid <= 0
+        && !matches!(
+            status.phase,
+            PlaybackPhase::Loading | PlaybackPhase::SwitchingQuality | PlaybackPhase::Recovering
+        )
+}
+
 fn paint_telemetry_line(ui: &mut Ui, props: &WatchPageProps<'_>) {
     let status = props.status;
     if !props.show_stats {
         if status.buffering {
             ui.weak("Buffering...");
         }
-        if status.duration > 0.0 && status.time_pos > 2.0 && status.aid <= 0 {
+        if audio_loss_indicated(status) {
             ui.colored_label(ui.visuals().error_fg_color, "No audio track is playing");
         }
         for text in [props.sponsor_note, props.status_note]
@@ -761,7 +1053,7 @@ fn paint_telemetry_line(ui: &mut Ui, props: &WatchPageProps<'_>) {
     } else {
         &status.audio_codec
     };
-    let audio_txt = if status.duration > 0.0 && status.time_pos > 2.0 && status.aid <= 0 {
+    let audio_txt = if audio_loss_indicated(status) {
         format!("ao:{ao_txt} NO AUDIO (aid={})", status.aid)
     } else {
         format!("ao:{ao_txt} {ac_txt}")

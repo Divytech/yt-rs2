@@ -4,6 +4,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32, Key, PointerButton, RichText, Sense, ViewportId, vec2};
 
 use crate::api::{YouTubeLink, is_video_id, parse_youtube_link};
+use crate::backend::BrowseTab;
 use crate::mpv::state::PlaybackPhase;
 use crate::platform::autostart;
 use crate::platform::cli::{CliLaunch, is_allowed_drop_file};
@@ -190,10 +191,10 @@ impl YtApp {
             minimized,
             self.desktop.hidden_to_tray,
         );
-        if mode == PresentationMode::MiniPlayer
-            && self.global_cfg.mini_video
-            && self.watch.is_some()
-        {
+        if mode == PresentationMode::MiniPlayer && self.watch.is_some() {
+            // FP4.5A: browsing with a loaded watch always presents the live
+            // video through the floating mini-player (the old opt-in
+            // `mini_video` preference is superseded by the new component).
             PresentationMode::MiniVideo
         } else {
             mode
@@ -314,6 +315,49 @@ impl YtApp {
         }
         self.desktop.pip_open = true;
         ctx.request_repaint();
+    }
+
+    /// FP4.5A: toggle between Watch and the floating mini-player. From Watch
+    /// (or fullscreen) it leaves fullscreen and restores the previous
+    /// browsing page with its discovery snapshot (search results, filters,
+    /// scroll position); from a browsing page it expands Watch without
+    /// reloading the video or resetting playback settings.
+    pub(super) fn toggle_mini_player(&mut self, ctx: &egui::Context) {
+        if self.watch.is_none() {
+            return;
+        }
+        if self.current_route().watch_id().is_some() {
+            if self.fullscreen {
+                self.fullscreen = false;
+                self.fullscreen_seq = self.fullscreen_seq.wrapping_add(1);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
+            self.enter_mini_player(ctx);
+        } else {
+            self.desktop.pip_open = false;
+            self.restore_main_window(ctx);
+            if let Some(vid) = self.watch.as_ref().map(|w| w.streams.video_id.clone()) {
+                self.navigate(Route::Watch(vid), ctx);
+            }
+        }
+    }
+
+    /// FP4.5A: return to the most recent browsing page in the history stack
+    /// (skipping any intervening Watch entries); falls back to the Home feed
+    /// when no browsing page exists (e.g. a deep-link launch straight into a
+    /// video).
+    fn enter_mini_player(&mut self, ctx: &egui::Context) {
+        let target = self.history[..self.hist_idx]
+            .iter()
+            .rposition(|r| r.watch_id().is_none());
+        match target {
+            Some(idx) => {
+                self.hist_idx = idx;
+                let route = self.history[idx].clone();
+                self.activate_route(route, ctx);
+            }
+            None => self.navigate(Route::Feed(BrowseTab::Home), ctx),
+        }
     }
 
     pub(super) fn toggle_audio_only(&mut self) {
@@ -743,6 +787,7 @@ impl YtApp {
             ShortcutAction::PrevQueue => acts.push(UiAction::PrevQueue),
             ShortcutAction::FocusSearch => acts.push(UiAction::FocusSearchBar),
             ShortcutAction::TogglePip => acts.push(UiAction::TogglePip),
+            ShortcutAction::ToggleMiniPlayer => acts.push(UiAction::ToggleMiniPlayer),
             ShortcutAction::ToggleAudioOnly => acts.push(UiAction::ToggleAudioOnly),
             ShortcutAction::ToggleAlwaysOnTop => acts.push(UiAction::ToggleAlwaysOnTop),
             ShortcutAction::ToggleFullscreen => {
@@ -1158,6 +1203,7 @@ impl YtApp {
     ) -> Option<UiAction> {
         match act {
             UiAction::TogglePip => self.toggle_pip(ctx),
+            UiAction::ToggleMiniPlayer => self.toggle_mini_player(ctx),
             UiAction::ReturnToWatch | UiAction::ReturnToWatchMorph { .. } => {
                 if let UiAction::ReturnToWatchMorph { from } = &act
                     && !self.global_cfg.desktop.reduced_motion

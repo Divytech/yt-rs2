@@ -31,12 +31,13 @@ pub enum ShortcutAction {
     NavForward,
     FocusSearch,
     TogglePip,
+    ToggleMiniPlayer,
     ToggleAudioOnly,
     ToggleAlwaysOnTop,
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::PlayPause,
         Self::SeekBack5,
         Self::SeekForward5,
@@ -62,6 +63,7 @@ impl ShortcutAction {
         Self::NavForward,
         Self::FocusSearch,
         Self::TogglePip,
+        Self::ToggleMiniPlayer,
         Self::ToggleAudioOnly,
         Self::ToggleAlwaysOnTop,
     ];
@@ -93,6 +95,7 @@ impl ShortcutAction {
             Self::NavForward => "nav_forward",
             Self::FocusSearch => "focus_search",
             Self::TogglePip => "toggle_pip",
+            Self::ToggleMiniPlayer => "toggle_miniplayer",
             Self::ToggleAudioOnly => "toggle_audio_only",
             Self::ToggleAlwaysOnTop => "toggle_always_on_top",
         }
@@ -129,6 +132,7 @@ impl ShortcutAction {
             Self::NavForward => "Navigate Forward",
             Self::FocusSearch => "Focus Search Bar",
             Self::TogglePip => "Toggle Picture-in-Picture",
+            Self::ToggleMiniPlayer => "Toggle Mini-Player (I)",
             Self::ToggleAudioOnly => "Toggle Audio-Only Mode",
             Self::ToggleAlwaysOnTop => "Toggle Always on Top",
         }
@@ -190,6 +194,7 @@ impl ShortcutAction {
                 alt: false,
                 shift: true,
             },
+            Self::ToggleMiniPlayer => plain(Key::I),
             Self::ToggleAudioOnly => KeyCombo {
                 key: Key::A,
                 ctrl: true,
@@ -280,6 +285,22 @@ impl KeyCombo {
         let vk = key_to_win_vk(self.key)?;
         Some((mods, vk))
     }
+}
+
+/// FP4.5A: a key press this frame that is NOT an auto-repeat (holding the key
+/// down produces repeat events; egui's `key_pressed` includes them).
+fn pressed_without_repeat(input: &eframe::egui::InputState, key: Key) -> bool {
+    input.events.iter().any(|event| {
+        matches!(
+            event,
+            eframe::egui::Event::Key {
+                key: k,
+                pressed: true,
+                repeat: false,
+                ..
+            } if *k == key
+        )
+    })
 }
 
 fn key_to_str(key: Key) -> &'static str {
@@ -569,7 +590,14 @@ impl ShortcutMap {
         let mods = input.modifiers;
         for &act in &ShortcutAction::ALL {
             let combo = self.get(act);
-            let hit = input.key_pressed(combo.key) && combo.matches(combo.key, mods);
+            // FP4.5A: the mini-player toggle must not re-trigger from
+            // key-repeat while I is held (egui's `key_pressed` includes
+            // auto-repeat); every other action keeps its existing behavior.
+            let hit = if act == ShortcutAction::ToggleMiniPlayer {
+                pressed_without_repeat(input, combo.key) && combo.matches(combo.key, mods)
+            } else {
+                input.key_pressed(combo.key) && combo.matches(combo.key, mods)
+            };
             // Keep YouTube-standard `K` secondary alias for Play/Pause when Play/Pause uses Space.
             let k_alias = act == ShortcutAction::PlayPause
                 && combo.key == Key::Space
@@ -651,6 +679,61 @@ impl ShortcutMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn miniplayer_binding_defaults_to_plain_i_without_key_repeat() {
+        let map = ShortcutMap::default();
+        let combo = map.get(ShortcutAction::ToggleMiniPlayer);
+        // Default binding: plain I (no modifiers), matching the HTML reference.
+        assert_eq!(combo.key, Key::I);
+        assert!(!combo.ctrl && !combo.alt && !combo.shift);
+        // No default conflict: plain I is not bound to any other action.
+        assert!(
+            ShortcutAction::ALL
+                .into_iter()
+                .filter(|a| *a != ShortcutAction::ToggleMiniPlayer)
+                .all(|a| a.default_combo() != combo)
+        );
+
+        // A fresh (non-repeat) press matches, and key-repeat events are
+        // filtered for the mini-player toggle so holding I never re-toggles.
+        let key_event = |repeat: bool| {
+            vec![eframe::egui::Event::Key {
+                key: Key::I,
+                physical_key: Some(Key::I),
+                pressed: true,
+                repeat,
+                modifiers: Modifiers::NONE,
+            }]
+        };
+        let ctx = eframe::egui::Context::default();
+        let run = |events: Vec<eframe::egui::Event>| {
+            let raw = eframe::egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |_ui| {});
+            out.textures_delta.clear();
+            ctx.input(|i| {
+                let matched = map.match_pressed(i);
+                matched.contains(&ShortcutAction::ToggleMiniPlayer)
+            })
+        };
+        assert!(run(key_event(false)), "fresh press must match");
+        assert!(!run(key_event(true)), "key-repeat must not re-toggle");
+        // Modifier variants of I never trigger the mini-player.
+        let with_ctrl = vec![eframe::egui::Event::Key {
+            key: Key::I,
+            physical_key: Some(Key::I),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Default::default()
+            },
+        }];
+        assert!(!run(with_ctrl), "Ctrl+I must not toggle the mini-player");
+    }
 
     #[test]
     fn parses_formats_and_detects_shortcut_conflicts() {

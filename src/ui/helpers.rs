@@ -125,7 +125,9 @@ impl Default for LibraryFormState {
 pub enum UiAction {
     Appearance(crate::storage::global::Scheme),
     ToggleSidebar,
-    ToggleMiniVideo,
+    /// FP4.5A: toggle between Watch and the floating mini-player (I key and
+    /// the mini-player button).
+    ToggleMiniPlayer,
     CloseMini,
     Back,
     Forward,
@@ -379,8 +381,9 @@ pub enum UiAction {
     // Phase 7: Native desktop integrations
     TogglePip,
     ReturnToWatch,
-    /// Return from the mini-player video thumbnail, carrying its rect for the
-    /// mini -> watch shared-element morph.
+    /// Return from the mini-player video stage, carrying its rect for the
+    /// existing mini -> watch shared-element morph (reused from the FP4.5A
+    /// floating mini-player's expand button).
     ReturnToWatchMorph {
         from: Rect,
     },

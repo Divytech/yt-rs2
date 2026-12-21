@@ -210,7 +210,7 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
     assert!(app.watch.is_some());
     assert_eq!(app.sponsor_segments.len(), 1);
 
-    // 3. Toggle Fullscreen -> Exit Fullscreen -> Back -> Mini-bar Return.
+    // 3. Toggle Fullscreen -> Exit Fullscreen -> Back -> FP4.5A mini-player round-trip.
     let fs_pos = center_for_label(&out, "Fullscreen").expect("Fullscreen button missing");
     click_pos(&ctx, fs_pos, |ui| app.draw_app(ui, None));
     assert!(app.fullscreen);
@@ -220,31 +220,258 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
     assert!(!app.fullscreen);
 
     app.go_back(&ctx);
+    // The floating mini-player window's first frame is egui's invisible
+    // sizing pass; run a warm-up frame before reading its controls.
+    let _ = run_app(&ctx, raw.clone(), &mut app);
     let back_out = run_app(&ctx, raw.clone(), &mut app);
     assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Music));
-    assert!(!app.presentation_mode(false).renders_video());
-    let show = center_for_label(&back_out, "Video").expect("mini video toggle");
-    click_pos(&ctx, show, |ui| app.draw_app(ui, None));
-    assert!(
-        app.global_cfg.mini_video,
-        "click at {show:?} should enable video"
-    );
+    // FP4.5A: browsing with a loaded watch presents the floating mini-player's
+    // live video unconditionally (the old `mini_video` opt-in is superseded).
     assert!(app.presentation_mode(false).shows_main_video());
     assert!(!app.presentation_mode(true).renders_video());
     app.desktop.pip_open = true;
     assert!(!app.presentation_mode(false).shows_main_video());
     assert!(app.presentation_mode(false).shows_pip_video());
     app.desktop.pip_open = false;
+    // The floating mini-player exposes the HTML-reference control set.
+    for label in ["Expand", "Close mini player", "Pause", "Mute"] {
+        assert!(
+            center_for_label(&back_out, label).is_some(),
+            "mini-player control {label:?} missing"
+        );
+    }
+    // The Watch-page mini-player button returns to the browsing page.
+    app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+    assert_eq!(*app.current_route(), Route::Watch("5C_HPTJg5ek".into()));
+    // Pressing I again restores the previous browsing page while playback continues.
+    app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Music));
+    // Expanding the floating mini-player restores Watch without a reload.
     let back_out = run_app(&ctx, raw.clone(), &mut app);
-    let ret_pos = center_for_label(&back_out, "Return to Watch")
-        .expect("Mini-player Return to Watch missing");
-    click_pos(&ctx, ret_pos, |ui| app.draw_app(ui, None));
+    let expand_pos = center_for_label(&back_out, "Expand").expect("mini-player expand missing");
+    click_pos(&ctx, expand_pos, |ui| app.draw_app(ui, None));
     assert_eq!(*app.current_route(), Route::Watch("5C_HPTJg5ek".into()));
 
     // 4. Signed-out Subscriptions shows Google login button cleanly.
     app.navigate(Route::Feed(BrowseTab::Subscriptions), &ctx);
     let sub_out = run_app(&ctx, raw, &mut app);
     assert!(center_for_label(&sub_out, "Sign in with Google").is_some());
+}
+
+#[test]
+fn miniplayer_toggle_round_trip_preserves_playback_and_browse_state() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+
+    // Search page with a chosen filter, scroll position and loaded results.
+    app.navigate(Route::Search("rust".into()), &ctx);
+    app.discovery.filter = crate::api::SearchFilter::Videos;
+    app.discovery.scroll_y = 120.0;
+    app.backend.send_test(BgMessage::Search {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        query: "rust".into(),
+        cards: Ok(crate::api::BrowsePage {
+            videos: vec![VideoCard {
+                id: "5C_HPTJg5ek".into(),
+                title: "Rust in 100 Seconds".into(),
+                channel: "Fireship".into(),
+                meta: "2.7M views".into(),
+                duration: "02:29".into(),
+                thumbnail_url: String::new(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.search_cards.len(), 1);
+
+    // Open the video and let it load.
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Mini Watch"))),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.watch.is_some());
+    let watch_gen = app.watch_gen;
+    let phase = app.playback.phase;
+
+    // I from Watch -> mini-player: the previous browsing page is restored with
+    // its search results, filter and scroll position, playback untouched.
+    app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+    assert_eq!(*app.current_route(), Route::Search("rust".into()));
+    assert_eq!(app.discovery.filter, crate::api::SearchFilter::Videos);
+    assert!((app.discovery.scroll_y - 120.0).abs() < f32::EPSILON);
+    assert_eq!(app.search_cards.len(), 1);
+    assert!(
+        app.watch.is_some(),
+        "playback must continue in the mini-player"
+    );
+    assert_eq!(app.watch_gen, watch_gen, "no reload may occur");
+    assert!(app.presentation_mode(false).shows_main_video());
+
+    // I again -> Watch: same video, no reload, no playback reset.
+    app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+    assert_eq!(*app.current_route(), Route::Watch("5C_HPTJg5ek".into()));
+    assert_eq!(app.watch_gen, watch_gen);
+    assert_eq!(app.playback.phase, phase);
+    assert!(app.watch.is_some());
+}
+
+#[test]
+fn miniplayer_enter_skips_intermediate_watch_entries() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    // Feed -> Watch A -> Watch B: entering the mini-player from B must restore
+    // the browse page, not Watch A.
+    app.navigate(Route::Watch("AAAAAAAAAAA".into()), &ctx);
+    app.navigate(Route::Watch("BBBBBBBBBBB".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "BBBBBBBBBBB".into(),
+        res: Ok(Box::new(mock_watch("BBBBBBBBBBB", "Video B"))),
+    });
+    app.drain_messages(&ctx);
+    app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+    assert_eq!(
+        *app.current_route(),
+        Route::Feed(BrowseTab::Home),
+        "must return to the browse page, not the previous Watch entry"
+    );
+    assert!(app.watch.is_some());
+    // The skipped Watch entry remains reachable through the forward stack.
+    assert!(app.hist_idx + 1 < app.history.len());
+}
+
+#[test]
+fn miniplayer_enter_without_browse_history_falls_back_to_home() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    // Simulate a deep-link launch straight into a video: [Watch] only.
+    app.history = vec![Route::Watch("5C_HPTJg5ek".into())];
+    app.hist_idx = 0;
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Deep Link"))),
+    });
+    app.drain_messages(&ctx);
+    app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+    assert!(app.watch.is_some());
+}
+
+#[test]
+fn miniplayer_toggle_from_fullscreen_exits_fullscreen_and_browses() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Fullscreen Mini"))),
+    });
+    app.drain_messages(&ctx);
+    app.fullscreen = true;
+    let seq = app.fullscreen_seq;
+    app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+    assert!(!app.fullscreen, "I during fullscreen must exit fullscreen");
+    assert_eq!(app.fullscreen_seq, seq.wrapping_add(1));
+    assert!(app.current_route().watch_id().is_none());
+    assert!(app.watch.is_some());
+}
+
+#[test]
+fn miniplayer_toggle_without_playback_is_a_noop() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let before = app.current_route().clone();
+    app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+    assert_eq!(*app.current_route(), before);
+}
+
+#[test]
+fn miniplayer_shortcut_ignores_typing_focus_and_close_stops_playback() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = YtApp::new_headless();
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240.0, 900.0))),
+        ..Default::default()
+    };
+    let run = |app: &mut YtApp, raw: RawInput| {
+        let mut out = ctx.run_ui(raw, |ui| app.draw_app(ui, None));
+        out.textures_delta.clear();
+        out
+    };
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Typing Guard"))),
+    });
+    let _ = run(&mut app, raw.clone());
+    app.drain_messages(&ctx);
+    assert!(app.watch.is_some());
+
+    let i_press = |events: Vec<Event>| RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240.0, 900.0))),
+        events,
+        ..Default::default()
+    };
+    let i_key = || {
+        vec![Event::Key {
+            key: egui::Key::I,
+            physical_key: Some(egui::Key::I),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]
+    };
+
+    // While a text field is focused (typing), the I shortcut is ignored.
+    app.desktop.focus_search_requested = true;
+    let _ = run(&mut app, raw.clone());
+    assert!(
+        ctx.egui_wants_keyboard_input(),
+        "search field must hold keyboard focus"
+    );
+    let _ = run(&mut app, i_press(i_key()));
+    assert!(
+        app.current_route().watch_id().is_some(),
+        "I must be ignored while typing in the search field"
+    );
+    // Release the key so the next press is a fresh (non-repeat) press.
+    let i_release = || {
+        vec![Event::Key {
+            key: egui::Key::I,
+            physical_key: Some(egui::Key::I),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]
+    };
+    let _ = run(&mut app, i_press(i_release()));
+
+    // Without text focus the same key toggles the mini-player.
+    if let Some(focused) = ctx.memory(|m| m.focused()) {
+        ctx.memory_mut(|m| m.surrender_focus(focused));
+    }
+    let _ = run(&mut app, i_press(i_key()));
+    assert!(app.current_route().watch_id().is_none());
+
+    // Closing the mini-player stops playback and dismisses it.
+    app.apply_actions(vec![UiAction::CloseMini], &ctx);
+    assert!(app.watch.is_none());
+    assert_eq!(app.playback.phase, PlaybackPhase::Idle);
 }
 
 fn mock_watch(video_id: &str, title: &str) -> WatchLoad {
@@ -4587,4 +4814,158 @@ fn abr_starvation_window_survives_recovery_and_downgrades_after_reload_completes
             .as_deref()
             .is_some_and(|n| n.contains("2160p -> 1080p"))
     );
+}
+
+#[test]
+fn auto_downgrade_reload_window_reports_no_false_audio_loss() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    let now = crate::streams::resolver::now_unix_secs().unwrap();
+    let mut load = mock_watch("5C_HPTJg5ek", "FP4.4.1 Audio Loss Test");
+    load.streams.videos = vec![
+        MediaFormat {
+            itag: 701,
+            is_video: true,
+            codec: "av01".into(),
+            width: 3840,
+            height: 2160,
+            fps: 60,
+            bitrate: 18_000_000,
+            content_length: Some(50_000_000),
+            dynamic_range: DynamicRange::Sdr,
+            bit_depth: 8,
+            audio_lang: None,
+            audio_label: None,
+            is_default_audio: false,
+            url: format!(
+                "https://rr1.googlevideo.com/videoplayback?expire={}",
+                now + 3600
+            ),
+        },
+        MediaFormat {
+            itag: 399,
+            is_video: true,
+            codec: "av01".into(),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate: 4_500_000,
+            content_length: Some(15_000_000),
+            dynamic_range: DynamicRange::Sdr,
+            bit_depth: 8,
+            audio_lang: None,
+            audio_label: None,
+            is_default_audio: false,
+            url: format!(
+                "https://rr2.googlevideo.com/videoplayback?expire={}",
+                now + 3600
+            ),
+        },
+    ];
+    load.streams.audios = vec![MediaFormat {
+        itag: 251,
+        is_video: false,
+        codec: "opus".into(),
+        width: 0,
+        height: 0,
+        fps: 0,
+        bitrate: 160_000,
+        content_length: Some(12_000_000),
+        dynamic_range: DynamicRange::Sdr,
+        bit_depth: 0,
+        audio_lang: Some("en".into()),
+        audio_label: Some("English".into()),
+        is_default_audio: true,
+        url: format!(
+            "https://rr3.googlevideo.com/videoplayback?expire={}",
+            now + 3600
+        ),
+    }];
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(load)),
+    });
+    app.drain_messages(&ctx);
+    app.loading_watch = false;
+
+    // Pairing verification: the ABR-capped Auto reload uses the same audio pick as the
+    // original load (`load_stream_quality` resolves `pick_audio_for_policy` from the
+    // stream list; the quality cap only filters `videos`), so a normal adaptive
+    // video-only stream is always paired with the separate audio stream.
+    let streams = &app.watch.as_ref().expect("watch loaded").streams;
+    assert_eq!(
+        crate::streams::quality::pick_audio_for_policy(streams, QualityMode::Auto, None)
+            .map(|a| a.itag),
+        Some(251)
+    );
+
+    // Auto mode playing 4K with audio selected, starved link -> ABR downgrade fires.
+    app.quality = QualityMode::Auto;
+    app.current_video_height = 2160;
+    app.video_bitrate = 18_000_000;
+    app.audio_bitrate = 160_000;
+    app.status.duration = 634.57;
+    app.status.time_pos = 35.0;
+    app.status.aid = 1;
+    app.status.cache_secs = 2.0;
+    app.status.paused = false;
+    app.playback.user_paused = false;
+    app.playback.phase = PlaybackPhase::Playing;
+    app.net_telemetry.est_bps = 7_000_000.0;
+    app.net_telemetry.downloaded_bytes = 2_000_000;
+    let t0 = std::time::Instant::now();
+    app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
+    app.evaluate_abr(t0 + std::time::Duration::from_secs(3));
+    app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
+    app.evaluate_abr(t0 + std::time::Duration::from_secs(5));
+    assert_eq!(app.abr_max_height, Some(1080));
+
+    // The downgrade issues a same-video quality-switch reload. Through the reload
+    // window the FSM holds `SwitchingQuality`, the FP4.3/FP4.4 timeline retention
+    // keeps `duration`/`time_pos` at the pre-switch values, and the observed `aid`
+    // is 0 until the replacement stream initializes its audio track — exactly the
+    // state Stats for Nerds displays on a slow connection (the reported defect).
+    app.load_stream_quality(app.quality, Some(35.0), true, false);
+    app.playback.begin_load(
+        "ytchunk://2".into(),
+        2,
+        PendingRestore {
+            seek_pos: Some(35.0),
+            paused: false,
+        },
+        true,
+        false,
+    );
+    app.status.phase = app.playback.phase;
+    app.status.aid = 0;
+    assert_eq!(app.playback.phase, PlaybackPhase::SwitchingQuality);
+    assert_eq!(app.status.time_pos, 35.0);
+    assert_eq!(app.status.duration, 634.57);
+    assert!(!crate::ui::audio_loss_indicated(&app.status));
+
+    // The replacement lands at the same position with its audio track selected:
+    // playback continues and no audio loss is indicated.
+    app.stream_loaded_at = Some(35.0);
+    app.status.time_pos = 35.1;
+    app.status.aid = 1;
+    app.handle_mpv_signals(&[
+        MpvSignal::StartFile {
+            playlist_entry_id: 2,
+            path: "ytchunk://2".into(),
+        },
+        MpvSignal::FileLoaded {
+            path: "ytchunk://2".into(),
+        },
+        MpvSignal::PlaybackRestart,
+    ]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    assert!(!crate::ui::audio_loss_indicated(&app.status));
+
+    // A genuinely audio-less settled stream (a legitimately silent video) still
+    // reports the audio loss once playback is actually running.
+    app.status.aid = 0;
+    assert!(crate::ui::audio_loss_indicated(&app.status));
 }

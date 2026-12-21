@@ -504,3 +504,62 @@ on the merged executable. FP4.4-W06 covers the remaining seek/presentation guard
 ### Integrated FP4.3 + FP4.4 verification
 
 Use the merged candidate only after all Windows build gates pass. The primary comparison for FP4.4 is the verified FP4.3-only EXE above; the FP4.2-only EXE is a historical comparison if the former is unavailable (label that comparison as confounded by FP4.3). Run §11 W01–W04 and §12 W01–W05 once on the integrated build; combine overlapping regressions (§11 W05/§12 W06) into one check, rather than re-running them twice. Check genuine beginning/end seeks, queue/resume, no premature opening frame, accurate time and effective quality, pause intent, same-video reloads, and a slow/stalled restore path after skipping the redundant seek. If the controlled recovery still rolls back the timeline, preserve the earlier and new failures separately from the user's passing physical Wi-Fi check. Retain latency measurements and ABR downgrade/upgrade evidence; do not assume the independent branches' pass results are valid on the merged executable.
+
+## 13. FP4.4.1 missing-audio report retests (2026-12-20)
+
+One commit on top of `d633aef` (the integrated FP4.3+FP4.4 source): `aacf0ff`
+(display-layer only: the Stats for Nerds / compact `NO AUDIO` indication is suppressed
+while the playback phase is `Loading` / `Switching quality` / `Recovering`, because a
+same-video reload retains the timeline while `aid` is 0 until the replacement stream
+initializes its audio track — the reported slow-connection downgrade symptom was a
+false report, the audio was merely not yet initialized). Playback logic, ABR,
+networking, timeouts and caches are untouched. Windows runtime verification is
+PENDING until these run; WIN-FP4.4-004 stays open until then.
+
+1. **FP4.4.1-W01 · Slow-connection auto downgrade shows no false NO AUDIO.** Signed-out
+   portable profile, `YT_TRACE=1`, Stats for Nerds visible, the §3 `aqz-KE-bpKQ`
+   fixture in Auto at 2160p60. Throttle the connection to roughly 3–5 Mbps until at
+   least one automatic downgrade fires (the `abr_note` line confirms it). During the
+   `Switching quality` window expect: the clock/timeline continue from the current
+   position (FP4.4 retention), the video region keeps the retained frame or the loading
+   presentation, and the Stats audio segment shows `ao:<device> <audio-codec>` WITHOUT
+   the red `NO AUDIO (aid=0)` marker. Once the replacement lands (first
+   `BENCH_SETTLED`-style movement or Stats resolution change), expect `aid >= 1` with
+   audible audio. Repeat for one recovery reload (Wi-Fi toggle during playback) — same
+   expectation through the `Recovering` window.
+2. **FP4.4.1-W02 · Audio present across a completed downgrade cycle.** On the same
+   run, once the downgrade settles: Stats shows the audio codec (e.g. `opus`) with no
+   audio-loss marker, and actual audio remains audible through the transition. If a
+   replacement stream fails mid-load, expect the bounded recovery loop (the loading
+   state resolves within the documented recovery budget — three spaced reloads — or
+   reports an error, never an indefinite spinner); this closes the "stalled loading"
+   half of the reported symptom (no false marker while it is bounded machinery, not an
+   audio loss).
+3. **FP4.4.1-W03 · Silent-video and switch regressions (preserved behavior).** (a)
+   Play a video with no audio streams (a genuinely silent upload): once playback is
+   running, Stats still shows the red `NO AUDIO (aid=0)` indication (detection
+   preserved). (b) Audio-only playback (`Playback > Audio-Only`) starts and plays with
+   the audio codec shown and no false marker. (c) A manual quality switch
+   (2160p -> 1080p) with Stats visible shows no false `NO AUDIO` during its switch
+   window and audio continues after it lands; position and pause intent are preserved
+   exactly as in §12 FP4.4-W04.
+
+Focused regression tests run inside `cargo test --locked` on every platform:
+`ui::tests::audio_loss_indication_is_suppressed_during_reload_windows` and
+`app::tests::auto_downgrade_reload_window_reports_no_false_audio_loss`
+(both negative-verified against the pre-fix gate).
+
+## 14. FP4.5A mini-player retests (2026-12-21)
+
+Build the Windows EXE from the combined FP4.4.1 + FP4.5A source (verified base `d633aef` + both stage patches) after the standard build gates pass. The mini-player is a floating bottom-right egui window presenting the live video while browsing; the audio-style bottom bar remains for Audio-Only and PiP browsing states. Cover each step below; record observations (and screenshots where a defect is claimed) before closing `WIN-FP4.5A-001`.
+
+- **W01 Floating geometry:** play a video, navigate away (Back or the Home tab). A floating bottom-right window (~340 px wide, rounded corners, border/shadow) must appear with the live video, title and channel; it must not overlap the sidebar search or stretch to the full window width. Verify it stays put across page navigation (Feed → Search → Library) without interrupting playback (audio keeps playing, no reload, clock keeps advancing).
+- **W02 Live video + reveal fade:** while browsing, the mini-player must show the actual decoded video frames (not a thumbnail), sized aspect-correct. The first appearance may fade the video in briefly (~0.15 s); confirm the fade settles to full opacity and frames track the audio clock.
+- **W03 I-key round-trips:** with a video playing on Watch, press `i`: the previous browsing page returns with its search results, filter state and scroll position intact. Press `i` again: Watch returns **without reloading the video or resetting playback settings** (position, quality, speed, volume, captions unchanged — verify the clock continues). Repeat 5×.
+- **W04 I from fullscreen:** enter fullscreen, press `i`: fullscreen must exit and the browsing page + mini-player must appear; playback continues. Hold `i` down: the mini-player must toggle exactly once (no repeated flip-flopping).
+- **W05 I while typing:** focus the header search field, type `i` and other letters: the mini-player must NOT toggle; the text must land in the field. Press `i` again after the field loses focus: it must toggle.
+- **W06 Mini-player controls:** clicking the video surface toggles play/pause; the centered pill matches state; expand (top-left) restores Watch with the existing mini→watch morph (or instantly under reduced motion); close stops playback and dismisses the mini-player; mute/unmute works; the scrubber seeks on click and scrubs on drag (non-live videos only), with the red fill tracking the position. Confirm no other controls (no prev/next, PiP, audio, volume slider or fullscreen) are present on the mini-player.
+- **W07 Selection semantics:** while the mini-player is active on a browse page, click the currently playing video's card: Watch must expand **without restarting playback**. Click a different video's card: it must open in Watch and start fresh.
+- **W08 Fallback states + regressions:** toggle Audio-Only while browsing (old bottom bar appears, no floating mini-player); toggle PiP (OS PiP window + old bottom bar); exit both (floating mini-player returns). Verify autoplay/queue advance still works while the mini-player is active, and run a short §11/§12 regression (two rapid seeks + one manual quality switch) to confirm FP4.3/FP4.4 behavior is unchanged on the same build.
+
+**Integrated Windows execution:** Sections 13 and 14 were exercised on the local combined build. Use the [Windows results](WINDOWS_TEST_RESULTS.md#integrated-fp441--fp45a-windows-verification-2026-12-21) for individual outcomes and the [remaining manual checks](WINDOWS_TEST_RESULTS.md#failed-or-inconclusive-retests) for coverage gaps. The run used 2% player volume in portable profiles. Physical pointer tests skipped when the isolated window was in the background. Check actual movement after seeks and inspect the live Stats phase after Resume.
