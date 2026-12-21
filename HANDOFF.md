@@ -684,8 +684,8 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **Changed files (8):** `src/ui/{design,timeline,pages,mod}.rs`, `src/thumbs.rs`, `src/app/{state,desktop,runner}.rs`.
 - **Summary:** Seekbars everywhere set to `#FF0033` (`SEEKBAR_COLOR`, leaving global accent unchanged); `Audio-Only` headphones icon added left of `Mute` on video mini-player; new wall-attached rotating-CD `audio_mini_player_window` (`Right` wall `[CD][metadata]`, `Left` wall `[metadata][CD]`, Play/Pause on CD hover, fluid popover with `Expand` / `Video` / `Mute` / `Close` and 1 s linger); bidirectional Watch ↔ mini-player morphs (`ExitMorph` + `I`-key `MorphSeed` + audio mini-player return morph).
 - **Gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings (`6.67s`); `cargo test --locked` **`234 passed; 0 failed`** (`2.71s`); `cargo build --release --locked` passed (`2m 54s`).
-- **Runtime testing:** Skipped per explicit user request (`do not test this for your own`); awaiting user manual verification and approval before commit/push.
+- **User manual verification (2026-12-21):** Automated live runtime testing was skipped per user request; user manually tested `dist/windows-fp45a1-audio-miniplayer/yt-rs.exe` on Windows and marked it **PASS**. Uncommitted/unpushed; awaiting approval before commit/push.
 
-**VERDICT: PASS** (automated gates 234/234 & fresh release EXE passed; live runtime testing skipped per user request).
+**VERDICT: PASS** (automated gates 234/234, fresh release EXE, and user manual verification passed; uncommitted).
 
 

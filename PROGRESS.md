@@ -749,9 +749,9 @@ VERDICT: PASS
 - **Tests (+3, 1 updated):** Updated `mini_player_overlay_icons_show_on_hover_and_hide_after_one_second` from `4` to `5` icons; added `seekbar_color_is_ff0033`, `video_mini_player_audio_only_button_sits_beside_mute_without_overlap`, and `audio_mini_player_wall_flip_hover_popover_and_video_toggle` (`src/ui/mod.rs`).
 - **Verification gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings (`6.67s`); `cargo test --locked` **`234 passed; 0 failed; 0 ignored`** (`2.71s`); `cargo build --release --locked` passed (`2m 54s`).
 - **Staged artifact:** `dist/windows-fp45a1-audio-miniplayer/yt-rs.exe` (`17,567,232` B, SHA-256 `941D2F4007F1C8A3EB84B0BC0911507815D87F31B368CAF2588DDF611DABD2E6`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
-- **Live runtime verification:** Skipped per explicit user instruction (`do not test this for your own`); awaiting user manual testing on Windows. Unpushed; awaiting approval before commit/push.
+- **User manual verification (2026-12-21):** Automated live runtime testing was skipped per user instruction; user manually tested `dist/windows-fp45a1-audio-miniplayer/yt-rs.exe` on Windows and marked it **PASS**. Uncommitted/unpushed; awaiting approval before commit/push.
 - **Artifact cleanup:** Removed 14 superseded `dist/windows-*` build directories (`1,878.6 MB` freed; each contained only `yt-rs.exe` and `libmpv-2.dll`), keeping only `dist/windows-fp45a1-audio-miniplayer/` and the audit archive `dist/fp3-1-windows-reverify-audit-fb76b8bf67a6.zip`.
 
-**VERDICT: PASS** (automated gates 234/234 & fresh Windows release EXE passed; live runtime testing skipped per user request).
+**VERDICT: PASS** (automated gates 234/234, fresh Windows release EXE, and user manual verification passed; uncommitted).
 
 

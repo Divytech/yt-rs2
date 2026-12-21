@@ -802,6 +802,6 @@ Agent runs used signed-out portable profiles seeded at 2% player volume. Audio w
 | `#FF0033` seekbar constant | PASS | `ui::tests::seekbar_color_is_ff0033` passed; Watch timeline, video mini-player scrubber, and audio mini-player scrubber all read `design::SEEKBAR_COLOR`. |
 | Video mini-player `Audio-Only` icon beside `Mute` | PASS | `ui::tests::video_mini_player_audio_only_button_sits_beside_mute_without_overlap` & updated 5-icon hover test passed. |
 | Audio mini-player wall flip, hover popover & `Video` switch | PASS | `ui::tests::audio_mini_player_wall_flip_hover_popover_and_video_toggle` verified `Right` wall `[CD][metadata]`, hover popover (`Expand`, `Switch to Video mode`, `Mute`, `Close mini player`), `ToggleAudioOnly` emission, `Left` wall `[metadata][CD]` flip on drag, and 1 s auto-hide. |
-| Live Windows runtime verification | SKIPPED (per user request) | User explicitly instructed `"do not test this for your own"`; handed over for manual verification. |
+| Live Windows runtime verification | PASS (user-verified, 2026-12-21) | Automated live runtime testing was skipped per user request; user manually tested `dist/windows-fp45a1-audio-miniplayer/yt-rs.exe` on Windows and marked it **PASS**. |
 
-**VERDICT: PASS** (automated gates 234/234 & fresh release EXE passed; live runtime testing skipped per user request).
+**VERDICT: PASS** (automated gates 234/234, fresh release EXE, and user manual verification passed; uncommitted).
