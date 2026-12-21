@@ -4970,6 +4970,43 @@ fn auto_downgrade_reload_window_reports_no_false_audio_loss() {
     assert!(crate::ui::audio_loss_indicated(&app.status));
 }
 
+fn mock_av_watch(video_id: &str, title: &str) -> WatchLoad {
+    let mut load = mock_watch(video_id, title);
+    load.streams.videos.push(MediaFormat {
+        itag: 299,
+        is_video: true,
+        codec: "avc1".into(),
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        bitrate: 4_000_000,
+        content_length: Some(20_000_000),
+        dynamic_range: DynamicRange::Sdr,
+        bit_depth: 8,
+        audio_lang: None,
+        audio_label: None,
+        is_default_audio: false,
+        url: "https://example.invalid/1080p60".into(),
+    });
+    load.streams.audios.push(MediaFormat {
+        itag: 251,
+        is_video: false,
+        codec: "opus".into(),
+        width: 0,
+        height: 0,
+        fps: 0,
+        bitrate: 160_000,
+        content_length: Some(2_000_000),
+        dynamic_range: DynamicRange::Sdr,
+        bit_depth: 0,
+        audio_lang: Some("en".into()),
+        audio_label: Some("English".into()),
+        is_default_audio: true,
+        url: "https://example.invalid/audio".into(),
+    });
+    load
+}
+
 #[test]
 fn audio_only_toggle_preserves_timeline_position_and_records_load_start() {
     let ctx = egui::Context::default();
@@ -4979,7 +5016,7 @@ fn audio_only_toggle_preserves_timeline_position_and_records_load_start() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
-        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Audio Toggle Test"))),
+        res: Ok(Box::new(mock_av_watch("5C_HPTJg5ek", "Audio Toggle Test"))),
     });
     app.drain_messages(&ctx);
     app.loading_watch = false;
@@ -5020,7 +5057,7 @@ fn recovered_streams_apply_while_browsing_and_audio_only_toggle_reverts_on_failu
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
-        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Mini Audio Test"))),
+        res: Ok(Box::new(mock_av_watch("5C_HPTJg5ek", "Mini Audio Test"))),
     });
     app.drain_messages(&ctx);
     app.loading_watch = false;
@@ -5045,7 +5082,7 @@ fn recovered_streams_apply_while_browsing_and_audio_only_toggle_reverts_on_failu
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
         res: Ok(Box::new(
-            mock_watch("5C_HPTJg5ek", "Recovered While Browsing").streams,
+            mock_av_watch("5C_HPTJg5ek", "Recovered While Browsing").streams,
         )),
     });
     app.drain_messages(&ctx);
