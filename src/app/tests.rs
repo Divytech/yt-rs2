@@ -5026,6 +5026,7 @@ fn audio_only_toggle_preserves_timeline_position_and_records_load_start() {
     // Video -> Audio-Only keeps the timeline and records the opening position.
     app.apply_actions(vec![UiAction::ToggleAudioOnly], &ctx);
     assert!(app.desktop.audio_only);
+    assert!(!app.neutral_video_load);
     assert_eq!(app.status.time_pos, 45.5);
     assert_eq!(app.status.duration, 634.57);
     assert_eq!(app.stream_loaded_at, Some(45.5));
@@ -5034,12 +5035,18 @@ fn audio_only_toggle_preserves_timeline_position_and_records_load_start() {
         (45.5, 634.57)
     );
 
-    // Audio-Only -> Video keeps the timeline and records the opening position.
+    // Audio-Only -> Video arms neutral loading (suppressing any thumbnail flash
+    // if no retained frame exists) while preserving timeline and open position.
     app.apply_actions(vec![UiAction::ToggleAudioOnly], &ctx);
     assert!(!app.desktop.audio_only);
+    assert!(app.neutral_video_load);
     assert_eq!(app.status.time_pos, 45.5);
     assert_eq!(app.status.duration, 634.57);
     assert_eq!(app.stream_loaded_at, Some(45.5));
+
+    // Stop clears neutral_video_load; opening a fresh video also clears it.
+    app.apply_actions(vec![UiAction::Stop], &ctx);
+    assert!(!app.neutral_video_load);
 
     // A genuinely fresh audio-only load still resets the timeline.
     assert_eq!(

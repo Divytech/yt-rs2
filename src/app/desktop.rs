@@ -367,6 +367,10 @@ impl YtApp {
         if next_audio_only {
             self.desktop.pip_open = false;
         }
+        let prev_neutral_video_load = self.neutral_video_load;
+        if prev_audio_only && !next_audio_only && self.watch.is_some() {
+            self.neutral_video_load = true;
+        }
         let keep_pos = (self.status.time_pos > 1.0).then_some(self.status.time_pos);
         let started = if self.watch.is_some() {
             self.load_stream_quality(self.quality, keep_pos, true, false)
@@ -378,6 +382,7 @@ impl YtApp {
         };
         if !started {
             self.desktop.audio_only = prev_audio_only;
+            self.neutral_video_load = prev_neutral_video_load;
             return;
         }
         if self.status_note.is_none() {
@@ -1001,7 +1006,11 @@ impl YtApp {
                         let uv =
                             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                         ui.painter().image(id, video_rect, uv, Color32::WHITE);
-                    } else if let Some(vid) = active_vid.as_deref().filter(|v| is_video_id(v)) {
+                    } else if let Some(vid) = active_vid.as_deref().filter(|v| is_video_id(v))
+                        && !self.neutral_video_load
+                        && !self.playback.switching_quality
+                        && !self.playback.recovering
+                    {
                         let url = pip_placeholder.clone().unwrap_or_else(|| {
                             format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
                         });

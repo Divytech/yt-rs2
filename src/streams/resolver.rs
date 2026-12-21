@@ -532,7 +532,14 @@ async fn resolve_hedged_pair(
             Err(e1) => second.await.map_err(|e2| pick_preferred_client_err(e1, e2)),
         },
         r2 = &mut second => match r2 {
-            Ok(s) => Ok(s),
+            // Prefer the primary client's full format set (e.g. VISIONOS with
+            // 1440p/2160p/HDR/AV1/VP9/Opus) over a faster truncated fallback
+            // (IOS_PRODUCER caps at 1080p H.264 SDR/AAC); return the warm
+            // fallback only if the primary request fails.
+            Ok(sec) => match first.await {
+                Ok(pri) => Ok(pri),
+                Err(_) => Ok(sec),
+            },
             Err(e2) if e2.terminal => Err(e2),
             Err(e2) => first.await.map_err(|e1| pick_preferred_client_err(e1, e2)),
         },
@@ -1271,5 +1278,149 @@ mod tests {
         let rejected = cdn_probe_failure_message(CdnProbe::Rejected).unwrap();
         assert!(rejected.contains("403"));
         assert!(cdn_probe_failure_message(CdnProbe::Reachable).is_none());
+    }
+
+    #[test]
+    fn hedged_pair_prefers_slower_primary_over_faster_truncated_secondary() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (base_url, srv) = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let base = format!("http://{addr}");
+            let srv = tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 8192];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        let body_start = req.find("\r\n\r\n").map(|i| i + 4).unwrap_or(req.len());
+                        let body = &req[body_start..];
+                        let payload = if body.contains("VISIONOS") {
+                            tokio::time::sleep(Duration::from_millis(220)).await;
+                            json!({
+                                "playabilityStatus": {"status": "OK"},
+                                "videoDetails": {"title": "4K HDR", "author": "Ch"},
+                                "streamingData": {
+                                    "adaptiveFormats": [
+                                        {"itag": 701, "mimeType": "video/mp4; codecs=\"av01.0.12M.10\"", "width": 3840, "height": 2160, "fps": 60, "bitrate": 20_000_000, "colorInfo": {"transferCharacteristics": "COLOR_TRANSFER_CHARACTERISTICS_SMPTEST2084"}, "url": "http://127.0.0.1/701"},
+                                        {"itag": 700, "mimeType": "video/mp4; codecs=\"av01.0.12M.10\"", "width": 2560, "height": 1440, "fps": 60, "bitrate": 12_000_000, "colorInfo": {"transferCharacteristics": "COLOR_TRANSFER_CHARACTERISTICS_SMPTEST2084"}, "url": "http://127.0.0.1/700"},
+                                        {"itag": 299, "mimeType": "video/mp4; codecs=\"avc1.64002A\"", "width": 1920, "height": 1080, "fps": 60, "bitrate": 5_000_000, "url": "http://127.0.0.1/299"},
+                                        {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 140_000, "url": "http://127.0.0.1/251"}
+                                    ]
+                                }
+                            })
+                        } else {
+                            json!({
+                                "playabilityStatus": {"status": "OK"},
+                                "videoDetails": {"title": "1080p Only", "author": "Ch"},
+                                "streamingData": {
+                                    "adaptiveFormats": [
+                                        {"itag": 299, "mimeType": "video/mp4; codecs=\"avc1.64002A\"", "width": 1920, "height": 1080, "fps": 60, "bitrate": 5_000_000, "url": "http://127.0.0.1/299"},
+                                        {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128_000, "url": "http://127.0.0.1/140"}
+                                    ]
+                                }
+                            })
+                        };
+                        let bytes = serde_json::to_vec(&payload).unwrap();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        let _ = sock.write_all(&bytes).await;
+                    });
+                }
+            });
+            (base, srv)
+        });
+
+        let client = crate::api::build_http_client();
+        let streams = rt
+            .block_on(resolve_player_clients(
+                &client,
+                "LXb3EKWsInQ",
+                "vis",
+                false,
+                false,
+                Duration::from_millis(25),
+                Some(&base_url),
+            ))
+            .ok()
+            .unwrap();
+        let heights = super::super::quality::available_heights(&streams);
+        assert_eq!(heights, vec![2160, 1440, 1080]);
+        assert!(streams.videos.iter().any(|v| v.dynamic_range.is_hdr()));
+        assert!(streams.audios.iter().any(|a| a.codec == "opus"));
+        srv.abort();
+    }
+
+    #[test]
+    fn hedged_pair_falls_back_to_fast_secondary_when_primary_errors() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (base_url, srv) = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let base = format!("http://{addr}");
+            let srv = tokio::spawn(async move {
+                while let Ok((mut sock, _)) = listener.accept().await {
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 8192];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        let body_start = req.find("\r\n\r\n").map(|i| i + 4).unwrap_or(req.len());
+                        let body = &req[body_start..];
+                        let payload = if body.contains("VISIONOS") {
+                            tokio::time::sleep(Duration::from_millis(180)).await;
+                            json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in"}})
+                        } else {
+                            json!({
+                                "playabilityStatus": {"status": "OK"},
+                                "videoDetails": {"title": "Fallback", "author": "Ch"},
+                                "streamingData": {
+                                    "adaptiveFormats": [
+                                        {"itag": 299, "mimeType": "video/mp4; codecs=\"avc1.64002A\"", "width": 1920, "height": 1080, "fps": 60, "bitrate": 5_000_000, "url": "http://127.0.0.1/299"},
+                                        {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128_000, "url": "http://127.0.0.1/140"}
+                                    ]
+                                }
+                            })
+                        };
+                        let bytes = serde_json::to_vec(&payload).unwrap();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        let _ = sock.write_all(&bytes).await;
+                    });
+                }
+            });
+            (base, srv)
+        });
+
+        let client = crate::api::build_http_client();
+        let streams = rt
+            .block_on(resolve_player_clients(
+                &client,
+                "LXb3EKWsInQ",
+                "vis",
+                false,
+                false,
+                Duration::from_millis(25),
+                Some(&base_url),
+            ))
+            .ok()
+            .unwrap();
+        assert_eq!(
+            super::super::quality::available_heights(&streams),
+            vec![1080]
+        );
+        assert_eq!(streams.audios[0].codec, "mp4a");
+        srv.abort();
     }
 }

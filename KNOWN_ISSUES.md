@@ -292,4 +292,20 @@ Both stage patches are now present in the merge candidate; this is not a fresh r
 
 Unchanged open items in this pass: `WIN-FP4.5A-005` (mini-player clipping/control overlap — excluded by strict scope) and `WIN-FP4.3-001` (rapid-seek/speed stall follow-up — excluded by strict scope). Verified CI commit: `93b4c11e1898d26896b79e5dfca13081f780bd3c` (base `18df207c41a4a138093d0c9d9f450389efa91453`, run `50817969526`, `226 passed; 0 failed`, release build + audit + CLI smoke passed). Live Windows runtime checks remain PENDING on the local Windows agent.
 
+### FP4.5A.1 hotfix status (2026-12-21)
+
+| ID | Severity | Status and evidence |
+| --- | --- | --- |
+| Audio-Only ↔ Video timeline reset | Medium | **CLOSED — user manually verified PASS (2026-12-21) on `dist/windows-fp45a1-fix-fccfaf6/yt-rs.exe`.** Both directions preserve the timeline without resetting to `00:00`. |
+| `WIN-FP4.5A-006` | High | **CLOSED — user manually verified PASS (2026-12-21) on `dist/windows-fp45a1-fix-fccfaf6/yt-rs.exe`.** Compact-bar Audio-only → Video restores video decoding and playback without opening another clip. |
+| Missing 1440p/2160p quality options (`IOS_PRODUCER` hedge race) | High | **CLOSED — fixed locally and user manually verified PASS (2026-12-21); unpushed.** `resolve_hedged_pair` previously allowed faster `IOS_PRODUCER` (`1080p60` H.264 SDR / AAC max) to preempt `VISIONOS` (`2160p60`/`1440p60`/HDR10/AV1/VP9/Opus). Now awaits primary and uses secondary only on primary failure. `LXb3EKWsInQ` returned 30 streams with 2160p/1440p/Opus **8/8** (was 1/6 on prior builds); live Quality menu showed `2160p` and `1440p`; `1440p60` and `2160p60` decoded live; user confirmed SDR/HDR availability and unsupported resolutions staying hidden. Note: if `VISIONOS` genuinely fails/times out during a mid-playback HTTP-403 recovery (`4k-paused-to-1080p` run), `IOS_PRODUCER` still acts as the working fallback and a pinned `2160p60` recovery briefly enters `phase=Error` (recovery policy left untouched per scope). |
+| Thumbnail flash on Audio-only → Video switch | Medium | **CLOSED — fixed locally and user manually verified PASS (2026-12-21); unpushed.** Preserves `has_video_frame` + `retained_video_size` across same-video Audio-only toggles (`vid=no` still stops video decode) and uses the neutral `"Loading..."` surface (no thumbnail/morph) when no retained frame exists. Verified visually in `live-ui-retained` (`00:39 / 10:35`), `live-ui-2` (`00:35 / 10:35`), and user manual tests across both Watch and compact-bar flows. |
+| `WIN-FP4.4-005` | Low | **CLOSED — live-verified (`9 ms` and `4 ms` to `phase=Playing` after paused 1080p switch + Resume) and user manually verified PASS (2026-12-21); unpushed.** |
+
+### Selective mini-player repair status (2026-12-21)
+
+| ID | Severity | Status and evidence |
+| --- | --- | --- |
+| `WIN-FP4.5A-005` | Medium | **CLOSED — fixed locally and user manually verified working on Windows (2026-12-21); unpushed.** Replaced `egui::Window` with `egui::Area` + explicit stage/footer vertical allocation (`META_H = 48`), `12 px` rounded top video corners, soft top scrim, hairline divider, and separated `28×28` `Mute`/`Close` buttons (**6 px gap**, UIA-verified). Added 4-corner drag/snap, aspect-locked resizing (`mini_player_snaps_to_all_four_corners_and_resizes_locked_aspect`), slightly more translucent overlay icon backgrounds, and hover-only overlay icons disappearing 1 s after cursor leave (`mini_player_overlay_icons_show_on_hover_and_hide_after_one_second`; `231/231` tests pass). Verified on `dist/windows-fp45a1-miniplayer-hover/yt-rs.exe` (SHA-256 `1D759E8BB7A5F95F96DC6E185762816E46C9E4081986B5D20A30F0C84B02AAC8`). |
+
 

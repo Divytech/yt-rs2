@@ -196,8 +196,10 @@ impl YtApp {
             !self.fullscreen && self.current_route().watch_id().is_none() && self.watch.is_some();
         if mini_visible && let Some(w) = &self.watch {
             if mini_floating {
+                let browse_bounds = ui.available_rect_before_wrap();
                 mini_player_window(
                     &ctx,
+                    browse_bounds,
                     &w.details.title,
                     &w.details.channel,
                     tex_id,
@@ -230,6 +232,15 @@ impl YtApp {
         {
             self.morph_seed = None;
         }
+        let suppress_thumb =
+            self.neutral_video_load || self.playback.switching_quality || self.playback.recovering;
+        let retained_size = tex_id
+            .is_some()
+            .then(|| self.mpv.as_ref().map(|m| m.retained_video_size()))
+            .flatten()
+            .filter(|&(w, h)| {
+                w > 0 && h > 0 && (self.status.width <= 0 || self.status.height <= 0)
+            });
         let viewport_fx = {
             let vid = route.watch_id();
             let reduced = self.global_cfg.desktop.reduced_motion;
@@ -237,15 +248,18 @@ impl YtApp {
                 .morph_seed
                 .as_ref()
                 .filter(|m| vid == Some(m.video_id.as_str()));
-            let placeholder = seed
-                .and_then(|m| (!m.thumb_url.is_empty()).then_some(m.thumb_url.as_str()))
-                .or_else(|| {
-                    self.lib
-                        .queue_idx
-                        .and_then(|idx| self.lib.queue.get(idx))
-                        .and_then(|e| (!e.thumb_url.is_empty()).then_some(e.thumb_url.as_str()))
-                });
-            let morph = if reduced {
+            let placeholder = if suppress_thumb {
+                None
+            } else {
+                seed.and_then(|m| (!m.thumb_url.is_empty()).then_some(m.thumb_url.as_str()))
+                    .or_else(|| {
+                        self.lib
+                            .queue_idx
+                            .and_then(|idx| self.lib.queue.get(idx))
+                            .and_then(|e| (!e.thumb_url.is_empty()).then_some(e.thumb_url.as_str()))
+                    })
+            };
+            let morph = if reduced || suppress_thumb {
                 None
             } else {
                 seed.and_then(|m| {
@@ -262,11 +276,17 @@ impl YtApp {
             };
             (placeholder, morph)
         };
-        let viewport_fx = if viewport_fx.0.is_some() || viewport_fx.1.is_some() {
+        let viewport_fx = if viewport_fx.0.is_some()
+            || viewport_fx.1.is_some()
+            || suppress_thumb
+            || retained_size.is_some()
+        {
             Some(crate::ui::ViewportFx {
                 placeholder_url: viewport_fx.0,
                 morph_from: viewport_fx.1.map(|(from, _)| from),
                 morph_t: viewport_fx.1.map_or(1.0, |(_, t)| t),
+                suppress_thumb,
+                retained_size,
             })
         } else {
             None
@@ -948,6 +968,10 @@ impl eframe::App for YtApp {
         // FP4.4: a same-video quality switch also retains the last frame (the player
         // kept `has_video_frame` across the reload) so the switch freezes briefly on
         // the old quality instead of tearing down to the loading thumbnail.
+        let has_video_frame = self.mpv.as_ref().is_some_and(|m| m.has_video_frame());
+        if has_video_frame && !self.desktop.audio_only {
+            self.neutral_video_load = false;
+        }
         let show_video_tex = video_visible
             && super::state::video_texture_visible(
                 self.loading_watch,
@@ -955,7 +979,7 @@ impl eframe::App for YtApp {
                 self.playback.file_loaded,
                 self.playback.recovering,
                 self.playback.switching_quality,
-                self.mpv.as_ref().is_some_and(|m| m.has_video_frame()),
+                has_video_frame,
             );
         let tex_id = if show_video_tex {
             self.mpv.as_mut().and_then(|m| m.ensure_texture_id(frame))

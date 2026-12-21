@@ -163,6 +163,7 @@ pub struct MpvPlayer {
     observed_ranges_dirty: bool,
     wakeup_active: Arc<AtomicBool>,
     has_video_frame: bool,
+    retained_video_size: (i64, i64),
     /// WIN-FP1-001: latest user seek target awaiting confirmation, re-issued when lost.
     pending_seek: Option<PendingSeek>,
     seek_last_attempt: Option<Instant>,
@@ -385,6 +386,7 @@ impl MpvPlayer {
             observed_ranges_dirty: false,
             wakeup_active,
             has_video_frame: false,
+            retained_video_size: (0, 0),
             pending_seek: None,
             seek_last_attempt: None,
             next_seek_reply_id: 1,
@@ -399,6 +401,10 @@ impl MpvPlayer {
 
     pub fn has_video_frame(&self) -> bool {
         self.has_video_frame
+    }
+
+    pub fn retained_video_size(&self) -> (i64, i64) {
+        self.retained_video_size
     }
 
     pub fn ensure_texture_id(&mut self, frame: &mut eframe::Frame) -> Option<egui::TextureId> {
@@ -450,6 +456,7 @@ impl MpvPlayer {
         // tearing down to the loading thumbnail; only a genuinely new video resets it.
         if !retain_frame {
             self.has_video_frame = false;
+            self.retained_video_size = (0, 0);
         }
         // A new stream supersedes any pending seek; the restore path re-arms the tracker with
         // its own position once the file loads.
@@ -597,7 +604,13 @@ impl MpvPlayer {
         keep_timeline: bool,
     ) -> Result<(String, u64), String> {
         let stream_epoch = self.streams.bump_epoch();
-        self.has_video_frame = false;
+        // Preserve a valid retained video frame across same-video Audio-Only toggles so
+        // returning to Video keeps that frame instead of flashing a thumbnail while loading;
+        // fresh video loads in Audio-Only still clear it so a prior video's frame never leaks.
+        if !keep_timeline {
+            self.has_video_frame = false;
+            self.retained_video_size = (0, 0);
+        }
         self.clear_pending_seek();
         self.observed.buffered_ranges.clear();
         // FP4.5A.1: keep the intended timeline during same-video mode toggles and recovery
@@ -881,6 +894,7 @@ impl MpvPlayer {
         let _ = self.streams.bump_epoch();
         self.streams.set_paused(true);
         self.has_video_frame = false;
+        self.retained_video_size = (0, 0);
         // FP4.1: stopping presents nothing further; drop any armed presentation hold.
         self.presentation_hold = false;
         self.hold_saw_restart = false;
@@ -1542,6 +1556,7 @@ impl MpvPlayer {
         }
         if self.observed.width > 0 && self.observed.height > 0 {
             self.has_video_frame = true;
+            self.retained_video_size = (self.observed.width, self.observed.height);
         }
         self.last_render_ms = t0.elapsed().as_secs_f32() * 1000.0;
         true

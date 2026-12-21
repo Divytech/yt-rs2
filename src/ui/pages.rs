@@ -35,6 +35,12 @@ pub struct ViewportFx<'a> {
     pub morph_from: Option<egui::Rect>,
     /// Eased morph progress in `0.0..=1.0`.
     pub morph_t: f32,
+    /// When true, show the neutral loading surface instead of a video thumbnail
+    /// if no retained frame texture is available (e.g. Audio-Only -> Video switch).
+    pub suppress_thumb: bool,
+    /// Retained frame dimensions used when libmpv has not yet reported video-params
+    /// (e.g. right after switching back from Audio-Only mode).
+    pub retained_size: Option<(i64, i64)>,
 }
 
 fn lerp_point(a: egui::Pos2, b: egui::Pos2, t: f32) -> egui::Pos2 {
@@ -144,7 +150,15 @@ pub fn video_viewport(
     mut thumbs: Option<&mut ThumbCache>,
     acts: &mut Vec<UiAction>,
 ) {
-    let draw_size = fit_aspect(stage_size, video_w, video_h);
+    let (draw_w, draw_h) = if tex_id.is_some()
+        && (video_w <= 0 || video_h <= 0)
+        && let Some((rw, rh)) = fx.and_then(|f| f.retained_size)
+    {
+        (rw, rh)
+    } else {
+        (video_w, video_h)
+    };
+    let draw_size = fit_aspect(stage_size, draw_w, draw_h);
     let ppp = ui.ctx().pixels_per_point();
     let target_px = [
         (draw_size.x * ppp).round() as i32,
@@ -194,10 +208,12 @@ pub fn video_viewport(
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         ui.painter().image(id, rect, uv, Color32::WHITE);
     } else if let Some(vid) = video_id.filter(|v| crate::api::is_video_id(v)) {
+        let suppress_thumb = fx.is_some_and(|f| f.suppress_thumb);
         // Reuse an already-cached thumbnail when one is known (clicked card,
-        // queue entry) instead of fetching `hqdefault.jpg` fresh.
+        // queue entry) instead of fetching `hqdefault.jpg` fresh. During mode
+        // switches/reloads with no retained frame, show the neutral loading surface.
         let cached_url = fx.and_then(|f| f.placeholder_url).filter(|u| !u.is_empty());
-        if let Some(cache) = thumbs.as_mut() {
+        if !suppress_thumb && let Some(cache) = thumbs.as_mut() {
             let url = cached_url.map_or_else(
                 || format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
                 str::to_owned,
@@ -224,6 +240,7 @@ pub fn video_viewport(
     // video texture on top. Skipped entirely for PiP/audio-only and reduced
     // motion (the runner never sets a seed then).
     if let Some(fx) = fx
+        && !fx.suppress_thumb
         && let Some(from) = fx.morph_from
         && !pip_open
         && !audio_only
@@ -416,15 +433,113 @@ pub fn mini_player_bar(
         });
 }
 
-/// FP4.5A: floating bottom-right mini-player presenting the live video
-/// texture while browsing. Controls follow the supplied HTML reference —
-/// expand (top-left), close (top-right), a centered play/pause pill, a thin
-/// scrubber at the stage bottom and a title + channel metadata row — plus
-/// mute. Clicking the video surface toggles play/pause. No dragging,
-/// resizing, morphing, PiP or audio-only redesign (deferred by scope).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum MiniCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+impl MiniCorner {
+    fn is_left(self) -> bool {
+        matches!(self, Self::TopLeft | Self::BottomLeft)
+    }
+
+    fn is_top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::TopRight)
+    }
+
+    fn pos_in(self, bounds: egui::Rect, size: Vec2, margin: f32) -> egui::Pos2 {
+        let x = if self.is_left() {
+            bounds.left() + margin
+        } else {
+            bounds.right() - margin - size.x
+        };
+        let y = if self.is_top() {
+            bounds.top() + margin
+        } else {
+            bounds.bottom() - margin - size.y
+        };
+        egui::pos2(x, y)
+    }
+
+    fn nearest(center: egui::Pos2, bounds: egui::Rect) -> Self {
+        let mid = bounds.center();
+        match (center.x < mid.x, center.y < mid.y) {
+            (true, true) => Self::TopLeft,
+            (false, true) => Self::TopRight,
+            (true, false) => Self::BottomLeft,
+            (false, false) => Self::BottomRight,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MiniPlayerState {
+    corner: MiniCorner,
+    width: f32,
+    dragging: bool,
+    drag_pos: egui::Pos2,
+    drag_offset: Vec2,
+    resizing: bool,
+    resize_anchor_x: f32,
+    resize_anchor_y: f32,
+    resize_from_left: bool,
+    last_hover_at: Option<f64>,
+}
+
+impl Default for MiniPlayerState {
+    fn default() -> Self {
+        Self {
+            corner: MiniCorner::BottomRight,
+            width: 340.0,
+            dragging: false,
+            drag_pos: egui::Pos2::ZERO,
+            drag_offset: Vec2::ZERO,
+            resizing: false,
+            resize_anchor_x: 0.0,
+            resize_anchor_y: 0.0,
+            resize_from_left: true,
+            last_hover_at: None,
+        }
+    }
+}
+
+fn mini_video_aspect(video_w: i64, video_h: i64) -> f32 {
+    if video_w > 0 && video_h > 0 {
+        (video_w as f32 / video_h as f32).clamp(0.4, 3.0)
+    } else {
+        16.0 / 9.0
+    }
+}
+
+fn mini_card_size(
+    desired_width: f32,
+    bounds: egui::Rect,
+    aspect: f32,
+    meta_h: f32,
+    margin: f32,
+) -> (f32, f32) {
+    let avail_w = (bounds.width() - 2.0 * margin).max(180.0);
+    let min_w = 240.0_f32.min(avail_w);
+    let max_stage_h = (bounds.height() - 2.0 * margin - meta_h).max(90.0);
+    let max_w = avail_w.min(680.0).min(max_stage_h * aspect).max(min_w);
+    let width = desired_width.clamp(min_w, max_w).round();
+    let stage_h = (width / aspect).round().clamp(90.0, max_stage_h);
+    (width, stage_h)
+}
+
+/// Floating corner-docked mini-player presenting the live video texture while
+/// browsing. Supports dragging to snap to any of the four corners and
+/// aspect-ratio-locked resizing from the inner bottom corner grip or edge,
+/// while preserving the existing overlay controls (expand, mute, close,
+/// centered play/pause pill, thin red scrubber, and title/channel footer).
 #[allow(clippy::too_many_arguments)]
 pub fn mini_player_window(
     ctx: &egui::Context,
+    bounds: egui::Rect,
     title: &str,
     channel: &str,
     texture: Option<egui::TextureId>,
@@ -434,81 +549,404 @@ pub fn mini_player_window(
     is_live: bool,
     acts: &mut Vec<UiAction>,
 ) {
-    let screen = ctx.input(|i| i.viewport_rect());
-    let width = 340.0f32.min((screen.width() - 24.0).max(220.0));
-    let meta_h = 44.0;
-    let stage_h = (width * 9.0 / 16.0).round();
-    let seekable = status.seekable && status.duration > 0.0 && !is_live;
-    egui::Window::new("Mini-Player")
-        .id(egui::Id::unique("mini-player-window"))
-        .title_bar(false)
-        .resizable(false)
-        .collapsible(false)
-        // No egui fade-in: the reveal fade is handled by the `reveal` video
-        // cross-fade, and the controls must be interactive on the first frame.
-        .fade_in(false)
-        .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-20.0, -16.0))
-        .fixed_size(egui::vec2(width, stage_h + meta_h))
-        .frame(
-            egui::Frame::NONE
-                .fill(Color32::BLACK)
-                .inner_margin(egui::Margin::ZERO)
-                .corner_radius(12.0)
-                .stroke(egui::Stroke::new(1.0, Color32::from_gray(39)))
-                .shadow(egui::Shadow {
-                    offset: [0, 6],
-                    blur: 24,
-                    spread: 0,
-                    color: Color32::from_black_alpha(180),
-                }),
-        )
-        .show(ctx, |ui| {
-            let total = ui.available_size();
-            let stage_size = vec2(total.x, (total.y - meta_h).max(0.0));
-            let (stage_rect, stage_resp) = ui.allocate_exact_size(stage_size, Sense::click());
-            ui.painter().rect_filled(stage_rect, 0.0, Color32::BLACK);
-            let draw = fit_aspect(stage_size, status.width, status.height);
-            if draw.x > 0.0 && draw.y > 0.0 {
-                let ppp = ui.ctx().pixels_per_point();
-                *video_size_px = [(draw.x * ppp).round() as i32, (draw.y * ppp).round() as i32];
-            }
-            if let Some(texture) = texture {
-                let target = egui::Rect::from_center_size(stage_rect.center(), draw);
-                ui.painter().image(
-                    texture,
-                    target,
-                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                    Color32::WHITE.gamma_multiply(reveal),
+    const MARGIN: f32 = 16.0;
+    const META_H: f32 = 48.0;
+    const RADIUS: u8 = 12;
+
+    let viewport = ctx.input(|i| i.viewport_rect());
+    let bounds = if bounds.width() >= 200.0 && bounds.height() >= 180.0 {
+        bounds
+    } else {
+        viewport
+    };
+    let state_id = egui::Id::unique("mini-player-state");
+    let mut state = ctx
+        .data(|d| d.get_temp::<MiniPlayerState>(state_id))
+        .unwrap_or_default();
+
+    let aspect = mini_video_aspect(status.width, status.height);
+    let (width, stage_h) = mini_card_size(state.width, bounds, aspect, META_H, MARGIN);
+    state.width = width;
+    let card_size = vec2(width, stage_h + META_H);
+
+    // Clamp active drag position within the browse content bounds.
+    let clamp_pos = |p: egui::Pos2, sz: Vec2| {
+        let min_x = bounds.left() + MARGIN;
+        let max_x = (bounds.right() - MARGIN - sz.x).max(min_x);
+        let min_y = bounds.top() + MARGIN;
+        let max_y = (bounds.bottom() - MARGIN - sz.y).max(min_y);
+        egui::pos2(p.x.clamp(min_x, max_x), p.y.clamp(min_y, max_y))
+    };
+
+    let card_pos = if state.dragging {
+        clamp_pos(state.drag_pos, card_size)
+    } else {
+        state.corner.pos_in(bounds, card_size, MARGIN)
+    };
+
+    // Show overlay icons only on hover and hide them 1 s after the cursor leaves.
+    const HOVER_HOLD_SECS: f64 = 0.85;
+    const HOVER_HIDE_SECS: f64 = 1.0;
+    let card_bounds = egui::Rect::from_min_size(card_pos, card_size);
+    let now = ctx.input(|i| i.time);
+    let pointer_in_card = ctx
+        .pointer_hover_pos()
+        .is_some_and(|p| card_bounds.contains(p));
+    let keep_controls = pointer_in_card || state.dragging || state.resizing;
+    if keep_controls {
+        state.last_hover_at = Some(now);
+    }
+    let controls_alpha = if keep_controls {
+        1.0_f32
+    } else if let Some(t) = state.last_hover_at {
+        let elapsed = (now - t).max(0.0);
+        if elapsed < HOVER_HOLD_SECS {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                HOVER_HOLD_SECS - elapsed,
+            ));
+            1.0
+        } else if elapsed < HOVER_HIDE_SECS {
+            ctx.request_repaint();
+            ((HOVER_HIDE_SECS - elapsed) / (HOVER_HIDE_SECS - HOVER_HOLD_SECS)) as f32
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+
+    // Show a soft snap-corner guide while dragging between corners.
+    if state.dragging {
+        let snap = MiniCorner::nearest(card_pos + card_size * 0.5, bounds);
+        let snap_pos = snap.pos_in(bounds, card_size, MARGIN);
+        let snap_rect = egui::Rect::from_min_size(snap_pos, card_size);
+        egui::Area::new(egui::Id::unique("mini-player-snap-preview"))
+            .order(egui::Order::Middle)
+            .interactable(false)
+            .fixed_pos(snap_rect.min)
+            .show(ctx, |ui| {
+                let (r, _) = ui.allocate_exact_size(card_size, Sense::hover());
+                ui.painter().rect_filled(
+                    r,
+                    egui::CornerRadius::same(RADIUS),
+                    Color32::from_white_alpha(12),
                 );
-            }
+                ui.painter().rect_stroke(
+                    r,
+                    egui::CornerRadius::same(RADIUS),
+                    Stroke::new(1.5, Color32::from_white_alpha(70)),
+                    egui::StrokeKind::Inside,
+                );
+            });
+    }
 
-            // Overlay controls: expand (top-left), mute + close (top-right),
-            // centered play/pause pill, thin scrubber at the stage bottom.
-            mini_expand_button(ui, stage_rect, acts);
-            mini_mute_button(ui, stage_rect, status.muted, acts);
-            mini_close_button(ui, stage_rect, acts);
-            mini_play_pause_pill(ui, stage_rect, status.paused, acts);
-            mini_scrubber(ui, stage_rect, status, seekable, acts);
+    let seekable = status.seekable && status.duration > 0.0 && !is_live;
+    let card_bg = Color32::from_rgb(20, 22, 27);
+    let top_radius = egui::CornerRadius {
+        nw: RADIUS,
+        ne: RADIUS,
+        sw: 0,
+        se: 0,
+    };
+    let mut dragged_this_frame = false;
+    let mut drag_stopped = false;
+    let mut resize_active = false;
+    let mut resize_stopped = false;
 
-            // The video surface toggles play/pause (outside the controls).
-            if stage_resp.clicked() {
-                acts.push(UiAction::TogglePause);
-            }
+    egui::Area::new(egui::Id::unique("mini-player-window"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(card_pos)
+        .show(ctx, |ui| {
+            ui.set_width(card_size.x);
+            ui.set_height(card_size.y);
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-            // Metadata row: title + channel (truncated).
-            let meta_rect =
-                egui::Rect::from_min_size(stage_rect.left_bottom(), vec2(total.x, meta_h));
-            let mut row = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(egui::Rect::from_min_size(
-                        meta_rect.min + vec2(12.0, 6.0),
-                        vec2((total.x - 24.0).max(10.0), meta_h - 12.0),
-                    ))
-                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
-            );
-            row.add(egui::Label::new(RichText::new(title).strong().size(13.0)).truncate());
-            row.add(egui::Label::new(RichText::new(channel).size(11.5).weak()).truncate());
+            let card_frame = egui::Frame::NONE
+                .fill(card_bg)
+                .inner_margin(egui::Margin::ZERO)
+                .corner_radius(egui::CornerRadius::same(RADIUS))
+                .stroke(Stroke::new(1.0, Color32::from_white_alpha(30)))
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 28,
+                    spread: 0,
+                    color: Color32::from_black_alpha(190),
+                });
+
+            card_frame.show(ui, |ui| {
+                // Use vertical layout allocating BOTH stage_h and META_H so the
+                // card height never shrinks below the metadata footer.
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    let stage_size = vec2(width, stage_h);
+                    let (stage_rect, stage_resp) =
+                        ui.allocate_exact_size(stage_size, Sense::click_and_drag());
+                    let p = ui.painter();
+                    p.rect_filled(stage_rect, top_radius, Color32::from_rgb(10, 11, 14));
+
+                    // Locked aspect fills the stage edge-to-edge; rounded top corners
+                    // keep the video neatly tucked inside the card border.
+                    let draw = fit_aspect(stage_size, status.width, status.height);
+                    if draw.x > 0.0 && draw.y > 0.0 {
+                        let ppp = ui.ctx().pixels_per_point();
+                        *video_size_px =
+                            [(draw.x * ppp).round() as i32, (draw.y * ppp).round() as i32];
+                    }
+                    if let Some(texture) = texture {
+                        let target = egui::Rect::from_center_size(stage_rect.center(), draw);
+                        let img = egui::Image::new(egui::load::SizedTexture::new(texture, draw))
+                            .corner_radius(top_radius)
+                            .tint(Color32::WHITE.gamma_multiply(reveal));
+                        img.paint_at(ui, target);
+                    }
+
+                    // Soft top scrim drawn alongside hover-only overlay icons.
+                    if controls_alpha > 0.0 {
+                        let fade = |c: Color32| {
+                            if controls_alpha >= 1.0 {
+                                c
+                            } else {
+                                c.gamma_multiply(controls_alpha)
+                            }
+                        };
+                        let scrim_h = 46.0_f32.min(stage_rect.height() * 0.45);
+                        let scrim_rect = egui::Rect::from_min_size(
+                            stage_rect.min,
+                            vec2(stage_rect.width(), scrim_h),
+                        );
+                        let mut mesh = egui::epaint::Mesh::default();
+                        let top_col = fade(Color32::from_black_alpha(105));
+                        let bot_col = Color32::TRANSPARENT;
+                        let r_px = f32::from(RADIUS);
+                        let tl = scrim_rect.left_top() + vec2(r_px * 0.35, 0.0);
+                        let tr = scrim_rect.right_top() - vec2(r_px * 0.35, 0.0);
+                        let i0 = mesh.vertices.len() as u32;
+                        mesh.colored_vertex(tl, top_col);
+                        mesh.colored_vertex(tr, top_col);
+                        mesh.colored_vertex(scrim_rect.right_bottom(), bot_col);
+                        mesh.colored_vertex(scrim_rect.left_bottom(), bot_col);
+                        mesh.add_triangle(i0, i0 + 1, i0 + 2);
+                        mesh.add_triangle(i0, i0 + 2, i0 + 3);
+                        ui.painter().add(egui::Shape::mesh(mesh));
+                    }
+
+                    // Metadata footer allocated explicitly in parent layout (zero clipping).
+                    let (meta_rect, meta_resp) =
+                        ui.allocate_exact_size(vec2(width, META_H), Sense::drag());
+                    let mp = ui.painter();
+                    mp.line_segment(
+                        [meta_rect.left_top(), meta_rect.right_top()],
+                        Stroke::new(1.0, Color32::from_white_alpha(18)),
+                    );
+
+                    // Keep the resize grip on the inward-facing bottom corner so it
+                    // never touches Expand, Mute, Close, the scrubber, or screen edges.
+                    let grip_on_left = !state.corner.is_left();
+                    let left_pad = if grip_on_left { 26.0 } else { 12.0 };
+                    let right_pad = if grip_on_left { 12.0 } else { 26.0 };
+                    let text_rect = egui::Rect::from_min_max(
+                        egui::pos2(meta_rect.left() + left_pad, meta_rect.top() + 7.0),
+                        egui::pos2(meta_rect.right() - right_pad, meta_rect.bottom() - 6.0),
+                    );
+                    let mut row = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(text_rect)
+                            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                    );
+                    row.spacing_mut().item_spacing.y = 2.0;
+                    row.add(
+                        egui::Label::new(
+                            RichText::new(title)
+                                .strong()
+                                .size(13.0)
+                                .color(Color32::from_gray(242)),
+                        )
+                        .truncate(),
+                    );
+                    row.add(
+                        egui::Label::new(
+                            RichText::new(channel)
+                                .size(11.5)
+                                .color(Color32::from_gray(165)),
+                        )
+                        .truncate(),
+                    );
+
+                    // Overlay controls: Expand (top-left), separate Mute + Close (top-right),
+                    // centered Play/Pause pill, thin red scrubber along the stage bottom.
+                    mini_expand_button(ui, stage_rect, controls_alpha, acts);
+                    mini_mute_button(ui, stage_rect, status.muted, controls_alpha, acts);
+                    mini_close_button(ui, stage_rect, controls_alpha, acts);
+                    mini_play_pause_pill(ui, stage_rect, status.paused, controls_alpha, acts);
+                    mini_scrubber(ui, stage_rect, status, seekable, acts);
+
+                    // Inward bottom corner resize grip + inner vertical edge strip.
+                    let card_rect = egui::Rect::from_min_size(stage_rect.min, card_size);
+                    let grip_rect = if grip_on_left {
+                        egui::Rect::from_min_size(
+                            egui::pos2(card_rect.left(), card_rect.bottom() - 20.0),
+                            vec2(20.0, 20.0),
+                        )
+                    } else {
+                        egui::Rect::from_min_size(
+                            egui::pos2(card_rect.right() - 20.0, card_rect.bottom() - 20.0),
+                            vec2(20.0, 20.0),
+                        )
+                    };
+                    let grip_resp = ui
+                        .interact(
+                            grip_rect,
+                            egui::Id::unique("mini-resize-grip"),
+                            Sense::drag(),
+                        )
+                        .on_hover_text("Drag to resize (locked aspect ratio)");
+                    let edge_rect = if grip_on_left {
+                        egui::Rect::from_min_max(
+                            egui::pos2(card_rect.left() - 2.0, card_rect.top() + 44.0),
+                            egui::pos2(card_rect.left() + 6.0, card_rect.bottom() - 20.0),
+                        )
+                    } else {
+                        egui::Rect::from_min_max(
+                            egui::pos2(card_rect.right() - 6.0, card_rect.top() + 44.0),
+                            egui::pos2(card_rect.right() + 2.0, card_rect.bottom() - 20.0),
+                        )
+                    };
+                    let edge_resp = ui.interact(
+                        edge_rect,
+                        egui::Id::unique("mini-resize-edge"),
+                        Sense::drag(),
+                    );
+                    if grip_resp.hovered() || grip_resp.dragged() {
+                        ui.ctx().set_cursor_icon(if grip_on_left {
+                            egui::CursorIcon::ResizeNeSw
+                        } else {
+                            egui::CursorIcon::ResizeNwSe
+                        });
+                    } else if edge_resp.hovered() || edge_resp.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    }
+                    // Subtle diagonal resize lines in the free inner bottom corner.
+                    let g_col = if grip_resp.hovered() || grip_resp.dragged() {
+                        Color32::from_gray(230)
+                    } else {
+                        Color32::from_white_alpha(90)
+                    };
+                    let gp = ui.painter();
+                    let gs = Stroke::new(1.2, g_col);
+                    for d in [5.0_f32, 9.5_f32] {
+                        if grip_on_left {
+                            gp.line_segment(
+                                [
+                                    egui::pos2(
+                                        card_rect.left() + 5.0,
+                                        card_rect.bottom() - 5.0 - d,
+                                    ),
+                                    egui::pos2(
+                                        card_rect.left() + 5.0 + d,
+                                        card_rect.bottom() - 5.0,
+                                    ),
+                                ],
+                                gs,
+                            );
+                        } else {
+                            gp.line_segment(
+                                [
+                                    egui::pos2(
+                                        card_rect.right() - 5.0 - d,
+                                        card_rect.bottom() - 5.0,
+                                    ),
+                                    egui::pos2(
+                                        card_rect.right() - 5.0,
+                                        card_rect.bottom() - 5.0 - d,
+                                    ),
+                                ],
+                                gs,
+                            );
+                        }
+                    }
+
+                    // Handle resize before move so grabbing the grip never drags the card.
+                    let started_resize = grip_resp.drag_started_by(egui::PointerButton::Primary)
+                        || edge_resp.drag_started_by(egui::PointerButton::Primary);
+                    let dragging_resize = grip_resp.dragged_by(egui::PointerButton::Primary)
+                        || edge_resp.dragged_by(egui::PointerButton::Primary);
+                    if started_resize {
+                        state.resizing = true;
+                        state.dragging = false;
+                        state.resize_from_left = grip_on_left;
+                        state.resize_anchor_x = if grip_on_left {
+                            card_rect.right()
+                        } else {
+                            card_rect.left()
+                        };
+                        state.resize_anchor_y = if state.corner.is_top() {
+                            card_rect.top()
+                        } else {
+                            card_rect.bottom()
+                        };
+                    }
+                    if dragging_resize && state.resizing {
+                        resize_active = true;
+                        if let Some(pointer) = ui.ctx().pointer_latest_pos() {
+                            let new_w = if state.resize_from_left {
+                                state.resize_anchor_x - pointer.x
+                            } else {
+                                pointer.x - state.resize_anchor_x
+                            };
+                            let (clamped_w, _) =
+                                mini_card_size(new_w, bounds, aspect, META_H, MARGIN);
+                            state.width = clamped_w;
+                        }
+                    }
+                    if grip_resp.drag_stopped() || edge_resp.drag_stopped() {
+                        resize_stopped = true;
+                    }
+
+                    // Handle dragging to move between the four corners (from stage or footer).
+                    if !state.resizing {
+                        let started_move = stage_resp.drag_started_by(egui::PointerButton::Primary)
+                            || meta_resp.drag_started_by(egui::PointerButton::Primary);
+                        let dragging_move = stage_resp.dragged_by(egui::PointerButton::Primary)
+                            || meta_resp.dragged_by(egui::PointerButton::Primary);
+                        if started_move && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+                        {
+                            state.dragging = true;
+                            state.drag_offset = origin - card_rect.min;
+                            state.drag_pos = card_rect.min;
+                        }
+                        if dragging_move && state.dragging {
+                            dragged_this_frame = true;
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                            if let Some(pointer) = ui.ctx().pointer_latest_pos() {
+                                state.drag_pos = clamp_pos(pointer - state.drag_offset, card_size);
+                            }
+                        }
+                        if stage_resp.drag_stopped() || meta_resp.drag_stopped() {
+                            drag_stopped = true;
+                        }
+                    }
+
+                    // Clicking the video surface (without dragging) toggles play/pause.
+                    if stage_resp.clicked() && !state.dragging && !drag_stopped {
+                        acts.push(UiAction::TogglePause);
+                    }
+                });
+            });
         });
+
+    if state.dragging
+        && (drag_stopped || (!dragged_this_frame && !ctx.input(|i| i.pointer.primary_down())))
+    {
+        let final_rect = egui::Rect::from_min_size(clamp_pos(state.drag_pos, card_size), card_size);
+        state.corner = MiniCorner::nearest(final_rect.center(), bounds);
+        state.dragging = false;
+    }
+    if resize_stopped
+        || (state.resizing && !resize_active && !ctx.input(|i| i.pointer.primary_down()))
+    {
+        state.resizing = false;
+    }
+    ctx.data_mut(|d| d.insert_temp(state_id, state));
 }
 
 /// Overlay button drawn over the mini-player stage; returns `true` on click.
@@ -516,29 +954,52 @@ fn mini_overlay_button(
     ui: &mut Ui,
     rect: egui::Rect,
     label: &str,
+    alpha: f32,
     draw_icon: impl FnOnce(&egui::Painter, egui::Pos2, f32, egui::Color32),
 ) -> bool {
     let resp = ui
         .interact(rect, egui::Id::unique(label), Sense::click())
         .on_hover_text(label);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    let p = ui.painter();
-    let bg = if resp.hovered() {
-        Color32::from_black_alpha(230)
-    } else {
-        Color32::from_black_alpha(165)
-    };
-    p.circle_filled(rect.center(), rect.width() * 0.5, bg);
-    let color = Color32::from_gray(245);
-    draw_icon(p, rect.center(), rect.width() * 0.18, color);
+    if alpha > 0.0 {
+        let fade = |c: Color32| {
+            if alpha >= 1.0 {
+                c
+            } else {
+                c.gamma_multiply(alpha)
+            }
+        };
+        let p = ui.painter();
+        let bg = fade(if resp.hovered() {
+            Color32::from_black_alpha(165)
+        } else {
+            Color32::from_black_alpha(115)
+        });
+        let radius = rect.width().min(rect.height()) * 0.5;
+        p.circle_filled(rect.center(), radius, bg);
+        p.circle_stroke(
+            rect.center(),
+            radius,
+            Stroke::new(
+                1.0,
+                fade(Color32::from_white_alpha(if resp.hovered() {
+                    80
+                } else {
+                    44
+                })),
+            ),
+        );
+        let color = fade(Color32::from_gray(245));
+        draw_icon(p, rect.center(), radius * 0.36, color);
+    }
     resp.clicked()
 }
 
-fn mini_expand_button(ui: &mut Ui, stage: egui::Rect, acts: &mut Vec<UiAction>) {
-    let rect = egui::Rect::from_min_size(stage.min + vec2(8.0, 8.0), vec2(26.0, 26.0));
-    let clicked = mini_overlay_button(ui, rect, "Expand", |p, c, r, color| {
+fn mini_expand_button(ui: &mut Ui, stage: egui::Rect, alpha: f32, acts: &mut Vec<UiAction>) {
+    let rect = egui::Rect::from_min_size(stage.min + vec2(10.0, 10.0), vec2(28.0, 28.0));
+    let clicked = mini_overlay_button(ui, rect, "Expand", alpha, |p, c, r, color| {
         // Screen-with-corner-rect glyph (HTML reference expand icon).
-        let outer = egui::Rect::from_center_size(c, vec2(r * 3.4, r * 2.4));
+        let outer = egui::Rect::from_center_size(c, vec2(r * 3.1, r * 2.2));
         p.rect_stroke(
             outer,
             1.5,
@@ -546,7 +1007,7 @@ fn mini_expand_button(ui: &mut Ui, stage: egui::Rect, acts: &mut Vec<UiAction>) 
             egui::StrokeKind::Middle,
         );
         let inner = egui::Rect::from_min_size(
-            outer.min + vec2(outer.width() * 0.12, outer.height() * 0.16),
+            outer.min + vec2(outer.width() * 0.14, outer.height() * 0.18),
             vec2(outer.width() * 0.32, outer.height() * 0.34),
         );
         p.rect_filled(inner, 1.0, color);
@@ -557,22 +1018,28 @@ fn mini_expand_button(ui: &mut Ui, stage: egui::Rect, acts: &mut Vec<UiAction>) 
     }
 }
 
-fn mini_mute_button(ui: &mut Ui, stage: egui::Rect, muted: bool, acts: &mut Vec<UiAction>) {
-    let rect = egui::Rect::from_min_max(
-        egui::pos2(stage.right() - 66.0, stage.top() + 8.0),
-        egui::pos2(stage.right() - 8.0, stage.top() + 34.0),
+fn mini_mute_button(
+    ui: &mut Ui,
+    stage: egui::Rect,
+    muted: bool,
+    alpha: f32,
+    acts: &mut Vec<UiAction>,
+) {
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(stage.right() - 72.0, stage.top() + 10.0),
+        vec2(28.0, 28.0),
     );
     let label = if muted { "Unmute" } else { "Mute" };
-    let clicked = mini_overlay_button(ui, rect, label, |p, c, r, color| {
+    let clicked = mini_overlay_button(ui, rect, label, alpha, |p, c, r, color| {
         // Speaker glyph; waves when unmuted, slash when muted.
         p.add(egui::Shape::convex_polygon(
             vec![
-                c + vec2(-r * 1.6, -r * 0.5),
-                c + vec2(-r * 0.6, -r * 0.5),
-                c + vec2(r * 0.4, -r * 1.4),
-                c + vec2(r * 0.4, r * 1.4),
-                c + vec2(-r * 0.6, r * 0.5),
-                c + vec2(-r * 1.6, r * 0.5),
+                c + vec2(-r * 1.45, -r * 0.5),
+                c + vec2(-r * 0.55, -r * 0.5),
+                c + vec2(r * 0.35, -r * 1.3),
+                c + vec2(r * 0.35, r * 1.3),
+                c + vec2(-r * 0.55, r * 0.5),
+                c + vec2(-r * 1.45, r * 0.5),
             ],
             color,
             egui::Stroke::NONE,
@@ -580,12 +1047,12 @@ fn mini_mute_button(ui: &mut Ui, stage: egui::Rect, muted: bool, acts: &mut Vec<
         let stroke = egui::Stroke::new(1.3, color);
         if muted {
             p.line_segment(
-                [c + vec2(r * 0.8, -r * 1.1), c + vec2(r * 2.0, r * 1.1)],
+                [c + vec2(r * 0.75, -r * 1.0), c + vec2(r * 1.85, r * 1.0)],
                 stroke,
             );
         } else {
-            for (dx, h) in [(1.0, 0.55), (1.7, 1.0)] {
-                let mid = c + vec2(r * (dx + 0.45), 0.0);
+            for (dx, h) in [(0.9, 0.55), (1.55, 1.0)] {
+                let mid = c + vec2(r * (dx + 0.4), 0.0);
                 p.line_segment([c + vec2(r * dx, -r * h), mid], stroke);
                 p.line_segment([mid, c + vec2(r * dx, r * h)], stroke);
             }
@@ -596,12 +1063,12 @@ fn mini_mute_button(ui: &mut Ui, stage: egui::Rect, muted: bool, acts: &mut Vec<
     }
 }
 
-fn mini_close_button(ui: &mut Ui, stage: egui::Rect, acts: &mut Vec<UiAction>) {
-    let rect = egui::Rect::from_min_max(
-        egui::pos2(stage.right() - 34.0, stage.top() + 8.0),
-        egui::pos2(stage.right() - 8.0, stage.top() + 34.0),
+fn mini_close_button(ui: &mut Ui, stage: egui::Rect, alpha: f32, acts: &mut Vec<UiAction>) {
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(stage.right() - 38.0, stage.top() + 10.0),
+        vec2(28.0, 28.0),
     );
-    let clicked = mini_overlay_button(ui, rect, "Close mini player", |p, c, r, color| {
+    let clicked = mini_overlay_button(ui, rect, "Close mini player", alpha, |p, c, r, color| {
         p.line_segment(
             [c + vec2(-r, -r), c + vec2(r, r)],
             egui::Stroke::new(1.5, color),
@@ -616,43 +1083,71 @@ fn mini_close_button(ui: &mut Ui, stage: egui::Rect, acts: &mut Vec<UiAction>) {
     }
 }
 
-fn mini_play_pause_pill(ui: &mut Ui, stage: egui::Rect, paused: bool, acts: &mut Vec<UiAction>) {
+fn mini_play_pause_pill(
+    ui: &mut Ui,
+    stage: egui::Rect,
+    paused: bool,
+    alpha: f32,
+    acts: &mut Vec<UiAction>,
+) {
     let rect = egui::Rect::from_center_size(stage.center(), vec2(44.0, 44.0));
     let label = if paused { "Play" } else { "Pause" };
     let resp = ui
         .interact(rect, egui::Id::unique(label), Sense::click())
         .on_hover_text("Play/Pause");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    let p = ui.painter();
-    p.circle_filled(
-        rect.center(),
-        rect.width() * 0.5,
-        Color32::from_black_alpha(200),
-    );
-    let color = Color32::from_gray(245);
-    let c = rect.center();
-    if paused {
-        // Play triangle.
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                c + vec2(-5.0, -9.0),
-                c + vec2(9.0, 0.0),
-                c + vec2(-5.0, 9.0),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
-    } else {
-        p.rect_filled(
-            egui::Rect::from_center_size(c + vec2(-5.5, 0.0), vec2(4.5, 15.0)),
-            1.0,
-            color,
+    if alpha > 0.0 {
+        let fade = |c: Color32| {
+            if alpha >= 1.0 {
+                c
+            } else {
+                c.gamma_multiply(alpha)
+            }
+        };
+        let p = ui.painter();
+        let bg = fade(if resp.hovered() {
+            Color32::from_black_alpha(175)
+        } else {
+            Color32::from_black_alpha(125)
+        });
+        p.circle_filled(rect.center(), rect.width() * 0.5, bg);
+        p.circle_stroke(
+            rect.center(),
+            rect.width() * 0.5,
+            Stroke::new(
+                1.0,
+                fade(Color32::from_white_alpha(if resp.hovered() {
+                    84
+                } else {
+                    48
+                })),
+            ),
         );
-        p.rect_filled(
-            egui::Rect::from_center_size(c + vec2(5.5, 0.0), vec2(4.5, 15.0)),
-            1.0,
-            color,
-        );
+        let color = fade(Color32::from_gray(245));
+        let c = rect.center();
+        if paused {
+            // Play triangle.
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    c + vec2(-5.0, -9.0),
+                    c + vec2(9.0, 0.0),
+                    c + vec2(-5.0, 9.0),
+                ],
+                color,
+                egui::Stroke::NONE,
+            ));
+        } else {
+            p.rect_filled(
+                egui::Rect::from_center_size(c + vec2(-5.5, 0.0), vec2(4.5, 15.0)),
+                1.0,
+                color,
+            );
+            p.rect_filled(
+                egui::Rect::from_center_size(c + vec2(5.5, 0.0), vec2(4.5, 15.0)),
+                1.0,
+                color,
+            );
+        }
     }
     if resp.clicked() {
         acts.push(UiAction::TogglePause);

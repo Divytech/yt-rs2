@@ -192,6 +192,7 @@ mod tests {
         let draw = |ui: &mut egui::Ui, acts: &mut Vec<UiAction>, video_size: &mut [i32; 2]| {
             mini_player_window(
                 ui.ctx(),
+                Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0)),
                 "Test title",
                 "Test channel",
                 None,
@@ -202,14 +203,53 @@ mod tests {
                 acts,
             )
         };
-        // A new egui window is laid out in an invisible sizing pass on its
-        // first frame; the controls are exposed from the second frame on.
+        let mut ak_bounds = std::collections::HashMap::new();
+        let mut capture_ak = |out: &egui::FullOutput| {
+            if let Some(u) = &out.platform_output.accesskit_update {
+                for (_, n) in &u.nodes {
+                    if let (Some(label), Some(b)) = (n.label(), n.bounds()) {
+                        ak_bounds.insert(label.to_owned(), b);
+                    }
+                }
+            }
+        };
         let mut warmup = ctx.run_ui(raw.clone(), |ui| draw(ui, &mut acts, &mut video_size));
+        capture_ak(&warmup);
         warmup.textures_delta.clear();
         let mut out = ctx.run_ui(raw, |ui| draw(ui, &mut acts, &mut video_size));
+        capture_ak(&out);
         out.textures_delta.clear();
-        let close_center =
-            center_for_label(&out, "Close mini player").expect("mini-player close button missing");
+        let close_bounds = *ak_bounds
+            .get("Close mini player")
+            .expect("mini-player close bounds missing");
+        let mute_bounds = *ak_bounds
+            .get("Mute")
+            .expect("mini-player mute bounds missing");
+        assert!(
+            mute_bounds.x1 <= close_bounds.x0,
+            "mute ({mute_bounds:?}) must not overlap close ({close_bounds:?})"
+        );
+        // Title and channel must actually render completely inside the viewport bounds.
+        let find_text_bottom = |needle: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == needle => {
+                    Some((t.pos.y, t.pos.y + t.galley.size().y))
+                }
+                _ => None,
+            })
+        };
+        let (title_y0, title_y1) =
+            find_text_bottom("Test title").expect("mini-player title not rendered");
+        let (chan_y0, chan_y1) =
+            find_text_bottom("Test channel").expect("mini-player channel not rendered");
+        assert!(
+            title_y0 >= 0.0 && title_y1 <= 700.0 && chan_y0 >= title_y1 && chan_y1 <= 700.0,
+            "metadata clipped or overlapping: title=({title_y0},{title_y1}) chan=({chan_y0},{chan_y1})"
+        );
+        let close_center = pos2(
+            (close_bounds.x0 as f32 + close_bounds.x1 as f32) * 0.5,
+            (close_bounds.y0 as f32 + close_bounds.y1 as f32) * 0.5,
+        );
         // The video surface (stage, away from the overlay buttons) toggles pause.
         let stage_point = pos2(close_center.x - 200.0, close_center.y + 30.0);
         click_pos(&ctx, stage_point, |ui| draw(ui, &mut acts, &mut video_size));
@@ -251,6 +291,7 @@ mod tests {
         let mut draw = |ui: &mut egui::Ui| {
             mini_player_window(
                 ui.ctx(),
+                Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0)),
                 "Test title",
                 "Test channel",
                 None,
@@ -261,8 +302,6 @@ mod tests {
                 &mut acts,
             )
         };
-        // A new egui window is laid out in an invisible sizing pass on its
-        // first frame; the controls are exposed from the second frame on.
         let mut warmup = ctx.run_ui(raw.clone(), |ui| draw(ui));
         warmup.textures_delta.clear();
         let mut out = ctx.run_ui(raw, |ui| draw(ui));
@@ -283,6 +322,239 @@ mod tests {
             }
             other => panic!("expected ReturnToWatchMorph, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn mini_player_snaps_to_all_four_corners_and_resizes_locked_aspect() {
+        use super::mini_player_window;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let bounds = Rect::from_min_size(pos2(200.0, 60.0), vec2(1000.0, 660.0));
+        let status = PlaybackStatus {
+            width: 1920,
+            height: 1080,
+            duration: 120.0,
+            time_pos: 20.0,
+            seekable: true,
+            ..Default::default()
+        };
+        let mut video_size = [0i32; 2];
+        let mut acts = Vec::new();
+        let run_step = |events: Vec<Event>, video_size: &mut [i32; 2], acts: &mut Vec<UiAction>| {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 720.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                mini_player_window(
+                    ui.ctx(),
+                    bounds,
+                    "Sample",
+                    "Channel",
+                    None,
+                    1.0,
+                    video_size,
+                    &status,
+                    false,
+                    acts,
+                );
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let _ = run_step(vec![], &mut video_size, &mut acts);
+        let init_out = run_step(vec![], &mut video_size, &mut acts);
+        let init_expand = center_for_label(&init_out, "Expand").unwrap();
+
+        // Drag from stage area to top-left corner and release -> snaps to TopLeft.
+        let drag_from = pos2(init_expand.x + 80.0, init_expand.y + 80.0);
+        let drag_to = pos2(bounds.left() + 80.0, bounds.top() + 80.0);
+        let _ = run_step(
+            vec![
+                Event::PointerMoved(drag_from),
+                Event::PointerButton {
+                    pos: drag_from,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            &mut video_size,
+            &mut acts,
+        );
+        let _ = run_step(
+            vec![Event::PointerMoved(drag_to)],
+            &mut video_size,
+            &mut acts,
+        );
+        let _ = run_step(
+            vec![Event::PointerButton {
+                pos: drag_to,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            &mut video_size,
+            &mut acts,
+        );
+        let tl_out = run_step(vec![], &mut video_size, &mut acts);
+        let tl_expand = center_for_label(&tl_out, "Expand").unwrap();
+        assert!(
+            tl_expand.x < bounds.center().x && tl_expand.y < bounds.center().y,
+            "expected TopLeft snap, got expand={tl_expand:?}"
+        );
+        assert!(tl_expand.x >= bounds.left() && tl_expand.y >= bounds.top());
+
+        // Resize from the inner bottom-right grip (when docked TopLeft) and verify 16:9 lock.
+        let before_w = video_size[0];
+        let grip = pos2(
+            bounds.left() + 16.0 + 340.0 - 8.0,
+            bounds.top() + 16.0 + 191.0 + 48.0 - 8.0,
+        );
+        let wider = pos2(grip.x + 140.0, grip.y + 20.0);
+        let _ = run_step(
+            vec![
+                Event::PointerMoved(grip),
+                Event::PointerButton {
+                    pos: grip,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            &mut video_size,
+            &mut acts,
+        );
+        let _ = run_step(vec![Event::PointerMoved(wider)], &mut video_size, &mut acts);
+        let _ = run_step(
+            vec![Event::PointerButton {
+                pos: wider,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            &mut video_size,
+            &mut acts,
+        );
+        let _ = run_step(vec![], &mut video_size, &mut acts);
+        assert!(
+            video_size[0] > before_w + 100,
+            "expected resize wider, before={before_w} after={}",
+            video_size[0]
+        );
+        let ratio = video_size[0] as f32 / video_size[1] as f32;
+        assert!(
+            (ratio - 16.0 / 9.0).abs() < 0.05,
+            "expected locked 16:9 aspect, got {ratio} ({video_size:?})"
+        );
+        assert!(
+            acts.is_empty(),
+            "drag/resize must not emit click actions: {acts:?}"
+        );
+    }
+
+    #[test]
+    fn mini_player_overlay_icons_show_on_hover_and_hide_after_one_second() {
+        use super::mini_player_window;
+        let ctx = egui::Context::default();
+        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0));
+        let status = PlaybackStatus {
+            width: 1920,
+            height: 1080,
+            duration: 120.0,
+            time_pos: 20.0,
+            seekable: true,
+            ..Default::default()
+        };
+        let mut video_size = [0i32; 2];
+        let mut acts = Vec::new();
+        let run_at =
+            |time: f64, events: Vec<Event>, video_size: &mut [i32; 2], acts: &mut Vec<UiAction>| {
+                let raw = RawInput {
+                    screen_rect: Some(bounds),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    mini_player_window(
+                        ui.ctx(),
+                        bounds,
+                        "Sample",
+                        "Channel",
+                        None,
+                        1.0,
+                        video_size,
+                        &status,
+                        false,
+                        acts,
+                    );
+                });
+                out.textures_delta.clear();
+                out.shapes
+                    .into_iter()
+                    .filter_map(|s| match s.shape {
+                        egui::Shape::Circle(c)
+                            if c.fill.a() > 0
+                                && ((c.radius - 14.0).abs() < 0.1
+                                    || (c.radius - 22.0).abs() < 0.1) =>
+                        {
+                            Some((c.radius, c.fill))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+
+        // Hidden before hovering.
+        let _ = run_at(0.0, vec![], &mut video_size, &mut acts);
+        let before = run_at(0.05, vec![], &mut video_size, &mut acts);
+        assert!(
+            before.is_empty(),
+            "icons must be hidden before hover: {before:?}"
+        );
+
+        // Visible with slightly translucent dark backgrounds while hovering.
+        let inside = pos2(720.0, 540.0);
+        let hovered = run_at(
+            0.10,
+            vec![Event::PointerMoved(inside)],
+            &mut video_size,
+            &mut acts,
+        );
+        assert_eq!(
+            hovered.len(),
+            4,
+            "expected 4 overlay icon circles: {hovered:?}"
+        );
+        for (r, fill) in &hovered {
+            assert!(
+                fill.a() > 0 && fill.a() < 160,
+                "icon r={r} bg should remain present and translucent, got {fill:?}"
+            );
+        }
+
+        // Move cursor away: stays visible before 1 s elapses.
+        let away = pos2(20.0, 20.0);
+        let lingering = run_at(
+            0.60,
+            vec![Event::PointerMoved(away)],
+            &mut video_size,
+            &mut acts,
+        );
+        assert_eq!(
+            lingering.len(),
+            4,
+            "icons must linger for 1 s after cursor leaves: {lingering:?}"
+        );
+
+        // Gone after 1 s has elapsed.
+        let hidden = run_at(1.15, vec![], &mut video_size, &mut acts);
+        assert!(
+            hidden.is_empty(),
+            "icons must disappear 1 s after cursor leaves: {hidden:?}"
+        );
     }
 
     #[test]
@@ -650,5 +922,101 @@ mod tests {
             ..Default::default()
         };
         assert!(!audio_loss_indicated(&fresh));
+    }
+
+    #[test]
+    fn video_viewport_uses_neutral_loading_when_suppress_thumb_is_set() {
+        use crate::mpv::state::PlaybackPhase;
+
+        let ctx = egui::Context::default();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let http = crate::api::build_http_client();
+        let mut thumbs = crate::thumbs::ThumbCache::new(rt.handle().clone(), http);
+        let mut video_size_px = [0, 0];
+        let mut acts = Vec::new();
+        let fx = super::ViewportFx {
+            placeholder_url: Some("https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg"),
+            morph_from: Some(Rect::from_min_size(pos2(10.0, 10.0), vec2(120.0, 68.0))),
+            morph_t: 0.4,
+            suppress_thumb: true,
+            retained_size: None,
+        };
+        let mut out = ctx.run_ui(RawInput::default(), |ui| {
+            super::pages::video_viewport(
+                ui,
+                None,
+                vec2(640.0, 360.0),
+                0,
+                0,
+                &[],
+                45.0,
+                1.0,
+                20.0,
+                160,
+                &mut video_size_px,
+                100.0,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                PlaybackPhase::SwitchingQuality,
+                Some("aqz-KE-bpKQ"),
+                Some(&fx),
+                Some(&mut thumbs),
+                &mut acts,
+            );
+        });
+        out.textures_delta.clear();
+        // Zero thumbnail lookups/requests when suppress_thumb is active.
+        let (mem_hits, mem_misses, _, _) = thumbs.cache_hit_stats();
+        assert_eq!((mem_hits, mem_misses), (0, 0));
+        let has_loading = out.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Text(t) => t.galley.job.text.contains("Loading..."),
+            _ => false,
+        });
+        assert!(has_loading, "expected neutral Loading... overlay");
+
+        // Normal initial load (suppress_thumb = false) still uses the thumbnail placeholder.
+        let fx_normal = super::ViewportFx {
+            placeholder_url: Some("https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg"),
+            morph_from: None,
+            morph_t: 1.0,
+            suppress_thumb: false,
+            retained_size: None,
+        };
+        let mut out2 = ctx.run_ui(RawInput::default(), |ui| {
+            super::pages::video_viewport(
+                ui,
+                None,
+                vec2(640.0, 360.0),
+                0,
+                0,
+                &[],
+                0.0,
+                1.0,
+                20.0,
+                160,
+                &mut video_size_px,
+                100.0,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                PlaybackPhase::Loading,
+                Some("aqz-KE-bpKQ"),
+                Some(&fx_normal),
+                Some(&mut thumbs),
+                &mut acts,
+            );
+        });
+        out2.textures_delta.clear();
+        let (_mem_hits, mem_misses, _, _) = thumbs.cache_hit_stats();
+        assert!(mem_misses >= 1);
     }
 }

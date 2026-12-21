@@ -350,6 +350,7 @@ impl YtApp {
                         mpv.stop();
                     }
                     self.playback.mark_stop();
+                    self.neutral_video_load = false;
                     self.status.phase = self.playback.phase;
                     self.status.time_pos = 0.0;
                     self.status.duration = 0.0;

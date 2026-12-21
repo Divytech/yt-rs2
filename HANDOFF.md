@@ -639,4 +639,42 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 
 **VERDICT: PASS** for code and Windows CI gates (run `50817969526`, 226/226 tests); live Windows runtime verification remains PENDING.
 
+## FP4.5A.1 hotfix — missing 1440p/2160p & Audio-only → Video thumbnail flash (2026-12-21)
+
+- **Base HEAD:** `fccfaf63edeb337d85610c29342925ef2c0b8964` (`main`, unpushed local edits preserved; no pull/reset/push).
+- **Staged Windows release EXE:** [dist/windows-fp45a1-fix-fccfaf6/yt-rs.exe](dist/windows-fp45a1-fix-fccfaf6/yt-rs.exe) (`17,462,272` B, SHA-256 `A59D19AA7FDEFD9BFE5470F0AE4B11887E9CC454C60DB4255E7B8763577FD36D`), staged with pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`). (Note: cached `build.rs` metadata prints `commit d633aefe9427` in `--version` because `build.rs` omits `rerun-if-changed=.git/HEAD`; source is `fccfaf6` + the 9 modified files below.)
+- **Changed files (9 source files + docs):** `src/streams/resolver.rs`, `src/mpv/player.rs`, `src/app/{state,actions,desktop,runner,tests}.rs`, `src/ui/{mod,pages}.rs`.
+- **Root causes & fixes:**
+  1. `resolve_hedged_pair` let faster `IOS_PRODUCER` (`6` H.264 SDR formats, `1080p60` max, AAC only) preempt slower `VISIONOS` (`22–30` formats, `2160p60`/`1440p60`, HDR10/VP9/AV1/Opus) once `VISIONOS` exceeded `900 ms`. Fixed to retain the secondary `Ok` fallback and await the in-flight primary, falling back only when primary fails.
+  2. `load_audio_only` unconditionally cleared `has_video_frame` and `video_viewport`/`draw_pip_viewport` painted a thumbnail placeholder whenever `tex_id` was `None`. Fixed to retain `has_video_frame` + `retained_video_size` across same-video Audio-only toggles (`keep_timeline == true`; still `vid=no` audio-only decode and still cleared on fresh loads/`Stop`), and to show the neutral `"Loading..."` surface instead of a thumbnail when no retained frame exists.
+- **Gates:** `cargo fmt --check` clean, `cargo clippy --locked --all-targets -- -D warnings` 0 warnings, `cargo test --locked` **229 passed; 0 failed**, `cargo build --release --locked` passed (3m 54s).
+- **Live & manual results:** Automated checks and all 5 user manual verification cases on `dist/windows-fp45a1-fix-fccfaf6/yt-rs.exe` marked **PASS** (2026-12-21). See [PROGRESS.md](PROGRESS.md) and [WINDOWS_TEST_RESULTS.md](WINDOWS_TEST_RESULTS.md). Unpushed; awaiting explicit approval before committing/pushing.
+
+**VERDICT: PASS** (automated and user manual verification passed; unpushed).
+
+## Selective mini-player repair handoff (2026-12-21)
+
+- **Base HEAD:** `fccfaf63edeb337d85610c2925ef2c0b8964` (`main`, unpushed local edits preserved; no pull/reset/push).
+- **Staged Windows release EXE:** [dist/windows-fp45a1-miniplayer-fix/yt-rs.exe](dist/windows-fp45a1-miniplayer-fix/yt-rs.exe) (`17,491,968` B, SHA-256 `09D5BD12432649DFB1AE7C17147DD96FFD80D3983A0F3547BC278B9B081C6670`), staged with pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`). (Note: cached `build.rs` metadata prints `commit d633aefe9427` because `build.rs` omits `rerun-if-changed=.git/HEAD`.)
+- **Changed files in this pass (3):** `src/ui/pages.rs`, `src/app/runner.rs`, `src/ui/mod.rs` (on top of the already-verified FP4.5A.1 fixes in the working tree).
+- **Fixes:**
+  1. Repaired visual layout: switched to `egui::Area` + `Frame::NONE` with explicit vertical allocation for stage + `48 px` dark metadata footer (zero clipping), `12 px` rounded top video corners, soft `46 px` top scrim, hairline divider, and separated `28×28` `Expand`/`Mute`/`Close` buttons (**6 px gap** between Mute and Close).
+  2. Added 4-corner drag-and-snap inside `browse_bounds` with a subtle snap-target preview (`pointer.press_origin()` drag offset; plain click still toggles Play/Pause).
+  3. Added aspect-ratio-locked resizing via the inward bottom corner grip (`20×20`) and inner vertical edge (`8 px`), pinned at the docked corner and clamped for vertical Shorts (`0.4..=3.0`). Corner/width persist in session temp data (`mini-player-state`); zero config/SQLite schema changes.
+- **Gates:** `cargo fmt --check` clean, `cargo clippy --locked --all-targets -- -D warnings` 0 warnings, `cargo test --locked` **`230 passed; 0 failed`**, `cargo build --release --locked` passed (`5m 36s`).
+- **Live evidence:** UIA bounds (`WIN_RECT=(208,208)-(1464,1007)`, **6 px** Mute/Close gap, `34 px` bottom clearance below channel) and decoded video screenshots ([02_mini_live_later.png](target/windows-fp45a1-miniplayer-fix/live-video/02_mini_live_later.png)).
+- **Pending manual check:** Live OS mouse drag across all 4 corners, live locked-aspect resize (16:9 and vertical Short), click-to-pause vs drag, and Expand morph. Keep `WIN-FP4.5A-005` open until user confirms; await explicit approval before committing/pushing.
+
+**VERDICT: PASS** (automated gates 230/230, fresh Windows release EXE, UIA bounds, and live decoded visuals verified; awaiting user manual test confirmation & push approval).
+
+## Mini-player hover-only translucent icons follow-up (2026-12-21)
+
+- **Base HEAD:** `fccfaf63edeb337d85610c2925ef2c0b8964` (`main`, unpushed local edits preserved).
+- **Staged Windows release EXE:** [dist/windows-fp45a1-miniplayer-hover/yt-rs.exe](dist/windows-fp45a1-miniplayer-hover/yt-rs.exe) (`17,491,968` B, SHA-256 `1D759E8BB7A5F95F96DC6E185762816E46C9E4081986B5D20A30F0C84B02AAC8`), staged with pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`). (Previous `dist/windows-fp45a1-miniplayer-fix/yt-rs.exe` remained open and untouched.)
+- **Changed files (2):** `src/ui/pages.rs`, `src/ui/mod.rs`.
+- **Changes:** Slightly softened overlay icon backgrounds (kept visible, not removed: `Expand`/`Mute`/`Close` `black_alpha(115)` / hover `165`, `Play`/`Pause` pill `black_alpha(125)` / hover `175`, top scrim `black_alpha(105)`), and made overlay icons + top scrim appear only on hover (or dragging/resizing), linger `0.85 s`, fade out across `0.85..1.0 s`, and hide completely at `1.0 s` with zero idle repaints. Red scrubber and resize grip stay visible; AccessKit/keyboard interaction stays registered.
+- **Gates & verification:** `cargo fmt --check` clean, `cargo clippy --locked --all-targets -- -D warnings` 0 warnings (`5.08s`), `cargo test --locked` **`231 passed; 0 failed`** (`2.90s`, +1 `mini_player_overlay_icons_show_on_hover_and_hide_after_one_second`), `cargo build --release --locked` passed (`5m 02s`). Automated hover screenshot run was canceled; **user manually verified working on Windows (2026-12-21)**. Unpushed; awaiting approval before committing/pushing.
+
+**VERDICT: PASS** (automated gates 231/231, fresh release EXE, and user manual check passed; unpushed).
+
 

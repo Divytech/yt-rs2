@@ -203,6 +203,9 @@ pub struct YtApp {
     /// opened at the restore target and skip the redundant confirm seek
     /// (`mpv::state::restore_seek_skippable`).
     pub(super) stream_loaded_at: Option<f64>,
+    /// Keeps Video mode loading on the neutral surface instead of flashing a thumbnail
+    /// when returning from Audio-Only without a retained video frame.
+    pub(super) neutral_video_load: bool,
     pub(super) last_abr_eval: Instant,
     pub(super) status_note: Option<String>,
     pub(super) pending_autoplay: Option<String>,
@@ -412,6 +415,7 @@ impl YtApp {
             last_recovery_at: None,
             streams_clock_sane: false,
             stream_loaded_at: None,
+            neutral_video_load: false,
             last_abr_eval: Instant::now(),
             status_note: None,
             pending_autoplay: None,
@@ -599,6 +603,7 @@ impl YtApp {
             last_recovery_at: None,
             streams_clock_sane: false,
             stream_loaded_at: None,
+            neutral_video_load: false,
             last_abr_eval: Instant::now(),
             status_note: None,
             pending_autoplay: None,
@@ -756,6 +761,7 @@ impl YtApp {
                 self.quick_recoveries = 0;
                 self.last_recovery_at = None;
                 self.streams_clock_sane = false;
+                self.neutral_video_load = false;
                 self.playback.begin_resolving();
                 self.status.phase = self.playback.phase;
                 self.backend
@@ -783,6 +789,7 @@ impl YtApp {
         self.status.buffered_ranges.clear();
         self.desktop.pip_open = false;
         self.streams_clock_sane = false;
+        self.neutral_video_load = false;
         self.watch_gen = self.watch_gen.wrapping_add(1);
         self.comments_gen = self.comments_gen.wrapping_add(1);
         self.captions_gen = self.captions_gen.wrapping_add(1);

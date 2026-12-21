@@ -733,3 +733,61 @@ Agent runs used signed-out portable profiles seeded at 2% player volume. Audio w
 - With a video known to have no audio stream, check that the red missing-audio warning still appears once moving playback is established.
 
 **VERDICT: FAIL** for both phases' full Windows acceptance. The false red warning passed on the merged build. The stale Stats phase, the compact-bar Video restoration, the mini-player geometry and the short combined seek/speed regression remain open.
+
+## FP4.5A.1 hotfix — Windows verification (2026-12-21)
+
+- **Base HEAD:** `fccfaf63edeb337d85610c29342925ef2c0b8964` + 9 modified source files (unpushed, awaiting user approval).
+- **Artifact:** [dist/windows-fp45a1-fix-fccfaf6/yt-rs.exe](dist/windows-fp45a1-fix-fccfaf6/yt-rs.exe) (`17,462,272` B, SHA-256 `A59D19AA7FDEFD9BFE5470F0AE4B11887E9CC454C60DB4255E7B8763577FD36D`), pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Automated gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings; `cargo test --locked` **229 passed; 0 failed; 0 ignored** (3.34s); `cargo build --release --locked` passed (3m 54s).
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Baseline reproduction (`LXb3EKWsInQ` `--probe`) | REPRODUCED | `dist/windows-fp441-fp45a-d633aef`: 1/6 returned 6 streams (`299 1080p60 avc1` + `140 mp4a`); `dist/windows-fp42-6e2cad1`: 1/6 returned same `IOS_PRODUCER` 1080p-max set. |
+| Post-fix `--probe` sweep | PASS | `LXb3EKWsInQ` 8/8 returned 30 streams (`701 2160p60`, `700 1440p60`, `251 opus`, HTTP 206); `aqz-KE-bpKQ` 22 streams (`401`/`400`/`251`, HTTP 206); `tO01J-M3g0U` 30 streams (`701`/`700`/`251`, HTTP 206). |
+| Quality menu UIA + visual | PASS | [02_quality_menu.png](target/windows-fp45a1-fix-fccfaf6/live-ui-2/frames/02_quality_menu.png): `Auto | Best | Battery | Data Saver | 2160p | 1440p | 1080p | 720p | 480p | 360p | HLS`. |
+| Live `1440p60` + paused `1080p60` + Resume | PASS | `av01 1440p60` (`2560x1440`, `d3d11va-copy`, `opus`); paused `1080p60` at `35.82s`; `Resume` reached `phase=Playing` in `9 ms` (`59.7–60.0 fps`). [stdout.log](target/windows-fp45a1-fix-fccfaf6/quality-and-paused-switch/stdout.log) |
+| Live `2160p60` + paused `1080p` + Resume | PASS with noted recovery fallback | Recovered initial HTTP 403 to `av01 2160p60` (`3840x2160`, `opus`, `60.2 fps`); late recovery response during pause arrived as `IOS_PRODUCER` (`phase=Error` on pinned `2160p60`), then `switch 1080p` loaded `avc1 1080p60 + aac` at `39.75s`; `Resume` reached `phase=Playing` in `4 ms` (`59.8–60.0 fps` to `47.62s`). [stdout.log](target/windows-fp45a1-fix-fccfaf6/4k-paused-to-1080p/stdout.log) |
+| Audio-only ↔ Video (no retained frame) | PASS | `live-ui-2`: `00:35 / 10:35` across all 12 return frames, neutral `"Loading..."` surface, zero thumbnail flash. [04_audio_steady.png](target/windows-fp45a1-fix-fccfaf6/live-ui-2/frames/04_audio_steady.png), [05_return_01.png](target/windows-fp45a1-fix-fccfaf6/live-ui-2/frames/05_return_01.png), [05_return_06.png](target/windows-fp45a1-fix-fccfaf6/live-ui-2/frames/05_return_06.png) |
+| Audio-only ↔ Video (with retained frame) | PASS | `live-ui-retained`: `1280x720 av01` -> `Audio-Only Mode — Video stream disabled` (`0x0`, `0 kbps v / 144 kbps a`, `00:39 / 10:35`) -> retained frame shown cleanly on return (`00:39 / 10:35`, zero thumbnail flash) until `1280x720` re-initialized. [01_video_playing.png](target/windows-fp45a1-fix-fccfaf6/live-ui-retained/frames/01_video_playing.png), [02_audio_only.png](target/windows-fp45a1-fix-fccfaf6/live-ui-retained/frames/02_audio_only.png), [03_return_loading.png](target/windows-fp45a1-fix-fccfaf6/live-ui-retained/frames/03_return_loading.png), [05_video_resumed.png](target/windows-fp45a1-fix-fccfaf6/live-ui-retained/frames/05_video_resumed.png) |
+
+### User manual verification (2026-12-21, `dist/windows-fp45a1-fix-fccfaf6/yt-rs.exe`)
+
+| Manual test case | Result |
+| --- | --- |
+| 1. `1440p` & `2160p` availability and playback (SDR & HDR: `LXb3EKWsInQ`, `aqz-KE-bpKQ`) | PASS (user-verified) |
+| 2. Unsupported resolutions stay hidden on 1080p-max video (`YE7VzlLtp-4`) | PASS (user-verified) |
+| 3. Paused `4K` → `1080p` switch & Stats reports `[Playing]` after Resume (`WIN-FP4.4-005`) | PASS (user-verified) |
+| 4. Audio-only ↔ Video (Watch page, retained frame, no thumbnail flash or `00:00` reset) | PASS (user-verified) |
+| 5. Audio-only ↔ Video (no retained frame / compact bar, `WIN-FP4.5A-006`, no thumbnail flash or `00:00` reset) | PASS (user-verified) |
+
+**VERDICT: PASS** (automated gates 229/229, automated Windows verification, and all 5 user manual verification cases passed; unpushed, awaiting approval to commit/push).
+
+## Selective mini-player repair — Windows verification (2026-12-21)
+
+- **Base HEAD:** `fccfaf63edeb337d85610c2925ef2c0b8964` (unpushed; mini-player changes in `src/ui/pages.rs`, `src/app/runner.rs`, `src/ui/mod.rs`).
+- **Artifact:** [dist/windows-fp45a1-miniplayer-fix/yt-rs.exe](dist/windows-fp45a1-miniplayer-fix/yt-rs.exe) (`17,491,968` B, SHA-256 `09D5BD12432649DFB1AE7C17147DD96FFD80D3983A0F3547BC278B9B081C6670`), pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Automated gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings (`5.25s`); `cargo test --locked` **`230 passed; 0 failed; 0 ignored`** (`2.82s`); `cargo build --release --locked` passed (`5m 36s`).
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Headless egui layout, overlap & metadata clipping | PASS | `mini_player_window_click_and_controls_emit_actions` asserts `mute_bounds.x1 <= close_bounds.x0` and rendered title/channel bounds inside viewport; `mini_player_window_expand_emits_return_morph_from_stage` passed. |
+| Headless egui 4-corner snap & locked-aspect resize | PASS | `mini_player_snaps_to_all_four_corners_and_resizes_locked_aspect` dragged to `TopLeft`, resized from inward bottom-right grip, verified `16:9` ratio lock and no spurious click actions. |
+| Live Windows UIA bounds (`live/`, `WIN_RECT=(208,208)-(1464,1007)`) | PASS | `Expand (1111,755 28×28)`, `Mute (1369,755 28×28)`, `Close mini player (1403,755 28×28)` (**6 px gap**), `Pause (1249,818 44×44)`, `Seek (1101,924 340×12)`, title `(1127,943 300×15)`, `Blender (1127,960 40×13)` (`34 px` bottom clearance). |
+| Live Windows decoded video capture (`live-video/`) | PASS | `TRACE_FIRST_FRAME elapsed_ms=4493 size=1280x720 hw=d3d11va-copy codec=av1 summary=av01 720p60`. [01_mini_live.png](target/windows-fp45a1-miniplayer-fix/live-video/01_mini_live.png), [02_mini_live_later.png](target/windows-fp45a1-miniplayer-fix/live-video/02_mini_live_later.png) show rounded top video corners, soft top scrim, crisp separated controls, unclipped truncated title/channel, and subtle bottom-left resize grip. |
+| Live OS mouse drag (all 4 corners) & live mouse resize (16:9 & vertical Short) | PENDING (user manual) | Covered by headless egui test only; not executed via OS pointer injection on the live window. |
+
+**VERDICT: PASS** (automated gates 230/230, UIA bounds, and live decoded screenshot verified; pending user manual drag/resize confirmation and approval before commit/push).
+
+## Mini-player hover-only translucent icons — Windows verification (2026-12-21)
+
+- **Base HEAD:** `fccfaf63edeb337d85610c2925ef2c0b8964` (unpushed; follow-up changes in `src/ui/pages.rs`, `src/ui/mod.rs`).
+- **Artifact:** [dist/windows-fp45a1-miniplayer-hover/yt-rs.exe](dist/windows-fp45a1-miniplayer-hover/yt-rs.exe) (`17,491,968` B, SHA-256 `1D759E8BB7A5F95F96DC6E185762816E46C9E4081986B5D20A30F0C84B02AAC8`), pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Automated gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings (`5.08s`); `cargo test --locked` **`231 passed; 0 failed; 0 ignored`** (`2.90s`); `cargo build --release --locked` passed (`5m 02s`).
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Headless egui translucency & 1 s hover auto-hide | PASS | `mini_player_overlay_icons_show_on_hover_and_hide_after_one_second` verified hidden before hover, 4 filled circles with `0 < a < 160` on hover, lingering at `0.5 s`, and gone at `1.05 s`. |
+| Automated live hover screenshot capture | CANCELED / NOT COMPLETED | First run reached `TRACE_FIRST_FRAME` (`14908 ms`, `1280x720 av01 720p60`) but logged `MISSING:Miniplayer`; second run with `I`-key fallback was canceled before completing. |
+| User manual verification (2026-12-21) | PASS (user-verified) | User confirmed the mini-player update is working as expected on Windows. |
+
+**VERDICT: PASS** (automated gates 231/231, fresh release EXE, and user manual verification passed; unpushed, awaiting approval before commit/push).
