@@ -8,8 +8,8 @@ use crate::api::VideoCard;
 use crate::diagnostics;
 use crate::ui::{
     CardViewCtx, LibraryPageProps, NavBarProps, QueuePageProps, SearchPageProps, UiAction,
-    WatchPageProps, feed_page, fullscreen_watch_page, library_page, mini_player_bar,
-    mini_player_window, nav_bar, search_page, watch_page,
+    WatchPageProps, audio_mini_player_window, feed_page, fullscreen_watch_page, library_page,
+    mini_player_bar, mini_player_window, nav_bar, search_page, watch_page,
 };
 
 use super::library::CardFilter;
@@ -188,28 +188,32 @@ impl YtApp {
             egui::Id::unique("mini-video-reveal"),
             u64::from(tex_id.is_some() && self.current_route().watch_id().is_none()),
         );
-        // FP4.5A: normal video playback browsing shows the floating bottom-right
-        // mini-player with the live video texture; the audio-style bottom bar
-        // remains for the Audio-Only and Picture-in-Picture browsing states.
-        let mini_floating = !self.desktop.pip_open && !self.desktop.audio_only;
+        // Active Watch -> Mini-player morph overlay (`exit_morph`).
+        let exit_morph_t = if self.current_route().watch_id().is_none()
+            && let Some(em) = &self.exit_morph
+        {
+            let elapsed = em.started.elapsed().as_secs_f32();
+            if elapsed < crate::ui::MORPH_SECS {
+                Some(crate::ui::ease_out_cubic(
+                    (elapsed / crate::ui::MORPH_SECS).clamp(0.0, 1.0),
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if exit_morph_t.is_none() {
+            self.exit_morph = None;
+        }
+        // Floating video mini-player for normal video browsing, edge-docked CD
+        // mini-player for Audio-Only browsing, and legacy bottom bar for PiP.
         let mini_visible =
             !self.fullscreen && self.current_route().watch_id().is_none() && self.watch.is_some();
         if mini_visible && let Some(w) = &self.watch {
-            if mini_floating {
-                let browse_bounds = ui.available_rect_before_wrap();
-                mini_player_window(
-                    &ctx,
-                    browse_bounds,
-                    &w.details.title,
-                    &w.details.channel,
-                    tex_id,
-                    reveal,
-                    &mut self.video_size_px,
-                    &self.status,
-                    w.streams.is_live,
-                    &mut acts,
-                );
-            } else {
+            let browse_bounds = ui.available_rect_before_wrap();
+            let mini_reveal = exit_morph_t.map_or(reveal, |t| t.max(0.15));
+            if self.desktop.pip_open {
                 mini_player_bar(
                     ui,
                     &w.details.title,
@@ -218,7 +222,72 @@ impl YtApp {
                     self.desktop.audio_only,
                     &mut acts,
                 );
+            } else if self.desktop.audio_only {
+                audio_mini_player_window(
+                    &ctx,
+                    browse_bounds,
+                    &w.streams.video_id,
+                    &w.details.title,
+                    &w.details.channel,
+                    &mut self.thumbs,
+                    mini_reveal,
+                    &self.status,
+                    w.streams.is_live,
+                    &mut acts,
+                );
+            } else {
+                mini_player_window(
+                    &ctx,
+                    browse_bounds,
+                    &w.details.title,
+                    &w.details.channel,
+                    tex_id,
+                    mini_reveal,
+                    &mut self.video_size_px,
+                    &self.status,
+                    w.streams.is_live,
+                    &mut acts,
+                );
             }
+        }
+        if let (Some(t), Some(em)) = (exit_morph_t, self.exit_morph.as_ref()) {
+            let lerp = |a: f32, b: f32| a + (b - a) * t;
+            let m_rect = egui::Rect::from_min_max(
+                egui::pos2(
+                    lerp(em.from.min.x, em.to.min.x),
+                    lerp(em.from.min.y, em.to.min.y),
+                ),
+                egui::pos2(
+                    lerp(em.from.max.x, em.to.max.x),
+                    lerp(em.from.max.y, em.to.max.y),
+                ),
+            );
+            let rounding = if em.audio_only { 41.0 * t } else { 12.0 * t };
+            egui::Area::new(egui::Id::unique("mini-exit-morph"))
+                .order(egui::Order::Tooltip)
+                .interactable(false)
+                .fixed_pos(m_rect.min)
+                .show(&ctx, |ui| {
+                    let (r, _) = ui.allocate_exact_size(m_rect.size(), egui::Sense::hover());
+                    if em.audio_only {
+                        ui.painter().rect_filled(
+                            r,
+                            rounding,
+                            egui::Color32::from_rgb(20, 22, 27).gamma_multiply(1.0 - t * 0.35),
+                        );
+                        if !em.thumb_url.is_empty() {
+                            self.thumbs.paint(ui, r, &em.thumb_url, rounding);
+                        }
+                    } else if let Some(id) = tex_id {
+                        egui::Image::new(egui::load::SizedTexture::new(id, r.size()))
+                            .corner_radius(rounding)
+                            .paint_at(ui, r);
+                    } else {
+                        ui.painter()
+                            .rect_filled(r, rounding, egui::Color32::from_rgb(20, 22, 27));
+                    }
+                });
+            ctx.request_repaint();
         }
 
         let route = self.current_route().clone();

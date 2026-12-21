@@ -791,3 +791,17 @@ Agent runs used signed-out portable profiles seeded at 2% player volume. Audio w
 | User manual verification (2026-12-21) | PASS (user-verified) | User confirmed the mini-player update is working as expected on Windows. |
 
 **VERDICT: PASS** (automated gates 231/231, fresh release EXE, and user manual verification passed; unpushed, awaiting approval before commit/push).
+
+## Edge-docked CD audio-only mini-player, mode icons, `#FF0033` seekbar & morph (2026-12-21)
+
+- **Artifact:** [dist/windows-fp45a1-audio-miniplayer/yt-rs.exe](dist/windows-fp45a1-audio-miniplayer/yt-rs.exe) (`17,567,232` B, SHA-256 `941D2F4007F1C8A3EB84B0BC0911507815D87F31B368CAF2588DDF611DABD2E6`), pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Automated gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings (`6.67s`); `cargo test --locked` **`234 passed; 0 failed; 0 ignored`** (`2.71s`); `cargo build --release --locked` passed (`2m 54s`).
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `#FF0033` seekbar constant | PASS | `ui::tests::seekbar_color_is_ff0033` passed; Watch timeline, video mini-player scrubber, and audio mini-player scrubber all read `design::SEEKBAR_COLOR`. |
+| Video mini-player `Audio-Only` icon beside `Mute` | PASS | `ui::tests::video_mini_player_audio_only_button_sits_beside_mute_without_overlap` & updated 5-icon hover test passed. |
+| Audio mini-player wall flip, hover popover & `Video` switch | PASS | `ui::tests::audio_mini_player_wall_flip_hover_popover_and_video_toggle` verified `Right` wall `[CD][metadata]`, hover popover (`Expand`, `Switch to Video mode`, `Mute`, `Close mini player`), `ToggleAudioOnly` emission, `Left` wall `[metadata][CD]` flip on drag, and 1 s auto-hide. |
+| Live Windows runtime verification | SKIPPED (per user request) | User explicitly instructed `"do not test this for your own"`; handed over for manual verification. |
+
+**VERDICT: PASS** (automated gates 234/234 & fresh release EXE passed; live runtime testing skipped per user request).

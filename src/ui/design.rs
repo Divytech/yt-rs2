@@ -6,8 +6,10 @@ pub const GAP: f32 = 14.0;
 pub const CARD_META: f32 = 80.0;
 pub const RAIL_BREAKPOINT: f32 = 1060.0;
 pub const WATCH_BREAKPOINT: f32 = 920.0;
-/// Shared-element morph window (`card -> watch`, `mini -> watch`).
+/// Shared-element morph window (`card -> watch`, `mini -> watch`, `watch -> mini`).
 pub const MORPH_SECS: f32 = 0.22;
+/// Seekbar accent color used across Watch timeline and mini-players (`#FF0033`).
+pub const SEEKBAR_COLOR: Color32 = Color32::from_rgb(0xFF, 0x00, 0x33);
 
 pub fn install(ctx: &egui::Context, scheme: Scheme, reduced_motion: bool) {
     ctx.set_theme(match scheme {

@@ -186,6 +186,8 @@ pub fn video_viewport(
         return;
     }
     let (stage_rect, resp) = ui.allocate_exact_size(stage_size, Sense::click());
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::unique("last-watch-stage-rect"), stage_rect));
     let rect = egui::Rect::from_center_size(stage_rect.center(), draw_size);
     ui.painter().rect_filled(stage_rect, 0.0, Color32::BLACK);
     if audio_only {
@@ -235,30 +237,31 @@ pub fn video_viewport(
             );
         }
     }
-    // Shared-element morph (card -> watch, mini -> watch): fly the cached
-    // thumbnail from its source rect into the viewport rect and crossfade the
-    // video texture on top. Skipped entirely for PiP/audio-only and reduced
-    // motion (the runner never sets a seed then).
+    // Shared-element morph (card -> watch, mini -> watch, audio mini -> watch):
+    // fly the cached thumbnail (or dark card) from its source rect into the
+    // viewport rect and crossfade the video texture on top. Skipped for PiP,
+    // mode-switch reloads (`suppress_thumb`), and reduced motion.
     if let Some(fx) = fx
         && !fx.suppress_thumb
         && let Some(from) = fx.morph_from
         && !pip_open
-        && !audio_only
     {
         let t = fx.morph_t;
+        let target = if audio_only { stage_rect } else { rect };
         let m_rect = egui::Rect::from_min_max(
-            lerp_point(from.min, rect.min, t),
-            lerp_point(from.max, rect.max, t),
+            lerp_point(from.min, target.min, t),
+            lerp_point(from.max, target.max, t),
         );
         if t < 1.0 {
+            let rounding = if audio_only { 41.0 * (1.0 - t) } else { 6.0 };
             let url = fx.placeholder_url.filter(|u| !u.is_empty());
             if let (Some(cache), Some(url)) = (thumbs.as_mut(), url) {
-                cache.paint(ui, m_rect, url, 6.0);
+                cache.paint(ui, m_rect, url, rounding);
             } else {
                 ui.painter()
-                    .rect_filled(m_rect, 6.0, ui.visuals().faint_bg_color);
+                    .rect_filled(m_rect, rounding, ui.visuals().faint_bg_color);
             }
-            if let Some(id) = tex_id {
+            if !audio_only && let Some(id) = tex_id {
                 let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                 ui.painter()
                     .image(id, m_rect, uv, Color32::WHITE.gamma_multiply(t));
@@ -772,9 +775,10 @@ pub fn mini_player_window(
                         .truncate(),
                     );
 
-                    // Overlay controls: Expand (top-left), separate Mute + Close (top-right),
-                    // centered Play/Pause pill, thin red scrubber along the stage bottom.
+                    // Overlay controls: Expand (top-left), Audio-Only + Mute + Close (top-right),
+                    // centered Play/Pause pill, thin #FF0033 scrubber along the stage bottom.
                     mini_expand_button(ui, stage_rect, controls_alpha, acts);
+                    mini_audio_only_button(ui, stage_rect, controls_alpha, acts);
                     mini_mute_button(ui, stage_rect, status.muted, controls_alpha, acts);
                     mini_close_button(ui, stage_rect, controls_alpha, acts);
                     mini_play_pause_pill(ui, stage_rect, status.paused, controls_alpha, acts);
@@ -946,7 +950,845 @@ pub fn mini_player_window(
     {
         state.resizing = false;
     }
-    ctx.data_mut(|d| d.insert_temp(state_id, state));
+    ctx.data_mut(|d| {
+        d.insert_temp(state_id, state);
+        d.insert_temp(egui::Id::unique("mini-player-last-rect"), card_bounds);
+    });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum AudioMiniWall {
+    Left,
+    #[default]
+    Right,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AudioMiniState {
+    wall: AudioMiniWall,
+    y_pos: Option<f32>,
+    dock_anim_x: Option<f32>,
+    dragging: bool,
+    drag_pos: egui::Pos2,
+    drag_offset: Vec2,
+    disc_angle: f32,
+    last_hover_at: Option<f64>,
+    hover_t: f32,
+}
+
+impl Default for AudioMiniState {
+    fn default() -> Self {
+        Self {
+            wall: AudioMiniWall::Right,
+            y_pos: None,
+            dock_anim_x: None,
+            dragging: false,
+            drag_pos: egui::Pos2::ZERO,
+            drag_offset: Vec2::ZERO,
+            disc_angle: 0.0,
+            last_hover_at: None,
+            hover_t: 0.0,
+        }
+    }
+}
+
+/// Edge-docked audio-only mini-player presenting a rotating circular CD crop
+/// of the video thumbnail alongside title/channel metadata, attached flush to
+/// the left or right wall with the CD always facing inward.
+#[allow(clippy::too_many_arguments)]
+pub fn audio_mini_player_window(
+    ctx: &egui::Context,
+    bounds: egui::Rect,
+    video_id: &str,
+    title: &str,
+    channel: &str,
+    thumbs: &mut ThumbCache,
+    reveal: f32,
+    status: &PlaybackStatus,
+    is_live: bool,
+    acts: &mut Vec<UiAction>,
+) {
+    const CARD_H: f32 = 82.0;
+    const CD_DIAM: f32 = 64.0;
+    const PAD: f32 = 9.0;
+    const RADIUS: u8 = 41;
+    const POP_W: f32 = 146.0;
+    const POP_H: f32 = 40.0;
+    const POP_GAP: f32 = 8.0;
+    const HOVER_HOLD_SECS: f64 = 0.85;
+    const HOVER_HIDE_SECS: f64 = 1.0;
+
+    let viewport = ctx.input(|i| i.viewport_rect());
+    let bounds = if bounds.width() >= 200.0 && bounds.height() >= 120.0 {
+        bounds
+    } else {
+        viewport
+    };
+    let card_w = 292.0_f32.min((bounds.width() - 24.0).max(200.0));
+    let card_size = vec2(card_w, CARD_H);
+
+    let (now, dt, pointer_hover, pointer_down) = ctx.input(|i| {
+        (
+            i.time,
+            i.stable_dt.clamp(0.0, 0.1),
+            i.pointer.hover_pos(),
+            i.pointer.primary_down(),
+        )
+    });
+
+    let state_id = egui::Id::unique("audio-mini-player-state");
+    let mut state = ctx
+        .data(|d| d.get_temp::<AudioMiniState>(state_id))
+        .unwrap_or_default();
+
+    let clamp_y = |y: f32| {
+        let min_y = bounds.top() + 12.0;
+        let max_y = (bounds.bottom() - CARD_H - 12.0).max(min_y);
+        y.clamp(min_y, max_y)
+    };
+    let clamp_pos = |p: egui::Pos2| {
+        let min_x = bounds.left();
+        let max_x = (bounds.right() - card_w).max(min_x);
+        egui::pos2(p.x.clamp(min_x, max_x), clamp_y(p.y))
+    };
+
+    let target_x = if state.wall == AudioMiniWall::Right {
+        (bounds.right() - card_w).max(bounds.left())
+    } else {
+        bounds.left()
+    };
+    let target_y = clamp_y(state.y_pos.unwrap_or(bounds.bottom() - CARD_H - 20.0));
+    state.y_pos = Some(target_y);
+
+    let card_pos = if state.dragging {
+        clamp_pos(state.drag_pos)
+    } else {
+        let x = match state.dock_anim_x {
+            Some(cur) if (target_x - cur).abs() > 0.5 => {
+                let next = cur + (target_x - cur) * (1.0 - (-18.0 * dt).exp());
+                ctx.request_repaint();
+                next
+            }
+            _ => target_x,
+        };
+        state.dock_anim_x = Some(x);
+        egui::pos2(x, target_y)
+    };
+    let card_bounds = egui::Rect::from_min_size(card_pos, card_size);
+
+    let active_wall = if state.dragging {
+        if card_bounds.center().x < bounds.center().x {
+            AudioMiniWall::Left
+        } else {
+            AudioMiniWall::Right
+        }
+    } else {
+        state.wall
+    };
+    let dock_right = active_wall == AudioMiniWall::Right;
+
+    // Spin the CD smoothly only while actively playing (0 Hz idle when paused).
+    let spinning = !status.paused && status.phase == PlaybackPhase::Playing;
+    if spinning {
+        state.disc_angle = (state.disc_angle + dt * 0.55) % std::f32::consts::TAU;
+        ctx.request_repaint();
+    }
+
+    // Popover sits above the card unless near the top edge of `bounds`.
+    let pop_above = card_bounds.top() - POP_GAP - POP_H >= bounds.top();
+    let pop_x = if dock_right {
+        (card_bounds.right() - POP_W - 8.0).clamp(bounds.left(), (bounds.right() - POP_W).max(0.0))
+    } else {
+        (card_bounds.left() + 8.0).clamp(bounds.left(), (bounds.right() - POP_W).max(0.0))
+    };
+    let pop_base_y = if pop_above {
+        card_bounds.top() - POP_GAP - POP_H
+    } else {
+        card_bounds.bottom() + POP_GAP
+    };
+    let pop_hit_rect = egui::Rect::from_min_size(egui::pos2(pop_x, pop_base_y), vec2(POP_W, POP_H));
+    let bridge_rect = if pop_above {
+        egui::Rect::from_min_max(
+            egui::pos2(pop_hit_rect.left(), pop_hit_rect.bottom()),
+            egui::pos2(pop_hit_rect.right(), card_bounds.top()),
+        )
+    } else {
+        egui::Rect::from_min_max(
+            egui::pos2(pop_hit_rect.left(), card_bounds.bottom()),
+            egui::pos2(pop_hit_rect.right(), pop_hit_rect.top()),
+        )
+    };
+
+    let hovering_any = pointer_hover.is_some_and(|p| {
+        card_bounds.contains(p)
+            || (state.hover_t > 0.01 && (pop_hit_rect.contains(p) || bridge_rect.contains(p)))
+    });
+    let keep_open = hovering_any || state.dragging;
+    if keep_open {
+        state.last_hover_at = Some(now);
+    }
+    let target_t = if keep_open {
+        1.0_f32
+    } else if let Some(t) = state.last_hover_at {
+        let elapsed = (now - t).max(0.0);
+        if elapsed < HOVER_HOLD_SECS {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                HOVER_HOLD_SECS - elapsed,
+            ));
+            1.0
+        } else if elapsed < HOVER_HIDE_SECS {
+            ctx.request_repaint();
+            ((HOVER_HIDE_SECS - elapsed) / (HOVER_HIDE_SECS - HOVER_HOLD_SECS)) as f32
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    // Smooth fluid entrance; exit matches the exact 1 s linger ramp.
+    if keep_open && state.hover_t < 1.0 {
+        state.hover_t = (state.hover_t + dt / 0.16).min(1.0);
+        ctx.request_repaint();
+    } else if !keep_open {
+        state.hover_t = target_t;
+    }
+    let eased_hover = super::design::ease_out_cubic(state.hover_t);
+    let card_alpha = reveal.clamp(0.0, 1.0);
+    let fade_card = |c: Color32| {
+        if card_alpha >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(card_alpha)
+        }
+    };
+
+    // Wall-snap preview while dragging between left and right walls.
+    if state.dragging {
+        let snap_x = if dock_right {
+            (bounds.right() - card_w).max(bounds.left())
+        } else {
+            bounds.left()
+        };
+        let snap_rect = egui::Rect::from_min_size(egui::pos2(snap_x, card_pos.y), card_size);
+        let snap_radius = if dock_right {
+            egui::CornerRadius {
+                nw: RADIUS,
+                ne: 0,
+                sw: RADIUS,
+                se: 0,
+            }
+        } else {
+            egui::CornerRadius {
+                nw: 0,
+                ne: RADIUS,
+                sw: 0,
+                se: RADIUS,
+            }
+        };
+        egui::Area::new(egui::Id::unique("audio-mini-snap-preview"))
+            .order(egui::Order::Middle)
+            .interactable(false)
+            .fixed_pos(snap_rect.min)
+            .show(ctx, |ui| {
+                let (r, _) = ui.allocate_exact_size(card_size, Sense::hover());
+                ui.painter()
+                    .rect_filled(r, snap_radius, Color32::from_white_alpha(12));
+                ui.painter().rect_stroke(
+                    r,
+                    snap_radius,
+                    Stroke::new(1.5, Color32::from_white_alpha(65)),
+                    egui::StrokeKind::Inside,
+                );
+            });
+    }
+
+    let card_radius = if dock_right {
+        egui::CornerRadius {
+            nw: RADIUS,
+            ne: 0,
+            sw: RADIUS,
+            se: 0,
+        }
+    } else {
+        egui::CornerRadius {
+            nw: 0,
+            ne: RADIUS,
+            sw: 0,
+            se: RADIUS,
+        }
+    };
+    let card_bg = Color32::from_rgb(20, 22, 27);
+    let seekable = status.seekable && status.duration > 0.0 && !is_live;
+    let mut dragged_this_frame = false;
+    let mut drag_stopped = false;
+
+    let thumb_url = if crate::api::is_video_id(video_id) {
+        format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
+    } else {
+        String::new()
+    };
+
+    egui::Area::new(egui::Id::unique("audio-mini-player-window"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(card_pos)
+        .show(ctx, |ui| {
+            ui.set_width(card_w);
+            ui.set_height(CARD_H);
+            let frame = egui::Frame::NONE
+                .fill(fade_card(card_bg))
+                .inner_margin(egui::Margin::ZERO)
+                .corner_radius(card_radius)
+                .stroke(Stroke::new(1.0, fade_card(Color32::from_white_alpha(30))))
+                .shadow(egui::Shadow {
+                    offset: [0, 6],
+                    blur: 24,
+                    spread: 0,
+                    color: fade_card(Color32::from_black_alpha(185)),
+                });
+            frame.show(ui, |ui| {
+                let (rect, card_resp) = ui.allocate_exact_size(card_size, Sense::click_and_drag());
+                // Right wall -> [CD][metadata]; Left wall -> [metadata][CD].
+                let cd_x = if dock_right {
+                    rect.left() + PAD
+                } else {
+                    rect.right() - PAD - CD_DIAM
+                };
+                let cd_rect = egui::Rect::from_min_size(
+                    egui::pos2(cd_x, rect.center().y - CD_DIAM * 0.5),
+                    vec2(CD_DIAM, CD_DIAM),
+                );
+                let meta_rect = if dock_right {
+                    egui::Rect::from_min_max(
+                        egui::pos2(cd_rect.right() + 11.0, rect.top() + 13.0),
+                        egui::pos2(rect.right() - 12.0, rect.bottom() - 12.0),
+                    )
+                } else {
+                    egui::Rect::from_min_max(
+                        egui::pos2(rect.left() + 12.0, rect.top() + 13.0),
+                        egui::pos2(cd_rect.left() - 11.0, rect.bottom() - 12.0),
+                    )
+                };
+
+                // Rotating circular CD crop of the video thumbnail.
+                let thumb = thumbs.texture(ui, cd_rect, &thumb_url);
+                draw_rotating_cd(
+                    ui.painter(),
+                    cd_rect.center(),
+                    CD_DIAM * 0.5,
+                    state.disc_angle,
+                    thumb,
+                    card_bg,
+                    card_alpha,
+                );
+
+                // Metadata column mirrored to match the docked wall.
+                let align = if dock_right {
+                    egui::Align::LEFT
+                } else {
+                    egui::Align::RIGHT
+                };
+                let mut meta_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(meta_rect)
+                        .layout(egui::Layout::top_down(align)),
+                );
+                meta_ui.spacing_mut().item_spacing.y = 2.0;
+                meta_ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .strong()
+                            .size(13.0)
+                            .color(fade_card(Color32::from_gray(242))),
+                    )
+                    .truncate(),
+                );
+                meta_ui.add(
+                    egui::Label::new(
+                        RichText::new(channel)
+                            .size(11.5)
+                            .color(fade_card(Color32::from_gray(165))),
+                    )
+                    .truncate(),
+                );
+                meta_ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "{} / {}",
+                            fmt_time(status.time_pos),
+                            fmt_time(status.duration)
+                        ))
+                        .size(10.5)
+                        .color(fade_card(Color32::from_gray(135))),
+                    )
+                    .truncate(),
+                );
+
+                // Thin #FF0033 seekbar along the straight bottom edge beside the CD.
+                let scrub_rect = if dock_right {
+                    egui::Rect::from_min_max(
+                        egui::pos2(cd_rect.center().x + 8.0, rect.bottom() - 10.0),
+                        egui::pos2(rect.right(), rect.bottom()),
+                    )
+                } else {
+                    egui::Rect::from_min_max(
+                        egui::pos2(rect.left(), rect.bottom() - 10.0),
+                        egui::pos2(cd_rect.center().x - 8.0, rect.bottom()),
+                    )
+                };
+                audio_scrubber(ui, scrub_rect, status, seekable, acts);
+
+                // Hover-only Play/Pause button centered on the rotating CD.
+                let cd_resp = ui
+                    .interact(
+                        cd_rect,
+                        egui::Id::unique("audio-mini-cd-play"),
+                        Sense::click_and_drag(),
+                    )
+                    .on_hover_text("Play/Pause");
+                let play_label = if status.paused { "Play" } else { "Pause" };
+                cd_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, play_label)
+                });
+                if eased_hover > 0.01 {
+                    let a = eased_hover * card_alpha;
+                    let fade_h = |c: Color32| {
+                        if a >= 1.0 { c } else { c.gamma_multiply(a) }
+                    };
+                    let btn_r = 15.0 + 4.0 * eased_hover;
+                    let bg = fade_h(if cd_resp.hovered() {
+                        Color32::from_black_alpha(175)
+                    } else {
+                        Color32::from_black_alpha(120)
+                    });
+                    let p = ui.painter();
+                    let c = cd_rect.center();
+                    p.circle_filled(c, btn_r, bg);
+                    p.circle_stroke(
+                        c,
+                        btn_r,
+                        Stroke::new(
+                            1.0,
+                            fade_h(Color32::from_white_alpha(if cd_resp.hovered() {
+                                90
+                            } else {
+                                56
+                            })),
+                        ),
+                    );
+                    let col = fade_h(Color32::from_gray(246));
+                    if status.paused {
+                        p.add(egui::Shape::convex_polygon(
+                            vec![
+                                c + vec2(-4.0, -7.0),
+                                c + vec2(7.5, 0.0),
+                                c + vec2(-4.0, 7.0),
+                            ],
+                            col,
+                            Stroke::NONE,
+                        ));
+                    } else {
+                        p.rect_filled(
+                            egui::Rect::from_center_size(c + vec2(-4.2, 0.0), vec2(3.6, 12.0)),
+                            1.0,
+                            col,
+                        );
+                        p.rect_filled(
+                            egui::Rect::from_center_size(c + vec2(4.2, 0.0), vec2(3.6, 12.0)),
+                            1.0,
+                            col,
+                        );
+                    }
+                }
+
+                // Dragging from either the metadata pill or the CD moves vertically
+                // and snaps flush to either the left or right wall on release.
+                let started_move = card_resp.drag_started_by(egui::PointerButton::Primary)
+                    || cd_resp.drag_started_by(egui::PointerButton::Primary);
+                let dragging_move = card_resp.dragged_by(egui::PointerButton::Primary)
+                    || cd_resp.dragged_by(egui::PointerButton::Primary);
+                if started_move && let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+                    state.dragging = true;
+                    state.drag_offset = origin - rect.min;
+                    state.drag_pos = rect.min;
+                }
+                if dragging_move && state.dragging {
+                    dragged_this_frame = true;
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    if let Some(pointer) = ui.ctx().pointer_latest_pos() {
+                        state.drag_pos = clamp_pos(pointer - state.drag_offset);
+                    }
+                }
+                if card_resp.drag_stopped() || cd_resp.drag_stopped() {
+                    drag_stopped = true;
+                }
+
+                // Click on CD toggles Play/Pause; click on metadata expands to Watch.
+                if cd_resp.clicked() && !state.dragging && !drag_stopped {
+                    acts.push(UiAction::TogglePause);
+                } else if card_resp.clicked() && !state.dragging && !drag_stopped {
+                    acts.push(UiAction::ReturnToWatchMorph { from: rect });
+                }
+            });
+        });
+
+    // Fluid hover popover bar: Expand, Video mode, Mute/Unmute, Close.
+    if eased_hover > 0.01 {
+        let slide = (1.0 - eased_hover) * if pop_above { 10.0 } else { -10.0 };
+        let pop_pos = egui::pos2(pop_x, pop_base_y + slide);
+        let a = eased_hover * card_alpha;
+        let fade_p = |c: Color32| {
+            if a >= 1.0 { c } else { c.gamma_multiply(a) }
+        };
+        egui::Area::new(egui::Id::unique("audio-mini-popover"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(pop_pos)
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(fade_p(Color32::from_rgb(24, 26, 32)))
+                    .corner_radius(egui::CornerRadius::same(20))
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .stroke(Stroke::new(1.0, fade_p(Color32::from_white_alpha(38))))
+                    .shadow(egui::Shadow {
+                        offset: [0, 4],
+                        blur: 14,
+                        spread: 0,
+                        color: fade_p(Color32::from_black_alpha(150)),
+                    })
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if audio_popover_button(
+                                ui,
+                                "audio-mini-expand",
+                                "Expand",
+                                a,
+                                |p, c, r, col| {
+                                    let outer =
+                                        egui::Rect::from_center_size(c, vec2(r * 3.0, r * 2.1));
+                                    p.rect_stroke(
+                                        outer,
+                                        1.4,
+                                        Stroke::new(1.4, col),
+                                        egui::StrokeKind::Middle,
+                                    );
+                                    let inner = egui::Rect::from_min_size(
+                                        outer.min
+                                            + vec2(outer.width() * 0.14, outer.height() * 0.18),
+                                        vec2(outer.width() * 0.32, outer.height() * 0.34),
+                                    );
+                                    p.rect_filled(inner, 1.0, col);
+                                },
+                            ) {
+                                acts.push(UiAction::ReturnToWatchMorph { from: card_bounds });
+                            }
+                            if audio_popover_button(
+                                ui,
+                                "audio-mini-video",
+                                "Switch to Video mode",
+                                a,
+                                draw_video_icon,
+                            ) {
+                                acts.push(UiAction::ToggleAudioOnly);
+                            }
+                            let mute_label = if status.muted { "Unmute" } else { "Mute" };
+                            if audio_popover_button(
+                                ui,
+                                "audio-mini-mute",
+                                mute_label,
+                                a,
+                                |p, c, r, col| draw_mute_icon(p, c, r, col, status.muted),
+                            ) {
+                                acts.push(UiAction::ToggleMute);
+                            }
+                            if audio_popover_button(
+                                ui,
+                                "audio-mini-close",
+                                "Close mini player",
+                                a,
+                                |p, c, r, col| {
+                                    p.line_segment(
+                                        [c + vec2(-r, -r), c + vec2(r, r)],
+                                        Stroke::new(1.5, col),
+                                    );
+                                    p.line_segment(
+                                        [c + vec2(-r, r), c + vec2(r, -r)],
+                                        Stroke::new(1.5, col),
+                                    );
+                                },
+                            ) {
+                                acts.push(UiAction::CloseMini);
+                            }
+                        });
+                    });
+            });
+    }
+
+    if state.dragging && (drag_stopped || (!dragged_this_frame && !pointer_down)) {
+        let final_rect = egui::Rect::from_min_size(clamp_pos(state.drag_pos), card_size);
+        state.wall = if final_rect.center().x < bounds.center().x {
+            AudioMiniWall::Left
+        } else {
+            AudioMiniWall::Right
+        };
+        state.y_pos = Some(final_rect.top());
+        state.dock_anim_x = Some(final_rect.left());
+        state.dragging = false;
+    }
+
+    ctx.data_mut(|d| {
+        d.insert_temp(state_id, state);
+        d.insert_temp(egui::Id::unique("audio-mini-last-rect"), card_bounds);
+    });
+}
+
+fn draw_rotating_cd(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    angle: f32,
+    thumb: Option<(egui::TextureId, Vec2)>,
+    hole_bg: Color32,
+    alpha: f32,
+) {
+    let fade = |c: Color32| {
+        if alpha >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(alpha)
+        }
+    };
+    const SEGS: usize = 40;
+    if let Some((tex_id, size)) = thumb {
+        let (half_u, half_v) = if size.x >= size.y && size.x > 0.0 {
+            (0.5 * (size.y / size.x), 0.5)
+        } else if size.y > 0.0 {
+            (0.5, 0.5 * (size.x / size.y))
+        } else {
+            (0.5, 0.5)
+        };
+        let tint = fade(Color32::WHITE);
+        let mut mesh = egui::epaint::Mesh::with_texture(tex_id);
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: center,
+            uv: egui::pos2(0.5, 0.5),
+            color: tint,
+        });
+        for i in 0..SEGS {
+            let theta = (i as f32 / SEGS as f32) * std::f32::consts::TAU;
+            let pos = center + vec2(theta.cos() * radius, theta.sin() * radius);
+            let uv_angle = theta - angle;
+            let uv = egui::pos2(0.5 + uv_angle.cos() * half_u, 0.5 + uv_angle.sin() * half_v);
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos,
+                uv,
+                color: tint,
+            });
+        }
+        for i in 0..SEGS {
+            let a = (i + 1) as u32;
+            let b = ((i + 1) % SEGS + 1) as u32;
+            mesh.indices.extend_from_slice(&[0, a, b]);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    } else {
+        painter.circle_filled(center, radius, fade(Color32::from_rgb(38, 42, 52)));
+    }
+    // Subtle vinyl/CD grooves + outer rim + center spindle hole.
+    painter.circle_stroke(
+        center,
+        radius * 0.72,
+        Stroke::new(0.8, fade(Color32::from_white_alpha(28))),
+    );
+    painter.circle_stroke(
+        center,
+        radius * 0.45,
+        Stroke::new(0.8, fade(Color32::from_white_alpha(22))),
+    );
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(1.0, fade(Color32::from_white_alpha(48))),
+    );
+    painter.circle_filled(center, 6.5, fade(hole_bg));
+    painter.circle_stroke(
+        center,
+        6.5,
+        Stroke::new(1.0, fade(Color32::from_white_alpha(65))),
+    );
+}
+
+fn draw_audio_icon(p: &egui::Painter, c: egui::Pos2, r: f32, col: Color32) {
+    // Headphones arc + left/right earcups.
+    let stroke = Stroke::new(1.4, col);
+    let segs = 10;
+    for i in 0..segs {
+        let a0 = std::f32::consts::PI + (i as f32 / segs as f32) * std::f32::consts::PI;
+        let a1 = std::f32::consts::PI + ((i + 1) as f32 / segs as f32) * std::f32::consts::PI;
+        p.line_segment(
+            [
+                c + vec2(a0.cos() * r * 1.15, a0.sin() * r * 1.05 + r * 0.05),
+                c + vec2(a1.cos() * r * 1.15, a1.sin() * r * 1.05 + r * 0.05),
+            ],
+            stroke,
+        );
+    }
+    p.rect_filled(
+        egui::Rect::from_center_size(c + vec2(-r * 1.1, r * 0.55), vec2(r * 0.65, r * 1.15)),
+        1.2,
+        col,
+    );
+    p.rect_filled(
+        egui::Rect::from_center_size(c + vec2(r * 1.1, r * 0.55), vec2(r * 0.65, r * 1.15)),
+        1.2,
+        col,
+    );
+}
+
+fn draw_video_icon(p: &egui::Painter, c: egui::Pos2, r: f32, col: Color32) {
+    let body = egui::Rect::from_center_size(c + vec2(-r * 0.35, 0.0), vec2(r * 1.85, r * 1.55));
+    p.rect_stroke(body, 1.5, Stroke::new(1.3, col), egui::StrokeKind::Middle);
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            c + vec2(r * 0.62, -r * 0.32),
+            c + vec2(r * 1.35, -r * 0.72),
+            c + vec2(r * 1.35, r * 0.72),
+            c + vec2(r * 0.62, r * 0.32),
+        ],
+        col,
+        Stroke::NONE,
+    ));
+}
+
+fn draw_mute_icon(p: &egui::Painter, c: egui::Pos2, r: f32, col: Color32, muted: bool) {
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            c + vec2(-r * 1.45, -r * 0.5),
+            c + vec2(-r * 0.55, -r * 0.5),
+            c + vec2(r * 0.35, -r * 1.3),
+            c + vec2(r * 0.35, r * 1.3),
+            c + vec2(-r * 0.55, r * 0.5),
+            c + vec2(-r * 1.45, r * 0.5),
+        ],
+        col,
+        Stroke::NONE,
+    ));
+    let stroke = Stroke::new(1.3, col);
+    if muted {
+        p.line_segment(
+            [c + vec2(r * 0.75, -r * 1.0), c + vec2(r * 1.85, r * 1.0)],
+            stroke,
+        );
+    } else {
+        for (dx, h) in [(0.9, 0.55), (1.55, 1.0)] {
+            let mid = c + vec2(r * (dx + 0.4), 0.0);
+            p.line_segment([c + vec2(r * dx, -r * h), mid], stroke);
+            p.line_segment([mid, c + vec2(r * dx, r * h)], stroke);
+        }
+    }
+}
+
+fn audio_popover_button(
+    ui: &mut Ui,
+    id_str: &str,
+    label: &str,
+    alpha: f32,
+    draw_icon: impl FnOnce(&egui::Painter, egui::Pos2, f32, Color32),
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let resp = resp.on_hover_text(label);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let fade = |c: Color32| {
+        if alpha >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(alpha)
+        }
+    };
+    let p = ui.painter();
+    let radius = 14.0;
+    let bg = fade(if resp.hovered() {
+        Color32::from_black_alpha(165)
+    } else {
+        Color32::from_black_alpha(115)
+    });
+    p.circle_filled(rect.center(), radius, bg);
+    p.circle_stroke(
+        rect.center(),
+        radius,
+        Stroke::new(
+            1.0,
+            fade(Color32::from_white_alpha(if resp.hovered() {
+                80
+            } else {
+                44
+            })),
+        ),
+    );
+    let _ = id_str;
+    draw_icon(
+        p,
+        rect.center(),
+        radius * 0.36,
+        fade(Color32::from_gray(245)),
+    );
+    resp.clicked()
+}
+
+fn audio_scrubber(
+    ui: &mut Ui,
+    hit: egui::Rect,
+    status: &PlaybackStatus,
+    seekable: bool,
+    acts: &mut Vec<UiAction>,
+) {
+    let track_h = 2.5;
+    let resp = ui.interact(
+        hit,
+        egui::Id::unique("audio-mini-scrubber"),
+        Sense::click_and_drag(),
+    );
+    let fraction = if status.duration > 0.0 {
+        (status.time_pos / status.duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let accent = super::design::SEEKBAR_COLOR;
+    let cy = hit.bottom() - track_h * 0.5 - 1.0;
+    let p = ui.painter();
+    p.line_segment(
+        [egui::pos2(hit.left(), cy), egui::pos2(hit.right(), cy)],
+        Stroke::new(track_h, Color32::from_white_alpha(55)),
+    );
+    p.line_segment(
+        [
+            egui::pos2(hit.left(), cy),
+            egui::pos2(hit.left() + fraction * hit.width(), cy),
+        ],
+        Stroke::new(track_h, accent),
+    );
+    if resp.hovered() || resp.dragged() {
+        p.circle_filled(
+            egui::pos2(hit.left() + fraction * hit.width(), cy),
+            3.5,
+            accent,
+        );
+    }
+    resp.widget_info(|| egui::WidgetInfo::slider(seekable, f64::from(fraction), "Seek"));
+    if seekable {
+        let target = |point: egui::Pos2| {
+            ((point.x - hit.left()) / hit.width().max(1.0)).clamp(0.0, 1.0) as f64 * status.duration
+        };
+        if let Some(point) = resp.interact_pointer_pos() {
+            if resp.dragged() {
+                acts.push(UiAction::ScrubSeek(target(point)));
+            } else if resp.clicked() {
+                acts.push(UiAction::Seek(target(point)));
+            }
+        }
+        if let Some(point) = resp.hover_pos() {
+            resp.on_hover_text(fmt_time(target(point)));
+        }
+    }
 }
 
 /// Overlay button drawn over the mini-player stage; returns `true` on click.
@@ -1018,6 +1860,17 @@ fn mini_expand_button(ui: &mut Ui, stage: egui::Rect, alpha: f32, acts: &mut Vec
     }
 }
 
+fn mini_audio_only_button(ui: &mut Ui, stage: egui::Rect, alpha: f32, acts: &mut Vec<UiAction>) {
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(stage.right() - 106.0, stage.top() + 10.0),
+        vec2(28.0, 28.0),
+    );
+    let clicked = mini_overlay_button(ui, rect, "Audio-Only", alpha, draw_audio_icon);
+    if clicked {
+        acts.push(UiAction::ToggleAudioOnly);
+    }
+}
+
 fn mini_mute_button(
     ui: &mut Ui,
     stage: egui::Rect,
@@ -1031,32 +1884,7 @@ fn mini_mute_button(
     );
     let label = if muted { "Unmute" } else { "Mute" };
     let clicked = mini_overlay_button(ui, rect, label, alpha, |p, c, r, color| {
-        // Speaker glyph; waves when unmuted, slash when muted.
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                c + vec2(-r * 1.45, -r * 0.5),
-                c + vec2(-r * 0.55, -r * 0.5),
-                c + vec2(r * 0.35, -r * 1.3),
-                c + vec2(r * 0.35, r * 1.3),
-                c + vec2(-r * 0.55, r * 0.5),
-                c + vec2(-r * 1.45, r * 0.5),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
-        let stroke = egui::Stroke::new(1.3, color);
-        if muted {
-            p.line_segment(
-                [c + vec2(r * 0.75, -r * 1.0), c + vec2(r * 1.85, r * 1.0)],
-                stroke,
-            );
-        } else {
-            for (dx, h) in [(0.9, 0.55), (1.55, 1.0)] {
-                let mid = c + vec2(r * (dx + 0.4), 0.0);
-                p.line_segment([c + vec2(r * dx, -r * h), mid], stroke);
-                p.line_segment([mid, c + vec2(r * dx, r * h)], stroke);
-            }
-        }
+        draw_mute_icon(p, c, r, color, muted);
     });
     if clicked {
         acts.push(UiAction::ToggleMute);
@@ -1178,8 +2006,7 @@ fn mini_scrubber(
     } else {
         0.0
     };
-    let v = ui.visuals();
-    let accent = v.selection.stroke.color;
+    let accent = super::design::SEEKBAR_COLOR;
     let cy = stage.bottom() - track_h * 0.5 - 1.5;
     let p = ui.painter();
     p.line_segment(

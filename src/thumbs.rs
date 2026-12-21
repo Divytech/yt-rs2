@@ -171,14 +171,16 @@ impl ThumbCache {
         }
     }
 
-    pub fn paint(&mut self, ui: &mut Ui, rect: Rect, url: &str, rounding: f32) {
-        if !ui.is_rect_visible(rect) {
-            return;
-        }
-        ui.painter()
-            .rect_filled(rect, rounding, ui.visuals().faint_bg_color);
+    /// Returns the cached texture ID and natural pixel size for `url` (starting
+    /// a background fetch if missing) without painting it directly.
+    pub fn texture(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        url: &str,
+    ) -> Option<(egui::TextureId, egui::Vec2)> {
         if url.is_empty() || !url.starts_with("https://") {
-            return;
+            return None;
         }
         let expired_failure = matches!(
             self.entries.get(url),
@@ -192,13 +194,9 @@ impl ThumbCache {
             Some(ThumbEntry::Ready(ready)) => {
                 self.mem_hits.fetch_add(1, Ordering::Relaxed);
                 ready.last_used = self.tick;
-                let mesh_uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                egui::Image::new((ready.tex.id(), rect.size()))
-                    .uv(mesh_uv)
-                    .corner_radius(rounding)
-                    .paint_at(ui, rect);
+                Some((ready.tex.id(), ready.tex.size_vec2()))
             }
-            Some(ThumbEntry::Loading | ThumbEntry::Failed(_)) => {}
+            Some(ThumbEntry::Loading | ThumbEntry::Failed(_)) => None,
             None => {
                 self.mem_misses.fetch_add(1, Ordering::Relaxed);
                 self.entries.insert(url.to_owned(), ThumbEntry::Loading);
@@ -228,7 +226,23 @@ impl ThumbCache {
                     ctx.request_repaint();
                 });
                 self.inflight_tasks.insert(key, jh.abort_handle());
+                None
             }
+        }
+    }
+
+    pub fn paint(&mut self, ui: &mut Ui, rect: Rect, url: &str, rounding: f32) {
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        ui.painter()
+            .rect_filled(rect, rounding, ui.visuals().faint_bg_color);
+        if let Some((tex_id, _)) = self.texture(ui, rect, url) {
+            let mesh_uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            egui::Image::new((tex_id, rect.size()))
+                .uv(mesh_uv)
+                .corner_radius(rounding)
+                .paint_at(ui, rect);
         }
     }
 }

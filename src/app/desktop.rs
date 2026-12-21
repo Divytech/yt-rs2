@@ -327,6 +327,47 @@ impl YtApp {
             return;
         }
         if self.current_route().watch_id().is_some() {
+            if !self.global_cfg.desktop.reduced_motion
+                && !self.desktop.pip_open
+                && let Some(from) = ctx
+                    .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("last-watch-stage-rect")))
+            {
+                let content = ctx.content_rect();
+                let to = if self.desktop.audio_only {
+                    ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("audio-mini-last-rect")))
+                        .unwrap_or_else(|| {
+                            egui::Rect::from_min_size(
+                                egui::pos2(content.right() - 292.0, content.bottom() - 102.0),
+                                vec2(292.0, 82.0),
+                            )
+                        })
+                } else {
+                    ctx.data(|d| {
+                        d.get_temp::<egui::Rect>(egui::Id::unique("mini-player-last-rect"))
+                    })
+                    .unwrap_or_else(|| {
+                        egui::Rect::from_min_size(
+                            egui::pos2(content.right() - 356.0, content.bottom() - 255.0),
+                            vec2(340.0, 239.0),
+                        )
+                    })
+                };
+                let thumb_url = self
+                    .watch
+                    .as_ref()
+                    .map(|w| w.streams.video_id.as_str())
+                    .filter(|vid| is_video_id(vid))
+                    .map(|vid| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"))
+                    .unwrap_or_default();
+                self.morph_seed = None;
+                self.exit_morph = Some(super::state::ExitMorph {
+                    from,
+                    to,
+                    thumb_url,
+                    audio_only: self.desktop.audio_only,
+                    started: std::time::Instant::now(),
+                });
+            }
             if self.fullscreen {
                 self.fullscreen = false;
                 self.fullscreen_seq = self.fullscreen_seq.wrapping_add(1);
@@ -334,6 +375,29 @@ impl YtApp {
             }
             self.enter_mini_player(ctx);
         } else {
+            if !self.global_cfg.desktop.reduced_motion
+                && let Some(vid) = self.watch.as_ref().map(|w| w.streams.video_id.clone())
+            {
+                let key = if self.desktop.audio_only {
+                    "audio-mini-last-rect"
+                } else {
+                    "mini-player-last-rect"
+                };
+                if let Some(from) = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(key))) {
+                    let thumb_url = if self.desktop.audio_only && is_video_id(&vid) {
+                        format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
+                    } else {
+                        String::new()
+                    };
+                    self.exit_morph = None;
+                    self.morph_seed = Some(super::state::MorphSeed {
+                        video_id: vid.clone(),
+                        thumb_url,
+                        from,
+                        started: std::time::Instant::now(),
+                    });
+                }
+            }
             self.desktop.pip_open = false;
             self.restore_main_window(ctx);
             if let Some(vid) = self.watch.as_ref().map(|w| w.streams.video_id.clone()) {
@@ -1229,11 +1293,15 @@ impl YtApp {
                     && !self.global_cfg.desktop.reduced_motion
                     && let Some(vid) = self.watch.as_ref().map(|w| w.streams.video_id.clone())
                 {
-                    // mini-player -> watch shared-element morph (video texture
-                    // already exists; no thumbnail needed).
+                    let thumb_url = if self.desktop.audio_only && is_video_id(&vid) {
+                        format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
+                    } else {
+                        String::new()
+                    };
+                    self.exit_morph = None;
                     self.morph_seed = Some(super::state::MorphSeed {
                         video_id: vid,
-                        thumb_url: String::new(),
+                        thumb_url,
                         from: *from,
                         started: std::time::Instant::now(),
                     });

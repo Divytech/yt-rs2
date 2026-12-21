@@ -90,6 +90,17 @@ pub(super) struct MorphSeed {
     pub(super) started: Instant,
 }
 
+/// Shared-element morph captured when leaving Watch for the mini-player
+/// (`watch -> video mini` or `watch -> audio mini`).
+#[derive(Clone)]
+pub(super) struct ExitMorph {
+    pub(super) from: egui::Rect,
+    pub(super) to: egui::Rect,
+    pub(super) thumb_url: String,
+    pub(super) audio_only: bool,
+    pub(super) started: Instant,
+}
+
 pub struct YtApp {
     pub(super) backend: Backend,
     pub(super) mpv: Option<MpvPlayer>,
@@ -226,6 +237,7 @@ pub struct YtApp {
     pub(super) frame_stats: diagnostics::FrameStats,
     pub(super) shot_requested: bool,
     pub(super) morph_seed: Option<MorphSeed>,
+    pub(super) exit_morph: Option<ExitMorph>,
     /// Increments on every fullscreen enter/exit; keys the fullscreen fade.
     pub(super) fullscreen_seq: u64,
     pub(super) bench_steps: Vec<diagnostics::BenchStep>,
@@ -436,6 +448,7 @@ impl YtApp {
             frame_stats: diagnostics::FrameStats::default(),
             shot_requested: false,
             morph_seed: None,
+            exit_morph: None,
             fullscreen_seq: 0,
             bench_steps: diagnostics::bench_steps_env(),
             bench_idx: 0,
@@ -624,6 +637,7 @@ impl YtApp {
             frame_stats: diagnostics::FrameStats::default(),
             shot_requested: false,
             morph_seed: None,
+            exit_morph: None,
             fullscreen_seq: 0,
             bench_steps: Vec::new(),
             bench_idx: 0,

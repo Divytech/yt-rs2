@@ -17,8 +17,8 @@ pub use discovery::{QueuePageProps, browse_controls, queue_page, remote_page, se
 pub use helpers::{LibraryFormState, LibrarySection, UiAction, fit_aspect, fmt_time};
 pub use library_views::{LibraryPageProps, library_page};
 pub use pages::{
-    SearchPageProps, ViewportFx, WatchPageProps, feed_page, fullscreen_watch_page, mini_player_bar,
-    mini_player_window, search_page, watch_page,
+    SearchPageProps, ViewportFx, WatchPageProps, audio_mini_player_window, feed_page,
+    fullscreen_watch_page, mini_player_bar, mini_player_window, search_page, watch_page,
 };
 // FP4.4.1: re-exported for the regression tests only (the display gate itself is
 // exercised through `paint_telemetry_line`; the bin target never imports it directly).
@@ -525,8 +525,8 @@ mod tests {
         );
         assert_eq!(
             hovered.len(),
-            4,
-            "expected 4 overlay icon circles: {hovered:?}"
+            5,
+            "expected 5 overlay icon circles (Expand, Audio-Only, Mute, Close, Pause): {hovered:?}"
         );
         for (r, fill) in &hovered {
             assert!(
@@ -545,7 +545,7 @@ mod tests {
         );
         assert_eq!(
             lingering.len(),
-            4,
+            5,
             "icons must linger for 1 s after cursor leaves: {lingering:?}"
         );
 
@@ -554,6 +554,315 @@ mod tests {
         assert!(
             hidden.is_empty(),
             "icons must disappear 1 s after cursor leaves: {hidden:?}"
+        );
+    }
+
+    #[test]
+    fn seekbar_color_is_ff0033() {
+        assert_eq!(
+            super::design::SEEKBAR_COLOR,
+            egui::Color32::from_rgb(0xFF, 0x00, 0x33)
+        );
+    }
+
+    #[test]
+    fn video_mini_player_audio_only_button_sits_beside_mute_without_overlap() {
+        use super::mini_player_window;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0));
+        let status = PlaybackStatus {
+            duration: 150.0,
+            time_pos: 30.0,
+            seekable: true,
+            ..Default::default()
+        };
+        let mut acts = Vec::new();
+        let mut video_size = [0i32; 2];
+        let raw = RawInput {
+            screen_rect: Some(bounds),
+            ..Default::default()
+        };
+        let mut ak_bounds = std::collections::HashMap::new();
+        let mut capture_ak = |out: &egui::FullOutput| {
+            if let Some(u) = &out.platform_output.accesskit_update {
+                for (_, n) in &u.nodes {
+                    if let (Some(label), Some(b)) = (n.label(), n.bounds()) {
+                        ak_bounds.insert(label.to_owned(), b);
+                    }
+                }
+            }
+        };
+        let mut w = ctx.run_ui(raw.clone(), |ui| {
+            mini_player_window(
+                ui.ctx(),
+                bounds,
+                "Test title",
+                "Test channel",
+                None,
+                1.0,
+                &mut video_size,
+                &status,
+                false,
+                &mut acts,
+            );
+        });
+        capture_ak(&w);
+        w.textures_delta.clear();
+        let mut out = ctx.run_ui(raw, |ui| {
+            mini_player_window(
+                ui.ctx(),
+                bounds,
+                "Test title",
+                "Test channel",
+                None,
+                1.0,
+                &mut video_size,
+                &status,
+                false,
+                &mut acts,
+            );
+        });
+        capture_ak(&out);
+        out.textures_delta.clear();
+        let audio_b = *ak_bounds
+            .get("Audio-Only")
+            .expect("Audio-Only button bounds missing");
+        let mute_b = *ak_bounds.get("Mute").expect("Mute button bounds missing");
+        assert!(
+            audio_b.x1 <= mute_b.x0,
+            "Audio-Only ({audio_b:?}) must sit left of Mute ({mute_b:?}) without overlapping"
+        );
+        let center = pos2(
+            (audio_b.x0 as f32 + audio_b.x1 as f32) * 0.5,
+            (audio_b.y0 as f32 + audio_b.y1 as f32) * 0.5,
+        );
+        click_pos(&ctx, center, |ui| {
+            mini_player_window(
+                ui.ctx(),
+                bounds,
+                "Test title",
+                "Test channel",
+                None,
+                1.0,
+                &mut video_size,
+                &status,
+                false,
+                &mut acts,
+            );
+        });
+        assert!(
+            acts.contains(&UiAction::ToggleAudioOnly),
+            "expected ToggleAudioOnly, got {acts:?}"
+        );
+    }
+
+    #[test]
+    fn audio_mini_player_wall_flip_hover_popover_and_video_toggle() {
+        use super::audio_mini_player_window;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut thumbs =
+            crate::thumbs::ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0));
+        let status = PlaybackStatus {
+            duration: 180.0,
+            time_pos: 45.0,
+            seekable: true,
+            phase: crate::mpv::state::PlaybackPhase::Playing,
+            ..Default::default()
+        };
+        let mut acts = Vec::new();
+        let mut ak_bounds = std::collections::HashMap::new();
+        let run_at =
+            |time: f64,
+             events: Vec<Event>,
+             thumbs: &mut crate::thumbs::ThumbCache,
+             acts: &mut Vec<UiAction>,
+             ak_bounds: &mut std::collections::HashMap<String, egui::accesskit::Rect>| {
+                ak_bounds.clear();
+                let raw = RawInput {
+                    screen_rect: Some(bounds),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    audio_mini_player_window(
+                        ui.ctx(),
+                        bounds,
+                        "aqz-KE-bpKQ",
+                        "Big Buck Bunny",
+                        "Blender",
+                        thumbs,
+                        1.0,
+                        &status,
+                        false,
+                        acts,
+                    );
+                });
+                out.textures_delta.clear();
+                if let Some(u) = &out.platform_output.accesskit_update {
+                    for (_, n) in &u.nodes {
+                        if let (Some(label), Some(b)) = (n.label(), n.bounds()) {
+                            ak_bounds.insert(label.to_owned(), b);
+                        }
+                    }
+                }
+                out
+            };
+
+        // Warm-up on default Right wall: [CD][metadata] flush to right wall.
+        let _ = run_at(0.0, vec![], &mut thumbs, &mut acts, &mut ak_bounds);
+        let right_out = run_at(0.05, vec![], &mut thumbs, &mut acts, &mut ak_bounds);
+        let title_x_right = right_out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "Big Buck Bunny" => Some(t.pos.x),
+                _ => None,
+            })
+            .expect("audio mini title missing on right wall");
+        let cd_right = *ak_bounds.get("Pause").expect("CD pause control missing");
+        assert!(
+            (cd_right.x0 as f32) < title_x_right,
+            "on Right wall CD ({cd_right:?}) must sit left of title ({title_x_right})"
+        );
+        // Popover hidden before hover.
+        assert!(!ak_bounds.contains_key("Switch to Video mode"));
+
+        // Hover over card -> fluid popover appears with Expand, Video, Mute, Close.
+        let card_pt = pos2(850.0, 640.0);
+        let _ = run_at(
+            0.10,
+            vec![Event::PointerMoved(card_pt)],
+            &mut thumbs,
+            &mut acts,
+            &mut ak_bounds,
+        );
+        let _ = run_at(0.40, vec![], &mut thumbs, &mut acts, &mut ak_bounds);
+        let vid_b = *ak_bounds
+            .get("Switch to Video mode")
+            .expect("popover Video button missing on hover");
+        assert!(ak_bounds.contains_key("Expand"));
+        assert!(ak_bounds.contains_key("Mute"));
+        assert!(ak_bounds.contains_key("Close mini player"));
+        let vid_center = pos2(
+            (vid_b.x0 as f32 + vid_b.x1 as f32) * 0.5,
+            (vid_b.y0 as f32 + vid_b.y1 as f32) * 0.5,
+        );
+        let _ = run_at(
+            0.42,
+            vec![
+                Event::PointerMoved(vid_center),
+                Event::PointerButton {
+                    pos: vid_center,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            &mut thumbs,
+            &mut acts,
+            &mut ak_bounds,
+        );
+        let _ = run_at(
+            0.44,
+            vec![Event::PointerButton {
+                pos: vid_center,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            &mut thumbs,
+            &mut acts,
+            &mut ak_bounds,
+        );
+        assert!(
+            acts.contains(&UiAction::ToggleAudioOnly),
+            "Video popover icon must emit ToggleAudioOnly: {acts:?}"
+        );
+        acts.clear();
+
+        // Drag across midpoint to Left wall -> flips to [metadata][CD].
+        let drag_from = pos2(860.0, 640.0);
+        let drag_to = pos2(120.0, 320.0);
+        let _ = run_at(
+            0.50,
+            vec![
+                Event::PointerMoved(drag_from),
+                Event::PointerButton {
+                    pos: drag_from,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            &mut thumbs,
+            &mut acts,
+            &mut ak_bounds,
+        );
+        let _ = run_at(
+            0.55,
+            vec![Event::PointerMoved(drag_to)],
+            &mut thumbs,
+            &mut acts,
+            &mut ak_bounds,
+        );
+        let _ = run_at(
+            0.60,
+            vec![Event::PointerButton {
+                pos: drag_to,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+            &mut thumbs,
+            &mut acts,
+            &mut ak_bounds,
+        );
+        // Settle snap animation and let hover linger expire.
+        let mut left_out = run_at(1.80, vec![], &mut thumbs, &mut acts, &mut ak_bounds);
+        for step in 1..10 {
+            left_out = run_at(
+                1.80 + step as f64 * 0.05,
+                vec![],
+                &mut thumbs,
+                &mut acts,
+                &mut ak_bounds,
+            );
+        }
+        let title_x_left = left_out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "Big Buck Bunny" => Some(t.pos.x),
+                _ => None,
+            })
+            .expect("audio mini title missing on left wall");
+        let cd_left = *ak_bounds
+            .get("Pause")
+            .expect("CD pause missing on left wall");
+        assert!(
+            (cd_left.x0 as f32) > title_x_left,
+            "on Left wall CD ({cd_left:?}) must sit right of title ({title_x_left})"
+        );
+        // Move away and confirm popover hides after 1 s.
+        let _ = run_at(
+            2.40,
+            vec![Event::PointerMoved(pos2(900.0, 100.0))],
+            &mut thumbs,
+            &mut acts,
+            &mut ak_bounds,
+        );
+        let _ = run_at(3.60, vec![], &mut thumbs, &mut acts, &mut ak_bounds);
+        assert!(
+            !ak_bounds.contains_key("Switch to Video mode"),
+            "popover must hide after 1 s unhovered"
         );
     }
 

@@ -734,4 +734,24 @@ VERDICT: PASS
 
 **VERDICT: PASS** (automated gates 231/231, fresh Windows release EXE, and user manual verification passed; unpushed).
 
+## Edge-docked CD audio-only mini-player, mode icons, `#FF0033` seekbar & Watch↔mini morph (2026-12-21)
+
+- **Scope:** Selective UI update strictly scoped to the audio-only mini-player, mode-switch icons on both mini-players, `#FF0033` seekbar color, and Watch↔mini-player morph animations (`src/ui/{design,timeline,pages,mod}.rs`, `src/thumbs.rs`, `src/app/{state,desktop,runner}.rs`). Zero config/SQLite schema changes; video mini-player settings/resizing/corner-snap untouched; PiP bottom bar untouched. Base HEAD: `e19f3d8` (uncommitted edits on top of committed prior fixes).
+- **Changes:**
+  1. **Seekbar color `#FF0033` (`src/ui/design.rs`, `src/ui/timeline.rs`, `src/ui/pages.rs`):** Added `SEEKBAR_COLOR = Color32::from_rgb(0xFF, 0x00, 0x33)` and wired it into the Watch timeline, video mini-player scrubber, and new audio mini-player scrubber without changing `v.selection.stroke` globally (errors, focus borders, and active icons unaffected).
+  2. **Video mini-player `Audio-Only` icon (`src/ui/pages.rs`):** Added `mini_audio_only_button` (`28×28` headphones glyph, `stage.right() - 106.0`, **6 px gap** left of `Mute` and `Close`), reusing the same translucent hover-only styling and 1 s linger (`UiAction::ToggleAudioOnly`).
+  3. **Edge-docked CD audio-only mini-player (`src/ui/pages.rs`, `src/thumbs.rs`, `src/app/runner.rs`):** Added `ThumbCache::texture` (reused by `ThumbCache::paint`) and `audio_mini_player_window` (`292×82` half-pill flushed to the **Right** or **Left** wall inside `browse_bounds`, concentric `41 px` inward corners, flat wall edge):
+     - Right wall → `[CD][metadata]`; Left wall → `[metadata][CD]` (drag vertically or across midpoint to flip & snap with eased slide animation).
+     - Rotating circular center-cropped CD thumbnail (`40`-segment mesh, groove rings, center spindle hole, spins at `0.55 rad/s` while `Playing`, `0 Hz` idle when paused).
+     - Truncated title, channel, live time readout, and bottom `#FF0033` seekbar along the straight metadata side; click metadata to expand, click CD to Play/Pause.
+     - Fluid hover popover (`Expand`, `Switch to Video mode`, `Mute`/`Unmute`, `Close mini player` — sliding pill bar above/below the card with hover bridge) and hover-only translucent Play/Pause overlay centered on the CD, lingering `0.85 s` and fading out by `1.0 s`.
+  4. **Watch ↔ mini-player morphs (`src/app/{state,desktop,runner}.rs`, `src/ui/pages.rs`):** Added `last-watch-stage-rect`, `mini-player-last-rect`, `audio-mini-last-rect`, and `ExitMorph` (`Order::Tooltip` floating morph over `MORPH_SECS = 0.22 s`) for smooth Watch → video mini-player and Watch → audio mini-player transitions, plus `I`-key browse → Watch morphs and audio mini-player → Watch morphs (respecting `reduced_motion`, without disturbing `suppress_thumb` on Audio-only → Video switches).
+- **Tests (+3, 1 updated):** Updated `mini_player_overlay_icons_show_on_hover_and_hide_after_one_second` from `4` to `5` icons; added `seekbar_color_is_ff0033`, `video_mini_player_audio_only_button_sits_beside_mute_without_overlap`, and `audio_mini_player_wall_flip_hover_popover_and_video_toggle` (`src/ui/mod.rs`).
+- **Verification gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings (`6.67s`); `cargo test --locked` **`234 passed; 0 failed; 0 ignored`** (`2.71s`); `cargo build --release --locked` passed (`2m 54s`).
+- **Staged artifact:** `dist/windows-fp45a1-audio-miniplayer/yt-rs.exe` (`17,567,232` B, SHA-256 `941D2F4007F1C8A3EB84B0BC0911507815D87F31B368CAF2588DDF611DABD2E6`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Live runtime verification:** Skipped per explicit user instruction (`do not test this for your own`); awaiting user manual testing on Windows. Unpushed; awaiting approval before commit/push.
+- **Artifact cleanup:** Removed 14 superseded `dist/windows-*` build directories (`1,878.6 MB` freed; each contained only `yt-rs.exe` and `libmpv-2.dll`), keeping only `dist/windows-fp45a1-audio-miniplayer/` and the audit archive `dist/fp3-1-windows-reverify-audit-fb76b8bf67a6.zip`.
+
+**VERDICT: PASS** (automated gates 234/234 & fresh Windows release EXE passed; live runtime testing skipped per user request).
+
 

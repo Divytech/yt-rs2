@@ -58,7 +58,7 @@ pub fn timeline(ui: &mut Ui, ctrl: &WatchControls<'_>, acts: &mut Vec<UiAction>)
                 bar(range.start, range.end, v.weak_text_color());
             }
         }
-        bar(0.0, pos, v.selection.stroke.color);
+        bar(0.0, pos, super::design::SEEKBAR_COLOR);
         if ctrl.sponsor_skip {
             for segment in ctrl.sponsor_segments {
                 bar(segment.start, segment.end, v.hyperlink_color);
@@ -78,7 +78,11 @@ pub fn timeline(ui: &mut Ui, ctrl: &WatchControls<'_>, acts: &mut Vec<UiAction>)
             response.id,
             response.hovered() || response.dragged() || response.has_focus(),
         );
-        p.circle_filled(pos2(x(pos), cy), 4.0 + 2.0 * t, v.selection.stroke.color);
+        p.circle_filled(
+            pos2(x(pos), cy),
+            4.0 + 2.0 * t,
+            super::design::SEEKBAR_COLOR,
+        );
         response.widget_info(|| egui::WidgetInfo::slider(true, pos, "Seek"));
         if response.has_focus() {
             p.rect_stroke(rect, 4, v.selection.stroke, egui::StrokeKind::Inside);
