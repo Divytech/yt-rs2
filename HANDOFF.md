@@ -608,3 +608,35 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - The route and I-key checks, no-reload expansion and same-card selection, playback pill, Mute/Unmute, Close, native PiP and queue advance passed their observed checks. Retest physical click/drag, scroll restoration, active captions and a known silent upload. Isolate the rapid 90s → 52s pair at 1× because the measured stall also included a nearby speed change. [Manual cases](WINDOWS_TEST_RESULTS.md#failed-or-inconclusive-retests)
 
 **VERDICT: FAIL** for full Windows acceptance of both phases. Await the user's approval before pushing the combined worktree. FP4.5B remains outside this verification.
+
+## FP4.5A.1 corrective fixes handoff (2026-12-21)
+
+**Base & pushed commits (`Divytech/yt-rs2`, branch `main`):**
+- Verified base: `18df207c41a4a138093d0c9d9f450389efa91453` (baseline Windows CI run `50801664229`: success).
+- Source fixes commit: `9461fdd817679cc8fe49773ba2fcde5e462a0381` (5 source files; CI run `50816847646` passed audit/fmt/check/clippy, failed 2 new tests using bare `mock_watch`).
+- Test fixture fix commit: `93b4c11e1898d26896b79e5dfca13081f780bd3c` (local `mock_av_watch` helper in `src/app/tests.rs`).
+- Passing Windows CI run: `50817969526` (`https://github.com/Divytech/yt-rs2/actions/runs/50817969526`) — audit + fmt + check + clippy + `cargo test --locked` (**226 passed; 0 failed**, 10.14s) + `cargo build --release --locked` (3m 47s) + CLI smoke checks passed.
+- Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (Artifact ID `17445447288`, SHA-256 `bf1a5b07992734bfed4086e5ed0a898e61532cbe72f82206f6e9b35b380f3ad4`).
+
+**Modified source files (5):**
+1. `src/mpv/player.rs` — `load_audio_only` now takes `start_pos`/`keep_timeline` and reuses `reload_timeline` + `loadfile_args_with_vid(..., Some("no"))`; `load` calls `set_video_enabled(true)` and passes per-file `vid=auto` via `loadfile_args_with_vid`; `set_video_enabled` logs failed `set vid=` return codes; added `loadfile_vid_option_combines_with_start_for_mode_switches`.
+2. `src/app/state.rs` — `load_stream_quality` returns `bool`, passes `seek_pos` and `is_recovery || is_quality_switch` to `load_audio_only`, records `stream_loaded_at = MpvPlayer::effective_start_pos(seek_pos)` on `Ok`, and removes the duplicate `set_video_enabled(true)` call; `BgMessage::RecoveredStreams` matches `self.watch.as_ref().is_some_and(|w| w.streams.video_id == video_id)` so browsing-route recoveries apply; added `should_sync_playback`.
+3. `src/app/desktop.rs` — `toggle_audio_only` reverts `desktop.audio_only` if `load_stream_quality` returns `false` and does not overwrite an error/fallback `status_note`.
+4. `src/app/runner.rs` — uses `super::state::should_sync_playback` so `Paused` reconciles back to `Playing` once libmpv reports `paused = false` with `user_paused = false` and no discrete signal.
+5. `src/app/tests.rs` — added `mock_av_watch` helper plus `audio_only_toggle_preserves_timeline_position_and_records_load_start`, `recovered_streams_apply_while_browsing_and_audio_only_toggle_reverts_on_failure`, and `stats_phase_reconciles_from_paused_when_mpv_reports_unpaused_without_signals`.
+
+**Docs updated (3):** `PROGRESS.md`, `HANDOFF.md`, `KNOWN_ISSUES.md`.
+
+**Unchanged by scope:** Mini-player geometry/styling/controls/animations (`WIN-FP4.5A-005`), ABR, networking, rapid seeking (`WIN-FP4.3-001`), autoplay, queue, recovery scheduling, and FP4.5B.
+
+**Next agent (Windows runtime verification only):**
+1. Download `yt-rs-windows-x64-ci-unsigned.zip` from run `50817969526` (or pull `93b4c11e1898d26896b79e5dfca13081f780bd3c` and run the release binary).
+2. Retest on Windows:
+   - Audio-Only ↔ Video in both directions: confirm timeline does not flash `00:00` during loading.
+   - `WIN-FP4.5A-006`: Audio-Only → Home → disable Audio-Only via compact bar: confirm video decodes and renders in the floating mini-player (and after Expand) without opening another clip; also test when URLs are near expiry.
+   - `WIN-FP4.4-005`: 2160p60 → pause → switch to 1080p → Resume: confirm Stats returns to `Playing` promptly with moving video and audio.
+3. Keep `WIN-FP4.5A-005` and `WIN-FP4.3-001` open for their separate phases.
+
+**VERDICT: PASS** for code and Windows CI gates (run `50817969526`, 226/226 tests); live Windows runtime verification remains PENDING.
+
+
