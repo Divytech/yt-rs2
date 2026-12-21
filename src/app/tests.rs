@@ -4969,3 +4969,160 @@ fn auto_downgrade_reload_window_reports_no_false_audio_loss() {
     app.status.aid = 0;
     assert!(crate::ui::audio_loss_indicated(&app.status));
 }
+
+#[test]
+fn audio_only_toggle_preserves_timeline_position_and_records_load_start() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Audio Toggle Test"))),
+    });
+    app.drain_messages(&ctx);
+    app.loading_watch = false;
+    app.status.time_pos = 45.5;
+    app.status.duration = 634.57;
+
+    // Video -> Audio-Only keeps the timeline and records the opening position.
+    app.apply_actions(vec![UiAction::ToggleAudioOnly], &ctx);
+    assert!(app.desktop.audio_only);
+    assert_eq!(app.status.time_pos, 45.5);
+    assert_eq!(app.status.duration, 634.57);
+    assert_eq!(app.stream_loaded_at, Some(45.5));
+    assert_eq!(
+        crate::mpv::state::reload_timeline(Some(45.5), true, 45.5, 634.57),
+        (45.5, 634.57)
+    );
+
+    // Audio-Only -> Video keeps the timeline and records the opening position.
+    app.apply_actions(vec![UiAction::ToggleAudioOnly], &ctx);
+    assert!(!app.desktop.audio_only);
+    assert_eq!(app.status.time_pos, 45.5);
+    assert_eq!(app.status.duration, 634.57);
+    assert_eq!(app.stream_loaded_at, Some(45.5));
+
+    // A genuinely fresh audio-only load still resets the timeline.
+    assert_eq!(
+        crate::mpv::state::reload_timeline(None, false, 45.5, 634.57),
+        (0.0, 0.0)
+    );
+}
+
+#[test]
+fn recovered_streams_apply_while_browsing_and_audio_only_toggle_reverts_on_failure() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Mini Audio Test"))),
+    });
+    app.drain_messages(&ctx);
+    app.loading_watch = false;
+    app.status.time_pos = 42.0;
+    app.status.duration = 634.57;
+    app.playback.phase = PlaybackPhase::Playing;
+    app.playback.file_loaded = true;
+    app.playback.active_entry_id = Some(1);
+
+    // Enable Audio-Only and browse to Home (compact bar, no watch route).
+    app.apply_actions(vec![UiAction::ToggleAudioOnly], &ctx);
+    assert!(app.desktop.audio_only);
+    app.navigate(Route::Feed(BrowseTab::Home), &ctx);
+    assert!(app.current_route().watch_id().is_none());
+
+    // WIN-FP4.5A-006: recovery responses for the active mini-player video must
+    // not be dropped when the user is browsing Home.
+    assert!(app.playback.begin_recovery(42.0).is_some());
+    app.playback.recovery_in_flight = true;
+    app.backend.send_test(BgMessage::RecoveredStreams {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(
+            mock_watch("5C_HPTJg5ek", "Recovered While Browsing").streams,
+        )),
+    });
+    app.drain_messages(&ctx);
+    assert!(!app.playback.recovery_in_flight);
+    assert_eq!(app.stream_loaded_at, Some(42.0));
+
+    // Restoring Video from the browsing bar selects MiniVideo presentation mode.
+    app.apply_actions(vec![UiAction::ToggleAudioOnly], &ctx);
+    assert!(!app.desktop.audio_only);
+    assert_eq!(
+        app.presentation_mode(false),
+        crate::app::desktop::PresentationMode::MiniVideo
+    );
+
+    // If restoring Video fails (no playable stream for the requested mode),
+    // revert audio_only and keep the failure message instead of claiming success.
+    app.desktop.audio_only = true;
+    app.quality = QualityMode::Hls;
+    app.playback.phase = PlaybackPhase::Playing;
+    app.apply_actions(vec![UiAction::ToggleAudioOnly], &ctx);
+    assert!(app.desktop.audio_only);
+    assert!(
+        app.status_note
+            .as_deref()
+            .is_some_and(|n| n.contains("no HLS manifest"))
+    );
+}
+
+#[test]
+fn stats_phase_reconciles_from_paused_when_mpv_reports_unpaused_without_signals() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "5C_HPTJg5ek".into(),
+        res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Paused Resume Race"))),
+    });
+    app.drain_messages(&ctx);
+    app.loading_watch = false;
+
+    app.playback.active_entry_id = Some(1);
+    app.playback.file_loaded = true;
+    app.playback.user_paused = true;
+    app.playback.phase = PlaybackPhase::Paused;
+    app.status.paused = true;
+    app.status.phase = PlaybackPhase::Paused;
+    app.status.time_pos = 56.47;
+
+    // User clicks Resume after a paused manual quality switch.
+    app.apply_actions(vec![UiAction::TogglePause], &ctx);
+    assert!(!app.playback.user_paused);
+    assert!(!app.status.paused);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+
+    // Stale async OBS_PAUSE=true arrives before OBS_PAUSE=false and drops phase to Paused.
+    app.status.paused = true;
+    app.handle_mpv_signals(&[]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Paused);
+    assert_eq!(app.status.phase, PlaybackPhase::Paused);
+
+    // OBS_PAUSE=false arrives with no discrete MpvSignal.
+    app.status.paused = false;
+    assert!(!super::state::should_sync_playback(
+        false,
+        PlaybackPhase::Paused,
+        false,
+        true,
+    ));
+    assert!(super::state::should_sync_playback(
+        false,
+        app.playback.phase,
+        app.status.paused,
+        app.playback.user_paused,
+    ));
+    app.handle_mpv_signals(&[]);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    assert_eq!(app.status.phase, PlaybackPhase::Playing);
+}

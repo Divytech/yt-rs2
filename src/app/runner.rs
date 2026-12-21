@@ -851,7 +851,12 @@ impl eframe::App for YtApp {
             self.sync_watch_caches();
         }
 
-        if !signals.is_empty() || self.playback.phase.is_active() {
+        if super::state::should_sync_playback(
+            !signals.is_empty(),
+            self.playback.phase,
+            self.status.paused,
+            self.playback.user_paused,
+        ) {
             self.handle_mpv_signals(&signals);
             self.refresh_net_telemetry();
             self.evaluate_abr(Instant::now());

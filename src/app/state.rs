@@ -1128,13 +1128,13 @@ impl YtApp {
         seek_pos: Option<f64>,
         is_quality_switch: bool,
         is_recovery: bool,
-    ) {
+    ) -> bool {
         let prev_quality = self.quality;
         self.status_note = None;
         if self.watch.is_none() {
             self.quality = mode;
             self.effective_quality = mode;
-            return;
+            return false;
         }
         // WIN-FP1-001: a recovery reload must not clobber a newer pending user seek with the
         // stale position captured when the failure was scheduled (pending target wins).
@@ -1166,12 +1166,12 @@ impl YtApp {
             if self.playback.begin_recovery(resume_pos).is_some() {
                 self.playback.recovery_due = Some(Instant::now());
                 self.status.phase = self.playback.phase;
-                return;
+                return true;
             }
         }
         self.ensure_mpv();
         let Some(w) = &self.watch else {
-            return;
+            return false;
         };
         let raw_s = &w.streams;
         let filtered_streams;
@@ -1338,7 +1338,7 @@ impl YtApp {
                     // restore bookkeeping exactly as the real load path does.
                     self.stream_loaded_at =
                         crate::mpv::player::MpvPlayer::effective_start_pos(seek_pos);
-                    return;
+                    return true;
                 };
                 mpv.set_user_agent(&playback_ua);
                 mpv.set_buffer_profile(self.buffer_profile);
@@ -1355,7 +1355,14 @@ impl YtApp {
                         bitrate,
                         is_live,
                     } => {
-                        let res = mpv.load_audio_only(&url, size, bitrate, is_live);
+                        let res = mpv.load_audio_only(
+                            &url,
+                            size,
+                            bitrate,
+                            is_live,
+                            seek_pos,
+                            is_recovery || is_quality_switch,
+                        );
                         if res.is_ok() {
                             self.stream_summary = summary;
                             self.video_bitrate = 0;
@@ -1363,9 +1370,10 @@ impl YtApp {
                             self.dynamic_range = DynamicRange::Sdr;
                             self.bit_depth = 8;
                             self.current_video_height = 0;
-                            // FP4.4: audio-only opens without a `start=` position, so a
-                            // post-load restore still needs its seek.
-                            self.stream_loaded_at = None;
+                            // FP4.5A.1: record where audio-only opened so post-load restore
+                            // matches the video path and avoids a redundant confirm seek.
+                            self.stream_loaded_at =
+                                crate::mpv::player::MpvPlayer::effective_start_pos(seek_pos);
                         }
                         res
                     }
@@ -1382,7 +1390,6 @@ impl YtApp {
                         audio_size,
                         is_live,
                     } => {
-                        mpv.set_video_enabled(true);
                         // FP4.1: open at the intended position (restore target / quality
                         // switch keep-pos / URL start) and retain the last valid frame
                         // across a recovery reload of the same video.
@@ -1442,6 +1449,7 @@ impl YtApp {
                     is_recovery,
                 );
                 self.status.phase = self.playback.phase;
+                true
             }
             Err(e) => {
                 if is_quality_switch
@@ -1463,6 +1471,7 @@ impl YtApp {
                     self.quality = requested_mode;
                     self.effective_quality = requested_mode;
                 }
+                false
             }
         }
     }
@@ -2140,7 +2149,10 @@ impl YtApp {
                 } => {
                     if epoch == self.account_epoch
                         && gen_id == self.watch_gen
-                        && self.current_route().watch_id() == Some(video_id.as_str())
+                        && self
+                            .watch
+                            .as_ref()
+                            .is_some_and(|w| w.streams.video_id == video_id)
                     {
                         self.playback.recovery_in_flight = false;
                         match res {
@@ -2519,6 +2531,18 @@ pub(crate) fn video_texture_visible(
         && watch_present
         && has_video_frame
         && (file_loaded || recovering || switching_quality)
+}
+
+/// WIN-FP4.4-005: keep syncing the playback phase when libmpv reports unpaused
+/// without emitting a discrete signal (for example after an async resume race
+/// dropped `phase` back to `Paused` before `OBS_PAUSE=false` arrived).
+pub(super) fn should_sync_playback(
+    has_signals: bool,
+    phase: PlaybackPhase,
+    paused: bool,
+    user_paused: bool,
+) -> bool {
+    has_signals || phase.is_active() || (phase == PlaybackPhase::Paused && !paused && !user_paused)
 }
 
 fn append_comments(comments: &mut Vec<Comment>, batch: Vec<Comment>, limit: usize) {

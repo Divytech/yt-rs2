@@ -361,21 +361,32 @@ impl YtApp {
     }
 
     pub(super) fn toggle_audio_only(&mut self) {
-        self.desktop.audio_only = !self.desktop.audio_only;
-        if self.desktop.audio_only {
+        let prev_audio_only = self.desktop.audio_only;
+        let next_audio_only = !prev_audio_only;
+        self.desktop.audio_only = next_audio_only;
+        if next_audio_only {
             self.desktop.pip_open = false;
         }
         let keep_pos = (self.status.time_pos > 1.0).then_some(self.status.time_pos);
-        if self.watch.is_some() {
-            self.load_stream_quality(self.quality, keep_pos, true, false);
-        } else if let Some(mpv) = &self.mpv {
-            mpv.set_video_enabled(!self.desktop.audio_only);
-        }
-        self.status_note = Some(if self.desktop.audio_only {
-            "Audio-Only mode enabled (video stream stopped).".into()
+        let started = if self.watch.is_some() {
+            self.load_stream_quality(self.quality, keep_pos, true, false)
         } else {
-            "Video mode restored.".into()
-        });
+            if let Some(mpv) = &self.mpv {
+                mpv.set_video_enabled(!next_audio_only);
+            }
+            true
+        };
+        if !started {
+            self.desktop.audio_only = prev_audio_only;
+            return;
+        }
+        if self.status_note.is_none() {
+            self.status_note = Some(if next_audio_only {
+                "Audio-Only mode enabled (video stream stopped).".into()
+            } else {
+                "Video mode restored.".into()
+            });
+        }
     }
 
     pub(super) fn request_clean_exit(&mut self, ctx: &egui::Context) {
