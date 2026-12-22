@@ -744,5 +744,20 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 
 **VERDICT: PASS** (code, Windows CI run `50988352012` with 236/236 tests, and user manual verification passed).
 
+## Watch-page action icons & Share fixes handoff (2026-12-22)
+
+- **Commits (`Divytech/yt-rs2`, `main`):** Base `1dd6d43cfc1381ede6369780adfdc558f2189a03` → `e4b66a71` → `dc083646` → `03654400` → `4322934f` → final green `e50259b9135f20556be8bdb9885e921e1f99e1d2`.
+- **Changed files (4 code + 2 docs):** `src/ui/pages.rs`, `src/app/actions.rs`, `src/platform/mod.rs`, `src/platform/win_shell.rs`, `PROGRESS.md`, `HANDOFF.md`.
+- **Untouched by strict scope:** `Cargo.toml`/`Cargo.lock`, mini-players, fullscreen Watch, player controls, other pages. (Restored stale `select_stream_quality` → `load_stream_quality` at `src/app/actions.rs:600` to fix CI compilation.)
+- **Summary:** Replaced Watch-page Like, Dislike, Share, and Save labels with crisp `18×18` procedural vector icons (filled when liked/disliked/saved, outlined when inactive, `37×37` icon-only Share/Save, snug icon+count for Like/Dislike). Fixed all 3 Share popover actions on Windows via native Win32 `write_clipboard_text` (`CF_UNICODETEXT`) and `open_url_in_browser` (`ShellExecuteW`, HTTP/HTTPS validated) because `eframe` omits `clipboard`/`links`.
+- **Windows CI (`51016671986`, `https://github.com/Divytech/yt-rs2/actions/runs/51016671986`):** Audit + fmt + check + clippy + `cargo test --locked` (**239 passed; 0 failed**, 10.32s) + `cargo build --release --locked` (3m 38s). Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (ID `17530275782`, SHA-256 `a852faa457980a45eee82d56acae70955af88db33e9d4cfdb7ea755d53bac623`).
+- **Pending manual tests on Windows:**
+  1. Like/Dislike show empty/outlined icons when inactive and filled icons when active (plus counts beside them).
+  2. Save shows empty/outlined bookmark when unsaved and filled bookmark when saved (`Watch later` or `Favorites`); Share and Save are compact `37×37` icon-only buttons.
+  3. All 3 Share popover options work: `Copy link`, `Copy link at current time` (includes timestamp), and `Open in browser`.
+
+**VERDICT: PASS** (code and Windows CI run `51016671986` with 239/239 tests passed; live Windows manual verification **PENDING**).
+
+
 
 

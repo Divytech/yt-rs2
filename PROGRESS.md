@@ -834,3 +834,19 @@ VERDICT: PASS
 
 **VERDICT: PASS** (code, Windows CI run `50988352012` with 236/236 tests, and user manual verification passed).
 
+## Watch-page action icons & Share fixes (2026-12-22)
+
+- **Scope:** Strict single-purpose edit on Watch-page **Like / Dislike / Share / Save** buttons and all 3 **Share** popover actions (`src/ui/pages.rs`, `src/app/actions.rs`, `src/platform/mod.rs`, `src/platform/win_shell.rs`). `Cargo.toml`, `Cargo.lock`, mini-players, fullscreen Watch, player controls, and other pages untouched. (Also restored stale `self.select_stream_quality(q, keep_pos)` line at `src/app/actions.rs:600` to `self.load_stream_quality(q, keep_pos, true, false)` so CI compiled.)
+- **Icons (`src/ui/pages.rs`):** Added procedural `18×18` vector `WatchActionIcon` (`ThumbUp`, `ThumbDown`, `Share`, `Bookmark`) and compact `watch_icon_action_btn` (`37×37` icon-only for Share & Save, snug icon+count for Like/Dislike). Filled polygons mark **liked** (`Some(true)`), **disliked** (`Some(false)`), and **saved** (`in_watch_later || in_favorites`); outlined icons mark inactive states; Share uses a curved forward-arrow icon. Signed-out read-only Like/Dislike pills use outlined vector icons instead of emojis. `•••` More keeps `watch_action_btn`.
+- **Share popover root cause & fix (`src/platform/win_shell.rs`, `src/platform/mod.rs`, `src/app/actions.rs`):** `eframe` omits `"clipboard"` and `"links"` features, making `ctx.copy_text` and `ctx.open_url` silent no-ops on Windows. Added zero-dependency native Win32 `write_clipboard_text` (`GlobalAlloc`/`GlobalLock`/`OpenClipboard`/`EmptyClipboard`/`SetClipboardData` with `CF_UNICODETEXT`) and `open_url_in_browser` (`ShellExecuteW`, guarded by strict `is_http_url` accepting `http://`/`https://` without whitespace/control bytes). Wired `UiAction::CopyVideoLink` (`Copy link`, `Copy link at current time`) and `UiAction::OpenVideoInBrowser` with `status_note` feedback.
+- **Tests (+3):** `platform::url_tests::http_url_validation_rejects_unsafe_schemes_and_whitespace`, `ui::pages::watch_action_icon_tests::watch_icon_buttons_are_compact_and_toggle_filled_state`, and `ui::pages::watch_action_icon_tests::watch_share_popover_item_clicks_and_closes`.
+- **Verification (GitHub Actions Windows CI run `51016671986` on `e50259b9135f20556be8bdb9885e921e1f99e1d2`, `https://github.com/Divytech/yt-rs2/actions/runs/51016671986`):**
+  - Prior pushes: `e4b66a71` (stale `select_stream_quality`), `dc083646` (`0xc0000409` test drop panic from missing `textures_delta.clear()`), `03654400` (Share test clicked frame-1 unsettled `Area` coords), `4322934f` (captured diagnostic showing frame-1 vs frame-2 `Area` pos) → fixed in `e50259b9`.
+  - `Dependency & License Policy Audit` (`157506128797`): **success**.
+  - `Build, Lint & Test (Windows x64)` (`157506129390`): **success** — `cargo fmt --check`, `cargo check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**`239 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.32s`**), `cargo build --release --locked` (3m 38s).
+  - Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (Artifact ID `17530275782`, 7,135,078 bytes, SHA-256 `a852faa457980a45eee82d56acae70955af88db33e9d4cfdb7ea755d53bac623`).
+- **Pending manual verification:** Live Windows visual check of icon states (empty vs filled Like/Dislike/Save, Share arrow) and runtime verification of all 3 Share actions (`Copy link`, `Copy link at current time`, `Open in browser`) remain **PENDING** user testing.
+
+**VERDICT: PASS** (code, Windows CI run `51016671986` with 239/239 tests, and artifact upload passed; live Windows manual check **PENDING**).
+
+
