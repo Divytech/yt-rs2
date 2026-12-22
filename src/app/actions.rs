@@ -272,14 +272,25 @@ impl YtApp {
                         if let Some(seconds) = start {
                             url.push_str(&format!("&t={seconds}s"));
                         }
-                        ctx.copy_text(url);
+                        if crate::platform::write_clipboard_text(&url) {
+                            self.status_note = Some(if start.is_some() {
+                                "Copied link at current time.".into()
+                            } else {
+                                "Copied video link.".into()
+                            });
+                        } else {
+                            ctx.copy_text(url);
+                            self.status_note = Some("Could not access clipboard.".into());
+                        }
                     }
                 }
                 UiAction::OpenVideoInBrowser(id) => {
                     if is_video_id(&id) {
-                        ctx.open_url(egui::OpenUrl::new_tab(format!(
-                            "https://www.youtube.com/watch?v={id}"
-                        )));
+                        let url = format!("https://www.youtube.com/watch?v={id}");
+                        if !crate::platform::open_url_in_browser(&url) {
+                            ctx.open_url(egui::OpenUrl::new_tab(url));
+                            self.status_note = Some("Could not open browser.".into());
+                        }
                     }
                 }
                 UiAction::SaveVideo { card, kind } => {
@@ -586,7 +597,7 @@ impl YtApp {
                     self.quick_recoveries = 0;
                     self.last_recovery_at = None;
                     let keep_pos = (self.status.time_pos > 1.0).then_some(self.status.time_pos);
-                    self.load_stream_quality(q, keep_pos, true, false);
+                    self.select_stream_quality(q, keep_pos);
                 }
                 UiAction::SaveAudioPreference => {
                     self.lib.audio_lang_pref = self.audio_lang.clone();

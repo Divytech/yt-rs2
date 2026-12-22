@@ -2806,6 +2806,208 @@ fn watch_action_btn(
     resp
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WatchActionIcon {
+    ThumbUp,
+    ThumbDown,
+    Share,
+    Bookmark,
+}
+
+fn paint_watch_action_icon(
+    p: &egui::Painter,
+    center: egui::Pos2,
+    icon: WatchActionIcon,
+    filled: bool,
+    color: Color32,
+) {
+    let origin = center - vec2(9.0, 9.0);
+    let stroke = Stroke::new(1.45, color);
+    let stroke_closed = |pts: &[(f32, f32)]| {
+        for seg in pts.windows(2) {
+            p.line_segment(
+                [
+                    origin + vec2(seg[0].0, seg[0].1),
+                    origin + vec2(seg[1].0, seg[1].1),
+                ],
+                stroke,
+            );
+        }
+    };
+    let thumb = |up: bool| {
+        let pt = |(x, y): (f32, f32)| {
+            let yy = if up { y } else { 18.0 - y };
+            origin + vec2(x, yy)
+        };
+        let cuff = egui::Rect::from_two_pos(pt((2.2, 8.2)), pt((5.0, 15.2)));
+        if filled {
+            p.rect_filled(cuff, 1.0, color);
+            let palm = vec![
+                pt((5.9, 7.4)),
+                pt((14.5, 7.4)),
+                pt((15.5, 8.4)),
+                pt((14.3, 14.4)),
+                pt((13.2, 15.2)),
+                pt((5.9, 15.2)),
+            ];
+            let tip = vec![
+                pt((5.9, 8.1)),
+                pt((8.9, 2.4)),
+                pt((10.6, 2.6)),
+                pt((10.4, 7.8)),
+            ];
+            p.add(egui::Shape::convex_polygon(palm, color, Stroke::NONE));
+            p.add(egui::Shape::convex_polygon(tip, color, Stroke::NONE));
+        } else {
+            p.rect_stroke(cuff, 1.0, stroke, egui::StrokeKind::Middle);
+            let outline = [
+                (5.8, 8.2),
+                (8.9, 2.5),
+                (10.5, 2.7),
+                (10.3, 7.2),
+                (14.4, 7.2),
+                (15.4, 8.2),
+                (14.2, 14.3),
+                (13.2, 15.2),
+                (5.8, 15.2),
+                (5.8, 8.2),
+            ];
+            for seg in outline.windows(2) {
+                p.line_segment([pt(seg[0]), pt(seg[1])], stroke);
+            }
+        }
+    };
+    match icon {
+        WatchActionIcon::ThumbUp => thumb(true),
+        WatchActionIcon::ThumbDown => thumb(false),
+        WatchActionIcon::Share => {
+            stroke_closed(&[
+                (10.4, 3.2),
+                (15.8, 8.5),
+                (10.4, 13.8),
+                (10.4, 10.6),
+                (7.0, 10.6),
+                (4.6, 11.7),
+                (2.7, 14.0),
+                (3.4, 10.6),
+                (5.2, 7.9),
+                (7.8, 6.5),
+                (10.4, 6.2),
+                (10.4, 3.2),
+            ]);
+        }
+        WatchActionIcon::Bookmark => {
+            if filled {
+                let left = vec![
+                    origin + vec2(4.6, 2.6),
+                    origin + vec2(9.1, 2.6),
+                    origin + vec2(9.1, 12.2),
+                    origin + vec2(4.6, 15.4),
+                ];
+                let right = vec![
+                    origin + vec2(8.9, 2.6),
+                    origin + vec2(13.4, 2.6),
+                    origin + vec2(13.4, 15.4),
+                    origin + vec2(8.9, 12.2),
+                ];
+                p.add(egui::Shape::convex_polygon(left, color, Stroke::NONE));
+                p.add(egui::Shape::convex_polygon(right, color, Stroke::NONE));
+            } else {
+                stroke_closed(&[
+                    (4.6, 2.6),
+                    (13.4, 2.6),
+                    (13.4, 15.4),
+                    (9.0, 12.1),
+                    (4.6, 15.4),
+                    (4.6, 2.6),
+                ]);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn watch_icon_action_btn(
+    ui: &mut Ui,
+    icon: WatchActionIcon,
+    filled: bool,
+    count: Option<&str>,
+    a11y_label: &str,
+    pressed: bool,
+    min_w: f32,
+    corner: egui::CornerRadius,
+) -> egui::Response {
+    let icon_col = if pressed {
+        ui.visuals().selection.stroke.color
+    } else {
+        ui.visuals().text_color()
+    };
+    let galley = count.filter(|s| !s.is_empty()).map(|s| {
+        ui.painter()
+            .layout_no_wrap(s.to_owned(), egui::FontId::proportional(12.5), icon_col)
+    });
+    let inner_w = match &galley {
+        Some(g) => 18.0 + 5.0 + g.size().x,
+        None => 18.0,
+    };
+    let pad_x = if galley.is_some() { 20.0 } else { 14.0 };
+    let w = (inner_w + pad_x).max(min_w);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 37.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let hov = super::design::timed_bool(
+        ui,
+        resp.id.with("hov"),
+        resp.hovered() || resp.has_focus(),
+        0.14,
+    );
+    let base_fill = if pressed {
+        ui.visuals().selection.bg_fill
+    } else {
+        ui.visuals().faint_bg_color
+    };
+    let hover_fill = if pressed {
+        ui.visuals().selection.bg_fill
+    } else {
+        ui.visuals().widgets.hovered.bg_fill
+    };
+    let fill = egui::Color32::from_rgba_unmultiplied(
+        (base_fill.r() as f32 + (hover_fill.r() as f32 - base_fill.r() as f32) * hov) as u8,
+        (base_fill.g() as f32 + (hover_fill.g() as f32 - base_fill.g() as f32) * hov) as u8,
+        (base_fill.b() as f32 + (hover_fill.b() as f32 - base_fill.b() as f32) * hov) as u8,
+        (base_fill.a() as f32 + (hover_fill.a() as f32 - base_fill.a() as f32) * hov) as u8,
+    );
+    let stroke = if resp.has_focus() || pressed {
+        ui.visuals().selection.stroke
+    } else if hov > 0.05 {
+        Stroke::new(1.0, ui.visuals().widgets.hovered.bg_stroke.color)
+    } else {
+        Stroke::new(1.0, ui.visuals().window_stroke.color)
+    };
+    let p = ui.painter();
+    p.rect(rect, corner, fill, stroke, egui::StrokeKind::Inside);
+    let start_x = rect.center().x - inner_w * 0.5;
+    paint_watch_action_icon(
+        p,
+        egui::pos2(start_x + 9.0, rect.center().y),
+        icon,
+        filled,
+        icon_col,
+    );
+    if let Some(g) = galley {
+        p.galley(
+            egui::pos2(start_x + 23.0, rect.center().y - g.size().y * 0.5),
+            g,
+            icon_col,
+        );
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, pressed || filled, a11y_label)
+    });
+    resp
+}
+
 fn watch_subscribe_btn(ui: &mut Ui, subscribed: bool, label: &str) -> egui::Response {
     let font = egui::FontId::proportional(12.5);
     let (base_fill, hover_fill, text_col, border) = if subscribed {
@@ -3313,16 +3515,17 @@ pub fn watch_page(
                         .map(|r| r.dislikes);
                     if props.signed_in {
                         let draw_like = |ui: &mut Ui, acts: &mut Vec<UiAction>| {
-                            let like_lbl = if d.likes.is_empty() {
-                                "👍".to_owned()
-                            } else {
-                                format!("👍 {}", d.likes)
-                            };
-                            if watch_action_btn(
+                            let liked = props.account_liked == Some(true);
+                            let like_cnt = (!d.likes.is_empty()).then_some(d.likes.as_str());
+                            let a11y = if liked { "Liked" } else { "Like" };
+                            if watch_icon_action_btn(
                                 ui,
-                                &like_lbl,
-                                props.account_liked == Some(true),
-                                52.0,
+                                WatchActionIcon::ThumbUp,
+                                liked,
+                                like_cnt,
+                                a11y,
+                                liked,
+                                37.0,
                                 egui::CornerRadius {
                                     nw: 9,
                                     sw: 9,
@@ -3333,7 +3536,7 @@ pub fn watch_page(
                             .on_hover_text("Like on YouTube (Google Account)")
                             .clicked()
                             {
-                                let act = if props.account_liked == Some(true) {
+                                let act = if liked {
                                     AccountActionKind::RemoveLike
                                 } else {
                                     AccountActionKind::Like
@@ -3342,15 +3545,17 @@ pub fn watch_page(
                             }
                         };
                         let draw_dislike = |ui: &mut Ui, acts: &mut Vec<UiAction>| {
-                            let dislike_lbl = match ryd_cnt {
-                                Some(cnt) => format!("👎 {cnt}"),
-                                None => "👎".to_owned(),
-                            };
-                            if watch_action_btn(
+                            let disliked = props.account_liked == Some(false);
+                            let dislike_str = ryd_cnt.map(|cnt| cnt.to_string());
+                            let a11y = if disliked { "Disliked" } else { "Dislike" };
+                            if watch_icon_action_btn(
                                 ui,
-                                &dislike_lbl,
-                                props.account_liked == Some(false),
-                                40.0,
+                                WatchActionIcon::ThumbDown,
+                                disliked,
+                                dislike_str.as_deref(),
+                                a11y,
+                                disliked,
+                                37.0,
                                 egui::CornerRadius {
                                     nw: 0,
                                     sw: 0,
@@ -3361,7 +3566,7 @@ pub fn watch_page(
                             .on_hover_text("Dislike on YouTube (Google Account)")
                             .clicked()
                             {
-                                let act = if props.account_liked == Some(false) {
+                                let act = if disliked {
                                     AccountActionKind::RemoveLike
                                 } else {
                                     AccountActionKind::Dislike
@@ -3384,40 +3589,68 @@ pub fn watch_page(
                             .fill(ui.visuals().faint_bg_color)
                             .stroke(Stroke::new(1.0, ui.visuals().window_stroke.color))
                             .corner_radius(egui::CornerRadius::same(9))
-                            .inner_margin(egui::Margin::symmetric(11, 8))
+                            .inner_margin(egui::Margin::symmetric(10, 8))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 8.0;
                                     if !d.likes.is_empty() {
-                                        ui.label(
-                                            RichText::new(format!("👍 {}", d.likes))
-                                                .size(12.5)
-                                                .color(ui.visuals().text_color()),
-                                        )
-                                        .on_hover_text("Sign in to like on YouTube");
+                                        let col = ui.visuals().text_color();
+                                        let (r, resp) = ui.allocate_exact_size(
+                                            vec2(18.0, 18.0),
+                                            Sense::hover(),
+                                        );
+                                        paint_watch_action_icon(
+                                            ui.painter(),
+                                            r.center(),
+                                            WatchActionIcon::ThumbUp,
+                                            false,
+                                            col,
+                                        );
+                                        resp.on_hover_text("Sign in to like on YouTube");
+                                        ui.add_space(-3.0);
+                                        ui.label(RichText::new(&d.likes).size(12.5).color(col))
+                                            .on_hover_text("Sign in to like on YouTube");
                                     }
                                     if let Some(ryd) = props.ryd_votes.filter(|_| props.ryd_enabled)
                                     {
-                                        ui.label(
-                                            RichText::new(format!("👎 {}", ryd.dislikes))
-                                                .size(12.5)
-                                                .color(ui.visuals().error_fg_color),
-                                        )
-                                        .on_hover_text(format!(
+                                        let col = ui.visuals().error_fg_color;
+                                        let tip = format!(
                                             "Estimated dislikes via Return YouTube Dislike ({} likes, rating {:.1}/5)",
                                             ryd.likes, ryd.rating
-                                        ));
+                                        );
+                                        let (r, resp) = ui.allocate_exact_size(
+                                            vec2(18.0, 18.0),
+                                            Sense::hover(),
+                                        );
+                                        paint_watch_action_icon(
+                                            ui.painter(),
+                                            r.center(),
+                                            WatchActionIcon::ThumbDown,
+                                            false,
+                                            col,
+                                        );
+                                        resp.on_hover_text(tip.clone());
+                                        ui.add_space(-3.0);
+                                        ui.label(
+                                            RichText::new(ryd.dislikes.to_string())
+                                                .size(12.5)
+                                                .color(col),
+                                        )
+                                        .on_hover_text(tip);
                                     }
                                 });
                             });
                     }
                 };
                 let draw_share = |ui: &mut Ui, pop_anchors: &mut [Option<egui::Rect>; 3]| {
-                    let share_resp = watch_action_btn(
+                    let share_resp = watch_icon_action_btn(
                         ui,
+                        WatchActionIcon::Share,
+                        false,
+                        None,
                         tr!(phase6_share),
                         active_pop == Some(WatchMetaPop::Share),
-                        68.0,
+                        37.0,
                         egui::CornerRadius::same(9),
                     )
                     .on_hover_text("Share or open in browser");
@@ -3429,14 +3662,21 @@ pub fn watch_page(
                 let draw_save = |ui: &mut Ui, pop_anchors: &mut [Option<egui::Rect>; 3]| {
                     let saved_any =
                         props.library_flags.in_watch_later || props.library_flags.in_favorites;
-                    let save_resp = watch_action_btn(
+                    let save_resp = watch_icon_action_btn(
                         ui,
+                        WatchActionIcon::Bookmark,
+                        saved_any,
+                        None,
                         if saved_any { "Saved" } else { "Save" },
                         active_pop == Some(WatchMetaPop::Save),
-                        68.0,
+                        37.0,
                         egui::CornerRadius::same(9),
                     )
-                    .on_hover_text("Save to local library or playlists");
+                    .on_hover_text(if saved_any {
+                        "Saved — manage local library or playlists"
+                    } else {
+                        "Save to local library or playlists"
+                    });
                     pop_anchors[1] = Some(save_resp.rect);
                     if save_resp.clicked() {
                         toggle_watch_meta_pop(ui.ctx(), WatchMetaPop::Save, now);
@@ -3980,4 +4220,162 @@ pub fn watch_page(
             });
     }
     ui.allocate_rect(full, Sense::hover());
+}
+
+#[cfg(test)]
+mod watch_action_icon_tests {
+    use super::*;
+
+    fn shape_has_filled_mesh_or_poly(shapes: &[egui::epaint::ClippedShape]) -> bool {
+        shapes.iter().any(|cs| {
+            matches!(&cs.shape, egui::Shape::Path(p) if p.fill != Color32::TRANSPARENT)
+                || matches!(&cs.shape, egui::Shape::Mesh(m) if !m.vertices.is_empty())
+        })
+    }
+
+    #[test]
+    fn watch_icon_buttons_are_compact_and_toggle_filled_state() {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(400.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut share_rect = egui::Rect::NOTHING;
+        let mut save_rect = egui::Rect::NOTHING;
+        let out_empty = ctx.run_ui(raw.clone(), |ui| {
+            let s = watch_icon_action_btn(
+                ui,
+                WatchActionIcon::Share,
+                false,
+                None,
+                "Share",
+                false,
+                37.0,
+                egui::CornerRadius::same(9),
+            );
+            share_rect = s.rect;
+            let b = watch_icon_action_btn(
+                ui,
+                WatchActionIcon::Bookmark,
+                false,
+                None,
+                "Save",
+                false,
+                37.0,
+                egui::CornerRadius::same(9),
+            );
+            save_rect = b.rect;
+            let _ = watch_icon_action_btn(
+                ui,
+                WatchActionIcon::ThumbUp,
+                false,
+                None,
+                "Like",
+                false,
+                37.0,
+                egui::CornerRadius::same(9),
+            );
+        });
+        assert!((share_rect.width() - 37.0).abs() < 0.01);
+        assert!((save_rect.width() - 37.0).abs() < 0.01);
+        assert!(!shape_has_filled_mesh_or_poly(&out_empty.shapes));
+
+        let out_filled = ctx.run_ui(raw, |ui| {
+            let _ = watch_icon_action_btn(
+                ui,
+                WatchActionIcon::Bookmark,
+                true,
+                None,
+                "Saved",
+                false,
+                37.0,
+                egui::CornerRadius::same(9),
+            );
+            let _ = watch_icon_action_btn(
+                ui,
+                WatchActionIcon::ThumbUp,
+                true,
+                Some("1.2K"),
+                "Liked",
+                true,
+                37.0,
+                egui::CornerRadius::same(9),
+            );
+            let _ = watch_icon_action_btn(
+                ui,
+                WatchActionIcon::ThumbDown,
+                true,
+                None,
+                "Disliked",
+                true,
+                37.0,
+                egui::CornerRadius::same(9),
+            );
+        });
+        assert!(shape_has_filled_mesh_or_poly(&out_filled.shapes));
+    }
+
+    #[test]
+    fn watch_share_popover_item_clicks_and_closes() {
+        let ctx = egui::Context::default();
+        let anchor = egui::Rect::from_min_size(egui::pos2(260.0, 20.0), vec2(37.0, 37.0));
+        let pop = WatchMetaPopState {
+            open: WatchMetaPop::Share,
+            opened_at: 0.0,
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0));
+        let frame_input = |events| egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(1.0),
+            events,
+            ..Default::default()
+        };
+        ctx.data_mut(|d| d.insert_temp(watch_meta_pop_id(), pop));
+        let mut click_pos = egui::Pos2::ZERO;
+        let _ = ctx.run_ui(frame_input(Vec::new()), |ui| {
+            draw_watch_meta_popover(ui.ctx(), anchor, pop, 1.0, |ui, _close| {
+                let r = ui.cursor();
+                click_pos = egui::pos2(r.left() + 40.0, r.top() + 17.0);
+                let _ = watch_pop_item(ui, "Copy link", false);
+            });
+        });
+        let press = frame_input(vec![
+            egui::Event::PointerMoved(click_pos),
+            egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        let _ = ctx.run_ui(press, |ui| {
+            draw_watch_meta_popover(ui.ctx(), anchor, pop, 1.0, |ui, _close| {
+                let _ = watch_pop_item(ui, "Copy link", false);
+            });
+        });
+        let release = frame_input(vec![egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let mut clicked = false;
+        let _ = ctx.run_ui(release, |ui| {
+            draw_watch_meta_popover(ui.ctx(), anchor, pop, 1.0, |ui, close| {
+                if watch_pop_item(ui, "Copy link", false) {
+                    clicked = true;
+                    *close = true;
+                }
+            });
+        });
+        assert!(clicked, "Share popover item must fire click");
+        assert!(
+            ctx.data(|d| d.get_temp::<WatchMetaPopState>(watch_meta_pop_id()))
+                .is_none(),
+            "Share popover must close after item click"
+        );
+    }
 }

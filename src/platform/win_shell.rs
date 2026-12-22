@@ -234,7 +234,10 @@ impl TaskbarProgressTracker {
 }
 
 #[cfg(windows)]
-pub use imp::{WinShellHandle, WinTaskbarProgress, init_app_identity, read_clipboard_text};
+pub use imp::{
+    WinShellHandle, WinTaskbarProgress, init_app_identity, open_url_in_browser,
+    read_clipboard_text, write_clipboard_text,
+};
 
 #[cfg(not(windows))]
 pub fn init_app_identity() {}
@@ -383,6 +386,8 @@ mod imp {
     const MENU_QUIT: usize = 1008;
 
     const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    const SW_SHOWNORMAL: i32 = 1;
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const CLSCTX_INPROC_SERVER: u32 = 0x1;
 
@@ -610,7 +615,9 @@ mod imp {
         fn GetEnvironmentVariableW(name: *const u16, buf: *mut u16, max_count: u32) -> u32;
         fn GetFileAttributesW(path: *const u16) -> u32;
         fn GetCurrentThreadId() -> u32;
-        fn GlobalLock(h: HGLOBAL) -> *const c_void;
+        fn GlobalAlloc(flags: u32, bytes: usize) -> HGLOBAL;
+        fn GlobalFree(h: HGLOBAL) -> HGLOBAL;
+        fn GlobalLock(h: HGLOBAL) -> *mut c_void;
         fn GlobalUnlock(h: HGLOBAL) -> i32;
     }
 
@@ -677,14 +684,24 @@ mod imp {
         fn GetWindow(hwnd: HWND, cmd: u32) -> HWND;
         fn GetWindowTextW(hwnd: HWND, buf: *mut u16, max_count: i32) -> i32;
         fn OpenClipboard(hwnd: HWND) -> i32;
+        fn EmptyClipboard() -> i32;
         fn CloseClipboard() -> i32;
         fn GetClipboardData(format: u32) -> HGLOBAL;
+        fn SetClipboardData(format: u32, h: HGLOBAL) -> HGLOBAL;
     }
 
     #[link(name = "shell32")]
     unsafe extern "system" {
         fn Shell_NotifyIconW(msg: u32, data: *mut NotifyIconDataW) -> i32;
         fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> HRESULT;
+        fn ShellExecuteW(
+            hwnd: HWND,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> HINSTANCE;
     }
 
     #[link(name = "advapi32")]
@@ -792,6 +809,59 @@ mod imp {
             })();
             CloseClipboard();
             out
+        }
+    }
+
+    pub fn write_clipboard_text(text: &str) -> bool {
+        let wide = crate::platform::to_wide(text);
+        let Some(bytes) = wide.len().checked_mul(std::mem::size_of::<u16>()) else {
+            return false;
+        };
+        // SAFETY: Allocates moveable global memory, copies NUL-terminated UTF-16,
+        // and only transfers ownership to the clipboard on successful SetClipboardData.
+        unsafe {
+            let mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+            if mem.is_null() {
+                return false;
+            }
+            let dst = GlobalLock(mem) as *mut u16;
+            if dst.is_null() {
+                GlobalFree(mem);
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+            GlobalUnlock(mem);
+            if OpenClipboard(null_mut()) == 0 {
+                GlobalFree(mem);
+                return false;
+            }
+            let set = EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, mem).is_null();
+            CloseClipboard();
+            if !set {
+                GlobalFree(mem);
+            }
+            set
+        }
+    }
+
+    pub fn open_url_in_browser(url: &str) -> bool {
+        if !crate::platform::is_http_url(url) {
+            return false;
+        }
+        let verb = crate::platform::to_wide("open");
+        let wide_url = crate::platform::to_wide(url);
+        // SAFETY: Passes NUL-terminated UTF-16 strings for a validated http/https URL
+        // directly to ShellExecuteW without invoking a shell command line.
+        unsafe {
+            let rc = ShellExecuteW(
+                null_mut(),
+                verb.as_ptr(),
+                wide_url.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+            (rc as isize) > 32
         }
     }
 

@@ -401,6 +401,41 @@ pub fn read_clipboard_text() -> Option<String> {
     }
 }
 
+/// Validates that a URL uses an `http://` or `https://` scheme with no control characters
+/// or whitespace before passing it to an OS browser launcher.
+pub(crate) fn is_http_url(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && url.bytes().all(|b| b > 0x20 && b != 0x7f)
+}
+
+/// Writes plain UTF-8 text to the OS clipboard strictly on explicit user action.
+pub fn write_clipboard_text(text: &str) -> bool {
+    #[cfg(windows)]
+    {
+        win_shell::write_clipboard_text(text)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = text;
+        false
+    }
+}
+
+/// Opens a validated `http://` or `https://` URL in the user's default OS browser.
+pub fn open_url_in_browser(url: &str) -> bool {
+    if !is_http_url(url) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        win_shell::open_url_in_browser(url)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Registers user-scoped OS app identity (Windows AUMID + DisplayName) before window creation.
 pub fn init_app_identity() {
     win_shell::init_app_identity();
@@ -437,4 +472,25 @@ pub(crate) fn load_system32_library(dll_name: &str) -> Result<libloading::Librar
     let full = PathBuf::from(sys_dir).join(dll_name);
     // SAFETY: `full` is a canonical absolute path strictly inside `%SystemRoot%\System32`.
     unsafe { libloading::Library::new(&full) }.map_err(|e| format!("load {dll_name}: {e}"))
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::*;
+
+    #[test]
+    fn http_url_validation_rejects_unsafe_schemes_and_whitespace() {
+        assert!(is_http_url("https://www.youtube.com/watch?v=5C_HPTJg5ek"));
+        assert!(is_http_url(
+            "https://www.youtube.com/watch?v=5C_HPTJg5ek&t=42s"
+        ));
+        assert!(is_http_url("http://example.com"));
+        assert!(!is_http_url("javascript:alert(1)"));
+        assert!(!is_http_url("file:///C:/Windows/notepad.exe"));
+        assert!(!is_http_url("https://example.com/a b"));
+        assert!(!is_http_url("https://example.com/\n"));
+        assert!(!is_http_url(""));
+        assert!(!open_url_in_browser("file:///C:/Windows/notepad.exe"));
+        assert!(!open_url_in_browser("javascript:alert(1)"));
+    }
 }
