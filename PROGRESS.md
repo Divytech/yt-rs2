@@ -819,4 +819,18 @@ VERDICT: PASS
 
 **VERDICT: PASS** (code, formatting, locked Clippy, 235/235 unit tests, and fresh Windows release EXE passed; live visual/runtime verification **PENDING** user manual testing; uncommitted/unpushed).
 
+## Watch-page video aspect-ratio lock (2026-12-22)
+
+- **Scope:** Strict single-purpose edit on the Watch-page video stage only (`src/ui/pages.rs`, `src/ui/mod.rs`). Mini-players (`mini_player_window`, `audio_mini_player_window`), fullscreen Watch, `video_viewport`, `fit_aspect`, playback, controls, and layout outside `player_h` are untouched.
+- **Root cause:** `watch_page` previously computed `compact_h = (avail_w * 9.0 / 16.0).clamp(190.0, max_h)` and stretched `player_h` toward `max_h` in theater mode (`compact_h + (max_h - compact_h) * theater_t`) and for portrait videos. That produced top/bottom black letterboxing bars whenever the window was resized narrow (`< 338 px` column width clamped up to `190 px`), tall/theater (`max_h > avail_w / aspect`), or playing non-16:9 videos (e.g. 21:9 ultrawide).
+- **Fix:** Added `watch_stage_height(avail_w, max_h, video_w, video_h)` in `src/ui/pages.rs` returning `(avail_w / aspect).min(max_h).max(1.0)` (using `retained_size` when `tex_id` is present and dimensions are temporarily `<= 0`, falling back to `16:9` otherwise). `video_viewport` continues calling `fit_aspect`, so resizing and theater transitions preserve the video's true ratio without top/bottom black bars (wide/short windows still cap at `max_h` with centered sidebars).
+- **Regression test (+1):** `ui::tests::watch_stage_height_locks_aspect_without_letterboxing` (`src/ui/mod.rs`) checking 16:9 standard, narrow (`320 px` → `180 px`), tall/theater (`1000 px` → `562.5 px`), ultrawide 21:9, wide/short `max_h` cap, narrow/normal portrait 9:16, and unknown `0x0` dimensions.
+- **Verification (GitHub Actions Windows CI run `50988352012` on `6cc0b32afd229b507e6e28c8a391d8c3163b2c79`, `https://github.com/Divytech/yt-rs2/actions/runs/50988352012`):**
+  - Base: `9bb3b1637127259cc23ec809da280e13b8cae4de` (run `50986041387`: success).
+  - `Dependency & License Policy Audit` (`157412685438`): **success**.
+  - `Build, Lint & Test (Windows x64)` (`157412685828`): **success** — `cargo fmt --check`, `cargo check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**`236 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.90s`**), `cargo build --release --locked` (2m 19s), and `--version` / `--help` / `--export-diagnostics` smoke checks (`yt-rs 0.1.0 (alpha, commit 6cc0b32afd22, release, x86_64-pc-windows-msvc)`).
+  - Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (Artifact ID `17518092138`, 7,129,656 bytes, SHA-256 `550820c32cef1ca414af05037afdc6c66ae4cebc9b03683811f79020dd876f212`).
+- **Pending manual verification:** Live Windows visual resize/theater check remains PENDING (not run in headless CI).
+
+**VERDICT: PASS** for code and Windows CI gates (run `50988352012`, 236/236 tests); live visual resize verification remains PENDING.
 

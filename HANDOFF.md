@@ -734,4 +734,15 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 
 **VERDICT: PASS** (build/lint/unit-test gates and fresh Windows release EXE passed; live runtime/visual verification **PENDING** user manual testing; uncommitted/unpushed).
 
+## Watch-page video aspect-ratio lock handoff (2026-12-22)
+
+- **Base / commit (`Divytech/yt-rs2`, `main`):** Base `9bb3b1637127259cc23ec809da280e13b8cae4de` → fix commit `6cc0b32afd229b507e6e28c8a391d8c3163b2c79`.
+- **Changed files (2 code + 2 docs):** `src/ui/pages.rs` (`watch_stage_height` helper + `watch_page` stage height calculation), `src/ui/mod.rs` (`watch_stage_height_locks_aspect_without_letterboxing`), `PROGRESS.md`, `HANDOFF.md`.
+- **Untouched by strict scope:** Mini-players (`mini_player_window`, `audio_mini_player_window`), fullscreen Watch, `video_viewport`, `fit_aspect`, playback, controls, and other pages.
+- **Windows CI (`50988352012`, `https://github.com/Divytech/yt-rs2/actions/runs/50988352012`):** Audit + fmt + check + clippy + `cargo test --locked` (**236 passed; 0 failed**, 9.90s) + `cargo build --release --locked` (2m 19s) + CLI smoke checks passed. Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (ID `17518092138`, SHA-256 `550820c32cef1ca414af05037afdc6c66ae4cebc9b03683811f79020dd876f212`).
+- **Pending manual check:** Resize the Watch window (narrow, tall, wide, Theater on/off, and a non-16:9 video if available) and confirm no top/bottom black bars appear and the aspect ratio stays locked. Confirm the mini-players behave identically.
+
+**VERDICT: PASS** for code and Windows CI gates (run `50988352012`, 236/236 tests); live Windows visual check remains PENDING.
+
+
 
