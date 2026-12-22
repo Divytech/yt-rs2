@@ -4,7 +4,7 @@ use crate::{
     storage::{ProfileSummary, SearchHistoryItem},
 };
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Key, Margin, Pos2, Rect, Sense, Shadow, Stroke,
+    self, Align2, Color32, CornerRadius, FontId, Key, Margin, Rect, Sense, Shadow, Stroke,
     StrokeKind, Ui, pos2, vec2,
 };
 
@@ -164,15 +164,21 @@ const POPUP_TEXT: Color32 = Color32::from_rgb(0xE2, 0xE7, 0xEE);
 const POPUP_MUTED: Color32 = Color32::from_rgb(0xA1, 0xAD, 0xBA);
 const POPUP_SUBTEXT: Color32 = Color32::from_rgb(0x9A, 0xA8, 0xB5);
 const POPUP_ICON: Color32 = Color32::from_rgb(0xA9, 0xB7, 0xC3);
-const POPUP_ROW_HOVER: Color32 = Color32::from_white_alpha(20);
 const POPUP_ROW_SELECTED: Color32 = Color32::from_rgb(0x34, 0x3D, 0x49);
 const POPUP_CHECK: Color32 = Color32::from_rgb(0xB2, 0xD9, 0xBF);
-const POPUP_DIVIDER: Color32 = Color32::from_white_alpha(29);
 const SWITCH_OFF_BG: Color32 = Color32::from_rgb(0x3A, 0x42, 0x4B);
 const SWITCH_OFF_BORDER: Color32 = Color32::from_rgb(0x62, 0x6D, 0x79);
 const SWITCH_OFF_KNOB: Color32 = Color32::from_rgb(0xD3, 0xD9, 0xDE);
 const SWITCH_ON_BG: Color32 = Color32::from_rgb(0x9C, 0x29, 0x4B);
 const SWITCH_ON_BORDER: Color32 = Color32::from_rgb(0xBD, 0x53, 0x6E);
+
+fn popup_row_hover() -> Color32 {
+    Color32::from_white_alpha(20)
+}
+
+fn popup_divider_color() -> Color32 {
+    Color32::from_white_alpha(29)
+}
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
@@ -1043,7 +1049,7 @@ fn popup_divider(ui: &mut Ui, width: f32) {
             pos2(r.left() + 3.0, r.center().y),
             pos2(r.right() - 3.0, r.center().y),
         ],
-        Stroke::new(1.0, POPUP_DIVIDER),
+        Stroke::new(1.0, popup_divider_color()),
     );
     ui.add_space(3.0);
 }
@@ -1084,7 +1090,7 @@ fn account_row(
             painter.rect_filled(
                 r,
                 CornerRadius::same(7),
-                POPUP_ROW_HOVER.gamma_multiply(hover_t),
+                popup_row_hover().gamma_multiply(hover_t),
             );
         }
         let fg = if enabled {
@@ -1223,7 +1229,7 @@ fn search_box(
     edit_ui.visuals_mut().widgets.inactive.fg_stroke = Stroke::new(1.0, pal.hint_fg);
     let edit = edit_ui.add(
         egui::TextEdit::singleline(input)
-            .frame(false)
+            .frame(egui::Frame::NONE)
             .margin(Margin::ZERO)
             .desired_width(edit_rect.width())
             .hint_text("Search or paste a link")
@@ -1509,7 +1515,7 @@ fn search_box(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Event, Modifiers, RawInput};
+    use eframe::egui::{Event, Modifiers, Pos2, RawInput};
 
     fn sample_profiles() -> Vec<ProfileSummary> {
         vec![
