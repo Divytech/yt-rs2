@@ -37,6 +37,20 @@ fn pick_thumbnail(sources: Option<&Vec<Value>>, id: &str) -> String {
         .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"))
 }
 
+fn extract_avatar_url(sources: Option<&Vec<Value>>) -> String {
+    sources
+        .and_then(|arr| {
+            arr.iter()
+                .filter_map(|s| {
+                    let clean = sanitize_image_url(s["url"].as_str()?)?;
+                    Some((s["width"].as_u64().unwrap_or(0), clean))
+                })
+                .min_by_key(|(w, _)| w.abs_diff(68))
+                .map(|(_, u)| u)
+        })
+        .unwrap_or_default()
+}
+
 fn join_non_empty<'a>(parts: impl IntoIterator<Item = &'a str>, sep: &str) -> String {
     let mut out = String::new();
     for p in parts {
@@ -149,6 +163,14 @@ fn parse_video_renderer(vr: &Value, allow_unavailable: bool) -> Option<VideoCard
         },
         channel,
         channel_id: extract_browse_channel_id(vr),
+        channel_avatar: extract_avatar_url(
+            vr.pointer(
+                "/channelThumbnailSupportedRenderers/channelThumbnailWithLinkRenderer/thumbnail/thumbnails",
+            )
+            .or_else(|| vr.pointer("/channelThumbnail/thumbnails"))
+            .or_else(|| vr.pointer("/avatar/thumbnails"))
+            .and_then(Value::as_array),
+        ),
         meta: join_non_empty([views.as_str(), published.as_str()], " · "),
         duration,
         thumbnail_url: if id.is_empty() {
@@ -253,6 +275,16 @@ fn parse_lockup(lv: &Value) -> Option<VideoCard> {
         title,
         channel: row_text(0),
         channel_id,
+        channel_avatar: extract_avatar_url(
+            meta_vm
+                .pointer("/image/decoratedAvatarViewModel/avatar/avatarViewModel/image/sources")
+                .or_else(|| {
+                    meta_vm.pointer(
+                        "/image/contentPreviewImageViewModel/avatar/avatarViewModel/image/sources",
+                    )
+                })
+                .and_then(Value::as_array),
+        ),
         meta: row_text(1),
         duration,
         thumbnail_url: thumb,
@@ -301,6 +333,7 @@ fn collect_cards(v: &Value, out: &mut Vec<VideoCard>, limit: usize, allow_unavai
                         title: text_of(&short["overlayMetadata"]["primaryText"]),
                         channel: String::new(),
                         channel_id: String::new(),
+                        channel_avatar: String::new(),
                         meta: text_of(&short["overlayMetadata"]["secondaryText"]),
                         duration: String::new(),
                         thumbnail_url: pick_thumbnail(short["thumbnail"]["sources"].as_array(), id),
@@ -1293,5 +1326,45 @@ mod tests {
         assert!(tokens.contains(&super::super::models::RichToken::Hashtag(
             "#TopicOne".into()
         )));
+    }
+
+    #[test]
+    fn parses_channel_avatars_for_video_and_lockup_cards() {
+        let resp = serde_json::json!({
+            "contents": [
+                {"videoRenderer": {
+                    "videoId": "aqz-KE-bpKQ",
+                    "title": {"simpleText": "Video Card"},
+                    "ownerText": {"runs": [{"text": "ChOne"}]},
+                    "channelThumbnailSupportedRenderers": {
+                        "channelThumbnailWithLinkRenderer": {
+                            "thumbnail": {"thumbnails": [
+                                {"url": "https://yt3.ggpht.com/av1=s68", "width": 68, "height": 68}
+                            ]}
+                        }
+                    }
+                }},
+                {"lockupViewModel": {
+                    "contentId": "5C_HPTJg5ek",
+                    "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                    "metadata": {"lockupMetadataViewModel": {
+                        "title": {"content": "Lockup Card"},
+                        "image": {"decoratedAvatarViewModel": {"avatar": {"avatarViewModel": {
+                            "image": {"sources": [
+                                {"url": "https://yt3.ggpht.com/av2=s88", "width": 88, "height": 88}
+                            ]}
+                        }}}},
+                        "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                            {"metadataParts": [{"text": {"content": "ChTwo"}}]},
+                            {"metadataParts": [{"text": {"content": "1K views"}}]}
+                        ]}}
+                    }}
+                }}
+            ]
+        });
+        let cards = parse_cards(&resp, 10);
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].channel_avatar, "https://yt3.ggpht.com/av1=s68");
+        assert_eq!(cards[1].channel_avatar, "https://yt3.ggpht.com/av2=s88");
     }
 }

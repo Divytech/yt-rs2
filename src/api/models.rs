@@ -5,6 +5,7 @@ pub struct VideoCard {
     pub title: String,
     pub channel: String,
     pub channel_id: String,
+    pub channel_avatar: String,
     pub meta: String,
     pub duration: String,
     pub thumbnail_url: String,

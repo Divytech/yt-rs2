@@ -1049,11 +1049,26 @@ fn card_open_morph_action(
     }
 }
 
+fn paint_card_avatar(ui: &mut Ui, rect: Rect, card: &VideoCard, thumbs: Option<&mut ThumbCache>) {
+    if !card.channel_avatar.is_empty()
+        && let Some(cache) = thumbs
+        && let Some((tex_id, size)) = cache.texture(ui, rect, &card.channel_avatar)
+    {
+        let uv = super::pages::square_crop_uv(size);
+        egui::Image::new((tex_id, rect.size()))
+            .uv(uv)
+            .corner_radius(rect.width().min(rect.height()) * 0.5)
+            .paint_at(ui, rect);
+        return;
+    }
+    super::design::paint_initials_avatar(ui, rect, &card.channel);
+}
+
 fn paint_home_card(
     ui: &mut Ui,
     card: &VideoCard,
     card_ctx: &CardViewCtx<'_>,
-    thumbs: Option<&mut ThumbCache>,
+    mut thumbs: Option<&mut ThumbCache>,
     card_w: f32,
     acts: &mut Vec<UiAction>,
 ) -> Option<UiAction> {
@@ -1109,7 +1124,7 @@ fn paint_home_card(
         card_rect.min + vec2(HOME_CARD_PAD, HOME_CARD_PAD),
         vec2(thumb_w, thumb_h),
     );
-    paint_card_thumb(ui, thumb_rect, card, card_ctx, thumbs);
+    paint_card_thumb(ui, thumb_rect, card, card_ctx, thumbs.as_deref_mut());
     let qa_clicked = paint_hover_quick_actions(ui, thumb_rect, card, resp.id, hovered, acts);
 
     let info_top = thumb_rect.bottom() + 12.0;
@@ -1117,7 +1132,23 @@ fn paint_home_card(
         Pos2::new(thumb_rect.left(), info_top),
         vec2(HOME_AVATAR_SIZE, HOME_AVATAR_SIZE),
     );
-    super::design::paint_initials_avatar(ui, av_rect, &card.channel);
+    paint_card_avatar(ui, av_rect, card, thumbs);
+    let mut ch_clicked = false;
+    if !card.channel_id.is_empty() {
+        let av_resp = ui.interact(av_rect, resp.id.with("home-av"), Sense::click());
+        if av_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if !card.channel.is_empty() {
+            av_resp.clone().on_hover_text(&card.channel);
+        }
+        if av_resp.clicked() {
+            acts.push(UiAction::OpenRemote(crate::api::RemoteTarget::Channel(
+                card.channel_id.clone(),
+            )));
+            ch_clicked = true;
+        }
+    }
 
     let show_dots = !card.unavailable && !card.id.is_empty();
     let dots_rect = Rect::from_min_size(
@@ -1175,15 +1206,32 @@ fn paint_home_card(
         title_color,
     );
     if !card.channel.is_empty() {
-        text_ui.add(
+        let ch_sense = if card.channel_id.is_empty() {
+            Sense::hover()
+        } else {
+            Sense::click()
+        };
+        let ch_resp = text_ui.add(
             egui::Label::new(
                 RichText::new(&card.channel)
                     .size(12.0)
                     .color(ui.visuals().weak_text_color()),
             )
             .truncate()
-            .selectable(false),
+            .selectable(false)
+            .sense(ch_sense),
         );
+        if !card.channel_id.is_empty() {
+            if ch_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if ch_resp.clicked() {
+                acts.push(UiAction::OpenRemote(crate::api::RemoteTarget::Channel(
+                    card.channel_id.clone(),
+                )));
+                ch_clicked = true;
+            }
+        }
     }
     if !card.meta.is_empty() {
         text_ui.add(
@@ -1202,7 +1250,7 @@ fn paint_home_card(
         open_card_menu(ui.ctx(), card, card_rect, p, "home");
         return None;
     }
-    if !qa_clicked && !dots_clicked && !card.unavailable && resp.clicked() {
+    if !qa_clicked && !dots_clicked && !ch_clicked && !card.unavailable && resp.clicked() {
         return Some(card_open_morph_action(card, card_ctx, thumb_rect));
     }
     None
@@ -1262,7 +1310,7 @@ fn paint_search_card(
     ui: &mut Ui,
     card: &VideoCard,
     card_ctx: &CardViewCtx<'_>,
-    thumbs: Option<&mut ThumbCache>,
+    mut thumbs: Option<&mut ThumbCache>,
     row_w: f32,
     acts: &mut Vec<UiAction>,
 ) -> Option<UiAction> {
@@ -1323,7 +1371,7 @@ fn paint_search_card(
     }
 
     let thumb_rect = Rect::from_min_size(card_rect.min + vec2(pad, pad), vec2(thumb_w, thumb_h));
-    paint_card_thumb(ui, thumb_rect, card, card_ctx, thumbs);
+    paint_card_thumb(ui, thumb_rect, card, card_ctx, thumbs.as_deref_mut());
     let qa_clicked = if narrow {
         false
     } else {
@@ -1405,21 +1453,39 @@ fn paint_search_card(
             .selectable(false),
         );
     }
+    let mut ch_clicked = false;
     if !card.channel.is_empty() {
         text_ui.add_space(if narrow { 1.0 } else { 3.0 });
         text_ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = if narrow { 5.0 } else { 7.0 };
-            let (av_rect, _) = ui.allocate_exact_size(vec2(av_sz, av_sz), Sense::hover());
-            super::design::paint_initials_avatar(ui, av_rect, &card.channel);
-            ui.add(
+            let av_sense = if card.channel_id.is_empty() {
+                Sense::hover()
+            } else {
+                Sense::click()
+            };
+            let (av_rect, av_resp) = ui.allocate_exact_size(vec2(av_sz, av_sz), av_sense);
+            paint_card_avatar(ui, av_rect, card, thumbs);
+            let ch_resp = ui.add(
                 egui::Label::new(
                     RichText::new(&card.channel)
                         .size(meta_sz)
                         .color(ui.visuals().weak_text_color()),
                 )
                 .truncate()
-                .selectable(false),
+                .selectable(false)
+                .sense(av_sense),
             );
+            if !card.channel_id.is_empty() {
+                if av_resp.hovered() || ch_resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if av_resp.clicked() || ch_resp.clicked() {
+                    acts.push(UiAction::OpenRemote(crate::api::RemoteTarget::Channel(
+                        card.channel_id.clone(),
+                    )));
+                    ch_clicked = true;
+                }
+            }
         });
     }
     if let Some(kind_tag) = if card.is_live {
@@ -1455,7 +1521,7 @@ fn paint_search_card(
         open_card_menu(ui.ctx(), card, card_rect, p, "search");
         return None;
     }
-    if !qa_clicked && !dots_clicked && !card.unavailable && resp.clicked() {
+    if !qa_clicked && !dots_clicked && !ch_clicked && !card.unavailable && resp.clicked() {
         return Some(card_open_morph_action(card, card_ctx, thumb_rect));
     }
     None
@@ -1824,6 +1890,7 @@ mod fp45d3_tests {
             title: "Rust Async Patterns Explained".to_owned(),
             channel: "Systems Lab".to_owned(),
             channel_id: "UC123456".to_owned(),
+            channel_avatar: String::new(),
             meta: "42K views · 3 days ago".to_owned(),
             duration: "12:34".to_owned(),
             thumbnail_url: format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
@@ -2234,5 +2301,94 @@ mod fp45d3_tests {
             acts.iter().any(|a| matches!(a, UiAction::ApplyChip(_))),
             "expected ApplyChip, got {acts:?}"
         );
+    }
+
+    #[test]
+    fn fp45d3_channel_click_opens_channel_on_home_and_search() {
+        for is_search in [false, true] {
+            let ctx = egui::Context::default();
+            super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+            let card = sample_card("chclk1");
+            let card_ctx = CardViewCtx::default();
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 520.0));
+            let mut scroll_y = 0.0;
+            let mut acts = Vec::new();
+            let mut run = |events, acts: &mut Vec<UiAction>| {
+                let mut o = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if is_search {
+                            search_results_scrolled(
+                                ui,
+                                "t-ch-s",
+                                std::slice::from_ref(&card),
+                                &card_ctx,
+                                &mut scroll_y,
+                                None,
+                                None,
+                                acts,
+                            );
+                        } else {
+                            home_grid_scrolled(
+                                ui,
+                                "t-ch-h",
+                                std::slice::from_ref(&card),
+                                &card_ctx,
+                                &mut scroll_y,
+                                None,
+                                None,
+                                acts,
+                            );
+                        }
+                    },
+                );
+                o.textures_delta.clear();
+                o
+            };
+            let o0 = run(vec![], &mut acts);
+            let ch_pos = o0
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text.contains("Systems Lab") => {
+                        Some(t.pos + vec2(8.0, 6.0))
+                    }
+                    _ => None,
+                })
+                .expect("channel label missing");
+            run(
+                vec![
+                    egui::Event::PointerMoved(ch_pos),
+                    egui::Event::PointerButton {
+                        pos: ch_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                &mut acts,
+            );
+            run(
+                vec![egui::Event::PointerButton {
+                    pos: ch_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                &mut acts,
+            );
+            let want = UiAction::OpenRemote(crate::api::RemoteTarget::Channel("UC123456".into()));
+            assert!(acts.contains(&want), "search={is_search}: got {acts:?}");
+            assert!(
+                !acts
+                    .iter()
+                    .any(|a| matches!(a, UiAction::OpenWatch(_) | UiAction::OpenWatchMorph { .. })),
+                "search={is_search}: channel click must not open Watch: {acts:?}"
+            );
+        }
     }
 }

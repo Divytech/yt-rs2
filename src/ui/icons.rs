@@ -31,6 +31,7 @@ pub enum Icon {
     Stop,
     PrevTrack,
     NextTrack,
+    Refresh,
 }
 
 impl Icon {
@@ -148,6 +149,7 @@ impl Icon {
             Self::Stop => &[&[(3, 3), (15, 3), (15, 15), (3, 15), (3, 3)]],
             Self::PrevTrack => &[&[(4, 3), (4, 15)], &[(14, 3), (5, 9), (14, 15), (14, 3)]],
             Self::NextTrack => &[&[(14, 3), (14, 15)], &[(4, 3), (13, 9), (4, 15), (4, 3)]],
+            Self::Refresh => &[&[(11, 2), (14, 5), (10, 6)]],
         }
     }
 
@@ -224,6 +226,18 @@ impl Icon {
                 Self::Settings => {
                     p.circle_stroke(pt((7, 5)), 2.5, stroke);
                     p.circle_stroke(pt((11, 13)), 2.5, stroke);
+                }
+                Self::Refresh => {
+                    let r = 5.8_f32;
+                    let start = -0.35_f32;
+                    let end = std::f32::consts::TAU - 1.25;
+                    let pts: Vec<_> = (0..=14)
+                        .map(|i| {
+                            let a = start + (end - start) * (i as f32 / 14.0);
+                            center + vec2(a.cos() * r, a.sin() * r)
+                        })
+                        .collect();
+                    p.add(egui::Shape::line(pts, stroke));
                 }
                 _ => {}
             }

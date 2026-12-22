@@ -24,6 +24,8 @@ pub struct NavBarProps<'a> {
     pub suggestions: &'a [String],
     pub focus_search: bool,
     pub always_on_top: bool,
+    pub can_refresh: bool,
+    pub loading: bool,
 }
 
 pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut Vec<UiAction>) {
@@ -50,9 +52,20 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
                     acts.push(UiAction::Forward);
                 }
                 let remaining = ui.available_width();
-                let field = (remaining - 221.0).clamp(72.0, 640.0);
-                let pad = ((remaining - field - 221.0) * 0.5).max(0.0);
+                let reserved = 259.0;
+                let field = (remaining - reserved).clamp(72.0, 640.0);
+                let pad = ((remaining - field - reserved) * 0.5).max(0.0);
                 ui.add_space(pad);
+                if Icon::Refresh.item(
+                    ui,
+                    tr!(phase6_refresh),
+                    32.0,
+                    false,
+                    false,
+                    p.can_refresh && !p.loading,
+                ) {
+                    acts.push(UiAction::RefreshBrowse);
+                }
                 search(ui, p, input, field, acts);
                 ui.add_space(pad);
                 ui.menu_button(if p.private_mode { "Private" } else { "Account" }, |ui| {

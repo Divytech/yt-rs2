@@ -179,6 +179,11 @@ impl YtApp {
                 suggestions: &self.suggestions,
                 focus_search: std::mem::take(&mut self.desktop.focus_search_requested),
                 always_on_top: self.desktop.always_on_top,
+                can_refresh: matches!(
+                    self.current_route(),
+                    Route::Feed(_) | Route::Search(_) | Route::Remote(_, _)
+                ),
+                loading: self.loading_list,
             };
             nav_bar(ui, &nav, &mut self.search_input, &mut acts);
         }

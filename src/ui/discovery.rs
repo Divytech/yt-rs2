@@ -218,24 +218,20 @@ pub fn browse_controls(
     loading: bool,
     acts: &mut Vec<UiAction>,
 ) {
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(!loading, egui::Button::new(tr!(phase6_refresh)))
-            .clicked()
-        {
-            acts.push(UiAction::RefreshBrowse);
-        }
-        if page.continuation.is_some()
-            && ui
-                .add_enabled(!loading, egui::Button::new(tr!(phase6_more)))
-                .clicked()
-        {
-            acts.push(UiAction::LoadMoreBrowse);
-        }
-        if loading {
-            ui.spinner();
-        }
-    });
+    if page.continuation.is_some() || loading {
+        ui.horizontal(|ui| {
+            if page.continuation.is_some()
+                && ui
+                    .add_enabled(!loading, egui::Button::new(tr!(phase6_more)))
+                    .clicked()
+            {
+                acts.push(UiAction::LoadMoreBrowse);
+            }
+            if loading {
+                ui.spinner();
+            }
+        });
+    }
     if !page.topic_chips.is_empty() {
         ui.horizontal_wrapped(|ui| {
             for chip in &page.topic_chips {
