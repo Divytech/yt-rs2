@@ -845,8 +845,8 @@ VERDICT: PASS
   - `Dependency & License Policy Audit` (`157506128797`): **success**.
   - `Build, Lint & Test (Windows x64)` (`157506129390`): **success** — `cargo fmt --check`, `cargo check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**`239 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.32s`**), `cargo build --release --locked` (3m 38s).
   - Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (Artifact ID `17530275782`, 7,135,078 bytes, SHA-256 `a852faa457980a45eee82d56acae70955af88db33e9d4cfdb7ea755d53bac623`).
-- **Pending manual verification:** Live Windows visual check of icon states (empty vs filled Like/Dislike/Save, Share arrow) and runtime verification of all 3 Share actions (`Copy link`, `Copy link at current time`, `Open in browser`) remain **PENDING** user testing.
+- **User manual verification (2026-12-22):** User manually tested on Windows and marked it **PASS**.
 
-**VERDICT: PASS** (code, Windows CI run `51016671986` with 239/239 tests, and artifact upload passed; live Windows manual check **PENDING**).
+**VERDICT: PASS** (code, Windows CI run `51016671986` with 239/239 tests, artifact upload, and user manual verification passed).
 
 

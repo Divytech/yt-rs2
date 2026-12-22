@@ -751,12 +751,9 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **Untouched by strict scope:** `Cargo.toml`/`Cargo.lock`, mini-players, fullscreen Watch, player controls, other pages. (Restored stale `select_stream_quality` → `load_stream_quality` at `src/app/actions.rs:600` to fix CI compilation.)
 - **Summary:** Replaced Watch-page Like, Dislike, Share, and Save labels with crisp `18×18` procedural vector icons (filled when liked/disliked/saved, outlined when inactive, `37×37` icon-only Share/Save, snug icon+count for Like/Dislike). Fixed all 3 Share popover actions on Windows via native Win32 `write_clipboard_text` (`CF_UNICODETEXT`) and `open_url_in_browser` (`ShellExecuteW`, HTTP/HTTPS validated) because `eframe` omits `clipboard`/`links`.
 - **Windows CI (`51016671986`, `https://github.com/Divytech/yt-rs2/actions/runs/51016671986`):** Audit + fmt + check + clippy + `cargo test --locked` (**239 passed; 0 failed**, 10.32s) + `cargo build --release --locked` (3m 38s). Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (ID `17530275782`, SHA-256 `a852faa457980a45eee82d56acae70955af88db33e9d4cfdb7ea755d53bac623`).
-- **Pending manual tests on Windows:**
-  1. Like/Dislike show empty/outlined icons when inactive and filled icons when active (plus counts beside them).
-  2. Save shows empty/outlined bookmark when unsaved and filled bookmark when saved (`Watch later` or `Favorites`); Share and Save are compact `37×37` icon-only buttons.
-  3. All 3 Share popover options work: `Copy link`, `Copy link at current time` (includes timestamp), and `Open in browser`.
+- **User manual verification (2026-12-22):** User manually tested on Windows and marked it **PASS** (icon states, compact Share/Save layout, and all 3 Share options).
 
-**VERDICT: PASS** (code and Windows CI run `51016671986` with 239/239 tests passed; live Windows manual verification **PENDING**).
+**VERDICT: PASS** (code, Windows CI run `51016671986` with 239/239 tests, and user manual verification passed).
 
 
 
