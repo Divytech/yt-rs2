@@ -869,5 +869,15 @@ VERDICT: PASS
 
 **VERDICT: PASS** (code, formatting, locked Clippy, 243/243 tests, Windows release build, and artifact upload passed; live Windows manual testing **PENDING** user verification).
 
+### FP4.5D.3 follow-up — Card channel avatars, clickable channels & header refresh icon (2026-12-22)
+- **Commit (`Divytech/yt-rs2`, `main`):** `20fc8e1c06573ea974540297d1488063841df6ea`.
+- **Changed files (7):** `src/api/models.rs` (`VideoCard::channel_avatar`, serde-default), `src/api/browse_parse.rs` (`extract_avatar_url` for `videoRenderer` & `lockupViewModel` + test), `src/ui/components.rs` (`paint_card_avatar` circular `ThumbCache` avatar with initials fallback, clickable avatar/channel opening `RemoteTarget::Channel` without opening Watch + test), `src/ui/icons.rs` (`Icon::Refresh`), `src/ui/shell.rs` (refresh icon immediately before search bar), `src/ui/discovery.rs` (removed text Refresh button from `browse_controls`), `src/app/runner.rs` (`can_refresh`/`loading` in `NavBarProps`).
+- **Workflow note:** `.github/workflows/windows-build.yml` was left unchanged because `actions/upload-artifact@v4` always serves GitHub Actions artifacts as a `.zip` archive at the platform level.
+- **Windows CI (`51043268361`, `https://github.com/Divytech/yt-rs2/actions/runs/51043268361`):** Audit + fmt + check + clippy (`-D warnings`) + `cargo test --locked` (**`245 passed; 0 failed`**, `10.02s`) + `cargo build --release --locked` passed. Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (ID `17540124772`, `7,155,240` bytes, SHA-256 `89fa282e4812e608979754093e2572ad8a09b112fef2ca4eebd29251ae21f8c6`).
+- **Pending manual check:** Verify real circular avatars, clicking avatar/channel name opens channel, header refresh icon before search bar.
+
+**VERDICT: PASS** (CI run `51043268361`, 245/245 tests, release build; live Windows retest **PENDING**).
+
+
 
 
