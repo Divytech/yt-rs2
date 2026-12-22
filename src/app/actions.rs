@@ -597,7 +597,7 @@ impl YtApp {
                     self.quick_recoveries = 0;
                     self.last_recovery_at = None;
                     let keep_pos = (self.status.time_pos > 1.0).then_some(self.status.time_pos);
-                    self.select_stream_quality(q, keep_pos);
+                    self.load_stream_quality(q, keep_pos, true, false);
                 }
                 UiAction::SaveAudioPreference => {
                     self.lib.audio_lang_pref = self.audio_lang.clone();
