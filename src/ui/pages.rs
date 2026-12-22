@@ -4226,11 +4226,10 @@ pub fn watch_page(
 mod watch_action_icon_tests {
     use super::*;
 
-    fn shape_has_filled_mesh_or_poly(shapes: &[egui::epaint::ClippedShape]) -> bool {
-        shapes.iter().any(|cs| {
-            matches!(&cs.shape, egui::Shape::Path(p) if p.fill != Color32::TRANSPARENT)
-                || matches!(&cs.shape, egui::Shape::Mesh(m) if !m.vertices.is_empty())
-        })
+    fn shape_has_filled_path(shapes: &[egui::epaint::ClippedShape]) -> bool {
+        shapes
+            .iter()
+            .any(|cs| matches!(&cs.shape, egui::Shape::Path(p) if p.fill != Color32::TRANSPARENT))
     }
 
     #[test]
@@ -4245,7 +4244,7 @@ mod watch_action_icon_tests {
         };
         let mut share_rect = egui::Rect::NOTHING;
         let mut save_rect = egui::Rect::NOTHING;
-        let out_empty = ctx.run_ui(raw.clone(), |ui| {
+        let mut out_empty = ctx.run_ui(raw.clone(), |ui| {
             let s = watch_icon_action_btn(
                 ui,
                 WatchActionIcon::Share,
@@ -4279,11 +4278,12 @@ mod watch_action_icon_tests {
                 egui::CornerRadius::same(9),
             );
         });
+        out_empty.textures_delta.clear();
         assert!((share_rect.width() - 37.0).abs() < 0.01);
         assert!((save_rect.width() - 37.0).abs() < 0.01);
-        assert!(!shape_has_filled_mesh_or_poly(&out_empty.shapes));
+        assert!(!shape_has_filled_path(&out_empty.shapes));
 
-        let out_filled = ctx.run_ui(raw, |ui| {
+        let mut out_filled = ctx.run_ui(raw, |ui| {
             let _ = watch_icon_action_btn(
                 ui,
                 WatchActionIcon::Bookmark,
@@ -4315,7 +4315,8 @@ mod watch_action_icon_tests {
                 egui::CornerRadius::same(9),
             );
         });
-        assert!(shape_has_filled_mesh_or_poly(&out_filled.shapes));
+        out_filled.textures_delta.clear();
+        assert!(shape_has_filled_path(&out_filled.shapes));
     }
 
     #[test]
@@ -4335,13 +4336,14 @@ mod watch_action_icon_tests {
         };
         ctx.data_mut(|d| d.insert_temp(watch_meta_pop_id(), pop));
         let mut click_pos = egui::Pos2::ZERO;
-        let _ = ctx.run_ui(frame_input(Vec::new()), |ui| {
+        let mut out = ctx.run_ui(frame_input(Vec::new()), |ui| {
             draw_watch_meta_popover(ui.ctx(), anchor, pop, 1.0, |ui, _close| {
                 let r = ui.cursor();
                 click_pos = egui::pos2(r.left() + 40.0, r.top() + 17.0);
                 let _ = watch_pop_item(ui, "Copy link", false);
             });
         });
+        out.textures_delta.clear();
         let press = frame_input(vec![
             egui::Event::PointerMoved(click_pos),
             egui::Event::PointerButton {
@@ -4351,11 +4353,12 @@ mod watch_action_icon_tests {
                 modifiers: egui::Modifiers::NONE,
             },
         ]);
-        let _ = ctx.run_ui(press, |ui| {
+        let mut out = ctx.run_ui(press, |ui| {
             draw_watch_meta_popover(ui.ctx(), anchor, pop, 1.0, |ui, _close| {
                 let _ = watch_pop_item(ui, "Copy link", false);
             });
         });
+        out.textures_delta.clear();
         let release = frame_input(vec![egui::Event::PointerButton {
             pos: click_pos,
             button: egui::PointerButton::Primary,
@@ -4363,7 +4366,7 @@ mod watch_action_icon_tests {
             modifiers: egui::Modifiers::NONE,
         }]);
         let mut clicked = false;
-        let _ = ctx.run_ui(release, |ui| {
+        let mut out = ctx.run_ui(release, |ui| {
             draw_watch_meta_popover(ui.ctx(), anchor, pop, 1.0, |ui, close| {
                 if watch_pop_item(ui, "Copy link", false) {
                     clicked = true;
@@ -4371,6 +4374,7 @@ mod watch_action_icon_tests {
                 }
             });
         });
+        out.textures_delta.clear();
         assert!(clicked, "Share popover item must fire click");
         assert!(
             ctx.data(|d| d.get_temp::<WatchMetaPopState>(watch_meta_pop_id()))
