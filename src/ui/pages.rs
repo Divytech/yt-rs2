@@ -3011,6 +3011,18 @@ fn draw_watch_meta_popover(
     }
 }
 
+/// Locks the Watch-page video stage height to the video's aspect ratio (16:9
+/// until dimensions are known), capped at `max_h` so resizing or theater mode
+/// never adds top/bottom black bars while preserving the video's ratio.
+pub(super) fn watch_stage_height(avail_w: f32, max_h: f32, video_w: i64, video_h: i64) -> f32 {
+    let aspect = if video_w > 0 && video_h > 0 {
+        video_w as f32 / video_h as f32
+    } else {
+        16.0 / 9.0
+    };
+    (avail_w / aspect).min(max_h).max(1.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn watch_page(
     ui: &mut Ui,
@@ -3072,12 +3084,15 @@ pub fn watch_page(
         .show(&mut main_ui, |ui| {
             let avail_w = (ui.available_width() - 8.0).max(320.0);
             let max_h = (ui.ctx().content_rect().height() - 210.0).clamp(320.0, 760.0);
-            let compact_h = (avail_w * 9.0 / 16.0).clamp(190.0, max_h);
-            let player_h = if props.status.height > props.status.width {
-                max_h
+            let (aspect_w, aspect_h) = if props.tex_id.is_some()
+                && (props.status.width <= 0 || props.status.height <= 0)
+                && let Some((rw, rh)) = props.fx.as_ref().and_then(|f| f.retained_size)
+            {
+                (rw, rh)
             } else {
-                compact_h + (max_h - compact_h) * theater_t
+                (props.status.width, props.status.height)
             };
+            let player_h = watch_stage_height(avail_w, max_h, aspect_w, aspect_h);
             let bar_h = if avail_w < 760.0 { 112.0 } else { 78.0 };
             let prev_alpha = ui
                 .ctx()

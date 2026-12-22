@@ -1595,4 +1595,41 @@ mod tests {
         let (_mem_hits, mem_misses, _, _) = thumbs.cache_hit_stats();
         assert!(mem_misses >= 1);
     }
+
+    #[test]
+    fn watch_stage_height_locks_aspect_without_letterboxing() {
+        use super::pages::watch_stage_height;
+
+        let cases = [
+            (811.0_f32, 520.0_f32, 1920_i64, 1080_i64),
+            (320.0, 320.0, 1920, 1080),
+            (1000.0, 700.0, 1920, 1080),
+            (811.0, 520.0, 2560, 1080),
+            (1540.0, 760.0, 1920, 1080),
+            (320.0, 600.0, 1080, 1920),
+            (811.0, 520.0, 1080, 1920),
+            (800.0, 520.0, 0, 0),
+        ];
+        for (avail_w, max_h, vw, vh) in cases {
+            let stage_h = watch_stage_height(avail_w, max_h, vw, vh);
+            assert!(stage_h >= 1.0 && stage_h <= max_h);
+            let draw = fit_aspect(vec2(avail_w, stage_h), vw, vh);
+            let expected_ratio = if vw > 0 && vh > 0 {
+                vw as f32 / vh as f32
+            } else {
+                16.0 / 9.0
+            };
+            assert!(
+                (draw.y - stage_h).abs() < 0.01,
+                "top/bottom bar for {vw}x{vh} in ({avail_w}, {max_h}): {draw:?} vs {stage_h}"
+            );
+            assert!(
+                ((draw.x / draw.y) - expected_ratio).abs() < 0.01,
+                "aspect drift for {vw}x{vh}: {draw:?} vs {expected_ratio}"
+            );
+        }
+        assert!((watch_stage_height(320.0, 320.0, 1920, 1080) - 180.0).abs() < 0.01);
+        assert!((watch_stage_height(1000.0, 700.0, 1920, 1080) - 562.5).abs() < 0.01);
+        assert!((watch_stage_height(811.0, 520.0, 2560, 1080) - 342.14).abs() < 0.01);
+    }
 }
