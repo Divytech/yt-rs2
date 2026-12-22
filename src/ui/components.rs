@@ -856,11 +856,7 @@ fn paint_quick_action_btn(
         p.line_segment([c + vec2(-6.5, 0.0), c + vec2(3.0, 0.0)], st);
         p.line_segment([c + vec2(-6.5, 4.0), c + vec2(-1.0, 4.0)], st);
         p.add(egui::Shape::convex_polygon(
-            vec![
-                c + vec2(1.8, 0.8),
-                c + vec2(6.8, 3.8),
-                c + vec2(1.8, 6.8),
-            ],
+            vec![c + vec2(1.8, 0.8), c + vec2(6.8, 3.8), c + vec2(1.8, 6.8)],
             fg,
             Stroke::NONE,
         ));
@@ -1129,7 +1125,13 @@ fn paint_home_card(
         vec2(29.0, 29.0),
     );
     let dots_clicked = if show_dots {
-        let dr = paint_dots_btn(ui, dots_rect, resp.id.with("home-dots"), &card.title, menu_open);
+        let dr = paint_dots_btn(
+            ui,
+            dots_rect,
+            resp.id.with("home-dots"),
+            &card.title,
+            menu_open,
+        );
         if dr.clicked() {
             open_card_menu(ui.ctx(), card, dr.rect, None, "home");
             true
@@ -1147,7 +1149,10 @@ fn paint_home_card(
     };
     let text_rect = Rect::from_min_max(
         Pos2::new(av_rect.right() + 9.0, info_top),
-        Pos2::new(copy_right.max(av_rect.right() + 40.0), card_rect.bottom() - 4.0),
+        Pos2::new(
+            copy_right.max(av_rect.right() + 40.0),
+            card_rect.bottom() - 4.0,
+        ),
     );
     let mut text_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1332,7 +1337,13 @@ fn paint_search_card(
         vec2(dots_sz, dots_sz),
     );
     let dots_clicked = if show_dots {
-        let dr = paint_dots_btn(ui, dots_rect, resp.id.with("srch-dots"), &card.title, menu_open);
+        let dr = paint_dots_btn(
+            ui,
+            dots_rect,
+            resp.id.with("srch-dots"),
+            &card.title,
+            menu_open,
+        );
         if dr.clicked() {
             open_card_menu(ui.ctx(), card, dr.rect, None, "search");
             true
@@ -1350,7 +1361,10 @@ fn paint_search_card(
     };
     let text_rect = Rect::from_min_max(
         Pos2::new(thumb_rect.right() + gap, card_rect.top() + pad + 2.0),
-        Pos2::new(copy_right.max(thumb_rect.right() + 60.0), card_rect.bottom() - pad),
+        Pos2::new(
+            copy_right.max(thumb_rect.right() + 60.0),
+            card_rect.bottom() - pad,
+        ),
     );
     let mut text_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1426,11 +1440,9 @@ fn paint_search_card(
         let tag_pad = vec2(6.0, 2.5);
         let (tr_rect, _) =
             text_ui.allocate_exact_size(tag_gal.size() + tag_pad * 2.0, Sense::hover());
-        text_ui.painter().rect_filled(
-            tr_rect,
-            CornerRadius::same(5),
-            ui.visuals().faint_bg_color,
-        );
+        text_ui
+            .painter()
+            .rect_filled(tr_rect, CornerRadius::same(5), ui.visuals().faint_bg_color);
         text_ui.painter().galley(
             tr_rect.min + tag_pad,
             tag_gal,
@@ -1912,8 +1924,14 @@ mod fp45d3_tests {
         let title_p = text_pos("Rust Async").expect("search title missing");
         let meta_p = text_pos("42K views").expect("search meta missing");
         let ch_p = text_pos("Systems Lab").expect("search channel missing");
-        assert!(title_p.y < meta_p.y, "title must precede meta: {title_p:?} vs {meta_p:?}");
-        assert!(meta_p.y < ch_p.y, "meta must precede channel: {meta_p:?} vs {ch_p:?}");
+        assert!(
+            title_p.y < meta_p.y,
+            "title must precede meta: {title_p:?} vs {meta_p:?}"
+        );
+        assert!(
+            meta_p.y < ch_p.y,
+            "meta must precede channel: {meta_p:?} vs {ch_p:?}"
+        );
 
         let av_circle = out
             .shapes
@@ -2171,7 +2189,9 @@ mod fp45d3_tests {
             &mut acts,
         );
         assert!(
-            acts.contains(&UiAction::FilterSearchParams(Some("EgIIAg%3D%3D".to_owned()))),
+            acts.contains(&UiAction::FilterSearchParams(Some(
+                "EgIIAg%3D%3D".to_owned()
+            ))),
             "expected FilterSearchParams, got {acts:?}"
         );
     }
