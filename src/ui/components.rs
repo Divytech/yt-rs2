@@ -1492,14 +1492,9 @@ pub fn search_results_scrolled(
             ui.spacing_mut().item_spacing.y = SEARCH_ROW_GAP;
             scroll.show_rows(ui, row_h, cards.len(), |ui, row_range| {
                 for card in &cards[row_range] {
-                    if let Some(act) = paint_search_card(
-                        ui,
-                        card,
-                        card_ctx,
-                        thumbs.as_deref_mut(),
-                        row_w,
-                        acts,
-                    ) {
+                    if let Some(act) =
+                        paint_search_card(ui, card, card_ctx, thumbs.as_deref_mut(), row_w, acts)
+                    {
                         acts.push(act);
                     }
                 }
