@@ -828,9 +828,9 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
     let popup_w = 288.0_f32.min((screen.width() - 20.0).max(190.0));
     let raw_x = anchor.right() - popup_w;
     let raw_y = anchor.bottom() + 9.0;
-    let pos_x = raw_x
-        .max(screen.left() + 8.0)
-        .min((screen.right() - popup_w - 8.0).max(screen.left() + 8.0));
+    let min_x = screen.left() + 8.0;
+    let max_x = (screen.right() - popup_w - 8.0).max(min_x);
+    let pos_x = raw_x.clamp(min_x, max_x);
     let pos_y = raw_y.max(screen.top() + 8.0) + (1.0 - enter_t) * 5.0;
     let max_h = (screen.bottom() - pos_y - 12.0).max(140.0);
 
@@ -1378,14 +1378,12 @@ fn search_box(
             }
         };
         let screen = ui.ctx().content_rect();
-        let pop_w = field_rect
-            .width()
-            .max(220.0)
-            .min((screen.width() - 16.0).max(160.0));
-        let pop_x = field_rect
-            .left()
-            .max(screen.left() + 8.0)
-            .min((screen.right() - pop_w - 8.0).max(screen.left() + 8.0));
+        let max_pop_w = (screen.width() - 16.0).max(160.0);
+        let min_pop_w = 220.0_f32.min(max_pop_w);
+        let pop_w = field_rect.width().clamp(min_pop_w, max_pop_w);
+        let min_x = screen.left() + 8.0;
+        let max_x = (screen.right() - pop_w - 8.0).max(min_x);
+        let pop_x = field_rect.left().clamp(min_x, max_x);
         let pop_y = field_rect.bottom() + 7.0 + (1.0 - enter_t) * 5.0;
         let max_h = 340.0_f32.min((screen.bottom() - pop_y - 12.0).max(120.0));
         let mut drawn_rect = Rect::NOTHING;
