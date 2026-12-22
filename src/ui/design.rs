@@ -13,6 +13,9 @@ pub const MORPH_CONTROLS_FADE_SECS: f32 = 0.08; // Destination controls fade-in 
 pub const MORPH_THUMB_XFADE_SECS: f32 = 0.10; // Thumbnail -> decoded frame crossfade (when required)
 /// Seekbar accent color used across Watch timeline and mini-players (`#FF0033`).
 pub const SEEKBAR_COLOR: Color32 = Color32::from_rgb(0xFF, 0x00, 0x33);
+/// Near-black translucent popup background shared by FP4.5D.3 Home/Search menus (`RGBA(8, 8, 8, 212)`).
+pub const MENU_BG: Color32 = Color32::from_rgba_unmultiplied(8, 8, 8, 212);
+pub const MENU_BORDER: Color32 = Color32::from_rgb(0x46, 0x51, 0x5D);
 
 pub fn install(ctx: &egui::Context, scheme: Scheme, reduced_motion: bool) {
     ctx.set_theme(match scheme {

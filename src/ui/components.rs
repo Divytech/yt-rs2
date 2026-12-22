@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::Duration;
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2,
@@ -30,7 +31,31 @@ impl Default for CardViewCtx<'_> {
     }
 }
 
-fn draw_duration_badge(ui: &Ui, thumb_rect: Rect, card: &VideoCard, watched: bool) {
+pub(super) const HOME_GAP_X: f32 = 17.0;
+pub(super) const HOME_GAP_Y: f32 = 21.0;
+pub(super) const HOME_THUMB_RADIUS: f32 = 10.0;
+pub(super) const HOME_CARD_RADIUS: f32 = 12.0;
+pub(super) const HOME_AVATAR_SIZE: f32 = 33.0;
+pub(super) const SEARCH_AVATAR_SIZE: f32 = 24.0;
+pub(super) const HOME_TITLE_SIZE: f32 = 14.0;
+pub(super) const SEARCH_TITLE_SIZE: f32 = 17.0;
+pub(super) const CARD_HOVER_SECS: f32 = 0.14;
+pub(super) const MENU_ENTER_SECS: f64 = 0.15;
+pub(super) const CONTENT_FADE_SECS: f32 = 0.18;
+pub(super) const SKELETON_SHIMMER_SECS: f64 = 1.2;
+const HOME_CARD_PAD: f32 = 6.0;
+const HOME_CARD_META: f32 = 96.0;
+const SEARCH_MAX_WIDTH: f32 = 1090.0;
+const SEARCH_ROW_GAP: f32 = 12.0;
+
+fn draw_duration_badge_styled(
+    ui: &Ui,
+    thumb_rect: Rect,
+    card: &VideoCard,
+    watched: bool,
+    inset: f32,
+    dur_radius: u8,
+) {
     let label = if card.is_live {
         "LIVE"
     } else if card.is_upcoming {
@@ -47,17 +72,17 @@ fn draw_duration_badge(ui: &Ui, thumb_rect: Rect, card: &VideoCard, watched: boo
         let galley = ui
             .painter()
             .layout_no_wrap(label.to_owned(), font, Color32::WHITE);
-        let pad = vec2(6.0, 2.0);
+        let pad = vec2(6.0, 2.5);
         let badge_size = galley.size() + pad * 2.0;
         let badge_rect =
-            Rect::from_min_size(thumb_rect.max - badge_size - vec2(6.0, 6.0), badge_size);
+            Rect::from_min_size(thumb_rect.max - badge_size - vec2(inset, inset), badge_size);
         let fill = if card.is_live {
-            Color32::from_rgb(185, 40, 40)
+            Color32::from_rgb(184, 31, 67)
         } else {
-            Color32::from_black_alpha(205)
+            Color32::from_rgba_unmultiplied(16, 20, 25, 223)
         };
         ui.painter()
-            .rect_filled(badge_rect, CornerRadius::same(4), fill);
+            .rect_filled(badge_rect, CornerRadius::same(dur_radius), fill);
         ui.painter()
             .galley(badge_rect.min + pad, galley, Color32::WHITE);
     }
@@ -72,16 +97,23 @@ fn draw_duration_badge(ui: &Ui, thumb_rect: Rect, card: &VideoCard, watched: boo
             let font = FontId::proportional(10.0);
             let galley =
                 ui.painter()
-                    .layout_no_wrap(top_txt.to_owned(), font, Color32::from_gray(235));
-            let pad = vec2(5.0, 1.5);
+                    .layout_no_wrap(top_txt.to_owned(), font, Color32::from_gray(238));
+            let pad = vec2(5.5, 2.0);
             let sz = galley.size() + pad * 2.0;
-            let r = Rect::from_min_size(thumb_rect.min + vec2(6.0, 6.0), sz);
+            let r = Rect::from_min_size(thumb_rect.min + vec2(inset, inset), sz);
+            ui.painter().rect_filled(
+                r,
+                CornerRadius::same(4),
+                Color32::from_rgba_unmultiplied(17, 23, 29, 221),
+            );
             ui.painter()
-                .rect_filled(r, CornerRadius::same(4), Color32::from_black_alpha(195));
-            ui.painter()
-                .galley(r.min + pad, galley, Color32::from_gray(235));
+                .galley(r.min + pad, galley, Color32::from_gray(238));
         }
     }
+}
+
+fn draw_duration_badge(ui: &Ui, thumb_rect: Rect, card: &VideoCard, watched: bool) {
+    draw_duration_badge_styled(ui, thumb_rect, card, watched, 6.0, 4);
 }
 
 fn paint_card_text(
@@ -136,6 +168,117 @@ fn paint_card_text(
     }
 }
 
+fn paint_card_menu_items(
+    ui: &mut Ui,
+    card: &VideoCard,
+    ctx: &CardViewCtx<'_>,
+    acts: &mut Vec<UiAction>,
+) -> bool {
+    let mut close = false;
+    for (label, next) in [
+        (tr!(phase6_play_next), true),
+        (tr!(library_add_to_queue), false),
+    ] {
+        if ui.button(label).clicked() {
+            acts.push(UiAction::EnqueueCard {
+                card: card.clone(),
+                next,
+            });
+            close = true;
+        }
+    }
+    if !card.channel_id.is_empty() && ui.button("Open Channel").clicked() {
+        acts.push(UiAction::OpenRemote(crate::api::RemoteTarget::Channel(
+            card.channel_id.clone(),
+        )));
+        close = true;
+    }
+    ui.separator();
+    for (label, kind) in [
+        (tr!(phase6_toggle_watch_later), CollectionKind::WatchLater),
+        (tr!(phase6_toggle_favorite), CollectionKind::Favorites),
+    ] {
+        if ui.button(label).clicked() {
+            acts.push(UiAction::SaveVideo {
+                card: card.clone(),
+                kind,
+            });
+            close = true;
+        }
+    }
+    let user_playlists: Vec<_> = ctx
+        .playlists
+        .iter()
+        .filter(|c| c.kind == CollectionKind::Playlist)
+        .collect();
+    if !user_playlists.is_empty() {
+        ui.menu_button(tr!(library_add_to_playlist), |ui| {
+            for pl in user_playlists {
+                if ui.button(&pl.name).clicked() {
+                    acts.push(UiAction::AddCardToPlaylist {
+                        collection_id: pl.id,
+                        card: card.clone(),
+                    });
+                    ui.close();
+                    close = true;
+                }
+            }
+        });
+    }
+    let is_watched = ctx.watched_ids.contains(&card.id);
+    let mark_label = if is_watched {
+        "Mark Unwatched"
+    } else {
+        "Mark Watched"
+    };
+    if ui.button(mark_label).clicked() {
+        acts.push(UiAction::MarkWatched {
+            card: card.clone(),
+            watched: !is_watched,
+        });
+        close = true;
+    }
+    ui.separator();
+    if ui.button(tr!(phase6_copy_link)).clicked() {
+        acts.push(UiAction::CopyVideoLink {
+            video_id: card.id.clone(),
+            start: None,
+        });
+        close = true;
+    }
+    if ui.button("Copy Title").clicked() {
+        acts.push(UiAction::CopyText(card.title.clone()));
+        close = true;
+    }
+    if ui.button("Copy Video ID").clicked() {
+        acts.push(UiAction::CopyText(card.id.clone()));
+        close = true;
+    }
+    if ui.button(tr!(phase6_open_browser)).clicked() {
+        acts.push(UiAction::OpenVideoInBrowser(card.id.clone()));
+        close = true;
+    }
+    ui.separator();
+    if ui.button("Hide Locally").clicked() {
+        acts.push(UiAction::HideVideoLocally(card.id.clone()));
+        close = true;
+    }
+    let blk_key = if !card.channel_id.is_empty() {
+        Some(card.channel_id.clone())
+    } else if !card.channel.trim().is_empty() {
+        Some(card.channel.trim().to_owned())
+    } else {
+        None
+    };
+    if let Some(ch_key) = blk_key
+        && ui.button("Block Channel Locally").clicked()
+    {
+        acts.push(UiAction::BlockChannel(ch_key));
+        close = true;
+    }
+    close
+}
+
 pub fn video_context_menu(
     response: &egui::Response,
     card: &VideoCard,
@@ -146,107 +289,187 @@ pub fn video_context_menu(
         return;
     }
     response.context_menu(|ui| {
-        for (label, next) in [
-            (tr!(phase6_play_next), true),
-            (tr!(library_add_to_queue), false),
-        ] {
-            if ui.button(label).clicked() {
-                acts.push(UiAction::EnqueueCard {
-                    card: card.clone(),
-                    next,
-                });
-                ui.close();
-            }
-        }
-        if !card.channel_id.is_empty() && ui.button("Open Channel").clicked() {
-            acts.push(UiAction::OpenRemote(crate::api::RemoteTarget::Channel(
-                card.channel_id.clone(),
-            )));
-            ui.close();
-        }
-        ui.separator();
-        for (label, kind) in [
-            (tr!(phase6_toggle_watch_later), CollectionKind::WatchLater),
-            (tr!(phase6_toggle_favorite), CollectionKind::Favorites),
-        ] {
-            if ui.button(label).clicked() {
-                acts.push(UiAction::SaveVideo {
-                    card: card.clone(),
-                    kind,
-                });
-                ui.close();
-            }
-        }
-        let user_playlists: Vec<_> = ctx
-            .playlists
-            .iter()
-            .filter(|c| c.kind == CollectionKind::Playlist)
-            .collect();
-        if !user_playlists.is_empty() {
-            ui.menu_button(tr!(library_add_to_playlist), |ui| {
-                for pl in user_playlists {
-                    if ui.button(&pl.name).clicked() {
-                        acts.push(UiAction::AddCardToPlaylist {
-                            collection_id: pl.id,
-                            card: card.clone(),
-                        });
-                        ui.close();
-                    }
-                }
-            });
-        }
-        let is_watched = ctx.watched_ids.contains(&card.id);
-        let mark_label = if is_watched {
-            "Mark Unwatched"
-        } else {
-            "Mark Watched"
-        };
-        if ui.button(mark_label).clicked() {
-            acts.push(UiAction::MarkWatched {
-                card: card.clone(),
-                watched: !is_watched,
-            });
-            ui.close();
-        }
-        ui.separator();
-        if ui.button(tr!(phase6_copy_link)).clicked() {
-            acts.push(UiAction::CopyVideoLink {
-                video_id: card.id.clone(),
-                start: None,
-            });
-            ui.close();
-        }
-        if ui.button("Copy Title").clicked() {
-            acts.push(UiAction::CopyText(card.title.clone()));
-            ui.close();
-        }
-        if ui.button("Copy Video ID").clicked() {
-            acts.push(UiAction::CopyText(card.id.clone()));
-            ui.close();
-        }
-        if ui.button(tr!(phase6_open_browser)).clicked() {
-            acts.push(UiAction::OpenVideoInBrowser(card.id.clone()));
-            ui.close();
-        }
-        ui.separator();
-        if ui.button("Hide Locally").clicked() {
-            acts.push(UiAction::HideVideoLocally(card.id.clone()));
-            ui.close();
-        }
-        let blk_key = if !card.channel_id.is_empty() {
-            Some(card.channel_id.clone())
-        } else if !card.channel.trim().is_empty() {
-            Some(card.channel.trim().to_owned())
-        } else {
-            None
-        };
-        if let Some(ch_key) = blk_key
-            && ui.button("Block Channel Locally").clicked()
-        {
-            acts.push(UiAction::BlockChannel(ch_key));
+        if paint_card_menu_items(ui, card, ctx, acts) {
             ui.close();
         }
     });
+}
+
+#[derive(Clone)]
+struct CardMenuState {
+    card: VideoCard,
+    anchor: Rect,
+    pointer_pos: Option<Pos2>,
+    opened_at: f64,
+    source: &'static str,
+}
+
+fn card_menu_id() -> egui::Id {
+    egui::Id::unique("fp45d3-card-action-menu-state")
+}
+
+fn open_card_menu(
+    ctx: &egui::Context,
+    card: &VideoCard,
+    anchor: Rect,
+    pointer_pos: Option<Pos2>,
+    source: &'static str,
+) {
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| {
+        let cur = d.get_temp::<CardMenuState>(card_menu_id());
+        // Clicking the same three-dot button again toggles the menu closed.
+        if pointer_pos.is_none()
+            && cur.is_some_and(|s| s.source == source && s.card.id == card.id && s.anchor == anchor)
+        {
+            d.remove::<CardMenuState>(card_menu_id());
+        } else {
+            d.insert_temp(
+                card_menu_id(),
+                CardMenuState {
+                    card: card.clone(),
+                    anchor,
+                    pointer_pos,
+                    opened_at: now,
+                    source,
+                },
+            );
+        }
+    });
+}
+
+fn card_menu_open_for(ctx: &egui::Context, source: &'static str, card_id: &str) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<CardMenuState>(card_menu_id())
+            .is_some_and(|s| s.source == source && s.card.id == card_id)
+    })
+}
+
+/// Renders the near-black (`RGB(8, 8, 8)`, alpha `212`) anchored/pointer context menu
+/// shared by FP4.5D.3 Home and Search cards outside `ScrollArea` clip bounds.
+pub fn draw_card_action_menu(
+    ctx: &egui::Context,
+    source: &'static str,
+    card_ctx: &CardViewCtx<'_>,
+    acts: &mut Vec<UiAction>,
+) {
+    let Some(state) = ctx.data(|d| d.get_temp::<CardMenuState>(card_menu_id())) else {
+        return;
+    };
+    if state.source != source {
+        return;
+    }
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.remove::<CardMenuState>(card_menu_id()));
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    let reduced = ctx.global_style().animation_time == 0.0;
+    let enter_t = if reduced {
+        1.0
+    } else {
+        let elapsed = (now - state.opened_at).max(0.0);
+        if elapsed < MENU_ENTER_SECS {
+            ctx.request_repaint();
+            super::design::ease_out_cubic((elapsed / MENU_ENTER_SECS) as f32)
+        } else {
+            1.0
+        }
+    };
+    let screen = ctx.content_rect();
+    let menu_w = 242.0_f32.min((screen.width() - 16.0).max(170.0));
+    let raw_x = state
+        .pointer_pos
+        .map_or(state.anchor.right() - menu_w, |p| p.x);
+    let raw_y = state
+        .pointer_pos
+        .map_or(state.anchor.bottom() + 5.0, |p| p.y);
+    let est_h = 340.0_f32.min((screen.height() - 22.0).max(160.0));
+    let pos_x = raw_x
+        .max(screen.left() + 8.0)
+        .min((screen.right() - menu_w - 8.0).max(screen.left() + 8.0));
+    let pos_y = raw_y
+        .max(screen.top() + 8.0)
+        .min((screen.bottom() - est_h - 8.0).max(screen.top() + 8.0))
+        + (1.0 - enter_t) * 5.0;
+    let fade = |c: Color32| {
+        if enter_t >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(enter_t)
+        }
+    };
+    let mut close_now = false;
+    let mut popup_rect = Rect::NOTHING;
+    let menu_style = {
+        let mut mv = (*ctx.style_of(egui::Theme::Dark)).clone();
+        mv.visuals.override_text_color = Some(Color32::from_rgb(230, 237, 243));
+        mv.visuals.window_fill = super::design::MENU_BG;
+        mv.visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+        mv.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        mv.visuals.widgets.hovered.bg_fill = Color32::from_white_alpha(24);
+        mv.visuals.widgets.hovered.weak_bg_fill = Color32::from_white_alpha(24);
+        mv.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+        mv.visuals.widgets.active.bg_fill = Color32::from_white_alpha(38);
+        mv.visuals.widgets.active.weak_bg_fill = Color32::from_white_alpha(38);
+        mv.visuals.widgets.active.bg_stroke = Stroke::NONE;
+        mv.visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+        mv.visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+        mv.visuals.window_stroke = Stroke::new(1.0, super::design::MENU_BORDER);
+        mv.spacing.button_padding = vec2(10.0, 6.0);
+        mv.spacing.item_spacing = vec2(4.0, 2.0);
+        std::sync::Arc::new(mv)
+    };
+
+    egui::Area::new(egui::Id::unique("fp45d3-card-action-menu-area"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(egui::pos2(pos_x, pos_y))
+        .show(ctx, |ui| {
+            ui.set_style(menu_style);
+            ui.set_width(menu_w);
+            if enter_t < 1.0 {
+                ui.multiply_opacity(enter_t);
+            }
+            let frame = egui::Frame::NONE
+                .fill(fade(super::design::MENU_BG))
+                .stroke(Stroke::new(1.0, fade(super::design::MENU_BORDER)))
+                .corner_radius(CornerRadius::same(10))
+                .shadow(egui::Shadow {
+                    offset: [0, 12],
+                    blur: 32,
+                    spread: 0,
+                    color: fade(Color32::from_black_alpha(160)),
+                })
+                .inner_margin(egui::Margin::symmetric(5, 5))
+                .show(ui, |ui| {
+                    ui.set_width(menu_w - 10.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("fp45d3-card-action-menu-scroll")
+                        .max_height((screen.height() - 24.0).max(150.0))
+                        .show(ui, |ui| {
+                            ui.with_layout(
+                                egui::Layout::top_down_justified(egui::Align::LEFT),
+                                |ui| {
+                                    if paint_card_menu_items(ui, &state.card, card_ctx, acts) {
+                                        close_now = true;
+                                    }
+                                },
+                            );
+                        });
+                });
+            popup_rect = frame.response.rect;
+        });
+    let outside = !egui::Popup::is_any_open(ctx)
+        && ctx.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer.press_origin().is_some_and(|p| {
+                    !popup_rect.contains(p)
+                        && (state.pointer_pos.is_some() || !state.anchor.contains(p))
+                })
+        });
+    if close_now || outside {
+        ctx.data_mut(|d| d.remove::<CardMenuState>(card_menu_id()));
+    }
 }
 
 fn card_click_action(card: &VideoCard, card_ctx: &CardViewCtx<'_>) -> UiAction {
@@ -459,6 +682,821 @@ pub fn video_grid_scrolled(
             });
         }
     });
+    *scroll_y = out.state.clamped_offset().y;
+}
+
+fn shimmer_color(ui: &Ui, base: Color32, phase: f32) -> Color32 {
+    if ui.style().animation_time == 0.0 {
+        return base;
+    }
+    let hi = ui.visuals().widgets.hovered.bg_fill;
+    let wave = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * wave * 0.65) as u8;
+    Color32::from_rgba_unmultiplied(
+        mix(base.r(), hi.r()),
+        mix(base.g(), hi.g()),
+        mix(base.b(), hi.b()),
+        base.a(),
+    )
+}
+
+fn shimmer_phase(ui: &Ui, offset: f32) -> f32 {
+    if ui.style().animation_time == 0.0 {
+        return 0.0;
+    }
+    let now = ui.input(|i| i.time);
+    ui.ctx().request_repaint_after(Duration::from_millis(33));
+    ((now / SKELETON_SHIMMER_SECS) as f32 + offset).fract()
+}
+
+fn home_grid_layout(ui: &Ui) -> (usize, f32) {
+    let avail = ui.available_width().max(240.0);
+    let cols = ((avail + HOME_GAP_X) / (238.0 + HOME_GAP_X))
+        .floor()
+        .clamp(1.0, 9.0) as usize;
+    let card_w = (avail - HOME_GAP_X * (cols - 1) as f32) / cols as f32;
+    (cols, card_w)
+}
+
+pub fn skeleton_home(ui: &mut Ui) {
+    let (cols, card_w) = home_grid_layout(ui);
+    let top = ui.cursor().min;
+    let thumb_w = (card_w - HOME_CARD_PAD * 2.0).max(80.0);
+    let thumb_h = (thumb_w * 9.0 / 16.0).round();
+    let card_h = thumb_h + HOME_CARD_META + HOME_CARD_PAD * 2.0;
+    let base = ui.visuals().faint_bg_color;
+    for row in 0..2 {
+        for col in 0..cols {
+            let origin = top
+                + vec2(
+                    col as f32 * (card_w + HOME_GAP_X) + HOME_CARD_PAD,
+                    row as f32 * (card_h + HOME_GAP_Y) + HOME_CARD_PAD,
+                );
+            let tile = Rect::from_min_size(origin, vec2(thumb_w, thumb_h));
+            if ui.is_rect_visible(tile) {
+                let p = shimmer_color(ui, base, shimmer_phase(ui, (col + row * 2) as f32 * 0.11));
+                ui.painter().rect_filled(tile, HOME_THUMB_RADIUS, p);
+                let av = Rect::from_min_size(
+                    tile.left_bottom() + vec2(0.0, 12.0),
+                    vec2(HOME_AVATAR_SIZE, HOME_AVATAR_SIZE),
+                );
+                ui.painter()
+                    .circle_filled(av.center(), HOME_AVATAR_SIZE * 0.5, p);
+                let lx = av.right() + 9.0;
+                let lw = (thumb_w - HOME_AVATAR_SIZE - 9.0).max(30.0);
+                for (dy, frac) in [(0.0, 0.96), (18.0, 0.7), (36.0, 0.5)] {
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(Pos2::new(lx, av.top() + dy), vec2(lw * frac, 11.0)),
+                        4,
+                        p,
+                    );
+                }
+            }
+        }
+    }
+}
+
+pub fn skeleton_search(ui: &mut Ui) {
+    let avail = ui.available_width().clamp(240.0, SEARCH_MAX_WIDTH);
+    let narrow = avail < 530.0;
+    let pad = if narrow { 5.0 } else { 8.0 };
+    let gap = if narrow { 9.0 } else { 16.0 };
+    let thumb_w = if narrow {
+        (avail * 0.43).clamp(125.0, 220.0)
+    } else {
+        (avail * 0.36).clamp(185.0, 340.0)
+    };
+    let thumb_h = (thumb_w * 9.0 / 16.0).round();
+    let row_h = (thumb_h + pad * 2.0).max(if narrow { 90.0 } else { 130.0 });
+    let top = ui.cursor().min;
+    let base = ui.visuals().faint_bg_color;
+    let av_sz = if narrow { 20.0 } else { SEARCH_AVATAR_SIZE };
+    for idx in 0..5 {
+        let origin = top + vec2(pad, idx as f32 * (row_h + SEARCH_ROW_GAP) + pad);
+        let tile = Rect::from_min_size(origin, vec2(thumb_w, thumb_h));
+        if ui.is_rect_visible(tile) {
+            let p = shimmer_color(ui, base, shimmer_phase(ui, idx as f32 * 0.14));
+            ui.painter().rect_filled(tile, HOME_THUMB_RADIUS, p);
+            let lx = tile.right() + gap;
+            let lw = (avail - thumb_w - gap - pad * 2.0).max(60.0);
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(lx, tile.top() + 4.0), vec2(lw * 0.85, 14.0)),
+                4,
+                p,
+            );
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(lx, tile.top() + 28.0), vec2(lw * 0.45, 10.0)),
+                4,
+                p,
+            );
+            let av_c = Pos2::new(lx + av_sz * 0.5, tile.top() + 58.0);
+            ui.painter().circle_filled(av_c, av_sz * 0.5, p);
+            ui.painter().rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(lx + av_sz + 7.0, av_c.y - 5.0),
+                    vec2((lw * 0.35).min(180.0), 10.0),
+                ),
+                4,
+                p,
+            );
+        }
+    }
+}
+
+fn paint_quick_action_btn(
+    ui: &mut Ui,
+    rect: Rect,
+    id: egui::Id,
+    alpha: f32,
+    tooltip: &str,
+    interactive: bool,
+    is_clock: bool,
+) -> bool {
+    let sense = if interactive {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let resp = ui.interact(rect, id, sense);
+    if interactive {
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
+    let fade = |c: Color32| {
+        if alpha >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(alpha)
+        }
+    };
+    let bg = if interactive && (resp.hovered() || resp.has_focus()) {
+        fade(Color32::from_rgb(137, 64, 92))
+    } else {
+        fade(Color32::from_rgba_unmultiplied(16, 22, 26, 221))
+    };
+    let p = ui.painter();
+    p.rect(
+        rect,
+        CornerRadius::same(7),
+        bg,
+        Stroke::new(1.0, fade(Color32::from_white_alpha(40))),
+        egui::StrokeKind::Inside,
+    );
+    let c = rect.center();
+    let fg = fade(Color32::WHITE);
+    let st = Stroke::new(1.5, fg);
+    if is_clock {
+        p.circle_stroke(c, 6.2, st);
+        p.line_segment([c + vec2(0.0, -3.5), c], st);
+        p.line_segment([c, c + vec2(2.8, 1.8)], st);
+    } else {
+        p.line_segment([c + vec2(-6.5, -4.0), c + vec2(3.0, -4.0)], st);
+        p.line_segment([c + vec2(-6.5, 0.0), c + vec2(3.0, 0.0)], st);
+        p.line_segment([c + vec2(-6.5, 4.0), c + vec2(-1.0, 4.0)], st);
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                c + vec2(1.8, 0.8),
+                c + vec2(6.8, 3.8),
+                c + vec2(1.8, 6.8),
+            ],
+            fg,
+            Stroke::NONE,
+        ));
+    }
+    interactive && resp.on_hover_text(tooltip).clicked()
+}
+
+fn paint_hover_quick_actions(
+    ui: &mut Ui,
+    thumb_rect: Rect,
+    card: &VideoCard,
+    card_id: egui::Id,
+    show_actions: bool,
+    acts: &mut Vec<UiAction>,
+) -> bool {
+    if card.unavailable || card.id.is_empty() {
+        return false;
+    }
+    let t = super::design::timed_bool(ui, card_id.with("qa-fade"), show_actions, CARD_HOVER_SECS);
+    if t <= 0.01 {
+        return false;
+    }
+    let slide = (1.0 - t) * -3.0;
+    let btn_sz = 32.0;
+    let wl_rect = Rect::from_min_size(
+        Pos2::new(
+            thumb_rect.right() - 7.0 - btn_sz,
+            thumb_rect.top() + 7.0 + slide,
+        ),
+        vec2(btn_sz, btn_sz),
+    );
+    let q_rect = Rect::from_min_size(
+        Pos2::new(wl_rect.left(), wl_rect.bottom() + 5.0),
+        vec2(btn_sz, btn_sz),
+    );
+    let mut hit = false;
+    if paint_quick_action_btn(
+        ui,
+        wl_rect,
+        card_id.with("qa-wl"),
+        t,
+        "Watch later",
+        show_actions,
+        true,
+    ) {
+        acts.push(UiAction::SaveVideo {
+            card: card.clone(),
+            kind: CollectionKind::WatchLater,
+        });
+        hit = true;
+    }
+    if paint_quick_action_btn(
+        ui,
+        q_rect,
+        card_id.with("qa-q"),
+        t,
+        "Add to queue",
+        show_actions,
+        false,
+    ) {
+        acts.push(UiAction::EnqueueCard {
+            card: card.clone(),
+            next: false,
+        });
+        hit = true;
+    }
+    hit
+}
+
+fn paint_dots_btn(
+    ui: &mut Ui,
+    rect: Rect,
+    id: egui::Id,
+    title: &str,
+    expanded: bool,
+) -> egui::Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            true,
+            expanded,
+            format!("More actions for {title}"),
+        )
+    });
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.hovered() || resp.has_focus() || expanded {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(6),
+            ui.visuals().widgets.hovered.bg_fill,
+        );
+    }
+    let col = if resp.hovered() || expanded {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let c = rect.center();
+    for dx in [-5.5_f32, 0.0, 5.5] {
+        ui.painter().circle_filled(c + vec2(dx, 0.0), 1.45, col);
+    }
+    resp.on_hover_text("More actions")
+}
+
+fn paint_card_thumb(
+    ui: &mut Ui,
+    thumb_rect: Rect,
+    card: &VideoCard,
+    card_ctx: &CardViewCtx<'_>,
+    thumbs: Option<&mut ThumbCache>,
+) {
+    let hide_thumb = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(egui::Id::unique("morph-hide-card-id")))
+        .is_some_and(|id| id == card.id);
+    if !card.unavailable
+        && !card.thumbnail_url.is_empty()
+        && !hide_thumb
+        && let Some(cache) = thumbs
+    {
+        cache.paint(ui, thumb_rect, &card.thumbnail_url, HOME_THUMB_RADIUS);
+    } else {
+        ui.painter().rect_filled(
+            thumb_rect,
+            CornerRadius::same(HOME_THUMB_RADIUS as u8),
+            ui.visuals().faint_bg_color,
+        );
+    }
+    if !card.unavailable {
+        ui.ctx().data_mut(|d| {
+            let key = egui::Id::unique("visible-card-rects");
+            let mut map = d
+                .get_temp::<std::collections::HashMap<String, Rect>>(key)
+                .unwrap_or_default();
+            map.insert(card.id.clone(), thumb_rect);
+            d.insert_temp(key, map);
+        });
+    }
+    draw_duration_badge_styled(
+        ui,
+        thumb_rect,
+        card,
+        card_ctx.watched_ids.contains(&card.id),
+        7.0,
+        5,
+    );
+}
+
+fn paint_clamped_title(
+    ui: &mut Ui,
+    text: &str,
+    size: f32,
+    line_h: f32,
+    max_width: f32,
+    color: Color32,
+) {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat {
+            font_id: FontId::proportional(size),
+            color,
+            line_height: Some(line_h),
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_width.max(30.0),
+        max_rows: 2,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    ui.add(egui::Label::new(job).selectable(false));
+}
+
+fn card_open_morph_action(
+    card: &VideoCard,
+    card_ctx: &CardViewCtx<'_>,
+    thumb_rect: Rect,
+) -> UiAction {
+    match card_click_action(card, card_ctx) {
+        UiAction::OpenWatch(id) if !card.thumbnail_url.is_empty() => UiAction::OpenWatchMorph {
+            id,
+            thumb_url: card.thumbnail_url.clone(),
+            from: thumb_rect,
+        },
+        act => act,
+    }
+}
+
+fn paint_home_card(
+    ui: &mut Ui,
+    card: &VideoCard,
+    card_ctx: &CardViewCtx<'_>,
+    thumbs: Option<&mut ThumbCache>,
+    card_w: f32,
+    acts: &mut Vec<UiAction>,
+) -> Option<UiAction> {
+    let thumb_w = (card_w - HOME_CARD_PAD * 2.0).max(80.0);
+    let thumb_h = (thumb_w * 9.0 / 16.0).round();
+    let card_h = thumb_h + HOME_CARD_META + HOME_CARD_PAD * 2.0;
+    let sense = if card.unavailable {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let (card_rect, resp) = ui.allocate_exact_size(vec2(card_w, card_h), sense);
+    if !ui.is_rect_visible(card_rect) {
+        return None;
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, !card.unavailable, &card.title)
+    });
+    let menu_open = card_menu_open_for(ui.ctx(), "home", &card.id);
+    let pointer_in = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|p| card_rect.contains(p));
+    let hovered = !card.unavailable && (resp.hovered() || pointer_in || resp.has_focus());
+    let hov_t = super::design::timed_bool(
+        ui,
+        resp.id.with("home-hov"),
+        hovered || menu_open,
+        CARD_HOVER_SECS,
+    );
+    if hov_t > 0.01 {
+        let bg = ui.visuals().window_fill.gamma_multiply(hov_t);
+        let stroke_col = if resp.has_focus() {
+            ui.visuals().selection.stroke.color
+        } else {
+            ui.visuals().window_stroke.color.gamma_multiply(hov_t)
+        };
+        ui.painter().rect(
+            card_rect,
+            CornerRadius::same(HOME_CARD_RADIUS as u8),
+            bg,
+            Stroke::new(if resp.has_focus() { 1.5 } else { 1.0 }, stroke_col),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if resp.has_focus() {
+        super::design::scroll_focused_into_view(ui, &resp);
+    }
+    if resp.hovered() && !card.unavailable {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let thumb_rect = Rect::from_min_size(
+        card_rect.min + vec2(HOME_CARD_PAD, HOME_CARD_PAD),
+        vec2(thumb_w, thumb_h),
+    );
+    paint_card_thumb(ui, thumb_rect, card, card_ctx, thumbs);
+    let qa_clicked = paint_hover_quick_actions(ui, thumb_rect, card, resp.id, hovered, acts);
+
+    let info_top = thumb_rect.bottom() + 12.0;
+    let av_rect = Rect::from_min_size(
+        Pos2::new(thumb_rect.left(), info_top),
+        vec2(HOME_AVATAR_SIZE, HOME_AVATAR_SIZE),
+    );
+    super::design::paint_initials_avatar(ui, av_rect, &card.channel);
+
+    let show_dots = !card.unavailable && !card.id.is_empty();
+    let dots_rect = Rect::from_min_size(
+        Pos2::new(thumb_rect.right() - 29.0, info_top - 2.0),
+        vec2(29.0, 29.0),
+    );
+    let dots_clicked = if show_dots {
+        let dr = paint_dots_btn(ui, dots_rect, resp.id.with("home-dots"), &card.title, menu_open);
+        if dr.clicked() {
+            open_card_menu(ui.ctx(), card, dr.rect, None, "home");
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    let copy_right = if show_dots {
+        dots_rect.left() - 4.0
+    } else {
+        thumb_rect.right()
+    };
+    let text_rect = Rect::from_min_max(
+        Pos2::new(av_rect.right() + 9.0, info_top),
+        Pos2::new(copy_right.max(av_rect.right() + 40.0), card_rect.bottom() - 4.0),
+    );
+    let mut text_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+    text_ui.spacing_mut().item_spacing.y = 3.0;
+    let title_color = if card.unavailable {
+        ui.visuals().weak_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    paint_clamped_title(
+        &mut text_ui,
+        &card.title,
+        HOME_TITLE_SIZE,
+        19.3,
+        text_rect.width(),
+        title_color,
+    );
+    if !card.channel.is_empty() {
+        text_ui.add(
+            egui::Label::new(
+                RichText::new(&card.channel)
+                    .size(12.0)
+                    .color(ui.visuals().weak_text_color()),
+            )
+            .truncate()
+            .selectable(false),
+        );
+    }
+    if !card.meta.is_empty() {
+        text_ui.add(
+            egui::Label::new(
+                RichText::new(&card.meta)
+                    .size(12.0)
+                    .color(ui.visuals().weak_text_color()),
+            )
+            .truncate()
+            .selectable(false),
+        );
+    }
+
+    if !card.unavailable && !card.id.is_empty() && resp.secondary_clicked() {
+        let p = ui.input(|i| i.pointer.interact_pos());
+        open_card_menu(ui.ctx(), card, card_rect, p, "home");
+        return None;
+    }
+    if !qa_clicked && !dots_clicked && !card.unavailable && resp.clicked() {
+        return Some(card_open_morph_action(card, card_ctx, thumb_rect));
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn home_grid_scrolled(
+    ui: &mut Ui,
+    id_salt: &str,
+    cards: &[VideoCard],
+    card_ctx: &CardViewCtx<'_>,
+    scroll_y: &mut f32,
+    pending_scroll_y: Option<f32>,
+    mut thumbs: Option<&mut ThumbCache>,
+    acts: &mut Vec<UiAction>,
+) {
+    let (cols, card_w) = home_grid_layout(ui);
+    let thumb_w = (card_w - HOME_CARD_PAD * 2.0).max(80.0);
+    let thumb_h = (thumb_w * 9.0 / 16.0).round();
+    let card_h = thumb_h + HOME_CARD_META + HOME_CARD_PAD * 2.0;
+    let total_rows = cards.len().div_ceil(cols);
+
+    let mut scroll = egui::ScrollArea::vertical().id_salt(id_salt);
+    if let Some(y) = pending_scroll_y {
+        scroll = scroll.vertical_scroll_offset(y.max(0.0));
+    }
+    let out = ui
+        .scope(|ui| {
+            ui.spacing_mut().item_spacing.y = HOME_GAP_Y;
+            scroll.show_rows(ui, card_h, total_rows, |ui, row_range| {
+                for r in row_range {
+                    let start = r * cols;
+                    let end = (start + cols).min(cards.len());
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = HOME_GAP_X;
+                        for card in &cards[start..end] {
+                            if let Some(act) = paint_home_card(
+                                ui,
+                                card,
+                                card_ctx,
+                                thumbs.as_deref_mut(),
+                                card_w,
+                                acts,
+                            ) {
+                                acts.push(act);
+                            }
+                        }
+                    });
+                }
+            })
+        })
+        .inner;
+    *scroll_y = out.state.clamped_offset().y;
+}
+
+fn paint_search_card(
+    ui: &mut Ui,
+    card: &VideoCard,
+    card_ctx: &CardViewCtx<'_>,
+    thumbs: Option<&mut ThumbCache>,
+    row_w: f32,
+    narrow: bool,
+    mid: bool,
+    acts: &mut Vec<UiAction>,
+) -> Option<UiAction> {
+    let pad = if narrow { 5.0 } else { 8.0 };
+    let gap = if narrow { 9.0 } else { 16.0 };
+    let thumb_w = if narrow {
+        (row_w * 0.43).clamp(125.0, 220.0)
+    } else {
+        (row_w * 0.36).clamp(185.0, 340.0)
+    };
+    let thumb_h = (thumb_w * 9.0 / 16.0).round();
+    let row_h = (thumb_h + pad * 2.0).max(if narrow { 90.0 } else { 130.0 });
+    let sense = if card.unavailable {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let (card_rect, resp) = ui.allocate_exact_size(vec2(row_w, row_h), sense);
+    if !ui.is_rect_visible(card_rect) {
+        return None;
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, !card.unavailable, &card.title)
+    });
+    let menu_open = card_menu_open_for(ui.ctx(), "search", &card.id);
+    let pointer_in = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|p| card_rect.contains(p));
+    let hovered = !card.unavailable && (resp.hovered() || pointer_in || resp.has_focus());
+    let hov_t = super::design::timed_bool(
+        ui,
+        resp.id.with("srch-hov"),
+        hovered || menu_open,
+        CARD_HOVER_SECS,
+    );
+    if hov_t > 0.01 {
+        let bg = ui.visuals().window_fill.gamma_multiply(hov_t);
+        let stroke_col = if resp.has_focus() {
+            ui.visuals().selection.stroke.color
+        } else {
+            ui.visuals().window_stroke.color.gamma_multiply(hov_t)
+        };
+        ui.painter().rect(
+            card_rect,
+            CornerRadius::same(HOME_CARD_RADIUS as u8),
+            bg,
+            Stroke::new(if resp.has_focus() { 1.5 } else { 1.0 }, stroke_col),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if resp.has_focus() {
+        super::design::scroll_focused_into_view(ui, &resp);
+    }
+    if resp.hovered() && !card.unavailable {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let thumb_rect = Rect::from_min_size(card_rect.min + vec2(pad, pad), vec2(thumb_w, thumb_h));
+    paint_card_thumb(ui, thumb_rect, card, card_ctx, thumbs);
+    let qa_clicked = if narrow {
+        false
+    } else {
+        paint_hover_quick_actions(ui, thumb_rect, card, resp.id, hovered, acts)
+    };
+
+    let show_dots = !card.unavailable && !card.id.is_empty();
+    let dots_sz = if narrow { 25.0 } else { 29.0 };
+    let dots_rect = Rect::from_min_size(
+        Pos2::new(card_rect.right() - pad - dots_sz, card_rect.top() + pad),
+        vec2(dots_sz, dots_sz),
+    );
+    let dots_clicked = if show_dots {
+        let dr = paint_dots_btn(ui, dots_rect, resp.id.with("srch-dots"), &card.title, menu_open);
+        if dr.clicked() {
+            open_card_menu(ui.ctx(), card, dr.rect, None, "search");
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    let copy_right = if show_dots {
+        dots_rect.left() - 6.0
+    } else {
+        card_rect.right() - pad
+    };
+    let text_rect = Rect::from_min_max(
+        Pos2::new(thumb_rect.right() + gap, card_rect.top() + pad + 2.0),
+        Pos2::new(copy_right.max(thumb_rect.right() + 60.0), card_rect.bottom() - pad),
+    );
+    let mut text_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+    text_ui.spacing_mut().item_spacing.y = if narrow { 3.0 } else { 6.0 };
+    let (title_sz, title_lh, meta_sz, av_sz) = if narrow {
+        (13.0, 17.5, 11.0, 20.0)
+    } else if mid {
+        (15.0, 20.5, 12.5, SEARCH_AVATAR_SIZE)
+    } else {
+        (SEARCH_TITLE_SIZE, 23.0, 13.0, SEARCH_AVATAR_SIZE)
+    };
+    let title_color = if card.unavailable {
+        ui.visuals().weak_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    // Exact FP4.5D.3 order: (1) Title, (2) Views & date, (3) Avatar + Channel name, (4) Description (if present).
+    paint_clamped_title(
+        &mut text_ui,
+        &card.title,
+        title_sz,
+        title_lh,
+        text_rect.width(),
+        title_color,
+    );
+    if !card.meta.is_empty() {
+        text_ui.add(
+            egui::Label::new(
+                RichText::new(&card.meta)
+                    .size(meta_sz)
+                    .color(ui.visuals().weak_text_color()),
+            )
+            .truncate()
+            .selectable(false),
+        );
+    }
+    if !card.channel.is_empty() {
+        text_ui.add_space(if narrow { 1.0 } else { 3.0 });
+        text_ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = if narrow { 5.0 } else { 7.0 };
+            let (av_rect, _) = ui.allocate_exact_size(vec2(av_sz, av_sz), Sense::hover());
+            super::design::paint_initials_avatar(ui, av_rect, &card.channel);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&card.channel)
+                        .size(meta_sz)
+                        .color(ui.visuals().weak_text_color()),
+                )
+                .truncate()
+                .selectable(false),
+            );
+        });
+    }
+    if let Some(kind_tag) = if card.is_live {
+        Some("Live")
+    } else if card.is_upcoming {
+        Some("Upcoming")
+    } else if card.is_short {
+        Some("Short")
+    } else {
+        None
+    } {
+        text_ui.add_space(2.0);
+        let tag_gal = text_ui.painter().layout_no_wrap(
+            kind_tag.to_owned(),
+            FontId::proportional(11.0),
+            ui.visuals().weak_text_color(),
+        );
+        let tag_pad = vec2(6.0, 2.5);
+        let (tr_rect, _) =
+            text_ui.allocate_exact_size(tag_gal.size() + tag_pad * 2.0, Sense::hover());
+        text_ui.painter().rect_filled(
+            tr_rect,
+            CornerRadius::same(5),
+            ui.visuals().faint_bg_color,
+        );
+        text_ui.painter().galley(
+            tr_rect.min + tag_pad,
+            tag_gal,
+            ui.visuals().weak_text_color(),
+        );
+    }
+
+    if !card.unavailable && !card.id.is_empty() && resp.secondary_clicked() {
+        let p = ui.input(|i| i.pointer.interact_pos());
+        open_card_menu(ui.ctx(), card, card_rect, p, "search");
+        return None;
+    }
+    if !qa_clicked && !dots_clicked && !card.unavailable && resp.clicked() {
+        return Some(card_open_morph_action(card, card_ctx, thumb_rect));
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn search_results_scrolled(
+    ui: &mut Ui,
+    id_salt: &str,
+    cards: &[VideoCard],
+    card_ctx: &CardViewCtx<'_>,
+    scroll_y: &mut f32,
+    pending_scroll_y: Option<f32>,
+    mut thumbs: Option<&mut ThumbCache>,
+    acts: &mut Vec<UiAction>,
+) {
+    let row_w = ui.available_width().clamp(240.0, SEARCH_MAX_WIDTH);
+    let narrow = row_w < 530.0;
+    let mid = row_w < 850.0;
+    let pad = if narrow { 5.0 } else { 8.0 };
+    let thumb_w = if narrow {
+        (row_w * 0.43).clamp(125.0, 220.0)
+    } else {
+        (row_w * 0.36).clamp(185.0, 340.0)
+    };
+    let thumb_h = (thumb_w * 9.0 / 16.0).round();
+    let row_h = (thumb_h + pad * 2.0).max(if narrow { 90.0 } else { 130.0 });
+
+    let mut scroll = egui::ScrollArea::vertical().id_salt(id_salt);
+    if let Some(y) = pending_scroll_y {
+        scroll = scroll.vertical_scroll_offset(y.max(0.0));
+    }
+    let out = ui
+        .scope(|ui| {
+            ui.spacing_mut().item_spacing.y = SEARCH_ROW_GAP;
+            scroll.show_rows(ui, row_h, cards.len(), |ui, row_range| {
+                for card in &cards[row_range] {
+                    if let Some(act) = paint_search_card(
+                        ui,
+                        card,
+                        card_ctx,
+                        thumbs.as_deref_mut(),
+                        row_w,
+                        narrow,
+                        mid,
+                        acts,
+                    ) {
+                        acts.push(act);
+                    }
+                }
+            })
+        })
+        .inner;
     *scroll_y = out.state.clamped_offset().y;
 }
 
@@ -769,4 +1807,372 @@ pub fn paint_rich_text_interactive(ui: &mut Ui, text: &str, acts: &mut Vec<UiAct
             }
         }
     });
+}
+
+#[cfg(test)]
+mod fp45d3_tests {
+    use super::*;
+    use crate::api::{SearchFilter, SearchGroup, SearchOption};
+
+    fn sample_card(id: &str) -> VideoCard {
+        VideoCard {
+            id: id.to_owned(),
+            title: "Rust Async Patterns Explained".to_owned(),
+            channel: "Systems Lab".to_owned(),
+            channel_id: "UC123456".to_owned(),
+            meta: "42K views · 3 days ago".to_owned(),
+            duration: "12:34".to_owned(),
+            thumbnail_url: format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
+            is_short: false,
+            is_live: false,
+            is_upcoming: false,
+            unavailable: false,
+        }
+    }
+
+    fn find_ak_rect(out: &egui::FullOutput, needle: &str) -> Option<Rect> {
+        let up = out.platform_output.accesskit_update.as_ref()?;
+        up.nodes.iter().find_map(|(_, node)| {
+            let label = node.label()?;
+            if label.contains(needle) {
+                let b = node.bounds()?;
+                Some(Rect::from_min_max(
+                    Pos2::new(b.x0 as f32, b.y0 as f32),
+                    Pos2::new(b.x1 as f32, b.y1 as f32),
+                ))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn has_menu_bg(out: &egui::FullOutput) -> bool {
+        let want = Color32::from_rgba_unmultiplied(8, 8, 8, 212);
+        out.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Rect(r) => r.fill == want,
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn fp45d3_design_tokens_exact() {
+        assert_eq!(HOME_THUMB_RADIUS, 10.0);
+        assert_eq!(HOME_CARD_RADIUS, 12.0);
+        assert_eq!(HOME_GAP_X, 17.0);
+        assert_eq!(HOME_GAP_Y, 21.0);
+        assert_eq!(HOME_AVATAR_SIZE, 33.0);
+        assert_eq!(SEARCH_AVATAR_SIZE, 24.0);
+        assert_eq!(HOME_TITLE_SIZE, 14.0);
+        assert_eq!(SEARCH_TITLE_SIZE, 17.0);
+        assert!((CARD_HOVER_SECS - 0.14).abs() < f32::EPSILON);
+        assert!((MENU_ENTER_SECS - 0.15).abs() < f64::EPSILON);
+        assert!((CONTENT_FADE_SECS - 0.18).abs() < f32::EPSILON);
+        assert!((SKELETON_SHIMMER_SECS - 1.2).abs() < f64::EPSILON);
+        assert_eq!(
+            super::super::design::MENU_BG,
+            Color32::from_rgba_unmultiplied(8, 8, 8, 212)
+        );
+    }
+
+    #[test]
+    fn fp45d3_search_card_metadata_order_and_click() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let card = sample_card("srch1");
+        let card_ctx = CardViewCtx::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 500.0));
+        let mut scroll_y = 0.0;
+        let mut acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                search_results_scrolled(
+                    ui,
+                    "t-search",
+                    std::slice::from_ref(&card),
+                    &card_ctx,
+                    &mut scroll_y,
+                    None,
+                    None,
+                    &mut acts,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let text_pos = |needle: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text.contains(needle) => Some(t.pos),
+                _ => None,
+            })
+        };
+        let title_p = text_pos("Rust Async").expect("search title missing");
+        let meta_p = text_pos("42K views").expect("search meta missing");
+        let ch_p = text_pos("Systems Lab").expect("search channel missing");
+        assert!(title_p.y < meta_p.y, "title must precede meta: {title_p:?} vs {meta_p:?}");
+        assert!(meta_p.y < ch_p.y, "meta must precede channel: {meta_p:?} vs {ch_p:?}");
+
+        let av_circle = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Circle(c) if (c.radius - SEARCH_AVATAR_SIZE * 0.5).abs() < 0.6 => {
+                    Some(c)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("24px search avatar circle missing");
+        assert!(
+            av_circle.center.x < ch_p.x,
+            "avatar must sit immediately before channel name"
+        );
+        assert!(
+            (av_circle.center.y - (ch_p.y + 8.0)).abs() < 12.0,
+            "avatar must align with channel row, not title ({:?} vs {:?})",
+            av_circle.center,
+            ch_p
+        );
+
+        let click_pos = Pos2::new(title_p.x + 12.0, title_p.y + 6.0);
+        let run_ev = |events| {
+            let mut o = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    search_results_scrolled(
+                        ui,
+                        "t-search",
+                        std::slice::from_ref(&card),
+                        &card_ctx,
+                        &mut scroll_y,
+                        None,
+                        None,
+                        &mut acts,
+                    );
+                },
+            );
+            o.textures_delta.clear();
+        };
+        run_ev(vec![
+            egui::Event::PointerMoved(click_pos),
+            egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        run_ev(vec![egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::OpenWatchMorph { id, .. } if id == "srch1")),
+            "expected OpenWatchMorph for srch1, got {acts:?}"
+        );
+    }
+
+    #[test]
+    fn fp45d3_home_dots_menu_near_black_and_action() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Light, true);
+        let card = sample_card("home1");
+        let card_ctx = CardViewCtx::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 620.0));
+        let mut scroll_y = 0.0;
+        let mut acts = Vec::new();
+        let run_home = |events, acts: &mut Vec<UiAction>| {
+            let mut o = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    home_grid_scrolled(
+                        ui,
+                        "t-home",
+                        std::slice::from_ref(&card),
+                        &card_ctx,
+                        &mut scroll_y,
+                        None,
+                        None,
+                        acts,
+                    );
+                    draw_card_action_menu(ui.ctx(), "home", &card_ctx, acts);
+                },
+            );
+            o.textures_delta.clear();
+            o
+        };
+        let o0 = run_home(vec![], &mut acts);
+        let dots_rect = find_ak_rect(&o0, "More actions for Rust Async").expect("dots missing");
+        let dp = dots_rect.center();
+        run_home(
+            vec![
+                egui::Event::PointerMoved(dp),
+                egui::Event::PointerButton {
+                    pos: dp,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut acts,
+        );
+        run_home(
+            vec![egui::Event::PointerButton {
+                pos: dp,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut acts,
+        );
+        assert!(
+            acts.is_empty(),
+            "opening dots menu must not open Watch: {acts:?}"
+        );
+        // Two warmup frames so egui::Area bounds settle before click.
+        let _ = run_home(vec![], &mut acts);
+        let o_open = run_home(vec![], &mut acts);
+        assert!(
+            has_menu_bg(&o_open),
+            "home menu must use RGBA(8,8,8,212) even in Light theme"
+        );
+        let item_rect = find_ak_rect(&o_open, "Copy Video ID").expect("Copy Video ID missing");
+        let ip = item_rect.center();
+        run_home(
+            vec![
+                egui::Event::PointerMoved(ip),
+                egui::Event::PointerButton {
+                    pos: ip,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut acts,
+        );
+        run_home(
+            vec![egui::Event::PointerButton {
+                pos: ip,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut acts,
+        );
+        assert!(
+            acts.contains(&UiAction::CopyText("home1".to_owned())),
+            "expected CopyText(home1), got {acts:?}"
+        );
+        assert!(!card_menu_open_for(&ctx, "home", "home1"));
+    }
+
+    #[test]
+    fn fp45d3_search_filter_popup_near_black_and_selects() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Light, true);
+        let groups = vec![SearchGroup {
+            title: "Upload date".to_owned(),
+            options: vec![SearchOption {
+                title: "Today".to_owned(),
+                params: Some("EgIIAg%3D%3D".to_owned()),
+                selected: false,
+            }],
+        }];
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 540.0));
+        let mut acts = Vec::new();
+        let run_f = |events, acts: &mut Vec<UiAction>| {
+            let mut o = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::discovery::search_filter(
+                        ui,
+                        SearchFilter::All,
+                        false,
+                        &groups,
+                        &[],
+                        acts,
+                    );
+                },
+            );
+            o.textures_delta.clear();
+            o
+        };
+        let o0 = run_f(vec![], &mut acts);
+        let trig = find_ak_rect(&o0, tr!(phase6_search_filters)).expect("filters trigger missing");
+        let tp = trig.center();
+        run_f(
+            vec![
+                egui::Event::PointerMoved(tp),
+                egui::Event::PointerButton {
+                    pos: tp,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut acts,
+        );
+        run_f(
+            vec![egui::Event::PointerButton {
+                pos: tp,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut acts,
+        );
+        let _ = run_f(vec![], &mut acts);
+        let o_open = run_f(vec![], &mut acts);
+        assert!(
+            has_menu_bg(&o_open),
+            "search filter popup must use RGBA(8,8,8,212)"
+        );
+        let opt = find_ak_rect(&o_open, "Today").expect("Today option missing");
+        let op = opt.center();
+        run_f(
+            vec![
+                egui::Event::PointerMoved(op),
+                egui::Event::PointerButton {
+                    pos: op,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut acts,
+        );
+        run_f(
+            vec![egui::Event::PointerButton {
+                pos: op,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut acts,
+        );
+        assert!(
+            acts.contains(&UiAction::FilterSearchParams(Some("EgIIAg%3D%3D".to_owned()))),
+            "expected FilterSearchParams, got {acts:?}"
+        );
+    }
 }

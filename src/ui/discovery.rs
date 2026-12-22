@@ -277,6 +277,35 @@ pub fn browse_controls(
     }
 }
 
+fn search_chip_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let text_color = if selected {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let fill = if selected {
+        ui.visuals().selection.bg_fill
+    } else {
+        ui.visuals().faint_bg_color
+    };
+    let stroke = if selected {
+        ui.visuals().selection.stroke
+    } else {
+        ui.visuals().window_stroke
+    };
+    let resp = ui.add(
+        egui::Button::new(egui::RichText::new(label).size(12.5).color(text_color))
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(egui::CornerRadius::same(8))
+            .min_size(egui::vec2(0.0, 34.0)),
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 pub fn search_filter(
     ui: &mut egui::Ui,
     selected: SearchFilter,
@@ -285,7 +314,11 @@ pub fn search_filter(
     chips: &[ChipOption],
     acts: &mut Vec<UiAction>,
 ) {
+    let popup_state_id = egui::Id::unique("fp45d3-search-filter-popup-open");
+    let mut toggle_rect = egui::Rect::NOTHING;
+
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
         for filter in SearchFilter::ALL {
             let label = match filter {
                 SearchFilter::All => tr!(phase6_all),
@@ -294,40 +327,189 @@ pub fn search_filter(
                 SearchFilter::Playlists => tr!(library_playlists),
                 SearchFilter::Live => tr!(phase6_live),
             };
-            if ui
-                .selectable_label(filter == selected && !advanced, label)
-                .clicked()
-                && (filter != selected || advanced)
-            {
+            let is_sel = filter == selected && !advanced;
+            if search_chip_button(ui, label, is_sel).clicked() && (filter != selected || advanced) {
                 acts.push(UiAction::FilterSearch(filter));
             }
         }
         for chip in chips {
             if chip.search_params.is_some()
-                && ui.selectable_label(chip.selected, &chip.title).clicked()
+                && search_chip_button(ui, &chip.title, chip.selected).clicked()
             {
                 acts.push(UiAction::ApplyChip(chip.clone()));
             }
         }
         if !groups.is_empty() {
-            ui.menu_button(tr!(phase6_search_filters), |ui| {
-                for group in groups {
-                    if !group.title.is_empty() {
-                        ui.strong(&group.title);
+            let open_at = ui.ctx().data(|d| d.get_temp::<f64>(popup_state_id));
+            let is_open = open_at.is_some();
+            let resp = search_chip_button(
+                ui,
+                &format!("{} ▾", tr!(phase6_search_filters)),
+                is_open || advanced,
+            );
+            toggle_rect = resp.rect;
+            if resp.clicked() {
+                let now = ui.input(|i| i.time);
+                ui.ctx().data_mut(|d| {
+                    if is_open {
+                        d.remove::<f64>(popup_state_id);
+                    } else {
+                        d.insert_temp(popup_state_id, now);
                     }
-                    for option in &group.options {
-                        if ui
-                            .selectable_label(option.selected, &option.title)
-                            .clicked()
-                        {
-                            acts.push(UiAction::FilterSearchParams(option.params.clone()));
-                            ui.close();
-                        }
-                    }
-                }
-            });
+                });
+            }
         }
     });
+
+    if groups.is_empty() {
+        ui.ctx().data_mut(|d| d.remove::<f64>(popup_state_id));
+        return;
+    }
+    let Some(opened_at) = ui.ctx().data(|d| d.get_temp::<f64>(popup_state_id)) else {
+        return;
+    };
+    let ctx = ui.ctx().clone();
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.remove::<f64>(popup_state_id));
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    let reduced = ctx.global_style().animation_time == 0.0;
+    let enter_t = if reduced {
+        1.0
+    } else {
+        let elapsed = (now - opened_at).max(0.0);
+        if elapsed < super::components::MENU_ENTER_SECS {
+            ctx.request_repaint();
+            super::design::ease_out_cubic((elapsed / super::components::MENU_ENTER_SECS) as f32)
+        } else {
+            1.0
+        }
+    };
+    let fade = |c: egui::Color32| {
+        if enter_t >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(enter_t)
+        }
+    };
+    let screen = ctx.content_rect();
+    let popup_w = 270.0_f32.min((screen.width() - 16.0).max(180.0));
+    let raw_x = toggle_rect.left();
+    let raw_y = toggle_rect.bottom() + 6.0;
+    let est_h = 340.0_f32.min((screen.height() - 24.0).max(160.0));
+    let pos_x = raw_x
+        .max(screen.left() + 8.0)
+        .min((screen.right() - popup_w - 8.0).max(screen.left() + 8.0));
+    let pos_y = raw_y
+        .max(screen.top() + 8.0)
+        .min((screen.bottom() - est_h - 8.0).max(screen.top() + 8.0))
+        + (1.0 - enter_t) * 5.0;
+
+    let menu_style = {
+        let mut mv = (*ctx.style_of(egui::Theme::Dark)).clone();
+        mv.visuals.override_text_color = Some(egui::Color32::from_rgb(230, 237, 243));
+        mv.visuals.window_fill = super::design::MENU_BG;
+        mv.visuals.window_stroke = egui::Stroke::new(1.0, super::design::MENU_BORDER);
+        mv.visuals.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+        mv.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+        mv.visuals.widgets.hovered.bg_fill = egui::Color32::from_white_alpha(24);
+        mv.visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_white_alpha(24);
+        mv.visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+        mv.visuals.widgets.active.bg_fill = egui::Color32::from_white_alpha(38);
+        mv.visuals.widgets.active.weak_bg_fill = egui::Color32::from_white_alpha(38);
+        mv.visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
+        mv.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
+        mv.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
+        mv.spacing.button_padding = egui::vec2(10.0, 5.0);
+        mv.spacing.item_spacing = egui::vec2(4.0, 2.0);
+        std::sync::Arc::new(mv)
+    };
+    let mut close_now = false;
+    let mut popup_rect = egui::Rect::NOTHING;
+    egui::Area::new(egui::Id::unique("fp45d3-search-filter-popup-area"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(egui::pos2(pos_x, pos_y))
+        .show(&ctx, |ui| {
+            ui.set_style(menu_style);
+            ui.set_width(popup_w);
+            if enter_t < 1.0 {
+                ui.multiply_opacity(enter_t);
+            }
+            let frame = egui::Frame::NONE
+                .fill(fade(super::design::MENU_BG))
+                .stroke(egui::Stroke::new(1.0, fade(super::design::MENU_BORDER)))
+                .corner_radius(egui::CornerRadius::same(12))
+                .shadow(egui::Shadow {
+                    offset: [0, 12],
+                    blur: 32,
+                    spread: 0,
+                    color: fade(egui::Color32::from_black_alpha(160)),
+                })
+                .inner_margin(egui::Margin::symmetric(8, 8))
+                .show(ui, |ui| {
+                    ui.set_width(popup_w - 16.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("fp45d3-search-filter-popup-scroll")
+                        .max_height((screen.height() - 32.0).max(150.0))
+                        .show(ui, |ui| {
+                            ui.with_layout(
+                                egui::Layout::top_down_justified(egui::Align::LEFT),
+                                |ui| {
+                                    for (gi, group) in groups.iter().enumerate() {
+                                        if gi > 0 {
+                                            ui.separator();
+                                        }
+                                        if !group.title.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(&group.title)
+                                                    .size(11.5)
+                                                    .strong()
+                                                    .color(egui::Color32::from_rgb(175, 184, 193)),
+                                            );
+                                        }
+                                        for option in &group.options {
+                                            let row_fill = if option.selected {
+                                                egui::Color32::from_white_alpha(28)
+                                            } else {
+                                                egui::Color32::TRANSPARENT
+                                            };
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new(&option.title)
+                                                            .size(13.0)
+                                                            .color(egui::Color32::from_rgb(
+                                                                230, 237, 243,
+                                                            )),
+                                                    )
+                                                    .fill(row_fill)
+                                                    .corner_radius(egui::CornerRadius::same(6)),
+                                                )
+                                                .clicked()
+                                            {
+                                                acts.push(UiAction::FilterSearchParams(
+                                                    option.params.clone(),
+                                                ));
+                                                close_now = true;
+                                            }
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                });
+            popup_rect = frame.response.rect;
+        });
+    let outside = ctx.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .press_origin()
+                .is_some_and(|p| !popup_rect.contains(p) && !toggle_rect.contains(p))
+    });
+    if close_now || outside {
+        ctx.data_mut(|d| d.remove::<f64>(popup_state_id));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

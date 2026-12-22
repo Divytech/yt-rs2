@@ -18,8 +18,10 @@ use crate::streams::quality::{AudioTrackChoice, QualityMode};
 use crate::thumbs::ThumbCache;
 
 use super::components::{
-    CardViewCtx, chapters_bar_with_source, paint_caption_overlay_styled,
-    paint_rich_text_interactive, related_list_scrolled, video_grid_scrolled,
+    CONTENT_FADE_SECS, CardViewCtx, chapters_bar_with_source, draw_card_action_menu,
+    home_grid_scrolled, paint_caption_overlay_styled, paint_rich_text_interactive,
+    related_list_scrolled, search_results_scrolled, skeleton_home, skeleton_search,
+    video_grid_scrolled,
 };
 use super::controls::{RepliesView, comments_section, watch_overlay_controls};
 use super::helpers::{UiAction, WatchControls, fit_aspect, fmt_time};
@@ -2254,7 +2256,43 @@ pub fn feed_page(
                     .color(ui.visuals().weak_text_color()),
             );
         }
-        if loading && cards.is_empty() {
+        if tab == BrowseTab::Home {
+            if loading && cards.is_empty() {
+                skeleton_home(ui);
+            } else if cards.is_empty() {
+                egui::Frame::NONE
+                    .fill(ui.visuals().faint_bg_color)
+                    .stroke(ui.visuals().window_stroke)
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(20, 18))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("No videos to show").size(16.0).strong());
+                        ui.add_space(3.0);
+                        ui.weak("Check your filters or refresh this feed.");
+                    });
+            } else {
+                // Fade the first real cards in over 180ms; instant under reduced motion.
+                let a = super::design::timed_appear(
+                    ui,
+                    egui::Id::unique("feed-content-appear"),
+                    CONTENT_FADE_SECS,
+                );
+                if a < 1.0 {
+                    ui.set_opacity(a);
+                }
+                home_grid_scrolled(
+                    ui,
+                    "feed-grid",
+                    cards,
+                    card_ctx,
+                    scroll_y,
+                    pending_scroll_y,
+                    Some(thumbs),
+                    acts,
+                );
+                draw_card_action_menu(ui.ctx(), "home", card_ctx, acts);
+            }
+        } else if loading && cards.is_empty() {
             super::components::skeleton(ui);
         } else if cards.is_empty() {
             ui.heading("No videos to show");
@@ -2299,15 +2337,20 @@ pub fn search_page(
 ) {
     ui.label(
         RichText::new(format!("Search: {}", props.query))
-            .size(15.0)
+            .size(20.0)
             .strong(),
     );
     if let Some(note) = props.offline_note {
-        ui.label(
-            RichText::new(note)
-                .size(12.0)
-                .color(ui.visuals().warn_fg_color),
-        );
+        ui.add_space(4.0);
+        let warn = ui.visuals().warn_fg_color;
+        egui::Frame::NONE
+            .fill(warn.gamma_multiply(0.10))
+            .stroke(Stroke::new(1.0, warn.gamma_multiply(0.35)))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.label(RichText::new(note).size(12.5).color(warn));
+            });
     }
     if !props.recent_searches.is_empty() {
         let q_low = props.query.to_ascii_lowercase();
@@ -2321,41 +2364,75 @@ pub fn search_page(
             .take(6)
             .collect();
         if !chips.is_empty() {
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 ui.label(
                     RichText::new("Local recent:")
                         .size(11.5)
                         .color(ui.visuals().weak_text_color()),
                 );
                 for s in chips {
-                    if ui.small_button(&s.query).clicked() {
-                        acts.push(UiAction::SubmitSearch(s.query.clone()));
-                    }
-                    if ui
-                        .small_button(tr!(library_x))
-                        .on_hover_text(tr!(library_remove_search_entry))
-                        .clicked()
-                    {
-                        acts.push(UiAction::DeleteSearchEntry(s.query.clone()));
-                    }
+                    egui::Frame::NONE
+                        .fill(ui.visuals().faint_bg_color)
+                        .stroke(ui.visuals().window_stroke)
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(&s.query).size(12.0))
+                                        .frame(false),
+                                )
+                                .clicked()
+                            {
+                                acts.push(UiAction::SubmitSearch(s.query.clone()));
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(tr!(library_x))
+                                            .size(11.0)
+                                            .color(ui.visuals().weak_text_color()),
+                                    )
+                                    .frame(false),
+                                )
+                                .on_hover_text(tr!(library_remove_search_entry))
+                                .clicked()
+                            {
+                                acts.push(UiAction::DeleteSearchEntry(s.query.clone()));
+                            }
+                        });
                 }
             });
         }
     }
-    ui.add_space(6.0);
+    ui.add_space(8.0);
     if props.loading && props.cards.is_empty() {
-        super::components::skeleton(ui);
+        skeleton_search(ui);
     } else if props.cards.is_empty() {
-        ui.heading("No matching videos");
-        ui.weak("Try another phrase or clear your filters.");
+        egui::Frame::NONE
+            .fill(ui.visuals().faint_bg_color)
+            .stroke(ui.visuals().window_stroke)
+            .corner_radius(egui::CornerRadius::same(12))
+            .inner_margin(egui::Margin::symmetric(20, 18))
+            .show(ui, |ui| {
+                ui.label(RichText::new("No matching videos").size(16.0).strong());
+                ui.add_space(3.0);
+                ui.weak("Try another phrase or clear your filters.");
+            });
     } else {
-        // Fade the first results in after the skeleton; instant under reduced
-        // motion.
-        let a = super::design::appear(ui, egui::Id::unique("search-content-appear"));
+        // Fade the first results in over 180ms; instant under reduced motion.
+        let a = super::design::timed_appear(
+            ui,
+            egui::Id::unique("search-content-appear"),
+            CONTENT_FADE_SECS,
+        );
         if a < 1.0 {
             ui.set_opacity(a);
         }
-        video_grid_scrolled(
+        search_results_scrolled(
             ui,
             "search-grid",
             props.cards,
@@ -2365,6 +2442,7 @@ pub fn search_page(
             Some(thumbs),
             acts,
         );
+        draw_card_action_menu(ui.ctx(), "search", props.card_ctx, acts);
     }
 }
 
