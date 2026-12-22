@@ -1264,10 +1264,10 @@ fn paint_search_card(
     card_ctx: &CardViewCtx<'_>,
     thumbs: Option<&mut ThumbCache>,
     row_w: f32,
-    narrow: bool,
-    mid: bool,
     acts: &mut Vec<UiAction>,
 ) -> Option<UiAction> {
+    let narrow = row_w < 530.0;
+    let mid = row_w < 850.0;
     let pad = if narrow { 5.0 } else { 8.0 };
     let gap = if narrow { 9.0 } else { 16.0 };
     let thumb_w = if narrow {
@@ -1474,7 +1474,6 @@ pub fn search_results_scrolled(
 ) {
     let row_w = ui.available_width().clamp(240.0, SEARCH_MAX_WIDTH);
     let narrow = row_w < 530.0;
-    let mid = row_w < 850.0;
     let pad = if narrow { 5.0 } else { 8.0 };
     let thumb_w = if narrow {
         (row_w * 0.43).clamp(125.0, 220.0)
@@ -1499,8 +1498,6 @@ pub fn search_results_scrolled(
                         card_ctx,
                         thumbs.as_deref_mut(),
                         row_w,
-                        narrow,
-                        mid,
                         acts,
                     ) {
                         acts.push(act);
