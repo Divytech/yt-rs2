@@ -780,3 +780,65 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **User manual verification (2026-12-22):** User manually tested on Windows and marked FP4.5D.4 **PASS**.
 
 **VERDICT: PASS** (Windows CI run `51074710549` green including fmt, check, Clippy, tests, release build, CLI smoke test, and artifact upload; user manual verification **PASS**).
+
+## FP4.5D.5 handoff — Channel page redesign (2026-12-22)
+
+- **Base HEAD (`Divytech/yt-rs2`, `main`):** `4d235a8f5d8b028fec6791ec0b4528f461def4a1` (clean at preflight; uncommitted/unpushed edits in 4 code files + docs pending approval).
+- **Reference:** `yt-rs-channel-page-reference.html` used strictly as a frontend visual/interaction reference — no JS, sample data, tabs, posts, poll data or actions were ported.
+- **Changed files (4 code + 3 docs):** `src/ui/design.rs` (+42 token lines), `src/ui/discovery.rs` (channel branch + channel page + tests, +~2,500 lines), `src/ui/components.rs` (visibility-only change: `draw_duration_badge_styled` → `pub(super)`), `src/api/mod.rs` (test-only `#[cfg(test)] pub use discovery::ChannelTab`), `PROGRESS.md`, `HANDOFF.md`, `KNOWN_ISSUES.md`.
+- **Untouched by strict scope:** remote/local playlist pages (`remote_page` playlist branch, `queue_page`, `browse_controls` verified identical), Watch/controls, mini-players, PiP, morphs, Home, Search, shell, playback/MPV/ABR/networking, `src/app/*`, `src/auth/*`, `src/storage/*`, `Cargo.toml`/`Cargo.lock`, `.github/workflows/*`. No FP4.5D.6 work.
+- **Key highlights:** compact rounded banner `clamp(86, 13vw, 152px)` r12 (none when backend returns none), 80/68/54px circular avatar with initials fallback, `clamp(24, 2.1vw, 30)px` title + verified badge, handle/stat meta, separate local (37px) and Google-account (near-black `RGBA(8, 8, 8, 240)` 150ms anchored menu) subscription actions, About dialog (r13 modal, real description/links/details), backend-only tabs with animated 3px `#FF0033` underline, 180ms expandable channel search running the existing `SearchChannel` action, existing Home card grid, and 680px community post column with returned poll bars, images, metadata and attached videos. Themes, DPI, reduced motion and AccessKit labels respected; all popovers Escape/outside-click closable.
+- **Limitations:** poll bars render only from returned percentage strings (text-only otherwise, never invented); channel search hidden without backend `channel_search_params`; no Glow blur shader (solid translucent fills); `Open in Browser` keeps the inherited `ctx.open_url` path; channels without parsed tabs show no tab bar (honest fallback).
+- **Cloud verification (Linux sandbox, exact results):** `cargo fmt --check` clean (`0.95s`); `cargo check --locked --all-targets` 0 warnings; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings (`1.82s` warm); `cargo test --locked` **`257 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.61s`); `cargo build --release --locked` passed (`8m 04s`; Linux x64 binary `19,550,576` B). Windows runtime verification was **not** performed from Linux; run the existing Windows CI workflow only after push approval, then stage the artifact beside the pinned `libmpv-2.dll`.
+- **Windows manual-verification checklist:**
+  1. Open a channel (avatar click on Home/Search cards): banner height/radius at several window widths; no banner for channels without one; initials avatar when artwork is missing.
+  2. Channel head: title size, `✓` verified badge, handle/subscribers/video count, one-line description preview + `More`.
+  3. Subscribe (Local) toggles subscription state; signed-out shows no Google account button; signed-in opens the near-black menu and Subscribe/Unsubscribe (Account) work.
+  4. `More` opens the About dialog (description, links, joined/videos/views/country), Escape/backdrop/X close it.
+  5. Tabs: only backend tabs appear; selected tab has the 3px red underline; switching tabs loads content and moves the underline.
+  6. Channel search: toggle expands the pill (180ms), typing + Enter or the arrow button searches within the channel.
+  7. Community tab: post cards with author/avatar/time, text, images, poll bars matching returned percentages + total votes, attached video opens the player, likes row.
+  8. Open a remote playlist from the channel page: legacy playlist layout and behaviour unchanged.
+  9. Themes (Light/Dark/Black/System), reduced-motion toggle, and window resize across the 620/850px breakpoints.
+
+**VERDICT: PASS** (code, fmt, locked Clippy, 257/257 tests, Linux release build; live Windows visual/runtime verification **PENDING** user manual testing; uncommitted/unpushed; do not start FP4.5D.6 or push before approval).
+
+### FP4.5D.5 local Windows release build & staged EXE (2026-12-22)
+- **Base HEAD:** `4d235a8f5d8b028fec6791ec0b4528f461def4a1` (compiled existing uncommitted FP4.5D.5 edits; zero source changes made).
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`19.26s`); `cargo test --locked` **`258 passed; 0 failed; 0 ignored`** (`2.64s`); `cargo build --release --locked` passed (`3m 35s`); `--version` smoke printed `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (cached `build.rs` commit metadata).
+- **Staged EXE:** [dist/windows-fp45d5-channel-page/yt-rs.exe](dist/windows-fp45d5-channel-page/yt-rs.exe) (`17,042,944` B, SHA-256 `AFAB14E9BF42184AAC1001D7B63F4A184E7CC8FADDFF57A2B43D72E76195D74F`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Pending manual verification:** Live UI testing of the checklist above is **PENDING** your run of the staged EXE. Do not push or start FP4.5D.6 before approval.
+
+**VERDICT: PASS** (local Windows gates, `--version` smoke, and staged release EXE passed; manual testing **PENDING**).
+
+### FP4.5D.5 selective channel-page fixes & staged EXE (2026-12-22)
+- **Changed files (5 code files on top of FP4.5D.5):** `src/api/models.rs` (+3 fields on `ChannelAbout`), `src/api/discovery.rs` (`chipBarViewModel` Latest/Popular/Oldest parsing, soft `aboutChannelViewModel` continuation fetch, redirect link unwrapping, `http://www.youtube.com/` → `https://`, `CHECK_CIRCLE_FILLED` verified fallback, +1 test), `src/app/discovery.rs` (+8 lines keeping `about`/`topic_chips` across sort reloads), `src/ui/components.rs` (`pub(super) fn home_grid_inline` for unified scroll without touching `home_grid_scrolled`), `src/ui/discovery.rs` (padded compact **More info** About dialog, single unified outer `ScrollArea`, `egui::Id::unique` popup IDs, styled sort chips, scroll-based infinite auto-load removing `"Load More"`, clean `"No shorts"`/`"No posts"`/`"No videos"` empty states, +1 test).
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`4.58s`); `cargo test --locked` **`260 passed; 0 failed; 0 ignored`** (`2.60s`); `cargo build --release --locked` passed (`3m 26s`); `--version` smoke passed.
+- **Staged EXE:** [dist/windows-fp45d5-channel-page-fix/yt-rs.exe](dist/windows-fp45d5-channel-page-fix/yt-rs.exe) (`17,077,248` B, SHA-256 `3D5B585E1D9D5EC6F650E593192BB64F794EE0FD01AF706582C03A05141DBFC6`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Manual checks:**
+  1. Open a channel (e.g. `@tmkocmoviesofficial`) → click `More`: verify clean margins/dividers, full description, clickable external links, and dynamic `More info` rows (`Phone verified`, clickable `www.youtube.com/@...`, country, joined date, subscribers, video count, total views).
+  2. Scroll down: verify banner, avatar, title, tabs, and sort chips scroll smoothly together with videos/posts.
+  3. Check `Latest` / `Popular` / `Oldest` chips directly under the tab bar; switch sorts and verify the header & `More` dialog stay populated.
+  4. Verify no `"Load More"` button appears on the channel page and scrolling to the bottom automatically loads more videos/posts.
+  5. Open an empty tab (e.g., Shorts or Posts with no items) and verify concise `"No shorts"` / `"No posts"` copy (no `"YouTube returned ..."`).
+
+**VERDICT: PASS** (local Windows gates, `--version` smoke, and staged release EXE passed; manual testing **PENDING**).
+
+### FP4.5D.5 channel-page fix pass 2 & staged EXE (2026-12-22)
+- **Changed files (3):** `src/ui/components.rs` (`show_avatar: bool` on `paint_home_card` + `skeleton_home_inline`), `src/ui/discovery.rs` (`draw_card_action_menu` wired into `channel_page`, inline skeleton during tab loading, +1 test), `src/app/discovery.rs` (preserve channel head & optimistic tab selection on same-channel tab switches; keep header/chips steady with skeleton reload on sort-chip switches).
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`5.21s`); `cargo test --locked` **`261 passed; 0 failed; 0 ignored`** (`2.59s`); `cargo build --release --locked` passed (`4m 46s`); `--version` smoke passed.
+- **Staged EXE:** [dist/windows-fp45d5-channel-page-fix2/yt-rs.exe](dist/windows-fp45d5-channel-page-fix2/yt-rs.exe) (`17,100,288` B, SHA-256 `B09D189C96EC145A242DBAAAA1C1558A39E2585A7A4D2D12AF98BFD7CC6569C0`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Manual checks:**
+  1. Channel video cards show clean `[title]` + `[•••]` + views/age with **no** `1`/`2`/`4` avatar circles.
+  2. Clicking `•••` (or right-clicking) on any channel card opens the near-black action menu (`Play Next`, `Add to Queue`, `Watch Later`, etc.).
+  3. Switching between `Home` / `Videos` / `Shorts` / `Live` / `Posts` and `Latest` / `Popular` / `Oldest` keeps the banner, avatar, title, and tab bar intact and shows shimmering skeleton cards only inside the tab grid.
+
+**VERDICT: PASS** (local Windows gates, `--version` smoke, and staged release EXE passed; manual testing **PENDING**).
+
+### FP4.5D.5 channel-page fix pass 3 & staged EXE (2026-12-22)
+- **Changed files (3):** `src/app/runner.rs` (stable `route-fade` key across same-channel tab switches eliminating the `150 ms` blink), `src/ui/components.rs` (`pub(super)` shimmer helpers + `rows` parameter on `skeleton_home_inline`), `src/ui/discovery.rs` (`channel_head_skeleton` on initial channel load, 2 skeleton rows on tab switch, 1 skeleton row on video infinite scroll, extended test).
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`3.28s`); `cargo test --locked` **`261 passed; 0 failed; 0 ignored`** (`2.51s`); `cargo build --release --locked` passed (`3m 38s`); `--version` smoke passed.
+- **Staged EXE:** [dist/windows-fp45d5-channel-page-fix3/yt-rs.exe](dist/windows-fp45d5-channel-page-fix3/yt-rs.exe) (`17,111,040` B, SHA-256 `0E0A082CAAB0B0F1E6EB1C2A74FCA0C4A1914DECD920A5F4D69238190B4C062E`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-22):** User manually tested [dist/windows-fp45d5-channel-page-fix3/yt-rs.exe](dist/windows-fp45d5-channel-page-fix3/yt-rs.exe) on Windows and marked FP4.5D.5 (including all selective channel-page fixes) **PASS**. Uncommitted/unpushed pending approval.
+
+**VERDICT: PASS** (local Windows gates, `--version` smoke, staged release EXE, and user manual verification passed).

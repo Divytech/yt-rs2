@@ -7,6 +7,8 @@ mod media_parse;
 mod models;
 
 pub use browse_parse::{parse_cards, parse_watch, sanitize_chapters};
+#[cfg(test)]
+pub use discovery::ChannelTab; // FP4.5D.5: construct backend tabs in UI regression tests.
 pub use discovery::{
     BrowsePage, ChipOption, MAX_BROWSE_ITEMS, PlaylistAction, SearchFilter, SearchGroup,
 };

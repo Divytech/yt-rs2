@@ -74,6 +74,35 @@ impl YtApp {
             }
             return;
         }
+        let carried_channel = match (self.discovery.owner.as_ref(), &route) {
+            (Some(Route::Remote(old_target, _)), Route::Remote(new_target, new_params))
+                if old_target == new_target
+                    && matches!(new_target, RemoteTarget::Channel(_))
+                    && !self.discovery.page.title.is_empty() =>
+            {
+                let mut head = BrowsePage {
+                    title: self.discovery.page.title.clone(),
+                    description: self.discovery.page.description.clone(),
+                    channel_id: self.discovery.page.channel_id.clone(),
+                    handle: self.discovery.page.handle.clone(),
+                    verified: self.discovery.page.verified,
+                    artwork: self.discovery.page.artwork.clone(),
+                    banner: self.discovery.page.banner.clone(),
+                    byline: self.discovery.page.byline.clone(),
+                    about: self.discovery.page.about.clone(),
+                    channel_search_params: self.discovery.page.channel_search_params.clone(),
+                    tabs: self.discovery.page.tabs.clone(),
+                    ..BrowsePage::default()
+                };
+                if head.tabs.iter().any(|t| t.params == *new_params) {
+                    for tab in &mut head.tabs {
+                        tab.selected = tab.params == *new_params;
+                    }
+                }
+                Some(head)
+            }
+            _ => None,
+        };
         self.save_current_discovery_snapshot();
         let restore = self
             .discovery
@@ -84,7 +113,7 @@ impl YtApp {
 
         self.discovery.owner = Some(route.clone());
         self.discovery.loaded = false;
-        self.discovery.page = BrowsePage::default();
+        self.discovery.page = carried_channel.unwrap_or_default();
         self.discovery.filter = SearchFilter::All;
         self.discovery.search_params = None;
         self.discovery.scroll_y = 0.0;
@@ -187,6 +216,19 @@ impl YtApp {
     pub(super) fn apply_discovery_chip(&mut self, chip: ChipOption, ctx: &egui::Context) {
         if let Some(tok) = chip.continuation {
             let is_search = matches!(self.current_route(), Route::Search(_));
+            if matches!(
+                self.current_route(),
+                Route::Remote(RemoteTarget::Channel(_), _)
+            ) {
+                // Keep the channel header & chip bar steady and show tab skeletons while reloading.
+                for c in &mut self.discovery.page.topic_chips {
+                    c.selected = c.title == chip.title;
+                }
+                self.discovery.page.videos.clear();
+                self.discovery.page.posts.clear();
+                self.discovery.page.links.clear();
+                self.discovery.page.continuation = None;
+            }
             self.discovery.in_flight = None;
             self.list_gen = self.list_gen.wrapping_add(1);
             self.loading_list = true;
@@ -384,6 +426,8 @@ impl YtApp {
             let prev_banner = self.discovery.page.banner.take();
             let prev_byline = std::mem::take(&mut self.discovery.page.byline);
             let prev_cs = self.discovery.page.channel_search_params.take();
+            let prev_about = self.discovery.page.about.take();
+            let prev_chips = std::mem::take(&mut self.discovery.page.topic_chips);
             self.discovery.page = page;
             // Continuation-based sort chips return fragment responses without header metadata; keep existing channel header!
             if self.discovery.page.title.is_empty() && !prev_title.is_empty() {
@@ -397,6 +441,12 @@ impl YtApp {
                 self.discovery.page.banner = prev_banner;
                 self.discovery.page.byline = prev_byline;
                 self.discovery.page.channel_search_params = prev_cs;
+                if self.discovery.page.about.is_none() {
+                    self.discovery.page.about = prev_about;
+                }
+                if self.discovery.page.topic_chips.is_empty() {
+                    self.discovery.page.topic_chips = prev_chips;
+                }
             }
         } else {
             if let Some(token) = self.discovery.in_flight.take() {

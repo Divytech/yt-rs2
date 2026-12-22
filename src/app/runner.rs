@@ -565,15 +565,24 @@ impl YtApp {
             );
             panel.show(ui, |ui| {
                 // Bypass the separate 150 ms route fade when a shared-element morph
-                // drives the transition so page and media finish on one clock.
+                // drives the transition, and keep a stable key across same-channel tab
+                // switches so the banner, header, and tab bar never blink.
                 let route_fade = if incoming_morph_active || exit_morph_info.is_some() {
                     1.0
                 } else {
-                    crate::ui::appear_on_change(
-                        ui,
-                        egui::Id::unique("route-fade"),
-                        self.hist_idx as u64,
-                    )
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    match &route {
+                        Route::Remote(crate::api::RemoteTarget::Channel(id), _) => {
+                            1u8.hash(&mut h);
+                            id.hash(&mut h);
+                        }
+                        _ => {
+                            0u8.hash(&mut h);
+                            self.hist_idx.hash(&mut h);
+                        }
+                    }
+                    crate::ui::appear_on_change(ui, egui::Id::unique("route-fade"), h.finish())
                 };
                 if route_fade < 1.0 {
                     ui.multiply_opacity(route_fade);

@@ -1,8 +1,8 @@
 use eframe::egui::{self, RichText};
 
 use crate::api::{
-    AccountActionKind, BrowsePage, CaptionCue, ChipOption, PlaylistAction, RemoteTarget,
-    SearchFilter, SearchGroup,
+    AccountActionKind, BrowsePage, CaptionCue, ChipOption, CommunityPost, PlaylistAction,
+    RemoteTarget, SearchFilter, SearchGroup,
 };
 use crate::storage::{AutoplayPolicy, LocalSubscription, QueueEntry, RepeatMode};
 use crate::thumbs::ThumbCache;
@@ -522,6 +522,24 @@ pub fn remote_page(
     thumbs: &mut ThumbCache,
     acts: &mut Vec<UiAction>,
 ) {
+    // FP4.5D.5: channel pages render the redesigned channel layout. Playlists keep
+    // the legacy remote layout below, byte-for-byte unchanged in behaviour.
+    if matches!(target, RemoteTarget::Channel(_)) {
+        channel_page(
+            ui,
+            target,
+            page,
+            loading,
+            subscriptions,
+            channel_search_query,
+            card_ctx,
+            scroll_y,
+            pending_scroll_y,
+            thumbs,
+            acts,
+        );
+        return;
+    }
     if let Some(banner) = &page.banner {
         let w = ui.available_width().clamp(240.0, 960.0);
         let (rect, _) =
@@ -769,6 +787,1826 @@ pub fn remote_page(
     }
 }
 
+// ---------------------------------------------------------------------------
+// FP4.5D.5 — Channel page redesign
+//
+// Approved frontend reference only (`yt-rs-channel-page-reference.html`): compact
+// rounded banner, circular avatar with initials fallback, verified/handle/stat
+// metadata, separate local and Google account subscription actions, brief
+// description with an expandable About dialog, underlined backend-provided
+// navigation tabs, expandable search-within-channel, the existing Home
+// video-card grid, and a community post column. All fields, tabs, posts, poll
+// data and actions come from `BrowsePage` — nothing is fabricated.
+// ---------------------------------------------------------------------------
+
+fn channel_state_key(target: &RemoteTarget) -> String {
+    match target {
+        RemoteTarget::Channel(id) => format!("fp45d5-chan:{id}"),
+        RemoteTarget::Playlist(id) => format!("fp45d5-pl:{id}"),
+    }
+}
+
+/// Circular channel avatar: square-cropped cached artwork with initials fallback.
+fn paint_channel_avatar(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    url: &str,
+    name: &str,
+    thumbs: &mut ThumbCache,
+) {
+    if !url.is_empty()
+        && let Some((tex_id, size)) = thumbs.texture(ui, rect, url)
+    {
+        let uv = super::pages::square_crop_uv(size);
+        egui::Image::new((tex_id, rect.size()))
+            .uv(uv)
+            .corner_radius(rect.width().min(rect.height()) * 0.5)
+            .paint_at(ui, rect);
+        return;
+    }
+    super::design::paint_initials_avatar(ui, rect, name);
+}
+
+#[derive(Clone, Copy)]
+enum ChannelActionIcon {
+    /// Person glyph for the Google account subscription split button.
+    Account,
+    /// Small external-link arrow for "Open in browser".
+    External,
+}
+
+fn paint_channel_action_glyph(
+    p: &egui::Painter,
+    kind: ChannelActionIcon,
+    center: egui::Pos2,
+    color: egui::Color32,
+) {
+    match kind {
+        ChannelActionIcon::Account => super::icons::Icon::User.paint_at(p, center, color),
+        ChannelActionIcon::External => {
+            let stroke = egui::Stroke::new(1.5, color);
+            // Open corner bracket.
+            p.line_segment(
+                [
+                    center + egui::vec2(-6.0, 1.0),
+                    center + egui::vec2(-6.0, 6.0),
+                ],
+                stroke,
+            );
+            p.line_segment(
+                [
+                    center + egui::vec2(-6.0, 6.0),
+                    center + egui::vec2(6.0, 6.0),
+                ],
+                stroke,
+            );
+            p.line_segment(
+                [
+                    center + egui::vec2(-6.0, 6.0),
+                    center + egui::vec2(6.0, -6.0),
+                ],
+                stroke,
+            );
+            // Diagonal arrow.
+            p.line_segment(
+                [
+                    center + egui::vec2(-1.0, -6.0),
+                    center + egui::vec2(6.0, -6.0),
+                ],
+                stroke,
+            );
+            p.line_segment(
+                [
+                    center + egui::vec2(6.0, -6.0),
+                    center + egui::vec2(6.0, 1.0),
+                ],
+                stroke,
+            );
+        }
+    }
+}
+
+/// Channel pill action button, 37px tall (32px narrow) — same visual language as
+/// the Watch page subscribe button. `pressed` marks the subscribed state.
+fn channel_action_btn(
+    ui: &mut egui::Ui,
+    pressed: bool,
+    label: &str,
+    h: f32,
+    icon: Option<ChannelActionIcon>,
+    chevron: bool,
+) -> egui::Response {
+    let font = egui::FontId::proportional(12.5);
+    let (base_fill, hover_fill, text_col, border) = if pressed {
+        (
+            ui.visuals().faint_bg_color,
+            ui.visuals().widgets.hovered.bg_fill,
+            ui.visuals().text_color(),
+            egui::Stroke::new(1.0, ui.visuals().window_stroke.color),
+        )
+    } else {
+        let fg = ui.visuals().strong_text_color();
+        let bg = ui.visuals().panel_fill;
+        (fg, fg.gamma_multiply(0.88), bg, egui::Stroke::NONE)
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, text_col);
+    let mut w = galley.size().x + 26.0;
+    if icon.is_some() {
+        w += 20.0;
+    }
+    if chevron {
+        w += 12.0;
+    }
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w.max(60.0), h), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let hov = super::design::timed_bool(
+        ui,
+        resp.id.with("chan-act-hov"),
+        resp.hovered() || resp.has_focus(),
+        0.14,
+    );
+    let fill = if hov > 0.5 { hover_fill } else { base_fill };
+    let stroke = if resp.has_focus() {
+        ui.visuals().selection.stroke
+    } else {
+        border
+    };
+    ui.painter().rect(
+        rect,
+        egui::CornerRadius::same(9),
+        fill,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    let mut x = rect.left() + 13.0;
+    if let Some(kind) = icon {
+        paint_channel_action_glyph(
+            ui.painter(),
+            kind,
+            egui::pos2(x + 6.0, rect.center().y),
+            text_col,
+        );
+        x += 20.0;
+    }
+    ui.painter().galley(
+        egui::pos2(x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        text_col,
+    );
+    if chevron {
+        ui.painter().text(
+            egui::pos2(rect.right() - 11.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            "▾",
+            egui::FontId::proportional(10.0),
+            text_col,
+        );
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pressed, label));
+    resp
+}
+
+/// "More" link that opens the channel About dialog (underline on hover).
+fn channel_more_link(ui: &mut egui::Ui) -> bool {
+    let font = egui::FontId::proportional(12.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap("More".to_owned(), font, ui.visuals().text_color());
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + 4.0, galley.size().y + 4.0),
+        egui::Sense::click(),
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let pos = rect.left_top() + egui::vec2(2.0, 2.0);
+    let galley_size = galley.size();
+    ui.painter().galley(pos, galley, ui.visuals().text_color());
+    if resp.hovered() || resp.has_focus() {
+        ui.painter().line_segment(
+            [
+                egui::pos2(pos.x, pos.y + galley_size.y + 1.5),
+                egui::pos2(pos.x + galley_size.x, pos.y + galley_size.y + 1.5),
+            ],
+            egui::Stroke::new(1.0, ui.visuals().text_color()),
+        );
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More"));
+    resp.clicked()
+}
+
+/// Compact channel head: avatar, title + verified, handle/stats, description
+/// preview with About dialog entry, and the subscription action row.
+#[allow(clippy::too_many_arguments)]
+fn channel_head(
+    ui: &mut egui::Ui,
+    target: &RemoteTarget,
+    page: &BrowsePage,
+    subscriptions: &[LocalSubscription],
+    card_ctx: &CardViewCtx<'_>,
+    compact: bool,
+    narrow: bool,
+    thumbs: &mut ThumbCache,
+    account_anchor: &mut egui::Rect,
+    acts: &mut Vec<UiAction>,
+) {
+    let avail = ui.available_width();
+    let avatar_sz = if narrow {
+        super::design::CHANNEL_AVATAR_NARROW
+    } else if compact {
+        super::design::CHANNEL_AVATAR_COMPACT
+    } else {
+        super::design::CHANNEL_AVATAR_SIZE
+    };
+    let title_size = if narrow {
+        super::design::CHANNEL_TITLE_NARROW
+    } else if compact {
+        super::design::CHANNEL_TITLE_COMPACT
+    } else {
+        (avail * super::design::CHANNEL_TITLE_VW).clamp(
+            super::design::CHANNEL_TITLE_MIN_SIZE,
+            super::design::CHANNEL_TITLE_MAX_SIZE,
+        )
+    };
+    let action_h = if narrow {
+        super::design::CHANNEL_ACTION_H_NARROW
+    } else {
+        super::design::CHANNEL_ACTION_H
+    };
+    let key = channel_state_key(target);
+    let about_id = egui::Id::unique(("fp45d5-about", key.clone()));
+    let acct_id = egui::Id::unique(("fp45d5-acct-menu", key.clone()));
+    let about = page.about.as_ref();
+    let video_count = about.map(|a| a.video_count.as_str()).unwrap_or("");
+
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = if narrow { 10.0 } else { 18.0 };
+        let (av_rect, _) =
+            ui.allocate_exact_size(egui::vec2(avatar_sz, avatar_sz), egui::Sense::hover());
+        paint_channel_avatar(
+            ui,
+            av_rect,
+            page.artwork.as_deref().unwrap_or(""),
+            &page.title,
+            thumbs,
+        );
+
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = if narrow { 3.0 } else { 5.0 };
+
+            // Title + verified badge.
+            if !page.title.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 9.0;
+                    ui.label(RichText::new(&page.title).size(title_size).strong());
+                    if page.verified {
+                        ui.label(
+                            RichText::new("✓")
+                                .size(if narrow { 11.0 } else { 14.0 })
+                                .strong()
+                                .color(ui.visuals().hyperlink_color),
+                        )
+                        .on_hover_text("Verified channel");
+                    }
+                });
+            }
+
+            // Handle + available statistics (never fabricated).
+            let meta_color = ui.visuals().weak_text_color();
+            let mut meta = Vec::new();
+            if !page.handle.is_empty() {
+                meta.push(
+                    RichText::new(&page.handle)
+                        .size(12.5)
+                        .color(ui.visuals().text_color().gamma_multiply(0.9)),
+                );
+            }
+            if !page.byline.is_empty() {
+                meta.push(RichText::new(&page.byline).size(12.5).color(meta_color));
+            }
+            if !video_count.is_empty() {
+                meta.push(RichText::new(video_count).size(12.5).color(meta_color));
+            }
+            if !page.privacy.is_empty() {
+                meta.push(RichText::new(&page.privacy).size(12.5).color(meta_color));
+            }
+            if !meta.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = if narrow { 6.0 } else { 11.0 };
+                    for item in meta {
+                        ui.label(item);
+                    }
+                });
+            }
+
+            // Brief description preview + About dialog entry. The preview is a
+            // fixed-width single-line ellipsis so the "More" link stays beside it.
+            if !page.description.is_empty() || page.about.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    let more_w = 44.0;
+                    if !page.description.is_empty() {
+                        let desc_w = (ui.available_width() - more_w).max(60.0);
+                        ui.allocate_ui(egui::vec2(desc_w, 20.0), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&page.description)
+                                        .size(if narrow { 11.5 } else { 13.0 })
+                                        .color(ui.visuals().text_color().gamma_multiply(0.85)),
+                                )
+                                .truncate()
+                                .selectable(false),
+                            );
+                        });
+                    }
+                    if channel_more_link(ui) {
+                        let now = ui.input(|i| i.time);
+                        ui.ctx().data_mut(|d| {
+                            d.remove::<f64>(acct_id);
+                            d.insert_temp(about_id, now);
+                        });
+                    }
+                });
+            }
+
+            // Subscription actions: local library vs Google account, plus browser.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                if let Some(id) = &page.channel_id
+                    && !page.title.is_empty()
+                {
+                    let subscribed = subscriptions.iter().any(|sub| sub.channel_id == *id);
+                    let label = if subscribed {
+                        tr!(library_subscribed_local)
+                    } else {
+                        tr!(library_subscribe_local)
+                    };
+                    if channel_action_btn(ui, subscribed, label, action_h, None, false)
+                        .on_hover_text("Local library subscription")
+                        .clicked()
+                    {
+                        if subscribed {
+                            acts.push(UiAction::UnsubscribeChannel(id.clone()));
+                        } else {
+                            acts.push(UiAction::AddManualSubscription {
+                                channel_id: id.clone(),
+                                channel_name: page.title.clone(),
+                                group_name: String::new(),
+                            });
+                        }
+                    }
+                    if card_ctx.signed_in {
+                        let resp = channel_action_btn(
+                            ui,
+                            false,
+                            "Google account",
+                            action_h,
+                            Some(ChannelActionIcon::Account),
+                            true,
+                        )
+                        .on_hover_text("Google account subscription");
+                        *account_anchor = resp.rect;
+                        let open = ui.ctx().data(|d| d.get_temp::<f64>(acct_id)).is_some();
+                        if resp.clicked() {
+                            let now = ui.input(|i| i.time);
+                            ui.ctx().data_mut(|d| {
+                                if open {
+                                    d.remove::<f64>(acct_id);
+                                } else {
+                                    d.insert_temp(acct_id, now);
+                                }
+                            });
+                        }
+                    }
+                }
+                if channel_action_btn(
+                    ui,
+                    false,
+                    tr!(phase6_open_browser),
+                    action_h,
+                    Some(ChannelActionIcon::External),
+                    false,
+                )
+                .clicked()
+                {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(target.url()));
+                }
+            });
+        });
+    });
+}
+
+/// Underlined channel navigation tabs (backend-supplied only) with the
+/// expandable search-within-channel field on the right.
+#[allow(clippy::too_many_arguments)]
+fn channel_tab_bar(
+    ui: &mut egui::Ui,
+    target: &RemoteTarget,
+    page: &BrowsePage,
+    loading: bool,
+    channel_search_query: &mut String,
+    compact: bool,
+    narrow: bool,
+    key: &str,
+    acts: &mut Vec<UiAction>,
+) {
+    let tab_h = if narrow {
+        super::design::CHANNEL_TAB_H_NARROW
+    } else {
+        super::design::CHANNEL_TAB_H
+    };
+    let bar_h = if narrow {
+        tab_h
+    } else {
+        super::design::CHANNEL_TAB_BAR_H
+    };
+    let full_w = ui.available_width();
+    let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(full_w, bar_h), egui::Sense::hover());
+
+    let search_supported = page.channel_id.is_some() && page.channel_search_params.is_some();
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(bar_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Max)),
+    );
+    child.spacing_mut().item_spacing.x = if narrow {
+        14.0
+    } else if compact {
+        15.0
+    } else {
+        21.0
+    };
+    for (idx, tab) in page.tabs.iter().enumerate() {
+        let tid = child.make_persistent_id(("fp45d5-tab", key, idx));
+        let font = egui::FontId::proportional(13.0);
+        let color = if tab.selected {
+            ui.visuals().text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let galley = child
+            .painter()
+            .layout_no_wrap(tab.title.clone(), font, color);
+        let w = galley.size().x + 4.0;
+        let (rect, resp) = child.allocate_exact_size(egui::vec2(w, tab_h), egui::Sense::click());
+        if resp.hovered() {
+            child.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let sel_t = super::design::timed_bool(
+            &child,
+            tid,
+            tab.selected,
+            super::design::CHANNEL_TAB_UNDERLINE_SECS,
+        );
+        child.painter().galley(
+            egui::pos2(rect.min.x + 2.0, rect.center().y - galley.size().y * 0.5),
+            galley,
+            color,
+        );
+        if sel_t > 0.01 {
+            let uw = rect.width() * (0.4 + 0.6 * sel_t);
+            let cx = rect.center().x;
+            let ur = egui::Rect::from_min_size(
+                egui::pos2(
+                    cx - uw * 0.5,
+                    rect.bottom() - super::design::CHANNEL_TAB_UNDERLINE_H,
+                ),
+                egui::vec2(uw, super::design::CHANNEL_TAB_UNDERLINE_H),
+            );
+            child.painter().rect_filled(
+                ur,
+                egui::CornerRadius {
+                    nw: 3,
+                    ne: 3,
+                    sw: 0,
+                    se: 0,
+                },
+                super::design::SEEKBAR_COLOR.gamma_multiply(sel_t),
+            );
+        }
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, tab.selected, &tab.title)
+        });
+        if resp.clicked() && !tab.selected && !loading {
+            acts.push(UiAction::OpenChannelTab(target.clone(), tab.params.clone()));
+        }
+    }
+    if search_supported {
+        child.add_space(8.0);
+        channel_search_wrap(&mut child, page, channel_search_query, compact, key, acts);
+    }
+
+    // Hairline under the whole tab bar; the 3px accent underline sits flush on it.
+    ui.painter().line_segment(
+        [
+            egui::pos2(bar_rect.left(), bar_rect.bottom() - 0.5),
+            egui::pos2(bar_rect.right(), bar_rect.bottom() - 0.5),
+        ],
+        egui::Stroke::new(1.0, ui.visuals().window_stroke.color),
+    );
+}
+
+/// Expandable search-within-channel field: 34px toggle + pill input that grows
+/// over 180ms. Submitting runs the existing `SearchChannel` action.
+fn channel_search_wrap(
+    ui: &mut egui::Ui,
+    page: &BrowsePage,
+    channel_search_query: &mut String,
+    compact: bool,
+    key: &str,
+    acts: &mut Vec<UiAction>,
+) {
+    let Some(cid) = page.channel_id.clone() else {
+        return;
+    };
+    let Some(params) = page.channel_search_params.clone() else {
+        return;
+    };
+    let id = ui.make_persistent_id(("fp45d5-chan-search", key));
+    let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let t = super::design::timed_bool(
+        ui,
+        id.with("expand"),
+        open,
+        super::design::CHANNEL_SEARCH_EXPAND_SECS,
+    );
+
+    // Toggle icon button (34x34).
+    let (tg_rect, tg_resp) = ui.allocate_exact_size(
+        egui::vec2(
+            super::design::CHANNEL_SEARCH_TOGGLE,
+            super::design::CHANNEL_SEARCH_TOGGLE,
+        ),
+        egui::Sense::click(),
+    );
+    if tg_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let hov = super::design::timed_bool(ui, tg_resp.id.with("hov"), tg_resp.hovered(), 0.14);
+    let bg = ui.visuals().widgets.hovered.bg_fill.gamma_multiply(hov);
+    let stroke_col = if open || tg_resp.hovered() || tg_resp.has_focus() {
+        ui.visuals().window_stroke.color
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    ui.painter().rect(
+        tg_rect,
+        egui::CornerRadius::same(8),
+        bg,
+        egui::Stroke::new(1.0, stroke_col),
+        egui::StrokeKind::Inside,
+    );
+    let icon_col = if open {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    super::icons::Icon::Search.paint_at(ui.painter(), tg_rect.center(), icon_col);
+    tg_resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, open, "Search this channel")
+    });
+    if tg_resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(id, !open));
+    }
+
+    // Expanding pill input, revealed left-to-right like the CSS max-width transition.
+    let final_w = if compact {
+        super::design::CHANNEL_SEARCH_INPUT_W_COMPACT
+    } else {
+        super::design::CHANNEL_SEARCH_INPUT_W
+    };
+    let full_w = final_w + 6.0 + 32.0;
+    let vis_w = full_w * t;
+    if vis_w < 1.0 {
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(vis_w, 34.0), egui::Sense::hover());
+    let pill = egui::Rect::from_min_size(rect.min, egui::vec2(final_w, 34.0));
+    if pill.width() > vis_w {
+        ui.painter().rect(
+            egui::Rect::from_min_size(rect.min, egui::vec2(vis_w, 34.0)),
+            egui::CornerRadius {
+                nw: 17,
+                ne: if vis_w >= 34.0 {
+                    17
+                } else {
+                    (vis_w * 0.5) as u8
+                },
+                sw: 17,
+                se: if vis_w >= 34.0 {
+                    17
+                } else {
+                    (vis_w * 0.5) as u8
+                },
+            },
+            ui.visuals().faint_bg_color,
+            egui::Stroke::new(1.0, ui.visuals().window_stroke.color),
+            egui::StrokeKind::Inside,
+        );
+    } else {
+        ui.painter().rect(
+            pill,
+            egui::CornerRadius::same(17),
+            ui.visuals().faint_bg_color,
+            egui::Stroke::new(1.0, ui.visuals().window_stroke.color),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let mut submit = false;
+    if open {
+        let inner = egui::Rect::from_min_max(
+            egui::pos2(pill.left() + 11.0, pill.min.y),
+            egui::pos2(pill.right() - 6.0, pill.max.y),
+        );
+        let mut field = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        field.set_clip_rect(rect);
+        let edit = field.add(
+            egui::TextEdit::singleline(channel_search_query)
+                .desired_width((inner.width()).max(20.0))
+                .hint_text("Search channel…")
+                .frame(egui::Frame::NONE)
+                .font(egui::TextStyle::Small),
+        );
+        if edit.lost_focus() && field.input(|i| i.key_pressed(egui::Key::Enter)) {
+            submit = true;
+        }
+
+        // Go button (32x32) at the fixed right end of the expanded field.
+        let go = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + final_w + 6.0, rect.min.y + 1.0),
+            egui::vec2(32.0, 32.0),
+        );
+        let go_resp = ui.interact(go, id.with("go"), egui::Sense::click());
+        if go_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let go_hov = super::design::timed_bool(ui, id.with("go-hov"), go_resp.hovered(), 0.14);
+        ui.painter().rect(
+            go,
+            egui::CornerRadius::same(8),
+            ui.visuals().widgets.hovered.bg_fill.gamma_multiply(go_hov),
+            egui::Stroke::NONE,
+            egui::StrokeKind::Inside,
+        );
+        super::icons::Icon::Next.paint_at(ui.painter(), go.center(), ui.visuals().text_color());
+        go_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "Run channel search")
+        });
+        if go_resp.clicked() {
+            submit = true;
+        }
+    }
+    if submit && !channel_search_query.trim().is_empty() {
+        acts.push(UiAction::SearchChannel {
+            channel_id: cid,
+            params: Some(params),
+            query: channel_search_query.trim().to_owned(),
+        });
+    }
+}
+
+/// Parses a returned poll percentage string ("46%") into a width fraction.
+/// Empty or non-numeric values render as text-only rows (no invented bars).
+fn poll_percent(votes: &str) -> Option<f32> {
+    let raw = votes.trim().trim_end_matches('%');
+    let pct: f32 = raw.trim().parse().ok()?;
+    (0.0..=100.0).contains(&pct).then_some(pct / 100.0)
+}
+
+/// Near-black anchored Google-account subscription menu (150ms entrance).
+fn channel_account_menu(
+    ui: &mut egui::Ui,
+    target: &RemoteTarget,
+    page: &BrowsePage,
+    anchor: egui::Rect,
+    acts: &mut Vec<UiAction>,
+) {
+    let id = egui::Id::unique(("fp45d5-acct-menu", channel_state_key(target)));
+    let Some(opened_at) = ui.ctx().data(|d| d.get_temp::<f64>(id)) else {
+        return;
+    };
+    let ctx = ui.ctx().clone();
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.remove::<f64>(id));
+        return;
+    }
+    let reduced = ctx.global_style().animation_time == 0.0;
+    let enter_t = if reduced {
+        1.0
+    } else {
+        let elapsed = (ctx.input(|i| i.time) - opened_at).max(0.0) as f32;
+        if elapsed < super::design::CHANNEL_MENU_ENTER_SECS {
+            let remaining = (super::design::CHANNEL_MENU_ENTER_SECS - elapsed).max(0.001);
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining as f64));
+            super::design::ease_out_cubic(elapsed / super::design::CHANNEL_MENU_ENTER_SECS)
+        } else {
+            1.0
+        }
+    };
+    let fade = |c: egui::Color32| {
+        if enter_t >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(enter_t)
+        }
+    };
+    let Some(cid) = page.channel_id.clone() else {
+        ctx.data_mut(|d| d.remove::<f64>(id));
+        return;
+    };
+    let screen = ctx.content_rect();
+    let pop_w = super::design::CHANNEL_MENU_W.min((screen.width() - 20.0).max(180.0));
+    let min_x = screen.left() + 8.0;
+    let max_x = (screen.right() - pop_w - 8.0).max(min_x);
+    let pos_x = anchor.left().clamp(min_x, max_x);
+    let pos_y = (anchor.bottom() + 7.0).max(screen.top() + 8.0) + (1.0 - enter_t) * 5.0;
+
+    let text_col = egui::Color32::from_rgb(230, 237, 243);
+    let mut close_now = false;
+    let mut popup_rect = egui::Rect::NOTHING;
+    egui::Area::new(id.with("area"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(egui::pos2(pos_x, pos_y))
+        .show(&ctx, |ui| {
+            ui.set_width(pop_w);
+            if enter_t < 1.0 {
+                ui.multiply_opacity(enter_t);
+            }
+            let frame = egui::Frame::NONE
+                .fill(fade(super::design::shell_popup_bg()))
+                .stroke(egui::Stroke::new(1.0, fade(super::design::MENU_BORDER)))
+                .corner_radius(egui::CornerRadius::same(
+                    super::design::CHANNEL_MENU_RADIUS as u8,
+                ))
+                .shadow(egui::Shadow {
+                    offset: [0, 12],
+                    blur: 32,
+                    spread: 0,
+                    color: fade(egui::Color32::from_black_alpha(150)),
+                })
+                .inner_margin(egui::Margin::same(6))
+                .show(ui, |ui| {
+                    let inner_w = pop_w - 12.0;
+                    ui.set_width(inner_w);
+                    let (sec_r, _) =
+                        ui.allocate_exact_size(egui::vec2(inner_w, 24.0), egui::Sense::hover());
+                    ui.painter().text(
+                        sec_r.left_top() + egui::vec2(6.0, 12.0),
+                        egui::Align2::LEFT_CENTER,
+                        "Google account",
+                        egui::FontId::proportional(10.5),
+                        egui::Color32::from_rgb(161, 173, 186),
+                    );
+                    let mut item = |label: &str, act: &mut bool| {
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(inner_w, 34.0), egui::Sense::click());
+                        if resp.hovered() || resp.has_focus() {
+                            ui.painter().rect_filled(
+                                rect,
+                                egui::CornerRadius::same(6),
+                                egui::Color32::from_white_alpha(24),
+                            );
+                        }
+                        ui.painter().text(
+                            egui::pos2(rect.left() + 10.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            label,
+                            egui::FontId::proportional(12.5),
+                            text_col,
+                        );
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, label)
+                        });
+                        if resp.clicked() {
+                            *act = true;
+                        }
+                    };
+                    let mut subscribe = false;
+                    let mut unsubscribe = false;
+                    item("Subscribe (Account)", &mut subscribe);
+                    item("Unsubscribe (Account)", &mut unsubscribe);
+                    if subscribe {
+                        acts.push(UiAction::AccountPerform(
+                            AccountActionKind::SubscribeChannel(cid.clone()),
+                        ));
+                        close_now = true;
+                    }
+                    if unsubscribe {
+                        acts.push(UiAction::AccountPerform(
+                            AccountActionKind::UnsubscribeChannel(cid),
+                        ));
+                        close_now = true;
+                    }
+                });
+            popup_rect = frame.response.rect;
+        });
+    let outside = ctx.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .press_origin()
+                .is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
+    });
+    if close_now || outside {
+        ctx.data_mut(|d| d.remove::<f64>(id));
+    }
+}
+
+/// Modal About dialog: full description, external links and channel details.
+fn channel_about_dialog(
+    ui: &mut egui::Ui,
+    target: &RemoteTarget,
+    page: &BrowsePage,
+    acts: &mut Vec<UiAction>,
+) {
+    let id = egui::Id::unique(("fp45d5-about", channel_state_key(target)));
+    let Some(opened_at) = ui.ctx().data(|d| d.get_temp::<f64>(id)) else {
+        return;
+    };
+    let ctx = ui.ctx().clone();
+    let close = |ctx: &egui::Context| ctx.data_mut(|d| d.remove::<f64>(id));
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        close(&ctx);
+        return;
+    }
+    let reduced = ctx.global_style().animation_time == 0.0;
+    let enter_t = if reduced {
+        1.0
+    } else {
+        let elapsed = (ctx.input(|i| i.time) - opened_at).max(0.0) as f32;
+        if elapsed < super::design::CHANNEL_ABOUT_ENTER_SECS {
+            let remaining = (super::design::CHANNEL_ABOUT_ENTER_SECS - elapsed).max(0.001);
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining as f64));
+            super::design::ease_out_cubic(elapsed / super::design::CHANNEL_ABOUT_ENTER_SECS)
+        } else {
+            1.0
+        }
+    };
+    let screen = ctx.content_rect();
+    let w = super::design::CHANNEL_ABOUT_W.min((screen.width() - 32.0).max(280.0));
+    let max_body_h = (screen.height() * 0.85 - 56.0).max(140.0);
+
+    let about = page.about.as_ref();
+    let has_body = !page.description.is_empty()
+        || !page.byline.is_empty()
+        || !page.handle.is_empty()
+        || about.is_some_and(|a| {
+            !a.external_links.is_empty()
+                || !a.joined.is_empty()
+                || !a.country.is_empty()
+                || !a.total_views.is_empty()
+                || !a.video_count.is_empty()
+                || !a.subscriber_count.is_empty()
+                || !a.phone_verified.is_empty()
+                || !a.display_url.is_empty()
+                || !a.canonical_url.is_empty()
+        });
+    if !has_body {
+        close(&ctx);
+        return;
+    }
+
+    // Dark popover style so text stays legible on the near-black dialog in every theme.
+    let menu_style = {
+        let mut mv = (*ctx.style_of(egui::Theme::Dark)).clone();
+        mv.visuals.override_text_color = Some(egui::Color32::from_rgb(226, 232, 239));
+        mv.visuals.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
+        mv.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+        mv.visuals.widgets.hovered.bg_fill = egui::Color32::from_white_alpha(24);
+        mv.visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_white_alpha(24);
+        mv.visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+        mv.visuals.widgets.active.bg_fill = egui::Color32::from_white_alpha(38);
+        mv.visuals.widgets.active.weak_bg_fill = egui::Color32::from_white_alpha(38);
+        std::sync::Arc::new(mv)
+    };
+
+    let mut closed = false;
+    let mut dialog_acts: Vec<UiAction> = Vec::new();
+    // Backdrop: dims and blocks interaction with the page behind (modal).
+    egui::Area::new(id.with("backdrop"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(&ctx, |ui| {
+            let resp = ui.allocate_rect(screen, egui::Sense::click());
+            ui.painter().rect_filled(
+                screen,
+                0,
+                egui::Color32::from_black_alpha(((128.0 * enter_t) as u8).clamp(0, 128)),
+            );
+            if resp.clicked() {
+                closed = true;
+            }
+        });
+    egui::Area::new(id.with("dialog"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(&ctx, |ui| {
+            ui.set_style(menu_style);
+            if enter_t < 1.0 {
+                ui.multiply_opacity(enter_t);
+            }
+            ui.set_width(w);
+            egui::Frame::NONE
+                .fill(super::design::channel_about_bg())
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    egui::Color32::from_rgb(0x47, 0x51, 0x5B),
+                ))
+                .corner_radius(egui::CornerRadius::same(
+                    super::design::CHANNEL_ABOUT_RADIUS as u8,
+                ))
+                .shadow(egui::Shadow {
+                    offset: [0, 12],
+                    blur: 48,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(150),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(w);
+                    // Header.
+                    let (hdr, _hdr_resp) =
+                        ui.allocate_exact_size(egui::vec2(w, 52.0), egui::Sense::hover());
+                    let mut title_job = egui::text::LayoutJob::single_section(
+                        format!("About {}", page.title),
+                        egui::TextFormat {
+                            font_id: egui::FontId::proportional(17.5),
+                            color: egui::Color32::from_rgb(237, 241, 246),
+                            ..Default::default()
+                        },
+                    );
+                    title_job.wrap = egui::text::TextWrapping {
+                        max_width: (w - 72.0).max(120.0),
+                        max_rows: 1,
+                        break_anywhere: false,
+                        overflow_character: Some('…'),
+                    };
+                    let title_galley = ui.painter().layout_job(title_job);
+                    ui.painter().galley(
+                        egui::pos2(
+                            hdr.left() + 20.0,
+                            hdr.center().y - title_galley.size().y * 0.5,
+                        ),
+                        title_galley,
+                        egui::Color32::from_rgb(237, 241, 246),
+                    );
+                    let close_btn = egui::Rect::from_min_size(
+                        egui::pos2(hdr.right() - 44.0, hdr.min.y + 9.0),
+                        egui::vec2(32.0, 34.0),
+                    );
+                    let cb_resp = ui.interact(close_btn, id.with("close"), egui::Sense::click());
+                    if cb_resp.hovered() {
+                        ui.painter().rect_filled(
+                            close_btn,
+                            egui::CornerRadius::same(7),
+                            egui::Color32::from_white_alpha(24),
+                        );
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    super::icons::Icon::Close.paint_at(
+                        ui.painter(),
+                        close_btn.center(),
+                        egui::Color32::from_rgb(230, 237, 243),
+                    );
+                    cb_resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, "Close About")
+                    });
+                    if cb_resp.clicked() {
+                        closed = true;
+                    }
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(hdr.left(), hdr.bottom()),
+                            egui::pos2(hdr.right(), hdr.bottom()),
+                        ],
+                        egui::Stroke::new(1.0, egui::Color32::from_rgb(51, 60, 69)),
+                    );
+                    // Body with proper horizontal & bottom padding.
+                    egui::ScrollArea::vertical()
+                        .id_salt("fp45d5-about-body")
+                        .max_height(max_body_h)
+                        .min_scrolled_height(max_body_h.min(460.0))
+                        .show(ui, |ui| {
+                            egui::Frame::NONE
+                                .inner_margin(egui::Margin {
+                                    left: 20,
+                                    right: 20,
+                                    top: 8,
+                                    bottom: 16,
+                                })
+                                .show(ui, |ui| {
+                                    ui.set_width((w - 40.0).max(200.0));
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    ui.spacing_mut().interact_size.y = 20.0;
+                                    let heading = |ui: &mut egui::Ui, text: &str| {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new(text)
+                                                .size(14.0)
+                                                .strong()
+                                                .color(egui::Color32::from_rgb(237, 241, 246)),
+                                        );
+                                    };
+                                    let section_rule = |ui: &mut egui::Ui| {
+                                        ui.add_space(2.0);
+                                        let r = ui
+                                            .allocate_exact_size(
+                                                egui::vec2(ui.available_width(), 1.0),
+                                                egui::Sense::hover(),
+                                            )
+                                            .0;
+                                        ui.painter().line_segment(
+                                            [r.left_center(), r.right_center()],
+                                            egui::Stroke::new(
+                                                1.0,
+                                                egui::Color32::from_rgb(46, 54, 62),
+                                            ),
+                                        );
+                                    };
+                                    let mut wrote_section = false;
+                                    if !page.description.is_empty() {
+                                        heading(ui, "Description");
+                                        paint_rich_text_interactive(
+                                            ui,
+                                            &page.description,
+                                            &mut dialog_acts,
+                                        );
+                                        wrote_section = true;
+                                    }
+                                    if let Some(about) = about
+                                        && !about.external_links.is_empty()
+                                    {
+                                        if wrote_section {
+                                            section_rule(ui);
+                                        }
+                                        heading(ui, "Links");
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 6.0;
+                                            for link in &about.external_links {
+                                                let link_display = link
+                                                    .url
+                                                    .trim_start_matches("https://")
+                                                    .trim_end_matches('/');
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    if ui
+                                                        .link(
+                                                            RichText::new(&link.title)
+                                                                .size(13.0)
+                                                                .strong()
+                                                                .color(egui::Color32::from_rgb(
+                                                                    155, 197, 236,
+                                                                )),
+                                                        )
+                                                        .on_hover_text(&link.url)
+                                                        .clicked()
+                                                    {
+                                                        dialog_acts.push(
+                                                            UiAction::OpenExternalUrl(
+                                                                link.url.clone(),
+                                                            ),
+                                                        );
+                                                    }
+                                                    ui.label(
+                                                        RichText::new(link_display)
+                                                            .size(11.5)
+                                                            .color(egui::Color32::from_rgb(
+                                                                154, 166, 178,
+                                                            )),
+                                                    );
+                                                });
+                                            }
+                                        });
+                                        wrote_section = true;
+                                    }
+                                    let phone_verified =
+                                        about.map(|a| a.phone_verified.as_str()).unwrap_or("");
+                                    let display_url = about
+                                        .map(|a| {
+                                            if !a.display_url.is_empty() {
+                                                a.display_url.as_str()
+                                            } else {
+                                                a.canonical_url
+                                                    .trim_start_matches("https://")
+                                                    .trim_end_matches('/')
+                                            }
+                                        })
+                                        .unwrap_or("");
+                                    let canonical_url =
+                                        about.map(|a| a.canonical_url.as_str()).unwrap_or("");
+                                    let country = about.map(|a| a.country.as_str()).unwrap_or("");
+                                    let joined = about.map(|a| a.joined.as_str()).unwrap_or("");
+                                    let subscribers = about
+                                        .filter(|a| !a.subscriber_count.is_empty())
+                                        .map(|a| a.subscriber_count.as_str())
+                                        .unwrap_or(page.byline.as_str());
+                                    let video_count =
+                                        about.map(|a| a.video_count.as_str()).unwrap_or("");
+                                    let total_views =
+                                        about.map(|a| a.total_views.as_str()).unwrap_or("");
+                                    let handle_fallback = if display_url.is_empty() {
+                                        page.handle.as_str()
+                                    } else {
+                                        ""
+                                    };
+                                    let has_fields = !phone_verified.is_empty()
+                                        || !display_url.is_empty()
+                                        || !handle_fallback.is_empty()
+                                        || !country.is_empty()
+                                        || !joined.is_empty()
+                                        || !subscribers.is_empty()
+                                        || !video_count.is_empty()
+                                        || !total_views.is_empty();
+                                    if has_fields {
+                                        if wrote_section {
+                                            section_rule(ui);
+                                        }
+                                        heading(ui, "More info");
+                                        let icon_col = egui::Color32::from_rgb(161, 173, 186);
+                                        let value_col = egui::Color32::from_rgb(220, 226, 234);
+                                        let info_row =
+                                            |ui: &mut egui::Ui,
+                                             icon: super::icons::Icon,
+                                             text: &str| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                                    let (r, _) = ui.allocate_exact_size(
+                                                        egui::vec2(22.0, 22.0),
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    icon.paint_at(
+                                                        ui.painter(),
+                                                        r.center(),
+                                                        icon_col,
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(text)
+                                                            .size(13.0)
+                                                            .color(value_col),
+                                                    );
+                                                });
+                                            };
+                                        if !phone_verified.is_empty() {
+                                            info_row(ui, super::icons::Icon::Check, phone_verified);
+                                        }
+                                        if !display_url.is_empty() {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 10.0;
+                                                let (r, _) = ui.allocate_exact_size(
+                                                    egui::vec2(22.0, 22.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                super::icons::Icon::User.paint_at(
+                                                    ui.painter(),
+                                                    r.center(),
+                                                    icon_col,
+                                                );
+                                                if !canonical_url.is_empty() {
+                                                    if ui
+                                                        .link(
+                                                            RichText::new(display_url)
+                                                                .size(13.0)
+                                                                .color(egui::Color32::from_rgb(
+                                                                    155, 197, 236,
+                                                                )),
+                                                        )
+                                                        .on_hover_text(canonical_url)
+                                                        .clicked()
+                                                    {
+                                                        dialog_acts.push(
+                                                            UiAction::OpenExternalUrl(
+                                                                canonical_url.to_owned(),
+                                                            ),
+                                                        );
+                                                    }
+                                                } else {
+                                                    ui.label(
+                                                        RichText::new(display_url)
+                                                            .size(13.0)
+                                                            .color(value_col),
+                                                    );
+                                                }
+                                            });
+                                        } else if !handle_fallback.is_empty() {
+                                            info_row(ui, super::icons::Icon::User, handle_fallback);
+                                        }
+                                        if !country.is_empty() {
+                                            info_row(ui, super::icons::Icon::Pin, country);
+                                        }
+                                        if !joined.is_empty() {
+                                            info_row(ui, super::icons::Icon::Clock, joined);
+                                        }
+                                        if !subscribers.is_empty() {
+                                            info_row(ui, super::icons::Icon::Subs, subscribers);
+                                        }
+                                        if !video_count.is_empty() {
+                                            info_row(ui, super::icons::Icon::Play, video_count);
+                                        }
+                                        if !total_views.is_empty() {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 10.0;
+                                                let (r, _) = ui.allocate_exact_size(
+                                                    egui::vec2(22.0, 22.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                let p = ui.painter();
+                                                let eye = egui::Rect::from_center_size(
+                                                    r.center(),
+                                                    egui::vec2(14.0, 9.0),
+                                                );
+                                                p.rect_stroke(
+                                                    eye,
+                                                    egui::CornerRadius::same(5),
+                                                    egui::Stroke::new(1.4, icon_col),
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                                p.circle_filled(r.center(), 2.2, icon_col);
+                                                ui.label(
+                                                    RichText::new(total_views)
+                                                        .size(13.0)
+                                                        .color(value_col),
+                                                );
+                                            });
+                                        }
+                                    }
+                                });
+                        });
+                });
+        });
+    if closed {
+        close(&ctx);
+    }
+    acts.extend(dialog_acts);
+}
+
+/// Community post column rendered directly inside the unified channel `ScrollArea`.
+fn channel_community_posts(
+    ui: &mut egui::Ui,
+    page: &BrowsePage,
+    card_ctx: &CardViewCtx<'_>,
+    narrow: bool,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    let max_w = super::design::COMMUNITY_MAX_W.min(ui.available_width());
+    ui.scope(|ui| {
+        ui.set_max_width(max_w);
+        ui.spacing_mut().item_spacing.y = super::design::COMMUNITY_GAP;
+        for post in &page.posts {
+            let t = super::design::timed_appear(
+                ui,
+                ui.make_persistent_id(("fp45d5-post", &post.id)),
+                super::design::CHANNEL_APPEAR_SECS,
+            );
+            egui::Frame::NONE
+                .fill(ui.visuals().faint_bg_color)
+                .stroke(egui::Stroke::new(1.0, ui.visuals().window_stroke.color))
+                .corner_radius(egui::CornerRadius::same(
+                    super::design::COMMUNITY_CARD_RADIUS as u8,
+                ))
+                .inner_margin(egui::Margin::symmetric(
+                    if narrow { 12 } else { 16 },
+                    if narrow { 12 } else { 16 },
+                ))
+                .show(ui, |ui| {
+                    if t < 1.0 {
+                        ui.multiply_opacity(t);
+                    }
+                    paint_community_card(ui, post, card_ctx, narrow, thumbs, acts);
+                });
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_community_card(
+    ui: &mut egui::Ui,
+    post: &CommunityPost,
+    card_ctx: &CardViewCtx<'_>,
+    narrow: bool,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    let inner_w = ui.available_width();
+
+    // Post header: 36px avatar + author + published time.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let (av, _) = ui.allocate_exact_size(
+            egui::vec2(
+                super::design::COMMUNITY_AVATAR,
+                super::design::COMMUNITY_AVATAR,
+            ),
+            egui::Sense::hover(),
+        );
+        paint_channel_avatar(ui, av, &post.author_avatar, &post.author, thumbs);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(RichText::new(&post.author).size(13.0).strong());
+            if !post.published.is_empty() {
+                ui.label(
+                    RichText::new(&post.published)
+                        .size(11.0)
+                        .color(ui.visuals().weak_text_color()),
+                );
+            }
+        });
+    });
+
+    if !post.text.is_empty() {
+        ui.add_space(6.0);
+        paint_rich_text_interactive(ui, &post.text, acts);
+    }
+
+    // Post image (16:9, capped width).
+    if let Some(img) = &post.image_url {
+        ui.add_space(6.0);
+        let w = inner_w.min(560.0);
+        let (r, _) = ui.allocate_exact_size(
+            egui::vec2(w, (w * 9.0 / 16.0).round()),
+            egui::Sense::hover(),
+        );
+        thumbs.paint(ui, r, img, 9.0);
+    }
+
+    // Poll: rows with returned percentage bars (text-only when unavailable).
+    if !post.poll_choices.is_empty() {
+        ui.add_space(8.0);
+        let poll_w = inner_w.min(450.0);
+        for (idx, choice) in post.poll_choices.iter().enumerate() {
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(poll_w, 38.0), egui::Sense::hover());
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Label,
+                    true,
+                    format!("{} {}", choice.text, choice.votes),
+                )
+            });
+            ui.painter().rect(
+                rect,
+                egui::CornerRadius::same(8),
+                ui.visuals().widgets.inactive.bg_fill,
+                egui::Stroke::new(1.0, ui.visuals().window_stroke.color),
+                egui::StrokeKind::Inside,
+            );
+            let pct = poll_percent(&choice.votes);
+            if let Some(frac) = pct {
+                let bar = egui::Rect::from_min_size(
+                    rect.min,
+                    egui::vec2(rect.width() * frac, rect.height()),
+                );
+                ui.painter().rect_filled(
+                    bar,
+                    egui::CornerRadius {
+                        nw: 8,
+                        sw: 8,
+                        ne: 0,
+                        se: 0,
+                    },
+                    ui.visuals().widgets.hovered.bg_fill.gamma_multiply(0.75),
+                );
+            }
+            ui.painter().text(
+                egui::pos2(
+                    rect.left() + 10.0,
+                    rect.center().y - if pct.is_some() { 7.0 } else { 0.0 },
+                ),
+                if pct.is_some() {
+                    egui::Align2::LEFT_TOP
+                } else {
+                    egui::Align2::LEFT_CENTER
+                },
+                &choice.text,
+                egui::FontId::proportional(12.5),
+                ui.visuals().text_color(),
+            );
+            if !choice.votes.is_empty() {
+                ui.painter().text(
+                    egui::pos2(
+                        rect.right() - 10.0,
+                        rect.center().y - if pct.is_some() { 7.0 } else { 0.0 },
+                    ),
+                    if pct.is_some() {
+                        egui::Align2::RIGHT_TOP
+                    } else {
+                        egui::Align2::RIGHT_CENTER
+                    },
+                    &choice.votes,
+                    egui::FontId::proportional(11.5),
+                    ui.visuals().weak_text_color(),
+                );
+            }
+            if idx + 1 < post.poll_choices.len() {
+                ui.add_space(7.0);
+            }
+        }
+        if !post.poll_total_votes.is_empty() {
+            ui.label(
+                RichText::new(&post.poll_total_votes)
+                    .size(11.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
+        }
+    }
+
+    // Attached video card.
+    if let Some(vid) = &post.attached_video {
+        ui.add_space(6.0);
+        let card_w = inner_w.min(440.0);
+        let thumb_w: f32 = if narrow { 105.0 } else { 130.0 };
+        let thumb_h = (thumb_w * 9.0 / 16.0).round();
+        let (rect, resp) =
+            ui.allocate_exact_size(egui::vec2(card_w, thumb_h + 14.0), egui::Sense::click());
+        let hovered = resp.hovered() || resp.has_focus();
+        let hov = super::design::timed_bool(
+            ui,
+            ui.make_persistent_id(("fp45d5-post-vid", &post.id)),
+            hovered,
+            0.14,
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let fill = if hov > 0.5 {
+            ui.visuals().widgets.hovered.bg_fill
+        } else {
+            ui.visuals().faint_bg_color
+        };
+        ui.painter().rect(
+            rect,
+            egui::CornerRadius::same(9),
+            fill,
+            egui::Stroke::new(1.0, ui.visuals().window_stroke.color),
+            egui::StrokeKind::Inside,
+        );
+        let thumb = egui::Rect::from_min_size(
+            rect.min + egui::vec2(7.0, 7.0),
+            egui::vec2(thumb_w, thumb_h),
+        );
+        thumbs.paint(ui, thumb, &vid.thumbnail_url, 6.0);
+        super::components::draw_duration_badge_styled(
+            ui,
+            thumb,
+            vid,
+            card_ctx.watched_ids.contains(&vid.id),
+            6.0,
+            4,
+        );
+        let title_font = egui::FontId::proportional(13.0);
+        let galley = ui.painter().layout(
+            vid.title.clone(),
+            title_font,
+            ui.visuals().text_color(),
+            (rect.width() - thumb_w - 24.0).max(40.0),
+        );
+        ui.painter().galley(
+            egui::pos2(
+                thumb.right() + 10.0,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            ui.visuals().text_color(),
+        );
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, !vid.unavailable, &vid.title)
+        });
+        if resp.clicked() && !vid.unavailable {
+            acts.push(UiAction::OpenWatch(vid.id.clone()));
+        }
+    }
+
+    // Post meta: likes (heart glyph) and reply count.
+    if !post.likes.is_empty() || !post.reply_count.is_empty() {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 7.0;
+            let mut parts = Vec::new();
+            if !post.likes.is_empty() {
+                parts.push(format!(
+                    "{} {}",
+                    post.likes,
+                    if post.likes == "1" { "like" } else { "likes" }
+                ));
+            }
+            if !post.reply_count.is_empty() {
+                parts.push(post.reply_count.clone());
+            }
+            let text = parts.join(" · ");
+            let (r, _) = ui.allocate_exact_size(egui::vec2(17.0, 17.0), egui::Sense::hover());
+            super::icons::Icon::Heart.paint_at(
+                ui.painter(),
+                r.center(),
+                ui.visuals().weak_text_color(),
+            );
+            ui.label(
+                RichText::new(text)
+                    .size(12.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
+        });
+    }
+}
+
+fn channel_head_skeleton(ui: &mut egui::Ui, avail_w: f32, compact: bool, narrow: bool) {
+    let base = ui.visuals().faint_bg_color;
+    let p = |ui: &egui::Ui, offset: f32| {
+        super::components::shimmer_color(ui, base, super::components::shimmer_phase(ui, offset))
+    };
+    let banner_h = (avail_w * super::design::CHANNEL_BANNER_VW).clamp(
+        super::design::CHANNEL_BANNER_MIN_H,
+        super::design::CHANNEL_BANNER_MAX_H,
+    );
+    let (banner_r, _) = ui.allocate_exact_size(egui::vec2(avail_w, banner_h), egui::Sense::hover());
+    ui.painter().rect_filled(
+        banner_r,
+        egui::CornerRadius::same(super::design::CHANNEL_BANNER_RADIUS as u8),
+        p(ui, 0.0),
+    );
+    ui.add_space(if narrow { 8.0 } else { 12.0 });
+
+    let avatar_sz = if narrow {
+        super::design::CHANNEL_AVATAR_NARROW
+    } else if compact {
+        super::design::CHANNEL_AVATAR_COMPACT
+    } else {
+        super::design::CHANNEL_AVATAR_SIZE
+    };
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = if narrow { 10.0 } else { 18.0 };
+        let (av_r, _) =
+            ui.allocate_exact_size(egui::vec2(avatar_sz, avatar_sz), egui::Sense::hover());
+        ui.painter()
+            .circle_filled(av_r.center(), avatar_sz * 0.5, p(ui, 0.08));
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = if narrow { 5.0 } else { 7.0 };
+            let col_w = ui.available_width().clamp(120.0, 460.0);
+            for (frac, h, off) in [
+                (0.46, if narrow { 20.0 } else { 26.0 }, 0.14),
+                (0.62, 13.0, 0.20),
+                (0.84, 13.0, 0.26),
+            ] {
+                let (r, _) =
+                    ui.allocate_exact_size(egui::vec2(col_w * frac, h), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(r, egui::CornerRadius::same(5), p(ui, off));
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                let btn_h = if narrow {
+                    super::design::CHANNEL_ACTION_H_NARROW
+                } else {
+                    super::design::CHANNEL_ACTION_H
+                };
+                for (w, off) in [(132.0, 0.32), (124.0, 0.38)] {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(w, btn_h), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(r, egui::CornerRadius::same(9), p(ui, off));
+                }
+            });
+        });
+    });
+
+    ui.add_space(if narrow { 8.0 } else { 14.0 });
+    let bar_h = if narrow {
+        super::design::CHANNEL_TAB_H_NARROW
+    } else {
+        super::design::CHANNEL_TAB_BAR_H
+    };
+    let (bar_r, _) = ui.allocate_exact_size(egui::vec2(avail_w, bar_h), egui::Sense::hover());
+    let mut tx = bar_r.left();
+    for (idx, w) in [58.0, 62.0, 56.0, 48.0, 74.0].into_iter().enumerate() {
+        let r =
+            egui::Rect::from_min_size(egui::pos2(tx, bar_r.center().y - 7.0), egui::vec2(w, 14.0));
+        ui.painter().rect_filled(
+            r,
+            egui::CornerRadius::same(5),
+            p(ui, 0.42 + idx as f32 * 0.05),
+        );
+        tx += w + if narrow { 14.0 } else { 21.0 };
+    }
+    ui.painter().line_segment(
+        [
+            egui::pos2(bar_r.left(), bar_r.bottom() - 0.5),
+            egui::pos2(bar_r.right(), bar_r.bottom() - 0.5),
+        ],
+        egui::Stroke::new(1.0, ui.visuals().window_stroke.color),
+    );
+}
+
+fn channel_empty_message(page: &BrowsePage) -> &'static str {
+    let tab = page
+        .tabs
+        .iter()
+        .find(|t| t.selected)
+        .map(|t| t.title.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if tab.contains("short") {
+        "No shorts"
+    } else if tab.contains("post") || tab.contains("community") {
+        "No posts"
+    } else if tab.contains("live") || tab.contains("stream") {
+        "No live streams"
+    } else if tab.contains("playlist") {
+        "No playlists"
+    } else if tab.contains("release") {
+        "No releases"
+    } else if tab.contains("podcast") {
+        "No podcasts"
+    } else if tab.contains("course") {
+        "No courses"
+    } else if tab.contains("video") {
+        "No videos"
+    } else {
+        "No items"
+    }
+}
+
+/// The redesigned channel page entry point (FP4.5D.5).
+/// Banner, channel metadata, tabs, sort chips, and videos/posts share one
+/// outer `ScrollArea` and auto-load more items as the user scrolls near the bottom.
+#[allow(clippy::too_many_arguments)]
+fn channel_page(
+    ui: &mut egui::Ui,
+    target: &RemoteTarget,
+    page: &BrowsePage,
+    loading: bool,
+    subscriptions: &[LocalSubscription],
+    channel_search_query: &mut String,
+    card_ctx: &CardViewCtx<'_>,
+    scroll_y: &mut f32,
+    pending_scroll_y: Option<f32>,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    let key = channel_state_key(target);
+    let mut account_anchor = egui::Rect::NOTHING;
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt(("channel-page-scroll", &key))
+        .auto_shrink([false, false]);
+    if let Some(y) = pending_scroll_y {
+        scroll = scroll.vertical_scroll_offset(y.max(0.0));
+    }
+
+    let out = scroll.show(ui, |ui| {
+        let avail_w = ui.available_width();
+        let compact = avail_w <= super::design::RAIL_BREAKPOINT;
+        let narrow = avail_w <= super::design::HEADER_COMPACT_BREAKPOINT;
+
+        if loading && page.title.is_empty() {
+            channel_head_skeleton(ui, avail_w, compact, narrow);
+            ui.add_space(12.0);
+            super::components::skeleton_home_inline(ui, false, 2);
+            return;
+        }
+
+        // Compact rounded banner — only when the backend returned one.
+        if let Some(banner) = &page.banner {
+            let h = (avail_w * super::design::CHANNEL_BANNER_VW).clamp(
+                super::design::CHANNEL_BANNER_MIN_H,
+                super::design::CHANNEL_BANNER_MAX_H,
+            );
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(avail_w, h), egui::Sense::hover());
+            thumbs.paint(ui, rect, banner, super::design::CHANNEL_BANNER_RADIUS);
+            ui.add_space(if narrow { 8.0 } else { 12.0 });
+        }
+
+        channel_head(
+            ui,
+            target,
+            page,
+            subscriptions,
+            card_ctx,
+            compact,
+            narrow,
+            thumbs,
+            &mut account_anchor,
+            acts,
+        );
+        ui.add_space(if narrow { 8.0 } else { 14.0 });
+        channel_tab_bar(
+            ui,
+            target,
+            page,
+            loading,
+            channel_search_query,
+            compact,
+            narrow,
+            &key,
+            acts,
+        );
+
+        // Sort/filter chips (e.g. Latest / Popular / Oldest) right below the tab bar.
+        if !page.topic_chips.is_empty() {
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                for chip in &page.topic_chips {
+                    if ui
+                        .add_enabled_ui(!loading, |ui| {
+                            search_chip_button(ui, &chip.title, chip.selected)
+                        })
+                        .inner
+                        .clicked()
+                        && !chip.selected
+                    {
+                        acts.push(UiAction::ApplyChip(chip.clone()));
+                    }
+                }
+            });
+        }
+
+        if !page.links.is_empty() {
+            ui.add_space(8.0);
+            egui::CollapsingHeader::new(tr!(phase6_channels_playlists))
+                .default_open(false)
+                .show(ui, |ui| {
+                    for link in &page.links {
+                        ui.horizontal(|ui| {
+                            let kind = match link.target {
+                                RemoteTarget::Channel(_) => tr!(phase6_channel),
+                                RemoteTarget::Playlist(_) => tr!(phase6_playlist),
+                            };
+                            if ui.link(&link.title).clicked() {
+                                acts.push(UiAction::OpenRemote(link.target.clone()));
+                            }
+                            ui.weak(kind);
+                        });
+                    }
+                });
+        }
+
+        ui.add_space(12.0);
+        if !loading
+            && page.videos.is_empty()
+            && page.links.is_empty()
+            && page.posts.is_empty()
+            && !page.title.is_empty()
+        {
+            ui.add_space(18.0);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new(channel_empty_message(page))
+                        .size(14.0)
+                        .color(ui.visuals().weak_text_color()),
+                );
+            });
+            ui.add_space(18.0);
+        }
+
+        if !page.posts.is_empty() && page.videos.is_empty() {
+            channel_community_posts(ui, page, card_ctx, narrow, thumbs, acts);
+        } else if loading && page.videos.is_empty() && page.links.is_empty() {
+            super::components::skeleton_home_inline(ui, false, 2);
+        } else {
+            super::components::home_grid_inline(ui, &page.videos, card_ctx, Some(thumbs), acts);
+        }
+
+        if loading && !page.videos.is_empty() {
+            ui.add_space(12.0);
+            super::components::skeleton_home_inline(ui, false, 1);
+        } else if loading && !page.posts.is_empty() {
+            ui.add_space(14.0);
+            ui.vertical_centered(|ui| {
+                ui.spinner();
+            });
+            ui.add_space(10.0);
+        }
+    });
+
+    *scroll_y = out.state.clamped_offset().y;
+
+    // Infinite scroll: auto-fetch the next page near the bottom instead of showing a Load More button.
+    let has_content = !page.videos.is_empty() || !page.posts.is_empty();
+    let remaining = out.content_size.y - (out.state.clamped_offset().y + out.inner_rect.height());
+    let auto_id = ui.make_persistent_id(("channel-auto-load", &key));
+    if let Some(tok) = page.continuation.as_deref() {
+        let now = ui.input(|i| i.time);
+        let prev = ui.ctx().data(|d| d.get_temp::<(String, f64)>(auto_id));
+        let cooled_down = prev
+            .as_ref()
+            .is_none_or(|(last_tok, at)| last_tok != tok || (now - *at) >= 2.0);
+        if !loading && has_content && remaining <= 420.0 && cooled_down {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(auto_id, (tok.to_owned(), now)));
+            acts.push(UiAction::LoadMoreBrowse);
+        }
+    } else {
+        ui.ctx().data_mut(|d| d.remove::<(String, f64)>(auto_id));
+    }
+
+    // Anchored card 3-dot/context menu, Google-account menu, and the About dialog.
+    super::components::draw_card_action_menu(ui.ctx(), "home", card_ctx, acts);
+    channel_account_menu(ui, target, page, account_anchor, acts);
+    channel_about_dialog(ui, target, page, acts);
+}
+
 pub struct QueuePageProps<'a> {
     pub queue: &'a [QueueEntry],
     pub active: Option<usize>,
@@ -958,4 +2796,1338 @@ pub fn queue_page(
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod fp45d5_tests {
+    use super::*;
+    use crate::api::{ChannelAbout, ChannelExternalLink, ChannelTab, PollChoice, VideoCard};
+    use eframe::egui::{Color32, Pos2, Rect, Shape, vec2};
+
+    fn screen() -> Rect {
+        Rect::from_min_size(Pos2::ZERO, vec2(1240.0, 900.0))
+    }
+
+    fn test_cache() -> (tokio::runtime::Runtime, ThumbCache) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let cache = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        (rt, cache)
+    }
+
+    fn find_ak_rect(out: &egui::FullOutput, needle: &str) -> Option<Rect> {
+        let up = out.platform_output.accesskit_update.as_ref()?;
+        up.nodes.iter().find_map(|(_, node)| {
+            let label = node.label()?;
+            if label.contains(needle) {
+                let b = node.bounds()?;
+                Some(Rect::from_min_max(
+                    Pos2::new(b.x0 as f32, b.y0 as f32),
+                    Pos2::new(b.x1 as f32, b.y1 as f32),
+                ))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn sample_channel_page() -> BrowsePage {
+        BrowsePage {
+            title: "Northbound".to_owned(),
+            description:
+                "Slow journeys, quiet landscapes, and places worth taking the long way to."
+                    .to_owned(),
+            channel_id: Some("UC123456789".to_owned()),
+            handle: "@northbound".to_owned(),
+            verified: true,
+            byline: "184K subscribers".to_owned(),
+            artwork: Some("https://example.test/avatar.jpg".to_owned()),
+            banner: Some("https://example.test/banner.jpg".to_owned()),
+            tabs: vec![
+                ChannelTab {
+                    title: "Home".to_owned(),
+                    params: Some("params-home".to_owned()),
+                    selected: true,
+                },
+                ChannelTab {
+                    title: "Videos".to_owned(),
+                    params: Some("params-videos".to_owned()),
+                    selected: false,
+                },
+                ChannelTab {
+                    title: "Community".to_owned(),
+                    params: Some("params-community".to_owned()),
+                    selected: false,
+                },
+            ],
+            channel_search_params: Some("search-params".to_owned()),
+            about: Some(ChannelAbout {
+                country: "United Kingdom".to_owned(),
+                joined: "Joined 8 September 2021".to_owned(),
+                total_views: "12,804,612 views".to_owned(),
+                video_count: "128 videos".to_owned(),
+                subscriber_count: "184K subscribers".to_owned(),
+                phone_verified: "Phone verified".to_owned(),
+                display_url: "www.youtube.com/@northbound".to_owned(),
+                canonical_url: "https://www.youtube.com/@northbound".to_owned(),
+                external_links: vec![ChannelExternalLink {
+                    title: "Northbound journal".to_owned(),
+                    url: "https://example.test/journal".to_owned(),
+                }],
+            }),
+            videos: vec![],
+            ..BrowsePage::default()
+        }
+    }
+
+    fn sample_video(id: &str) -> VideoCard {
+        VideoCard {
+            id: id.to_owned(),
+            title: "Along the northern coast".to_owned(),
+            channel: "Northbound".to_owned(),
+            channel_id: "UC123456789".to_owned(),
+            channel_avatar: String::new(),
+            meta: "126K views · 2 weeks ago".to_owned(),
+            duration: "14:00".to_owned(),
+            thumbnail_url: format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
+            is_short: false,
+            is_live: false,
+            is_upcoming: false,
+            unavailable: false,
+        }
+    }
+
+    fn text_pos(out: &egui::FullOutput, needle: &str) -> Option<Pos2> {
+        out.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.job.text.contains(needle) => Some(t.pos),
+            _ => None,
+        })
+    }
+
+    fn shape_has_fill(shape: &Shape, want: Color32) -> bool {
+        match shape {
+            Shape::Rect(r) => r.fill == want,
+            Shape::Vec(v) => v.iter().any(|s| shape_has_fill(s, want)),
+            _ => false,
+        }
+    }
+
+    fn rect_shapes(out: &egui::FullOutput) -> Vec<Rect> {
+        let mut rects = Vec::new();
+        for s in &out.shapes {
+            collect_rects(&s.shape, &mut rects);
+        }
+        rects
+    }
+
+    fn collect_rects(shape: &Shape, out: &mut Vec<Rect>) {
+        match shape {
+            Shape::Rect(r) if r.fill != Color32::TRANSPARENT => out.push(r.rect),
+            Shape::Vec(v) => {
+                for s in v {
+                    collect_rects(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn circles(out: &egui::FullOutput, radius: f32) -> Vec<Pos2> {
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Circle(c) if (c.radius - radius).abs() < 0.6 => Some(c.center),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn click_events(pos: Pos2, pressed: bool) -> Vec<egui::Event> {
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    fn move_and_press(pos: Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_remote(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        target: &RemoteTarget,
+        page: &BrowsePage,
+        card_ctx: &CardViewCtx<'_>,
+        query: &mut String,
+        thumbs: &mut ThumbCache,
+        acts: &mut Vec<UiAction>,
+    ) -> egui::FullOutput {
+        let mut scroll_y = 0.0;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen()),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                remote_page(
+                    ui,
+                    target,
+                    page,
+                    false,
+                    &[],
+                    query,
+                    card_ctx,
+                    &mut scroll_y,
+                    None,
+                    thumbs,
+                    acts,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn fp45d5_design_tokens_exact() {
+        use super::super::design::{
+            CHANNEL_ABOUT_RADIUS, CHANNEL_ACTION_H, CHANNEL_AVATAR_SIZE, CHANNEL_BANNER_MAX_H,
+            CHANNEL_BANNER_MIN_H, CHANNEL_BANNER_RADIUS, CHANNEL_BANNER_VW,
+            CHANNEL_MENU_ENTER_SECS, CHANNEL_SEARCH_EXPAND_SECS, CHANNEL_TAB_UNDERLINE_H,
+            COMMUNITY_CARD_RADIUS, SEEKBAR_COLOR, channel_about_bg, shell_popup_bg,
+        };
+        assert_eq!(CHANNEL_BANNER_MAX_H, 152.0);
+        assert_eq!(CHANNEL_BANNER_MIN_H, 86.0);
+        assert!((CHANNEL_BANNER_VW - 0.13).abs() < f32::EPSILON);
+        assert_eq!(CHANNEL_BANNER_RADIUS, 12.0);
+        assert_eq!(CHANNEL_AVATAR_SIZE, 80.0);
+        assert_eq!(CHANNEL_ACTION_H, 37.0);
+        assert_eq!(CHANNEL_TAB_UNDERLINE_H, 3.0);
+        assert_eq!(SEEKBAR_COLOR, Color32::from_rgb(0xFF, 0x00, 0x33));
+        assert!((CHANNEL_SEARCH_EXPAND_SECS - 0.18).abs() < f32::EPSILON);
+        assert!((CHANNEL_MENU_ENTER_SECS - 0.15).abs() < f32::EPSILON);
+        assert_eq!(COMMUNITY_CARD_RADIUS, 12.0);
+        assert_eq!(CHANNEL_ABOUT_RADIUS, 13.0);
+        assert_eq!(
+            shell_popup_bg(),
+            Color32::from_rgba_unmultiplied(8, 8, 8, 240)
+        );
+        assert_eq!(
+            channel_about_bg(),
+            Color32::from_rgba_unmultiplied(12, 12, 12, 245)
+        );
+    }
+
+    #[test]
+    fn fp45d5_channel_banner_avatar_title_and_signed_out_actions() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let page = sample_channel_page();
+        let card_ctx = CardViewCtx::default(); // signed out
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let out = run_remote(
+            &ctx,
+            Vec::new(),
+            &RemoteTarget::Channel("UC123456789".to_owned()),
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+
+        // Banner: clamp(86, 13vw, 152) -> 152px at ~1224px content width, full width.
+        let banner = rect_shapes(&out)
+            .into_iter()
+            .find(|r| r.width() > 900.0 && (r.height() - 152.0).abs() < 1.5)
+            .expect("compact rounded channel banner missing");
+        assert!(
+            banner.top() < 10.0,
+            "banner must sit at the very top: {banner:?}"
+        );
+
+        // 80px circular avatar with initials fallback (no network in tests).
+        let avatar = circles(&out, 40.0)
+            .into_iter()
+            .find(|c| c.y > banner.bottom() && c.y < banner.bottom() + 80.0)
+            .expect("80px channel avatar initials fallback missing");
+
+        // Title, verified badge, handle, stats and description preview.
+        let title = text_pos(&out, "Northbound").expect("channel title missing");
+        assert!(title.y > avatar.y - 60.0 && title.y < avatar.y + 40.0);
+        assert!(text_pos(&out, "✓").is_some(), "verified badge missing");
+        assert!(text_pos(&out, "@northbound").is_some(), "handle missing");
+        assert!(
+            text_pos(&out, "184K subscribers").is_some(),
+            "subscriber byline missing"
+        );
+        assert!(
+            text_pos(&out, "128 videos").is_some(),
+            "video count missing"
+        );
+        assert!(
+            text_pos(&out, "Slow journeys").is_some(),
+            "description preview missing"
+        );
+
+        // 37px local subscription button, no Google account actions while signed out.
+        let sub = find_ak_rect(&out, "Subscribe (Local)").expect("local subscribe button missing");
+        assert!(
+            (sub.height() - 37.0).abs() < 1.5,
+            "subscribe button must be 37px, got {:?}",
+            sub.height()
+        );
+        assert!(
+            find_ak_rect(&out, "Google account").is_none(),
+            "signed-out channel must not offer account subscriptions"
+        );
+        assert!(
+            find_ak_rect(&out, "Open in Browser").is_some(),
+            "open-in-browser action missing"
+        );
+    }
+
+    #[test]
+    fn fp45d5_channel_no_banner_no_avatar_fallbacks() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Light, true);
+        let mut page = sample_channel_page();
+        page.banner = None;
+        page.artwork = None;
+        page.verified = false;
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let out = run_remote(
+            &ctx,
+            Vec::new(),
+            &RemoteTarget::Channel("UC123456789".to_owned()),
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+
+        // No banner: no large top rectangle; the avatar starts near the top.
+        assert!(
+            rect_shapes(&out)
+                .into_iter()
+                .all(|r| !(r.top() < 10.0 && r.height() >= 86.0 && r.width() > 900.0)),
+            "no fabricated banner or reserved empty space allowed"
+        );
+        let avatar = circles(&out, 40.0)
+            .into_iter()
+            .find(|c| c.y < 90.0)
+            .expect("initials avatar must appear at the top without a banner");
+        assert!(avatar.y > 8.0, "avatar must not float in reserved space");
+        assert!(
+            text_pos(&out, "✓").is_none(),
+            "verified badge must be absent"
+        );
+    }
+
+    #[test]
+    fn fp45d5_channel_backend_tabs_only_and_accent_underline() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let page = sample_channel_page();
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+        let out = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+
+        // Exactly the three backend tabs; prototype tabs must never appear.
+        for present in ["Home", "Videos", "Community"] {
+            assert!(text_pos(&out, present).is_some(), "{present} tab missing");
+        }
+        for absent in ["Shorts", "Playlists"] {
+            assert!(text_pos(&out, absent).is_none(), "{absent} tab fabricated");
+        }
+
+        // 3px #FF0033 underline under the selected tab.
+        let underline = out
+            .shapes
+            .iter()
+            .find_map(|s| find_accent_rect(&s.shape))
+            .expect("3px accent underline missing on the selected tab");
+        let home = text_pos(&out, "Home").expect("Home tab text missing");
+        assert!(
+            underline.min.x <= home.x && underline.max.x >= home.x,
+            "underline must span the selected tab: {underline:?} vs {home:?}"
+        );
+
+        // Clicking an unselected tab runs the existing OpenChannelTab request.
+        let tab_rect = find_ak_rect(&out, "Videos").expect("Videos tab hit target missing");
+        let click = tab_rect.center();
+        run_remote(
+            &ctx,
+            move_and_press(click),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        run_remote(
+            &ctx,
+            click_events(click, false),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(
+            acts.iter().any(|a| matches!(
+                a,
+                UiAction::OpenChannelTab(RemoteTarget::Channel(id), Some(p))
+                    if id == "UC123456789" && p == "params-videos"
+            )),
+            "expected OpenChannelTab for the Videos tab, got {acts:?}"
+        );
+    }
+
+    fn find_accent_rect(shape: &Shape) -> Option<Rect> {
+        let accent = |q: &Shape| {
+            if let Shape::Rect(r) = q {
+                (r.fill == super::super::design::SEEKBAR_COLOR
+                    && (r.rect.height() - 3.0).abs() < 0.2)
+                    .then_some(r.rect)
+            } else {
+                None
+            }
+        };
+        match shape {
+            Shape::Rect(_) => accent(shape),
+            Shape::Vec(v) => v.iter().find_map(find_accent_rect),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn fp45d5_channel_search_expand_and_submit() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let page = sample_channel_page();
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+        let out = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+
+        // Collapsed initially: no channel search input text.
+        assert!(
+            find_ak_rect(&out, "Run channel search").is_none(),
+            "search field must be collapsed before expanding"
+        );
+
+        // Expand via the toggle (reduced motion = instant 180ms expansion).
+        let toggle = find_ak_rect(&out, "Search this channel").expect("search toggle missing");
+        let click = toggle.center();
+        run_remote(
+            &ctx,
+            move_and_press(click),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        run_remote(
+            &ctx,
+            click_events(click, false),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        let out = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(
+            find_ak_rect(&out, "Run channel search").is_some(),
+            "expanded search field must expose the go button"
+        );
+        assert!(
+            text_pos(&out, "Search channel…").is_some(),
+            "expanded search hint missing"
+        );
+
+        // Submit through the existing SearchChannel action.
+        query = "coast".to_owned();
+        let go = find_ak_rect(&out, "Run channel search").expect("go button missing");
+        let go_click = go.center();
+        run_remote(
+            &ctx,
+            move_and_press(go_click),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        run_remote(
+            &ctx,
+            click_events(go_click, false),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(
+            acts.iter().any(|a| matches!(
+                a,
+                UiAction::SearchChannel { channel_id, params, query }
+                    if channel_id == "UC123456789"
+                        && params.as_deref() == Some("search-params")
+                        && query == "coast"
+            )),
+            "expected SearchChannel for the channel, got {acts:?}"
+        );
+    }
+
+    #[test]
+    fn fp45d5_channel_about_dialog_shows_real_fields_and_closes() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Light, true);
+        let page = sample_channel_page();
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+
+        // Open the About dialog through the "More" link.
+        let more = find_ak_rect(
+            &run_remote(
+                &ctx,
+                Vec::new(),
+                &target,
+                &page,
+                &card_ctx,
+                &mut query,
+                &mut thumbs,
+                &mut acts,
+            ),
+            "More",
+        )
+        .expect("More link missing");
+        let click = more.center();
+        run_remote(
+            &ctx,
+            move_and_press(click),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        run_remote(
+            &ctx,
+            click_events(click, false),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        let _ = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        let out = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+
+        // Dialog shows only returned fields: title, description, links, details.
+        assert!(
+            text_pos(&out, "About Northbound").is_some(),
+            "dialog title missing"
+        );
+        assert!(
+            text_pos(&out, "places worth taking the long way").is_some(),
+            "full description missing inside About"
+        );
+        assert!(
+            text_pos(&out, "Northbound journal").is_some(),
+            "external link missing"
+        );
+        assert!(
+            text_pos(&out, "Joined 8 September 2021").is_some(),
+            "joined field missing"
+        );
+        assert!(
+            text_pos(&out, "United Kingdom").is_some(),
+            "country field missing"
+        );
+        assert!(
+            text_pos(&out, "12,804,612 views").is_some(),
+            "views field missing"
+        );
+        assert!(
+            text_pos(&out, "128 videos").is_some(),
+            "video count field missing"
+        );
+        assert!(
+            text_pos(&out, "More info").is_some(),
+            "More info heading missing"
+        );
+        assert!(
+            text_pos(&out, "Phone verified").is_some(),
+            "phone verified label missing"
+        );
+        assert!(
+            text_pos(&out, "www.youtube.com/@northbound").is_some(),
+            "display URL missing"
+        );
+        assert!(
+            text_pos(&out, "184K subscribers").is_some(),
+            "subscriber count missing inside About"
+        );
+        let dialog_rect = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Rect(r) if r.fill == super::super::design::channel_about_bg() => {
+                    Some(r.rect)
+                }
+                Shape::Vec(v) => v.iter().find_map(|inner| match inner {
+                    Shape::Rect(r) if r.fill == super::super::design::channel_about_bg() => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .expect("About dialog rect missing");
+        let desc_pos = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t)
+                    if t.galley
+                        .job
+                        .text
+                        .contains("places worth taking the long way") =>
+                {
+                    Some(t.pos)
+                }
+                _ => None,
+            })
+            .next_back()
+            .expect("dialog description missing");
+        assert!(
+            desc_pos.x >= dialog_rect.left() + 18.0,
+            "About body text must have left padding (text x={}, dialog left={})",
+            desc_pos.x,
+            dialog_rect.left()
+        );
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| shape_has_fill(&s.shape, super::super::design::channel_about_bg())),
+            "near-black dialog background missing"
+        );
+        assert!(
+            find_ak_rect(&out, "Close About").is_some(),
+            "close button missing"
+        );
+
+        // Escape closes the dialog.
+        let out = run_remote(
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(
+            text_pos(&out, "About Northbound").is_none(),
+            "About dialog must close on Escape"
+        );
+    }
+
+    #[test]
+    fn fp45d5_signed_in_account_menu_subscribes() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let page = sample_channel_page();
+        let card_ctx = CardViewCtx {
+            signed_in: true,
+            ..CardViewCtx::default()
+        };
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+
+        let out = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        let acct = find_ak_rect(&out, "Google account").expect("account split button missing");
+        let click = acct.center();
+        run_remote(
+            &ctx,
+            move_and_press(click),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        run_remote(
+            &ctx,
+            click_events(click, false),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        let out = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        // Near-black anchored menu with the account subscription items.
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| shape_has_fill(&s.shape, super::super::design::shell_popup_bg())),
+            "near-black account menu background missing"
+        );
+        assert!(
+            text_pos(&out, "Subscribe (Account)").is_some(),
+            "account subscribe item missing"
+        );
+        let item = find_ak_rect(&out, "Subscribe (Account)").expect("item hit target missing");
+        let item_click = item.center();
+        run_remote(
+            &ctx,
+            move_and_press(item_click),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        run_remote(
+            &ctx,
+            click_events(item_click, false),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(
+            acts.iter().any(|a| matches!(
+                a,
+                UiAction::AccountPerform(AccountActionKind::SubscribeChannel(id))
+                    if id == "UC123456789"
+            )),
+            "expected account SubscribeChannel action, got {acts:?}"
+        );
+    }
+
+    #[test]
+    fn fp45d5_community_post_layout_poll_and_attached_video() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let mut page = sample_channel_page();
+        page.posts = vec![CommunityPost {
+            id: "post1".to_owned(),
+            author: "Northbound".to_owned(),
+            author_avatar: String::new(),
+            published: "1 week ago".to_owned(),
+            text: "Which place should we visit next?".to_owned(),
+            likes: "162".to_owned(),
+            reply_count: "14 comments".to_owned(),
+            image_url: None,
+            poll_total_votes: "1,842 votes".to_owned(),
+            poll_choices: vec![
+                PollChoice {
+                    text: "Coastal trails".to_owned(),
+                    votes: "46%".to_owned(),
+                },
+                PollChoice {
+                    text: "Quiet country roads".to_owned(),
+                    votes: "22%".to_owned(),
+                },
+            ],
+            attached_video: Some(sample_video("vid9")),
+        }];
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+        let out = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+
+        // Community card: post header, text, likes/replies metadata.
+        assert!(
+            text_pos(&out, "1 week ago").is_some(),
+            "post published missing"
+        );
+        assert!(
+            text_pos(&out, "Which place should we visit next?").is_some(),
+            "post text missing"
+        );
+        assert!(text_pos(&out, "162 likes").is_some(), "post likes missing");
+        assert!(
+            text_pos(&out, "14 comments").is_some(),
+            "post replies missing"
+        );
+
+        // Poll: returned options, percentages and total votes; no voting UI.
+        assert!(
+            text_pos(&out, "Coastal trails").is_some(),
+            "poll option missing"
+        );
+        assert!(text_pos(&out, "46%").is_some(), "poll percentage missing");
+        assert!(
+            text_pos(&out, "22%").is_some(),
+            "second poll percentage missing"
+        );
+        assert!(
+            text_pos(&out, "1,842 votes").is_some(),
+            "poll total votes missing"
+        );
+        // 46% of the 450px poll row => bar width ~207px (tracks returned data).
+        let bar = rect_shapes(&out)
+            .into_iter()
+            .find(|r| (r.height() - 38.0).abs() < 1.0 && (r.width() - 207.0).abs() < 4.0)
+            .expect("46% poll bar missing (width must track returned data)");
+        assert!(
+            bar.width() > 150.0,
+            "poll bar width must reflect 46%: {bar:?}"
+        );
+
+        // Attached video card opens the video through the existing action.
+        assert!(
+            text_pos(&out, "Along the northern coast").is_some(),
+            "attached video title missing"
+        );
+        let vid = find_ak_rect(&out, "Along the northern coast")
+            .expect("attached video hit target missing");
+        let click = vid.center();
+        run_remote(
+            &ctx,
+            move_and_press(click),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        run_remote(
+            &ctx,
+            click_events(click, false),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::OpenWatch(id) if id == "vid9")),
+            "expected OpenWatch for the attached video, got {acts:?}"
+        );
+    }
+
+    #[test]
+    fn fp45d5_channel_scrolls_header_auto_loads_chips_and_short_empty_text() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let mut page = sample_channel_page();
+        page.videos = (0..16)
+            .map(|i| sample_video(&format!("vid{i:08}")))
+            .collect();
+        page.continuation = Some("next-tok-1".to_owned());
+        page.topic_chips = vec![
+            crate::api::ChipOption {
+                title: "Latest".to_owned(),
+                continuation: Some("tok-lat".to_owned()),
+                browse_params: None,
+                search_params: None,
+                selected: true,
+            },
+            crate::api::ChipOption {
+                title: "Popular".to_owned(),
+                continuation: Some("tok-pop".to_owned()),
+                browse_params: None,
+                search_params: None,
+                selected: false,
+            },
+        ];
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+
+        // Frame 1 at top: no Load More button, sort chips visible, header at top.
+        let top_out = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(
+            find_ak_rect(&top_out, "Load More").is_none(),
+            "channel page must not render a Load More button"
+        );
+        assert!(text_pos(&top_out, "Latest").is_some());
+        let pop_rect = find_ak_rect(&top_out, "Popular").expect("Popular chip missing");
+        let banner_top_y = rect_shapes(&top_out)
+            .into_iter()
+            .find(|r| r.width() > 900.0 && (r.height() - 152.0).abs() < 1.5)
+            .expect("banner missing")
+            .top();
+
+        // Clicking Popular emits ApplyChip.
+        let pop_click = pop_rect.center();
+        run_remote(
+            &ctx,
+            move_and_press(pop_click),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        run_remote(
+            &ctx,
+            click_events(pop_click, false),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::ApplyChip(c) if c.title == "Popular")),
+            "expected ApplyChip(Popular), got {acts:?}"
+        );
+        acts.clear();
+
+        // Scrolling down moves the banner/header upward and triggers infinite scroll near bottom.
+        let mut scroll_y = 0.0f32;
+        let mut run_scrolled = |pending: Option<f32>, acts: &mut Vec<UiAction>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen()),
+                time: Some(2.0),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                remote_page(
+                    ui,
+                    &target,
+                    &page,
+                    false,
+                    &[],
+                    &mut query,
+                    &card_ctx,
+                    &mut scroll_y,
+                    pending,
+                    &mut thumbs,
+                    acts,
+                );
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let scrolled_out = run_scrolled(Some(900.0), &mut acts);
+        let _ = run_scrolled(None, &mut acts);
+        assert!(
+            scroll_y > 100.0,
+            "channel outer scroll area should advance, got {scroll_y}"
+        );
+        let banner_after = rect_shapes(&scrolled_out)
+            .into_iter()
+            .find(|r| r.width() > 900.0 && (r.height() - 152.0).abs() < 1.5);
+        assert!(
+            banner_after.is_none_or(|r| r.top() < banner_top_y - 50.0),
+            "banner must scroll away with videos (before={banner_top_y}, after={banner_after:?})"
+        );
+        assert!(
+            acts.iter().any(|a| matches!(a, UiAction::LoadMoreBrowse)),
+            "expected automatic LoadMoreBrowse near bottom, got {acts:?}"
+        );
+
+        // Clean empty-state messages per tab.
+        let empty_ctx = egui::Context::default();
+        empty_ctx.enable_accesskit();
+        super::super::design::install(&empty_ctx, crate::storage::global::Scheme::Dark, true);
+        let mut empty_shorts = sample_channel_page();
+        empty_shorts.videos.clear();
+        empty_shorts.posts.clear();
+        empty_shorts.tabs = vec![ChannelTab {
+            title: "Shorts".to_owned(),
+            params: None,
+            selected: true,
+        }];
+        let out_shorts = run_remote(
+            &empty_ctx,
+            Vec::new(),
+            &target,
+            &empty_shorts,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(text_pos(&out_shorts, "No shorts").is_some());
+        assert!(text_pos(&out_shorts, "YouTube returned").is_none());
+
+        empty_shorts.tabs[0].title = "Posts".to_owned();
+        let out_posts = run_remote(
+            &empty_ctx,
+            Vec::new(),
+            &target,
+            &empty_shorts,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(text_pos(&out_posts, "No posts").is_some());
+        assert!(text_pos(&out_posts, "YouTube returned").is_none());
+    }
+
+    #[test]
+    fn fp45d5_channel_cards_omit_avatar_open_dots_menu_and_show_tab_skeleton() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let mut page = sample_channel_page();
+        let mut card = sample_video("vid00000001");
+        card.channel = "14K views".to_owned(); // mimics channel Videos tab missing channel name
+        page.videos = vec![card];
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+
+        let out = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        // No bogus `1` initial avatar circle on channel video cards.
+        assert!(
+            text_pos(&out, "1").is_none_or(|p| p.y < 280.0),
+            "unexpected numeric avatar badge on channel video card"
+        );
+        assert!(
+            circles(&out, 16.5).is_empty(),
+            "channel video cards must not render 33px avatar circles"
+        );
+
+        // Clicking the card's 3-dot button opens the near-black card action menu.
+        let dots = find_ak_rect(&out, "More actions").expect("card 3-dot button missing");
+        let click = dots.center();
+        run_remote(
+            &ctx,
+            move_and_press(click),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        run_remote(
+            &ctx,
+            click_events(click, false),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        let menu_out = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(
+            menu_out
+                .shapes
+                .iter()
+                .any(|s| shape_has_fill(&s.shape, super::super::design::menu_bg())),
+            "clicking 3-dot button on channel card must open the card action menu"
+        );
+        assert!(
+            text_pos(&menu_out, "Play Next").is_some(),
+            "card action menu missing Play Next"
+        );
+
+        // Loading tab state keeps the channel header visible and shows skeleton cards below.
+        let loading_ctx = egui::Context::default();
+        loading_ctx.enable_accesskit();
+        super::super::design::install(&loading_ctx, crate::storage::global::Scheme::Dark, true);
+        let mut loading_page = sample_channel_page();
+        loading_page.videos.clear();
+        let mut load_out = loading_ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen()),
+                ..Default::default()
+            },
+            |ui| {
+                remote_page(
+                    ui,
+                    &target,
+                    &loading_page,
+                    true,
+                    &[],
+                    &mut query,
+                    &card_ctx,
+                    &mut 0.0,
+                    None,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        load_out.textures_delta.clear();
+        assert!(
+            text_pos(&load_out, "Northbound").is_some(),
+            "channel header must remain visible while tab loads"
+        );
+        assert!(
+            text_pos(&load_out, "No items").is_none(),
+            "empty text must stay hidden during tab loading"
+        );
+        assert!(
+            rect_shapes(&load_out).len() >= 10,
+            "expected shimmering skeleton card rects while tab loads"
+        );
+
+        // Initial channel load (title empty) renders full banner/avatar/tab/grid skeleton.
+        let init_ctx = egui::Context::default();
+        super::super::design::install(&init_ctx, crate::storage::global::Scheme::Dark, true);
+        let blank_page = BrowsePage::default();
+        let mut init_out = init_ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen()),
+                ..Default::default()
+            },
+            |ui| {
+                remote_page(
+                    ui,
+                    &target,
+                    &blank_page,
+                    true,
+                    &[],
+                    &mut query,
+                    &card_ctx,
+                    &mut 0.0,
+                    None,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        init_out.textures_delta.clear();
+        assert!(
+            !circles(&init_out, 40.0).is_empty(),
+            "expected 80px shimmering avatar circle on initial channel load"
+        );
+        assert!(
+            rect_shapes(&init_out)
+                .into_iter()
+                .any(|r| r.width() > 900.0 && (r.height() - 152.0).abs() < 1.5),
+            "expected shimmering banner skeleton on initial channel load"
+        );
+    }
+
+    #[test]
+    fn fp45d5_playlist_page_keeps_legacy_layout() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let mut page = sample_channel_page();
+        page.title = "Coastal Walks".to_owned();
+        page.videos = vec![sample_video("pl1")];
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let out = run_remote(
+            &ctx,
+            Vec::new(),
+            &RemoteTarget::Playlist("PL123456".to_owned()),
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+
+        // Legacy playlist layout: clamped banner width (not the channel full-width banner).
+        let banner = rect_shapes(&out)
+            .into_iter()
+            .find(|r| r.width() > 900.0 && (r.height() - 140.0).abs() < 1.5)
+            .expect("legacy playlist banner missing");
+        assert!(
+            (banner.width() - 960.0).abs() < 1.5,
+            "playlist banner must stay clamped to 960px, got {:?}",
+            banner.width()
+        );
+
+        // Legacy textual verified badge, playlist actions, and no channel-only UI.
+        assert!(
+            text_pos(&out, "[Verified]").is_some(),
+            "legacy verified label missing"
+        );
+        assert!(
+            find_ak_rect(&out, "Play YouTube Playlist").is_some(),
+            "playlist actions missing"
+        );
+        assert!(
+            find_ak_rect(&out, "More").is_none(),
+            "channel About link must not appear"
+        );
+        assert!(
+            out.shapes
+                .iter()
+                .all(|s| find_accent_rect(&s.shape).is_none()),
+            "channel tab underline must not appear on playlists"
+        );
+    }
 }

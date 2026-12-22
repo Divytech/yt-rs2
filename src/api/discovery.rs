@@ -250,6 +250,36 @@ fn search_groups(response: &Value) -> Vec<SearchGroup> {
         .collect()
 }
 
+fn push_chip_from_endpoint(title: String, ep: &Value, selected: bool, out: &mut Vec<ChipOption>) {
+    if title.is_empty() || out.iter().any(|c| c.title == title) {
+        return;
+    }
+    let continuation = ep
+        .pointer("/continuationCommand/token")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty() && t.len() <= 8192)
+        .map(str::to_owned);
+    let browse_params = ep
+        .pointer("/browseEndpoint/params")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty() && p.len() <= 1024)
+        .map(str::to_owned);
+    let search_params = ep
+        .pointer("/searchEndpoint/params")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty() && p.len() <= 1024)
+        .map(str::to_owned);
+    if continuation.is_some() || browse_params.is_some() || search_params.is_some() {
+        out.push(ChipOption {
+            title,
+            continuation,
+            browse_params,
+            search_params,
+            selected,
+        });
+    }
+}
+
 fn collect_chips(value: &Value, out: &mut Vec<ChipOption>) {
     if out.len() >= 24 {
         return;
@@ -261,39 +291,29 @@ fn collect_chips(value: &Value, out: &mut Vec<ChipOption>) {
             {
                 for item in contents.iter().take(24) {
                     let chip = &item["chipCloudChipRenderer"];
-                    let title = text_of(&chip["text"]);
-                    if title.is_empty() {
-                        continue;
-                    }
-                    let ep = &chip["navigationEndpoint"];
-                    let continuation = ep
-                        .pointer("/continuationCommand/token")
-                        .and_then(Value::as_str)
-                        .filter(|t| !t.is_empty() && t.len() <= 8192)
-                        .map(str::to_owned);
-                    let browse_params = ep
-                        .pointer("/browseEndpoint/params")
-                        .and_then(Value::as_str)
-                        .filter(|p| !p.is_empty() && p.len() <= 1024)
-                        .map(str::to_owned);
-                    let search_params = ep
-                        .pointer("/searchEndpoint/params")
-                        .and_then(Value::as_str)
-                        .filter(|p| !p.is_empty() && p.len() <= 1024)
-                        .map(str::to_owned);
-                    if (continuation.is_some()
-                        || browse_params.is_some()
-                        || search_params.is_some())
-                        && !out.iter().any(|c| c.title == title)
-                    {
-                        out.push(ChipOption {
-                            title,
-                            continuation,
-                            browse_params,
-                            search_params,
-                            selected: chip["isSelected"].as_bool().unwrap_or(false),
-                        });
-                    }
+                    push_chip_from_endpoint(
+                        text_of(&chip["text"]),
+                        &chip["navigationEndpoint"],
+                        chip["isSelected"].as_bool().unwrap_or(false),
+                        out,
+                    );
+                }
+                return;
+            }
+            if let Some(bar) = map.get("chipBarViewModel")
+                && let Some(chips) = bar["chips"].as_array()
+            {
+                for item in chips.iter().take(24) {
+                    let chip = &item["chipViewModel"];
+                    let ep = chip
+                        .pointer("/tapCommand/innertubeCommand")
+                        .unwrap_or(&chip["navigationEndpoint"]);
+                    push_chip_from_endpoint(
+                        text_of(&chip["text"]),
+                        ep,
+                        chip["selected"].as_bool().unwrap_or(false),
+                        out,
+                    );
                 }
                 return;
             }
@@ -398,6 +418,52 @@ fn collect_posts(value: &Value, out: &mut Vec<CommunityPost>) {
     }
 }
 
+fn clean_channel_external_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if let Ok(url) = reqwest::Url::parse(trimmed)
+        && url.path() == "/redirect"
+        && url
+            .host_str()
+            .is_some_and(|h| h == "www.youtube.com" || h == "youtube.com")
+        && let Some((_, target)) = url.query_pairs().find(|(k, _)| k == "q")
+    {
+        return sanitize_external_https_url(&target);
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("http://www.youtube.com/")
+        .or_else(|| trimmed.strip_prefix("http://youtube.com/"))
+    {
+        return sanitize_external_https_url(&format!("https://www.youtube.com/{rest}"));
+    }
+    sanitize_external_https_url(trimmed)
+}
+
+fn find_about_panel_token(value: &Value) -> Option<String> {
+    fn walk(v: &Value, depth: usize) -> Option<&str> {
+        if depth > 24 {
+            return None;
+        }
+        match v {
+            Value::Object(map) => {
+                if let Some(panel) = map.get("showEngagementPanelEndpoint")
+                    && let Some(tok) = panel
+                        .pointer(
+                            "/engagementPanel/engagementPanelSectionListRenderer/content/sectionListRenderer/contents/0/itemSectionRenderer/contents/0/continuationItemRenderer/continuationEndpoint/continuationCommand/token",
+                        )
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.is_empty() && t.len() <= 8192)
+                {
+                    return Some(tok);
+                }
+                map.values().find_map(|c| walk(c, depth + 1))
+            }
+            Value::Array(items) => items.iter().find_map(|c| walk(c, depth + 1)),
+            _ => None,
+        }
+    }
+    walk(value, 0).map(str::to_owned)
+}
+
 fn find_channel_about(value: &Value) -> Option<ChannelAbout> {
     fn walk(v: &Value) -> Option<&Value> {
         match v {
@@ -419,19 +485,14 @@ fn find_channel_about(value: &Value) -> Option<ChannelAbout> {
                 .filter_map(|item| {
                     let link = &item["channelExternalLinkViewModel"];
                     let raw_url = link
-                        .pointer("/link/content")
+                        .pointer("/link/commandRuns/0/onTap/innertubeCommand/urlEndpoint/url")
                         .and_then(Value::as_str)
                         .or_else(|| {
                             item.pointer("/navigationEndpoint/urlEndpoint/url")
                                 .and_then(Value::as_str)
                         })
-                        .or_else(|| {
-                            link.pointer(
-                                "/link/commandRuns/0/onTap/innertubeCommand/urlEndpoint/url",
-                            )
-                            .and_then(Value::as_str)
-                        })?;
-                    let clean_url = sanitize_external_https_url(raw_url)?;
+                        .or_else(|| link.pointer("/link/content").and_then(Value::as_str))?;
+                    let clean_url = clean_channel_external_url(raw_url)?;
                     let title = text_of(&link["title"]).if_empty_or(|| text_of(&item["title"]));
                     Some(ChannelExternalLink {
                         title: if title.is_empty() {
@@ -445,15 +506,19 @@ fn find_channel_about(value: &Value) -> Option<ChannelAbout> {
                 .collect()
         })
         .unwrap_or_default();
+    let canonical_url = about["canonicalChannelUrl"]
+        .as_str()
+        .and_then(clean_channel_external_url)
+        .unwrap_or_default();
     Some(ChannelAbout {
         country: text_of(&about["country"]),
         joined: text_of(&about["joinedDateText"]),
         total_views: text_of(&about["viewCountText"]),
         video_count: text_of(&about["videoCountText"]),
-        canonical_url: about["canonicalChannelUrl"]
-            .as_str()
-            .and_then(sanitize_external_https_url)
-            .unwrap_or_default(),
+        subscriber_count: text_of(&about["subscriberCountText"]),
+        phone_verified: text_of(&about["phoneVerifiedLabel"]),
+        display_url: text_of(&about["displayCanonicalChannelUrl"]),
+        canonical_url,
         external_links,
     })
 }
@@ -518,7 +583,17 @@ fn parse_page_with_mode(
                 || r["tooltip"]
                     .as_str()
                     .is_some_and(|t| t.eq_ignore_ascii_case("Verified"))
-        });
+        })
+        || page_hdr
+            .pointer("/title/dynamicTextViewModel/text/attachmentRuns")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|run| {
+                run.pointer("/element/type/imageType/image/sources/0/clientResource/imageName")
+                    .and_then(Value::as_str)
+                    == Some("CHECK_CIRCLE_FILLED")
+            });
     let banner = legacy_header["banner"]["thumbnails"]
         .as_array()
         .and_then(|arr| arr.last())
@@ -722,11 +797,21 @@ impl InnerTubeSession {
             body["params"] = json!(params);
         }
         let response = self.post_web("browse", body).await?;
-        Ok(parse_page_with_mode(
-            &response,
-            is_channel_id(id).then_some(id),
-            id.starts_with("VL"),
-        ))
+        let is_channel = is_channel_id(id);
+        let mut page =
+            parse_page_with_mode(&response, is_channel.then_some(id), id.starts_with("VL"));
+        // Modern YouTube channel pages defer `aboutChannelViewModel` to an engagement-panel
+        // continuation token. Fetch it softly so full About details populate dynamically.
+        if is_channel
+            && page.about.is_none()
+            && let Some(about_tok) = find_about_panel_token(&response)
+            && let Ok(about_resp) = self
+                .post_web("browse", json!({"continuation": about_tok}))
+                .await
+        {
+            page.about = find_channel_about(&about_resp);
+        }
+        Ok(page)
     }
 
     pub async fn discover_channel_search(
@@ -1207,5 +1292,148 @@ mod tests {
     fn unrecognizable_continuation_response_still_reports_parse_error() {
         assert!(parse_continuation_response(&json!({"trackingParams": "xyz"}), "browse").is_none());
         assert!(parse_continuation_response(&Value::Null, "next").is_none());
+    }
+
+    #[test]
+    fn parses_chip_bar_view_model_and_full_about_panel() {
+        let ch_json = json!({
+            "header": {
+                "pageHeaderRenderer": {
+                    "content": {
+                        "pageHeaderViewModel": {
+                            "title": {
+                                "dynamicTextViewModel": {
+                                    "text": {
+                                        "content": "Demo Channel",
+                                        "attachmentRuns": [{
+                                            "element": {"type": {"imageType": {"image": {"sources": [
+                                                {"clientResource": {"imageName": "CHECK_CIRCLE_FILLED"}}
+                                            ]}}}}
+                                        }]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "title": "Videos",
+                            "selected": true,
+                            "content": {
+                                "richGridRenderer": {
+                                    "header": {
+                                        "chipBarViewModel": {
+                                            "chips": [
+                                                {"chipViewModel": {
+                                                    "text": "Latest",
+                                                    "selected": true,
+                                                    "tapCommand": {"innertubeCommand": {"continuationCommand": {"token": "tok-latest"}}}
+                                                }},
+                                                {"chipViewModel": {
+                                                    "text": "Popular",
+                                                    "selected": false,
+                                                    "tapCommand": {"innertubeCommand": {"continuationCommand": {"token": "tok-popular"}}}
+                                                }},
+                                                {"chipViewModel": {
+                                                    "text": "Oldest",
+                                                    "selected": false,
+                                                    "tapCommand": {"innertubeCommand": {"continuationCommand": {"token": "tok-oldest"}}}
+                                                }}
+                                            ]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }]
+                }
+            },
+            "onResponseReceivedEndpoints": [{
+                "showEngagementPanelEndpoint": {
+                    "engagementPanel": {
+                        "engagementPanelSectionListRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [{
+                                        "itemSectionRenderer": {
+                                            "contents": [{
+                                                "continuationItemRenderer": {
+                                                    "continuationEndpoint": {
+                                                        "continuationCommand": {"token": "tok-about-panel"}
+                                                    }
+                                                }
+                                            }]
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }
+                }
+            }]
+        });
+        let page = parse_page(&ch_json, Some("UC1234567890123456789012"));
+        assert!(page.verified);
+        let titles: Vec<_> = page.topic_chips.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, vec!["Latest", "Popular", "Oldest"]);
+        assert_eq!(
+            find_about_panel_token(&ch_json).as_deref(),
+            Some("tok-about-panel")
+        );
+
+        let about_json = json!({
+            "onResponseReceivedEndpoints": [{
+                "appendContinuationItemsAction": {
+                    "continuationItems": [{
+                        "aboutChannelRenderer": {
+                            "metadata": {
+                                "aboutChannelViewModel": {
+                                    "country": "India",
+                                    "joinedDateText": {"content": "Joined Feb 5, 2026"},
+                                    "subscriberCountText": "1.2M subscribers",
+                                    "videoCountText": "3,941 videos",
+                                    "viewCountText": "3,666,032,254 views",
+                                    "phoneVerifiedLabel": "Phone verified",
+                                    "displayCanonicalChannelUrl": "www.youtube.com/@demo",
+                                    "canonicalChannelUrl": "http://www.youtube.com/@demo",
+                                    "links": [{
+                                        "channelExternalLinkViewModel": {
+                                            "title": {"content": "Site"},
+                                            "link": {
+                                                "content": "example.org/home",
+                                                "commandRuns": [{
+                                                    "onTap": {
+                                                        "innertubeCommand": {
+                                                            "urlEndpoint": {
+                                                                "url": "https://www.youtube.com/redirect?event=channel_description&q=https%3A%2F%2Fexample.org%2Fhome"
+                                                            }
+                                                        }
+                                                    }
+                                                }]
+                                            }
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }]
+        });
+        let about = find_channel_about(&about_json).expect("about parsed");
+        assert_eq!(about.country, "India");
+        assert_eq!(about.joined, "Joined Feb 5, 2026");
+        assert_eq!(about.subscriber_count, "1.2M subscribers");
+        assert_eq!(about.video_count, "3,941 videos");
+        assert_eq!(about.total_views, "3,666,032,254 views");
+        assert_eq!(about.phone_verified, "Phone verified");
+        assert_eq!(about.display_url, "www.youtube.com/@demo");
+        assert_eq!(about.canonical_url, "https://www.youtube.com/@demo");
+        assert_eq!(about.external_links.len(), 1);
+        assert_eq!(about.external_links[0].url, "https://example.org/home");
     }
 }

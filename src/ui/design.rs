@@ -36,6 +36,48 @@ pub fn menu_bg() -> Color32 {
 pub fn shell_popup_bg() -> Color32 {
     Color32::from_rgba_unmultiplied(8, 8, 8, 240)
 }
+/// FP4.5D.5 channel page dimensions and timing tokens (approved reference:
+/// banner `clamp(86px, 13vw, 152px)` r12, avatar 80px, title `clamp(22, 2.1vw, 30)`,
+/// subscribe 37px, tab underline 3px `#FF0033`, search expansion 180ms, popover 150ms,
+/// community card r12, menus `RGBA(8, 8, 8, 240)`).
+pub const CHANNEL_BANNER_MIN_H: f32 = 86.0;
+pub const CHANNEL_BANNER_MAX_H: f32 = 152.0;
+pub const CHANNEL_BANNER_VW: f32 = 0.13;
+pub const CHANNEL_BANNER_RADIUS: f32 = 12.0;
+pub const CHANNEL_AVATAR_SIZE: f32 = 80.0;
+pub const CHANNEL_AVATAR_COMPACT: f32 = 68.0;
+pub const CHANNEL_AVATAR_NARROW: f32 = 54.0;
+pub const CHANNEL_TITLE_MIN_SIZE: f32 = 24.0;
+pub const CHANNEL_TITLE_MAX_SIZE: f32 = 30.0;
+pub const CHANNEL_TITLE_VW: f32 = 0.021;
+pub const CHANNEL_TITLE_COMPACT: f32 = 23.0;
+pub const CHANNEL_TITLE_NARROW: f32 = 19.0;
+pub const CHANNEL_ACTION_H: f32 = 37.0;
+pub const CHANNEL_ACTION_H_NARROW: f32 = 32.0;
+pub const CHANNEL_TAB_H: f32 = 46.0;
+pub const CHANNEL_TAB_H_NARROW: f32 = 39.0;
+pub const CHANNEL_TAB_BAR_H: f32 = 48.0;
+pub const CHANNEL_TAB_UNDERLINE_H: f32 = 3.0;
+pub const CHANNEL_TAB_UNDERLINE_SECS: f32 = 0.18;
+pub const CHANNEL_SEARCH_EXPAND_SECS: f32 = 0.18;
+pub const CHANNEL_SEARCH_INPUT_W: f32 = 214.0;
+pub const CHANNEL_SEARCH_INPUT_W_COMPACT: f32 = 158.0;
+pub const CHANNEL_SEARCH_TOGGLE: f32 = 34.0;
+pub const CHANNEL_MENU_ENTER_SECS: f32 = 0.15;
+pub const CHANNEL_MENU_RADIUS: f32 = 10.0;
+pub const CHANNEL_MENU_W: f32 = 252.0;
+pub const CHANNEL_ABOUT_W: f32 = 540.0;
+pub const CHANNEL_ABOUT_ENTER_SECS: f32 = 0.16;
+pub const CHANNEL_ABOUT_RADIUS: f32 = 13.0;
+/// Near-black About dialog background (`RGBA(12, 12, 12, 245)`).
+pub fn channel_about_bg() -> Color32 {
+    Color32::from_rgba_unmultiplied(12, 12, 12, 245)
+}
+pub const COMMUNITY_CARD_RADIUS: f32 = 12.0;
+pub const COMMUNITY_MAX_W: f32 = 680.0;
+pub const COMMUNITY_GAP: f32 = 14.0;
+pub const COMMUNITY_AVATAR: f32 = 36.0;
+pub const CHANNEL_APPEAR_SECS: f32 = 0.18;
 pub const MENU_BORDER: Color32 = Color32::from_rgb(0x46, 0x51, 0x5D);
 
 pub fn install(ctx: &egui::Context, scheme: Scheme, reduced_motion: bool) {

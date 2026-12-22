@@ -48,7 +48,8 @@ const HOME_CARD_META: f32 = 96.0;
 const SEARCH_MAX_WIDTH: f32 = 1090.0;
 const SEARCH_ROW_GAP: f32 = 12.0;
 
-fn draw_duration_badge_styled(
+/// FP4.5D.5: shared with the channel community post attachment thumbnail.
+pub(super) fn draw_duration_badge_styled(
     ui: &Ui,
     thumb_rect: Rect,
     card: &VideoCard,
@@ -685,7 +686,7 @@ pub fn video_grid_scrolled(
     *scroll_y = out.state.clamped_offset().y;
 }
 
-fn shimmer_color(ui: &Ui, base: Color32, phase: f32) -> Color32 {
+pub(super) fn shimmer_color(ui: &Ui, base: Color32, phase: f32) -> Color32 {
     if ui.style().animation_time == 0.0 {
         return base;
     }
@@ -700,7 +701,7 @@ fn shimmer_color(ui: &Ui, base: Color32, phase: f32) -> Color32 {
     )
 }
 
-fn shimmer_phase(ui: &Ui, offset: f32) -> f32 {
+pub(super) fn shimmer_phase(ui: &Ui, offset: f32) -> f32 {
     if ui.style().animation_time == 0.0 {
         return 0.0;
     }
@@ -754,6 +755,57 @@ pub fn skeleton_home(ui: &mut Ui) {
             }
         }
     }
+}
+
+/// Channel/grid shimmer skeleton rendered inline inside an outer `ScrollArea`.
+pub(super) fn skeleton_home_inline(ui: &mut Ui, show_avatar: bool, rows: usize) {
+    let avail = ui.available_width().max(240.0);
+    let (cols, card_w) = home_grid_layout(ui);
+    let thumb_w = (card_w - HOME_CARD_PAD * 2.0).max(80.0);
+    let thumb_h = (thumb_w * 9.0 / 16.0).round();
+    let card_h = thumb_h + HOME_CARD_META + HOME_CARD_PAD * 2.0;
+    let base = ui.visuals().faint_bg_color;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = HOME_GAP_Y;
+        for row in 0..rows {
+            let (row_rect, _) = ui.allocate_exact_size(vec2(avail, card_h), Sense::hover());
+            for col in 0..cols {
+                let origin = row_rect.min
+                    + vec2(
+                        col as f32 * (card_w + HOME_GAP_X) + HOME_CARD_PAD,
+                        HOME_CARD_PAD,
+                    );
+                let tile = Rect::from_min_size(origin, vec2(thumb_w, thumb_h));
+                if !ui.is_rect_visible(tile) {
+                    continue;
+                }
+                let p = shimmer_color(ui, base, shimmer_phase(ui, (col + row * 2) as f32 * 0.11));
+                ui.painter().rect_filled(tile, HOME_THUMB_RADIUS, p);
+                let (lx, lw, ly) = if show_avatar {
+                    let av = Rect::from_min_size(
+                        tile.left_bottom() + vec2(0.0, 12.0),
+                        vec2(HOME_AVATAR_SIZE, HOME_AVATAR_SIZE),
+                    );
+                    ui.painter()
+                        .circle_filled(av.center(), HOME_AVATAR_SIZE * 0.5, p);
+                    (
+                        av.right() + 9.0,
+                        (thumb_w - HOME_AVATAR_SIZE - 9.0).max(30.0),
+                        av.top(),
+                    )
+                } else {
+                    (tile.left(), thumb_w.max(30.0), tile.bottom() + 12.0)
+                };
+                for (dy, frac) in [(0.0, 0.92), (18.0, 0.64), (36.0, 0.44)] {
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(Pos2::new(lx, ly + dy), vec2(lw * frac, 11.0)),
+                        4,
+                        p,
+                    );
+                }
+            }
+        }
+    });
 }
 
 pub fn skeleton_search(ui: &mut Ui) {
@@ -1070,6 +1122,7 @@ fn paint_home_card(
     card_ctx: &CardViewCtx<'_>,
     mut thumbs: Option<&mut ThumbCache>,
     card_w: f32,
+    show_avatar: bool,
     acts: &mut Vec<UiAction>,
 ) -> Option<UiAction> {
     let thumb_w = (card_w - HOME_CARD_PAD * 2.0).max(80.0);
@@ -1128,27 +1181,32 @@ fn paint_home_card(
     let qa_clicked = paint_hover_quick_actions(ui, thumb_rect, card, resp.id, hovered, acts);
 
     let info_top = thumb_rect.bottom() + 12.0;
-    let av_rect = Rect::from_min_size(
-        Pos2::new(thumb_rect.left(), info_top),
-        vec2(HOME_AVATAR_SIZE, HOME_AVATAR_SIZE),
-    );
-    paint_card_avatar(ui, av_rect, card, thumbs);
     let mut ch_clicked = false;
-    if !card.channel_id.is_empty() {
-        let av_resp = ui.interact(av_rect, resp.id.with("home-av"), Sense::click());
-        if av_resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    let text_left = if show_avatar {
+        let av_rect = Rect::from_min_size(
+            Pos2::new(thumb_rect.left(), info_top),
+            vec2(HOME_AVATAR_SIZE, HOME_AVATAR_SIZE),
+        );
+        paint_card_avatar(ui, av_rect, card, thumbs);
+        if !card.channel_id.is_empty() {
+            let av_resp = ui.interact(av_rect, resp.id.with("home-av"), Sense::click());
+            if av_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if !card.channel.is_empty() {
+                av_resp.clone().on_hover_text(&card.channel);
+            }
+            if av_resp.clicked() {
+                acts.push(UiAction::OpenRemote(crate::api::RemoteTarget::Channel(
+                    card.channel_id.clone(),
+                )));
+                ch_clicked = true;
+            }
         }
-        if !card.channel.is_empty() {
-            av_resp.clone().on_hover_text(&card.channel);
-        }
-        if av_resp.clicked() {
-            acts.push(UiAction::OpenRemote(crate::api::RemoteTarget::Channel(
-                card.channel_id.clone(),
-            )));
-            ch_clicked = true;
-        }
-    }
+        av_rect.right() + 9.0
+    } else {
+        thumb_rect.left()
+    };
 
     let show_dots = !card.unavailable && !card.id.is_empty();
     let dots_rect = Rect::from_min_size(
@@ -1179,11 +1237,8 @@ fn paint_home_card(
         thumb_rect.right()
     };
     let text_rect = Rect::from_min_max(
-        Pos2::new(av_rect.right() + 9.0, info_top),
-        Pos2::new(
-            copy_right.max(av_rect.right() + 40.0),
-            card_rect.bottom() - 4.0,
-        ),
+        Pos2::new(text_left, info_top),
+        Pos2::new(copy_right.max(text_left + 40.0), card_rect.bottom() - 4.0),
     );
     let mut text_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1206,10 +1261,11 @@ fn paint_home_card(
         title_color,
     );
     if !card.channel.is_empty() {
-        let ch_sense = if card.channel_id.is_empty() {
-            Sense::hover()
-        } else {
+        let linkable = show_avatar && !card.channel_id.is_empty();
+        let ch_sense = if linkable {
             Sense::click()
+        } else {
+            Sense::hover()
         };
         let ch_resp = text_ui.add(
             egui::Label::new(
@@ -1221,7 +1277,7 @@ fn paint_home_card(
             .selectable(false)
             .sense(ch_sense),
         );
-        if !card.channel_id.is_empty() {
+        if linkable {
             if ch_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -1293,6 +1349,7 @@ pub fn home_grid_scrolled(
                                 card_ctx,
                                 thumbs.as_deref_mut(),
                                 card_w,
+                                true,
                                 acts,
                             ) {
                                 acts.push(act);
@@ -1304,6 +1361,56 @@ pub fn home_grid_scrolled(
         })
         .inner;
     *scroll_y = out.state.clamped_offset().y;
+}
+
+/// Renders the Home-style responsive card grid directly inside an outer `ScrollArea`,
+/// virtualizing offscreen rows against `ui.clip_rect()`.
+pub(super) fn home_grid_inline(
+    ui: &mut Ui,
+    cards: &[VideoCard],
+    card_ctx: &CardViewCtx<'_>,
+    mut thumbs: Option<&mut ThumbCache>,
+    acts: &mut Vec<UiAction>,
+) {
+    if cards.is_empty() {
+        return;
+    }
+    let avail_w = ui.available_width().max(260.0);
+    let (cols, card_w) = home_grid_layout(ui);
+    let thumb_w = (card_w - HOME_CARD_PAD * 2.0).max(80.0);
+    let thumb_h = (thumb_w * 9.0 / 16.0).round();
+    let card_h = thumb_h + HOME_CARD_META + HOME_CARD_PAD * 2.0;
+    let total_rows = cards.len().div_ceil(cols);
+    let clip = ui.clip_rect();
+
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = HOME_GAP_Y;
+        for r in 0..total_rows {
+            let y_top = ui.cursor().top();
+            if y_top + card_h < clip.min.y - 60.0 || y_top > clip.max.y + 60.0 {
+                ui.allocate_space(vec2(avail_w, card_h));
+                continue;
+            }
+            let start = r * cols;
+            let end = (start + cols).min(cards.len());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = HOME_GAP_X;
+                for card in &cards[start..end] {
+                    if let Some(act) = paint_home_card(
+                        ui,
+                        card,
+                        card_ctx,
+                        thumbs.as_deref_mut(),
+                        card_w,
+                        false,
+                        acts,
+                    ) {
+                        acts.push(act);
+                    }
+                }
+            });
+        }
+    });
 }
 
 fn paint_search_card(

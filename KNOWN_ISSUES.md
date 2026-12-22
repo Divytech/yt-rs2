@@ -315,3 +315,16 @@ Unchanged open items in this pass: `WIN-FP4.5A-005` (mini-player clipping/contro
 | `WIN-FP4.5C-001` | Low | **Code complete & Windows release compiled (`dist/windows-fp45c-morph-sync/yt-rs.exe`, SHA-256 `C7E26ED903979DB9E753D32B801ACBD2712721B4A763960CF2A50ABAB2F8B8D7`); live visual verification PENDING user manual testing.** Unified Watch page transition, destination controls fade (final `80 ms`), and moving media surface onto one smoothstep elapsed-time clock (`280 ms` Card → Watch & Watch ↔ mini-players; `260 ms` Watch → original card; `100 ms` newly opened thumbnail → first-frame crossfade; `0 ms` reduced motion). Removed hardcoded destination fallback rects and duplicate under-rendered media/thumbnails/CDs; removed the outer pill frame from `audio-mini-popover`. Live runtime/visual checks were not executed per user instruction; keep open until manually verified (including `WIN-FP4-001` duplicate-art check during Card → Watch morph). |
 
 
+
+### FP4.5D.5 channel page status (2026-12-22)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| Channel redesign runtime verification | Medium | **CLOSED — user manually verified PASS (2026-12-22) on `dist/windows-fp45d5-channel-page-fix3/yt-rs.exe` (SHA-256 `0E0A082CAAB0B0F1E6EB1C2A74FCA0C4A1914DECD920A5F4D69238190B4C062E`).** Verified after selective fixes: padded full **More info** About dialog (`Phone verified`, clickable `displayCanonicalChannelUrl`, links, stats), unified single-scroll page, `Latest`/`Popular`/`Oldest` sort chips (`chipBarViewModel`), scroll-based infinite loading, clean empty-tab messages, no bogus numeric circles on channel cards, working card `•••` menu, zero tab-switch blink, and full shimmering skeleton loading. |
+| Poll bar fidelity | Low | **Honest-fallback limitation (by design).** Community poll bars render only from the parser's percentage strings (derived from `voteRatioIfSelected`); choices without a parseable percentage render as text-only rows. No voting functionality is invented. |
+| Channel search availability | Low | **Backend-gated (by design).** The expandable search-within-channel field renders only when the backend supplies `channel_search_params`; channels without it show no search toggle rather than a dead control. |
+| `Open in Browser` on Windows | Low | **Inherited behaviour (unchanged scope).** The channel action keeps the pre-existing `ctx.open_url` path from the legacy remote page. If Windows shell-open is needed here, reuse the Share-fix `open_url_in_browser` in a follow-up phase; changing it was outside this visual-redesign scope. |
+| Glow blur / backdrop | Low | **Known engine limitation.** No CSS `backdrop-filter: blur` shader in Glow; the About dialog and account menu use solid translucent near-black fills (`RGBA(12, 12, 12, 245)` / `RGBA(8, 8, 8, 240)`). |
+
+Earlier open items are unchanged: WIN-FP4.2-002 (deferred), WIN-FP4.3-002/003,
+WIN-FP4.4-001/002/003, and the release blockers in section 8.

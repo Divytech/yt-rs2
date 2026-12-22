@@ -89,6 +89,9 @@ pub struct ChannelAbout {
     pub joined: String,
     pub total_views: String,
     pub video_count: String,
+    pub subscriber_count: String,
+    pub phone_verified: String,
+    pub display_url: String,
     pub canonical_url: String,
     pub external_links: Vec<ChannelExternalLink>,
 }
