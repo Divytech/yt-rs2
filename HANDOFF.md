@@ -699,4 +699,16 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 
 **VERDICT: PASS** (build/lint/unit-test gates passed; live runtime/visual verification **PENDING** user manual testing).
 
+## FP4.5D.1 handoff — Watch player controls polish (2026-12-22)
+
+- **Base HEAD:** `9314ca968d210f2e34c5b52e28767ad02230f60b` (clean working tree before edits; uncommitted/unpushed pending approval).
+- **Staged Windows release EXE:** [dist/windows-fp45d1-watch-controls/yt-rs.exe](dist/windows-fp45d1-watch-controls/yt-rs.exe) (`16,998,912` B, SHA-256 `48A0039E5CB1348644DDDE9ADE8F878CC888EB7D471D5CA3DC7962DD9A39C04E`), pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Changed files (7):** `src/ui/{controls,timeline,helpers,icons,pages,mod}.rs`, `src/app/tests.rs`.
+- **Summary:** Unified `watch_overlay_controls` across normal & fullscreen Watch (`38 px` buttons, `~12%` white Play/Pause, hover-expandable rounded volume slider `180/140 ms`, `#FF0033` timeline `4/6 px` + `12/14 px` handle, top-left background-less actual decoded quality/FPS badge, `2,000 ms` auto-hide / `160 ms` fade, direct `Stop`/`Prev`/`Next`/`Miniplayer` removed from Watch bar only with `I` and handlers preserved); scrollable `Chapters` popup (text+timestamp only — no existing preview pipeline) and `~83%` opacity `12 px` rounded `Playback settings` gear menu with `Stats for Nerds` toggle, dedicated `SponsorBlock` submenu, and all existing advanced options.
+- **Limitations:** No per-chapter preview thumbnails (`Chapter` lacks preview URLs; no new extractor added); no `backdrop-filter: blur` shader in Glow.
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings (`2.76s`); `cargo test --locked` **`234 passed; 0 failed`** (`2.47s`); `cargo build --release --locked` passed (`3m 03s`).
+- **User manual verification (2026-12-22):** Automated live runtime checks were skipped per user instruction; user manually tested `dist/windows-fp45d1-watch-controls/yt-rs.exe` on Windows and marked it **PASS**. Do not start FP4.5D.2 or push before approval.
+
+**VERDICT: PASS** (build/lint/unit-test gates, fresh release EXE, and user manual verification passed; uncommitted/unpushed).
+
 

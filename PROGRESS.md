@@ -776,4 +776,26 @@ VERDICT: PASS
 
 **VERDICT: PASS** (code, formatting, locked Clippy, 234/234 unit tests, and fresh Windows release EXE passed; live visual/runtime verification **PENDING** user manual testing; unpushed).
 
+## FP4.5D.1 — Watch player controls polish (2026-12-22)
+
+- **Context & safety:** Verified Git HEAD `9314ca968d210f2e34c5b52e28767ad02230f60b` (clean working tree before edits). Used attached `yt-rs-watch-controls-reference.html` strictly as a visual/interaction reference (zero JS, simulated media, or sample data ported). Strictly restricted to Watch player controls, timeline, chapter popup, and playback settings (`src/ui/{controls,timeline,helpers,icons,pages,mod}.rs`, `src/app/tests.rs`). Backend, streaming, ABR, buffering, Audio/Video switching, mini-players, PiP, morphs, search, navigation, Watch metadata, comments, and recommendations untouched.
+- **Changes:**
+  1. **Unified overlay controls (`src/ui/controls.rs`, `src/ui/pages.rs`):** Replaced the inline Watch control bar and fullscreen-only overlay with a single `watch_overlay_controls` shared identically by normal Watch and Fullscreen (respecting FP4.5C `controls_alpha` during morphs and raising caption bottom margin when visible):
+     - **Left:** Play/Pause (`~38 px`, `~12%` white bg `alpha 31`, hover `alpha 54`), Mute + hover-expandable fully rounded volume slider (`0 -> 84 px`, `180 ms` expand / `140 ms` fade), timestamp / red `LIVE`, clickable current chapter name.
+     - **Right:** Audio-only mode, Captions, Picture-in-Picture, Settings gear, Fullscreen.
+     - Removed direct `Stop`, `Previous`, `Next`, and `Miniplayer` buttons from Watch controls only (underlying `UiAction` handlers & shortcuts including `I` preserved; `#[allow(dead_code)]` keeps `Stop`/`ToggleAutoplay` intact without Clippy warnings).
+     - Top-left background-less **actual decoded quality & FPS badge** (`decoded_quality_badge`: e.g. `1080p60`, `Audio` in audio-only, hidden when undecoded — never displays requested quality).
+     - Auto-hide `2,000 ms`, fade `160 ms`, kept visible while paused, seeking/dragging timeline, popup open, audio-only/PiP/error, or keyboard input; hides cursor over player when idle.
+  2. **Timeline (`src/ui/timeline.rs`):** Default `4 px`, hovered/dragged `6 px`, handle `12 px` (`r=6`) → `14 px` (`r=7`) with translucent `#FF00332B` halo, `#FF0033` accent, buffered ranges (`#BEC9D180`), SponsorBlock segments (`#36CFA4`), dark `2 px` chapter ticks, hover timestamp + chapter tooltip, and rounded track caps.
+  3. **Chapters popup (`src/ui/controls.rs`):** Scrollable list left-aligned above controls (`350 px` max, `rgba(27,34,43,212)` ≈ `83%` opacity, `12 px` radius, `150 ms` entrance). Highlights active chapter with `#FF0033` dot, seeks via `UiAction::Seek` preserving play/pause state, closes on selection, close `×`, outside click, or `Escape`.
+  4. **Settings gear menu (`src/ui/controls.rs`, `src/ui/helpers.rs`):** Right-aligned above controls (`324 px` max, `rgba(27,34,43,212)` ≈ `83%` opacity, `12 px` radius, `150 ms` entrance, scrollable without clipping) following the HTML submenu hierarchy (`Quality`, `Playback speed`, `Audio track`, `Captions` + `Translate`/`Appearance`, dedicated `SponsorBlock` submenu with `sb_channel_excluded`, `Stats for Nerds` toggle on main, and `Advanced settings` retaining Repeat, Autoplay, Audio device, LUFS loudness norm, HDR tone mapping, Frame interpolation, Buffer profile, Power mode, RYD Dislikes, DeArrow Titles, Frame step ±1f, Screenshot).
+- **Documented limitations:**
+  - **No chapter preview thumbnails:** `crate::api::Chapter` stores only `{ label, title, secs }`, and `yt-rs` has no existing per-chapter storyboard/frame-preview pipeline; chapters display title + start timestamp cleanly without fabricated or unrelated thumbnails.
+  - **No background Gaussian blur:** Standard `egui`/Glow FBO renders `rgba(27, 34, 43, 0.83)` without CSS `backdrop-filter: blur(18px)`.
+- **Build & automated checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings (`2.76s`); `cargo test --locked` **`234 passed; 0 failed; 0 ignored`** (`2.47s`, updated `watch_controls_and_chapter_emit_seek_and_fullscreen`, `playback_quality_audio_and_caption_submenus_stay_open`, `e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state`, and `playback_controls_stats_audio_hdr_and_autoplay_advance`); `cargo build --release --locked` passed (`3m 03s`).
+- **Staged artifact:** `dist/windows-fp45d1-watch-controls/yt-rs.exe` (`16,998,912` B, SHA-256 `48A0039E5CB1348644DDDE9ADE8F878CC888EB7D471D5CA3DC7962DD9A39C04E`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-22):** Automated live runtime checks were skipped per user instruction; user manually tested `dist/windows-fp45d1-watch-controls/yt-rs.exe` on Windows and marked it **PASS**. Stop before FP4.5D.2 and do not push before approval.
+
+**VERDICT: PASS** (code, fmt, locked Clippy, 234/234 unit tests, fresh Windows release EXE, and user manual verification passed; uncommitted/unpushed).
+
 

@@ -227,6 +227,7 @@ pub enum UiAction {
     },
     RetryWatch,
     TogglePause,
+    #[allow(dead_code)]
     Stop,
     ToggleMute,
     SetVolume(f64),
@@ -234,6 +235,7 @@ pub enum UiAction {
     ToggleLoudnorm,
     #[cfg_attr(not(test), allow(dead_code))]
     ToggleLoop,
+    #[allow(dead_code)]
     ToggleAutoplay,
     SelectToneMapping(ToneMapping),
     ToggleInterpolation,
@@ -488,6 +490,7 @@ pub struct WatchControls<'a> {
     pub sponsor_segments: &'a [crate::api::SkipSegment],
     pub sponsor_skip: bool,
     pub sb_categories: &'a str,
+    pub sb_channel_excluded: bool,
     pub ryd_enabled: bool,
     pub dearrow_enabled: bool,
     pub repeat_mode: RepeatMode,

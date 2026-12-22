@@ -215,7 +215,8 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
     click_pos(&ctx, fs_pos, |ui| app.draw_app(ui, None));
     assert!(app.fullscreen);
     let exit_out = run_app(&ctx, raw.clone(), &mut app);
-    let exit_pos = center_for_label(&exit_out, "Exit Full").expect("Exit Full button missing");
+    let exit_pos =
+        center_for_label(&exit_out, "Exit fullscreen").expect("Exit fullscreen button missing");
     click_pos(&ctx, exit_pos, |ui| app.draw_app(ui, None));
     assert!(!app.fullscreen);
 
@@ -706,12 +707,12 @@ fn playback_controls_stats_audio_hdr_and_autoplay_advance() {
     assert_eq!(app.volume, 0.0);
     assert_eq!(app.speed, 0.25);
 
-    // ToggleStats renders the Stats for Nerds drawer in UI.
+    // ToggleStats renders the Stats for Nerds drawer in UI; button lives in Playback settings gear menu.
     app.apply_actions(vec![UiAction::ToggleStats], &ctx);
     assert!(app.show_stats);
     let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_app(ui, None));
     out.textures_delta.clear();
-    assert!(center_for_label(&out, "Stats").is_some());
+    assert!(center_for_label(&out, "Playback settings").is_some());
     assert!(center_for_label(&out, "Stats for Nerds").is_some());
 
     // Frame step pauses user intent; Stop clears back to Idle.

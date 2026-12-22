@@ -23,8 +23,11 @@ pub enum Icon {
     Search,
     Close,
     Paste,
+    #[allow(dead_code)]
     Play,
+    #[allow(dead_code)]
     Pause,
+    #[allow(dead_code)]
     Stop,
     PrevTrack,
     NextTrack,

@@ -1017,6 +1017,7 @@ mod tests {
             sponsor_segments: &[],
             sponsor_skip: true,
             sb_categories: "sponsor",
+            sb_channel_excluded: false,
             ryd_enabled: false,
             dearrow_enabled: false,
             repeat_mode: crate::storage::RepeatMode::Off,
@@ -1050,7 +1051,8 @@ mod tests {
         let full_pos = center_for_label(&out, "Fullscreen").expect("Fullscreen button missing");
         let chap_pos =
             center_for_label(&out, "1:05 Borrow Checker").expect("Chapter button missing");
-        let sb_pos = center_for_label(&out, "SB").expect("SB button missing");
+        let ch_btn_pos =
+            center_for_label(&out, "Show chapters").expect("Show chapters trigger missing");
         click_pos(&ctx, full_pos, |ui| {
             watch_controls(ui, &ctrl, &mut acts);
             chapters_bar(ui, &chapters, 10.0, &mut acts);
@@ -1059,13 +1061,21 @@ mod tests {
             watch_controls(ui, &ctrl, &mut acts);
             chapters_bar(ui, &chapters, 10.0, &mut acts);
         });
-        click_pos(&ctx, sb_pos, |ui| {
+        let ch_labels = click_pos_map(&ctx, ch_btn_pos, |ui| {
             watch_controls(ui, &ctrl, &mut acts);
             chapters_bar(ui, &chapters, 10.0, &mut acts);
         });
+        assert!(
+            ch_labels.contains_key("1:05 Borrow Checker"),
+            "Chapter popup missing item: {ch_labels:?}"
+        );
+        // Removed direct Stop / Previous / Next / Miniplayer buttons from Watch controls only.
+        assert!(!ch_labels.contains_key("Stop"));
+        assert!(!ch_labels.contains_key("Previous"));
+        assert!(!ch_labels.contains_key("Next"));
+        assert!(!ch_labels.contains_key("Miniplayer"));
         assert!(acts.contains(&UiAction::ToggleFullscreen));
         assert!(acts.contains(&UiAction::Seek(65.0)));
-        assert!(acts.contains(&UiAction::ToggleSponsorBlock));
     }
 
     #[test]
@@ -1115,6 +1125,7 @@ mod tests {
             sponsor_segments: &[],
             sponsor_skip: false,
             sb_categories: "sponsor",
+            sb_channel_excluded: false,
             ryd_enabled: false,
             dearrow_enabled: false,
             repeat_mode: crate::storage::RepeatMode::Off,
@@ -1142,46 +1153,110 @@ mod tests {
         let mut out = ctx.run_ui(raw, |ui| watch_controls(ui, &ctrl, &mut acts));
         out.textures_delta.clear();
 
-        let playback_pos = center_for_label(&out, "Playback").expect("Playback menu missing");
-        let labels = click_pos_map(&ctx, playback_pos, |ui| {
+        let gear_pos =
+            center_for_label(&out, "Playback settings").expect("Playback settings gear missing");
+        let labels = click_pos_map(&ctx, gear_pos, |ui| {
             watch_controls(ui, &ctrl, &mut acts);
         });
         assert!(
-            egui::Popup::is_any_open(&ctx),
-            "Playback menu did not stay open"
+            super::controls::any_watch_popup_open(&ctx),
+            "Settings popup did not stay open"
         );
-        let quality_pos = *labels.get("Quality: Auto").unwrap_or_else(|| {
-            panic!(
-                "Quality submenu missing; labels={:?}",
-                labels.keys().collect::<Vec<_>>()
-            )
-        });
-        let audio_pos = *labels.get("Audio: Auto").expect("Audio submenu missing");
-        let cc_pos = *labels.get("CC: en").expect("CC submenu missing");
+        let stats_pos = *labels
+            .get("Stats for Nerds")
+            .expect("Stats for Nerds toggle missing in gear menu");
+        let sb_pos = *labels
+            .get("SponsorBlock")
+            .expect("SponsorBlock submenu missing in gear menu");
 
-        // Clicking each submenu opens its options inside Playback without dismissing Playback.
+        // Clicking Stats toggles it cleanly.
+        click_pos(&ctx, stats_pos, |ui| {
+            watch_controls(ui, &ctrl, &mut acts);
+        });
+        assert!(acts.contains(&UiAction::ToggleStats));
+
+        // Navigating into SponsorBlock submenu reveals dedicated controls.
+        let labels = click_pos_map(&ctx, sb_pos, |ui| {
+            watch_controls(ui, &ctrl, &mut acts);
+        });
+        assert!(labels.contains_key("Enable SponsorBlock"));
+        assert!(labels.contains_key("Don't skip on this channel"));
+        let back_pos = *labels.get("Back").expect("Back button missing");
+        let main_labels = click_pos_map(&ctx, back_pos, |ui| {
+            watch_controls(ui, &ctrl, &mut acts);
+        });
+
+        // Verify Audio, Captions, and Quality submenus work and keep popup open.
+        let audio_pos = *main_labels
+            .get("Audio track")
+            .expect("Audio submenu missing");
         let labels = click_pos_map(&ctx, audio_pos, |ui| {
             watch_controls(ui, &ctrl, &mut acts);
         });
-        assert!(
-            egui::Popup::is_any_open(&ctx),
-            "Audio submenu closed Playback"
-        );
         assert!(labels.contains_key("Japanese"));
-
+        let back_pos = *labels.get("Back").expect("Back button missing");
+        // Pick the "Captions" row inside the Settings popup (the control bar CC button shares the label).
+        let mut popup_labels = std::collections::HashMap::new();
+        for events in [
+            vec![
+                Event::PointerMoved(back_pos),
+                Event::PointerButton {
+                    pos: back_pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            vec![Event::PointerButton {
+                pos: back_pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        ] {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+                events,
+                ..Default::default()
+            };
+            let mut o = ctx.run_ui(raw, |ui| watch_controls(ui, &ctrl, &mut acts));
+            o.textures_delta.clear();
+            if let Some(u) = &o.platform_output.accesskit_update {
+                for (_, n) in &u.nodes {
+                    if let (Some(label), Some(b)) = (n.label(), n.bounds())
+                        && b.y0 > 80.0
+                    {
+                        popup_labels.insert(
+                            label.to_owned(),
+                            pos2(
+                                (b.x0 as f32 + b.x1 as f32) * 0.5,
+                                (b.y0 as f32 + b.y1 as f32) * 0.5,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        let cc_pos = *popup_labels
+            .get("Captions")
+            .expect("Captions submenu row missing in popup");
         let labels = click_pos_map(&ctx, cc_pos, |ui| {
             watch_controls(ui, &ctrl, &mut acts);
         });
-        assert!(egui::Popup::is_any_open(&ctx), "CC submenu closed Playback");
-        assert!(labels.contains_key("English"));
+        assert!(
+            labels.contains_key("English"),
+            "English caption missing; labels={:?}",
+            labels.keys().collect::<Vec<_>>()
+        );
+        let back_pos = *labels.get("Back").expect("Back button missing");
+        let main_labels = click_pos_map(&ctx, back_pos, |ui| {
+            watch_controls(ui, &ctrl, &mut acts);
+        });
 
+        let quality_pos = *main_labels.get("Quality").expect("Quality submenu missing");
         let labels = click_pos_map(&ctx, quality_pos, |ui| {
             watch_controls(ui, &ctrl, &mut acts);
         });
-        assert!(
-            egui::Popup::is_any_open(&ctx),
-            "Quality submenu closed Playback"
-        );
         let p2160_pos = *labels.get("2160p60").unwrap_or_else(|| {
             panic!(
                 "2160p60 option missing; labels={:?}",
@@ -1196,6 +1271,25 @@ mod tests {
             height: 2160,
             fps: Some(60),
         })));
+        // Badge reports actual decoded resolution + fps only (never requested quality).
+        let mut decoded = PlaybackStatus {
+            height: 1080,
+            fps: 59.94,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::controls::decoded_quality_badge(&decoded, false).as_deref(),
+            Some("1080p60")
+        );
+        decoded.height = 0;
+        assert_eq!(
+            super::controls::decoded_quality_badge(&decoded, false),
+            None
+        );
+        assert_eq!(
+            super::controls::decoded_quality_badge(&decoded, true).as_deref(),
+            Some("Audio")
+        );
     }
 
     #[test]

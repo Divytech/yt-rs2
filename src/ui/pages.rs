@@ -21,7 +21,7 @@ use super::components::{
     CardViewCtx, chapters_bar_with_source, paint_caption_overlay_styled,
     paint_rich_text_interactive, related_list_scrolled, video_grid_scrolled,
 };
-use super::controls::{RepliesView, comments_section, watch_controls};
+use super::controls::{RepliesView, comments_section, watch_overlay_controls};
 use super::helpers::{UiAction, WatchControls, fit_aspect, fmt_time};
 
 /// Per-frame viewport effects computed by the runner: a reusable cached
@@ -2396,6 +2396,7 @@ fn build_watch_controls<'a>(props: &'a WatchPageProps<'a>) -> WatchControls<'a> 
         sponsor_segments: props.sponsor_segments,
         sponsor_skip: props.sponsor_skip,
         sb_categories: props.sb_categories,
+        sb_channel_excluded: props.sb_channel_excluded,
         ryd_enabled: props.ryd_enabled,
         dearrow_enabled: props.dearrow_enabled,
         repeat_mode: props.repeat_mode,
@@ -2430,17 +2431,11 @@ pub fn fullscreen_watch_page(
         .frame(egui::Frame::NONE.fill(Color32::BLACK))
         .show(ui, |ui| {
             let stage = ui.available_size();
-            let height = if stage.x < 760.0 { 118.0 } else { 78.0 };
-            let mut bar = ui.available_rect_before_wrap();
-            bar.min.y = bar.max.y - height;
-            let alpha = super::controls::overlay_visibility(
-                ui,
-                bar,
-                props.status.paused
-                    || props.loading_watch
-                    || props.status.phase == PlaybackPhase::Error,
-            );
-
+            let bar_h = if stage.x < 760.0 { 112.0 } else { 78.0 };
+            let prev_alpha = ui
+                .ctx()
+                .data(|d| d.get_temp::<f32>(egui::Id::unique("watch-overlay-alpha")))
+                .unwrap_or(1.0);
             let vid = props
                 .active_video_id
                 .or_else(|| props.watch.map(|w| w.streams.video_id.as_str()));
@@ -2453,8 +2448,8 @@ pub fn fullscreen_watch_page(
                 props.caption_cues,
                 props.status.time_pos,
                 props.sub_font_scale,
-                if alpha > 0.0 {
-                    props.sub_bottom_margin.max(height + 8.0)
+                if prev_alpha > 0.01 {
+                    props.sub_bottom_margin.max(bar_h + 8.0)
                 } else {
                     props.sub_bottom_margin
                 },
@@ -2473,21 +2468,12 @@ pub fn fullscreen_watch_page(
                 Some(thumbs),
                 acts,
             );
-            if alpha > 0.0 {
-                let mut controls = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(bar)
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                );
-                controls.set_opacity(alpha);
-                controls.set_style(ui.ctx().style_of(egui::Theme::Dark));
-                egui::Frame::NONE
-                    .fill(Color32::from_black_alpha(211))
-                    .inner_margin(8)
-                    .show(&mut controls, |ui| {
-                        watch_controls(ui, &ctrl, acts);
-                    });
-            }
+            let stage_rect = ui
+                .ctx()
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("last-watch-stage-rect")))
+                .unwrap_or_else(|| ui.available_rect_before_wrap());
+            let controls_alpha = props.fx.as_ref().map_or(1.0, |f| f.controls_alpha);
+            watch_overlay_controls(ui, stage_rect, &ctrl, controls_alpha, acts);
         });
 }
 
@@ -2803,6 +2789,11 @@ pub fn watch_page(
             } else {
                 compact_h + (max_h - compact_h) * theater_t
             };
+            let bar_h = if avail_w < 760.0 { 112.0 } else { 78.0 };
+            let prev_alpha = ui
+                .ctx()
+                .data(|d| d.get_temp::<f32>(egui::Id::unique("watch-overlay-alpha")))
+                .unwrap_or(1.0);
             let vid = props
                 .active_video_id
                 .or_else(|| props.watch.map(|w| w.streams.video_id.as_str()));
@@ -2815,7 +2806,11 @@ pub fn watch_page(
                 props.caption_cues,
                 props.status.time_pos,
                 props.sub_font_scale,
-                props.sub_bottom_margin,
+                if prev_alpha > 0.01 {
+                    props.sub_bottom_margin.max(bar_h + 8.0)
+                } else {
+                    props.sub_bottom_margin
+                },
                 props.sub_bg_alpha,
                 video_size_px,
                 props.volume,
@@ -2831,14 +2826,19 @@ pub fn watch_page(
                 Some(thumbs),
                 acts,
             );
+            let controls_alpha = props.fx.as_ref().map_or(1.0, |f| f.controls_alpha);
+            let ctrl = build_watch_controls(props);
+            if let Some(stage_rect) = ui
+                .ctx()
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("last-watch-stage-rect")))
+            {
+                watch_overlay_controls(ui, stage_rect, &ctrl, controls_alpha, acts);
+            }
             ui.add_space(6.0);
 
-            let controls_alpha = props.fx.as_ref().map_or(1.0, |f| f.controls_alpha);
             if controls_alpha < 1.0 {
                 ui.multiply_opacity(controls_alpha);
             }
-            let ctrl = build_watch_controls(props);
-            watch_controls(ui, &ctrl, acts);
 
             ui.horizontal_wrapped(|ui| {
                 if ui.selectable_label(theater, "Theater").clicked() {

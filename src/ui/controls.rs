@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
 
 use crate::api::{Comment, CommentSortOption, SPONSOR_CATEGORIES, parse_sb_categories};
-use crate::mpv::ToneMapping;
+use crate::mpv::{PlaybackStatus, ToneMapping, state::PlaybackPhase};
 use crate::storage::{AutoplayPolicy, RepeatMode};
 use crate::streams::net::{BufferProfile, PowerMode};
 use crate::streams::quality::QualityMode;
@@ -12,489 +12,1778 @@ use crate::thumbs::ThumbCache;
 use super::components::paint_rich_text_interactive;
 use super::helpers::{UiAction, WatchControls, fmt_time};
 
-pub fn overlay_visibility(ui: &Ui, bar: egui::Rect, paused: bool) -> f32 {
+const AUTO_HIDE_SECS: f64 = 2.0;
+const CONTROLS_FADE_SECS: f64 = 0.16;
+const VOL_EXPAND_SECS: f32 = 0.18;
+const VOL_FADE_SECS: f32 = 0.14;
+const POPUP_ENTER_SECS: f64 = 0.15;
+const MENU_BG_ALPHA: u8 = 212; // ~83% opacity rgba(27, 34, 43, 0.83)
+const MENU_BORDER: Color32 = Color32::from_rgb(0x46, 0x51, 0x5D);
+
+fn menu_bg() -> Color32 {
+    Color32::from_rgba_unmultiplied(27, 34, 43, MENU_BG_ALPHA)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WatchPopupKind {
+    Settings,
+    Chapters,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SettingsPage {
+    #[default]
+    Main,
+    Quality,
+    Speed,
+    Audio,
+    Captions,
+    CaptionStyle,
+    Translation,
+    Sponsor,
+    Advanced,
+    Repeat,
+    Autoplay,
+    Hdr,
+    Device,
+    Buffer,
+    Power,
+}
+
+impl SettingsPage {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Main => "Playback settings",
+            Self::Quality => "Quality",
+            Self::Speed => "Playback speed",
+            Self::Audio => "Audio track",
+            Self::Captions => "Captions",
+            Self::CaptionStyle => "Caption appearance",
+            Self::Translation => "Translate captions",
+            Self::Sponsor => "SponsorBlock",
+            Self::Advanced => "Advanced settings",
+            Self::Repeat => "Repeat",
+            Self::Autoplay => "Autoplay",
+            Self::Hdr => "HDR tone mapping",
+            Self::Device => "Audio device",
+            Self::Buffer => "Buffer profile",
+            Self::Power => "Power mode",
+        }
+    }
+
+    fn parent(self) -> Option<Self> {
+        match self {
+            Self::Main => None,
+            Self::Quality
+            | Self::Speed
+            | Self::Audio
+            | Self::Captions
+            | Self::Sponsor
+            | Self::Advanced => Some(Self::Main),
+            Self::CaptionStyle | Self::Translation => Some(Self::Captions),
+            Self::Repeat
+            | Self::Autoplay
+            | Self::Hdr
+            | Self::Device
+            | Self::Buffer
+            | Self::Power => Some(Self::Advanced),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct WatchPopupState {
+    open: Option<WatchPopupKind>,
+    page: SettingsPage,
+    opened_at: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct VolumeExpandState {
+    width_t: f32,
+    alpha_t: f32,
+}
+
+fn popup_state_id() -> egui::Id {
+    egui::Id::unique("watch-controls-popup-state")
+}
+
+pub fn any_watch_popup_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<WatchPopupState>(popup_state_id()))
+        .is_some_and(|s| s.open.is_some())
+}
+
+/// Computes the actual decoded quality label (`1080p60`, `2160p30`, `Audio`, etc.).
+/// Returns `None` when video dimensions are not yet decoded and audio-only is off.
+pub fn decoded_quality_badge(status: &PlaybackStatus, audio_only: bool) -> Option<String> {
+    if audio_only {
+        return Some("Audio".to_owned());
+    }
+    if status.height <= 0 {
+        return None;
+    }
+    let fps_rounded = status.fps.round() as i64;
+    let fps_suffix = match fps_rounded {
+        58..=61 => "60".to_owned(),
+        29..=31 => "30".to_owned(),
+        24..=25 => fps_rounded.to_string(),
+        45..=125 => fps_rounded.to_string(),
+        _ => String::new(),
+    };
+    Some(format!("{}p{fps_suffix}", status.height))
+}
+
+/// Paints the top-left background-less decoded quality badge over the video stage.
+pub fn paint_quality_badge(
+    painter: &egui::Painter,
+    stage: Rect,
+    status: &PlaybackStatus,
+    audio_only: bool,
+    alpha: f32,
+) {
+    if alpha <= 0.01 {
+        return;
+    }
+    let Some(text) = decoded_quality_badge(status, audio_only) else {
+        return;
+    };
+    let pos = egui::pos2(stage.left() + 18.0, stage.top() + 16.0);
+    let font = egui::FontId::proportional(14.0);
+    let fade = |c: Color32| {
+        if alpha >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(alpha)
+        }
+    };
+    // Subtle dark shadow matching the HTML reference without any background box.
+    painter.text(
+        pos + vec2(0.0, 1.0),
+        egui::Align2::LEFT_TOP,
+        &text,
+        font.clone(),
+        fade(Color32::from_black_alpha(190)),
+    );
+    painter.text(
+        pos,
+        egui::Align2::LEFT_TOP,
+        text,
+        font,
+        fade(Color32::WHITE),
+    );
+}
+
+/// Computes auto-hide opacity for Watch overlay controls (`2,000 ms` idle timeout,
+/// `160 ms` fade). Keeps controls visible while paused, seeking, interacting with
+/// popups, or using keyboard navigation.
+pub fn overlay_visibility(ui: &Ui, stage: Rect, bar: Rect, keep_open: bool) -> f32 {
     let id = ui.scope_id().with("controls-active");
-    let (now, active) = ui.input(|i| {
+    let fade_id = id.with("fade-state");
+    let (now, dt, active, hover_stage) = ui.input(|i| {
+        let hover = i.pointer.hover_pos();
+        let moved_in_stage =
+            i.pointer.delta() != egui::Vec2::ZERO && hover.is_some_and(|p| stage.contains(p));
+        let ptr_down_in_stage = i.pointer.any_down() && hover.is_some_and(|p| stage.contains(p));
+        let in_bar = hover.is_some_and(|p| bar.contains(p));
+        let key_evt = i
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }));
         (
             i.time,
-            i.pointer.delta() != egui::Vec2::ZERO
-                || i.pointer.any_down()
-                || i.pointer.hover_pos().is_some_and(|pos| bar.contains(pos))
-                || i.events
-                    .iter()
-                    .any(|e| matches!(e, egui::Event::Key { .. })),
+            i.stable_dt.clamp(0.0, 0.1),
+            moved_in_stage || ptr_down_in_stage || in_bar || key_evt,
+            hover.is_some_and(|p| stage.contains(p)),
         )
     });
-    let keep = paused || egui::Popup::is_any_open(ui.ctx()) || ui.ctx().egui_wants_keyboard_input();
+    let keep = keep_open
+        || any_watch_popup_open(ui.ctx())
+        || egui::Popup::is_any_open(ui.ctx())
+        || ui.ctx().egui_wants_keyboard_input();
     let elapsed = ui.data_mut(|d| {
         let previous = d.get_temp::<f64>(id);
         if active || keep || previous.is_none() {
             d.insert_temp(id, now);
             0.0
         } else {
-            now - previous.unwrap_or(now)
+            (now - previous.unwrap_or(now)).max(0.0)
         }
     });
-    let shown = elapsed < 2.5;
+    let shown = elapsed < AUTO_HIDE_SECS;
     if shown && !keep {
         ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64(2.5 - elapsed));
+            .request_repaint_after(std::time::Duration::from_secs_f64(AUTO_HIDE_SECS - elapsed));
     }
-    if !shown {
+    if !shown && hover_stage {
         ui.ctx().set_cursor_icon(egui::CursorIcon::None);
     }
-    super::design::motion(ui, id, shown)
+    let reduced = ui.style().animation_time == 0.0;
+    let alpha = ui.data_mut(|d| {
+        let cur = d.get_temp::<f32>(fade_id).unwrap_or(1.0);
+        let target = f32::from(shown);
+        let next = if reduced {
+            target
+        } else {
+            let step = dt / CONTROLS_FADE_SECS as f32;
+            if target > cur {
+                (cur + step).min(1.0)
+            } else {
+                (cur - step).max(0.0)
+            }
+        };
+        d.insert_temp(fade_id, next);
+        next
+    });
+    if (alpha - f32::from(shown)).abs() > 0.005 {
+        ui.ctx().request_repaint();
+    }
+    alpha
 }
 
-pub fn watch_controls(ui: &mut Ui, ctrl: &WatchControls<'_>, acts: &mut Vec<UiAction>) {
-    use super::icons::Icon;
-    super::timeline::timeline(ui, ctrl, acts);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if Icon::PrevTrack.button(ui, "Previous") {
-            acts.push(UiAction::PrevQueue);
-        }
-        let (icon, name) = if ctrl.status.paused {
-            (Icon::Play, "Play")
+/// Unified Watch overlay rendered inside both normal and fullscreen Watch viewports:
+/// top-left quality badge, bottom gradient scrim, timeline, left/right controls,
+/// chapter popup, and playback settings popup.
+pub fn watch_overlay_controls(
+    ui: &mut Ui,
+    stage: Rect,
+    ctrl: &WatchControls<'_>,
+    morph_alpha: f32,
+    acts: &mut Vec<UiAction>,
+) {
+    let bar_h = if stage.width() < 760.0 { 112.0 } else { 78.0 };
+    let bar = Rect::from_min_max(egui::pos2(stage.left(), stage.bottom() - bar_h), stage.max);
+    let dragging_timeline = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(egui::Id::unique("watch-timeline-dragging")))
+        .unwrap_or(false);
+    let keep = ctrl.status.paused
+        || ctrl.audio_only
+        || ctrl.pip_open
+        || ctrl.status.phase == PlaybackPhase::Seeking
+        || ctrl.status.phase == PlaybackPhase::Error
+        || dragging_timeline;
+    let idle_alpha = overlay_visibility(ui, stage, bar, keep);
+    let alpha = (idle_alpha * morph_alpha).clamp(0.0, 1.0);
+
+    paint_quality_badge(ui.painter(), stage, ctrl.status, ctrl.audio_only, alpha);
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::unique("watch-overlay-alpha"), alpha));
+
+    // Always evaluate popups while open so Escape/outside-click close cleanly.
+    let mut popup = ui
+        .ctx()
+        .data(|d| d.get_temp::<WatchPopupState>(popup_state_id()))
+        .unwrap_or_default();
+    if alpha <= 0.01 && popup.open.is_none() {
+        return;
+    }
+
+    // Bottom dark gradient scrim matching HTML reference:
+    // transparent -> rgba(6,9,13,0.40) -> rgba(5,7,11,0.92).
+    let scrim_h = (bar_h + 44.0).min(stage.height() * 0.55);
+    let scrim = Rect::from_min_max(
+        egui::pos2(stage.left(), stage.bottom() - scrim_h),
+        stage.max,
+    );
+    let mid_y = scrim.top() + scrim.height() * 0.37;
+    let fade = |c: Color32| {
+        if alpha >= 1.0 {
+            c
         } else {
-            (Icon::Pause, "Pause")
-        };
-        if icon.button(ui, name) {
+            c.gamma_multiply(alpha)
+        }
+    };
+    let mut mesh = egui::epaint::Mesh::default();
+    let c_top = Color32::TRANSPARENT;
+    let c_mid = fade(Color32::from_rgba_unmultiplied(6, 9, 13, 102));
+    let c_bot = fade(Color32::from_rgba_unmultiplied(5, 7, 11, 235));
+    let rows = [
+        (scrim.top(), c_top),
+        (mid_y, c_mid),
+        (scrim.bottom(), c_bot),
+    ];
+    for (y, col) in rows {
+        mesh.colored_vertex(egui::pos2(scrim.left(), y), col);
+        mesh.colored_vertex(egui::pos2(scrim.right(), y), col);
+    }
+    mesh.add_triangle(0, 1, 3);
+    mesh.add_triangle(0, 3, 2);
+    mesh.add_triangle(2, 3, 5);
+    mesh.add_triangle(2, 5, 4);
+    ui.painter().add(egui::Shape::mesh(mesh));
+
+    let pad_x = if stage.width() < 760.0 { 12.0 } else { 18.0 };
+    let pad_b = if ctrl.fullscreen { 14.0 } else { 10.0 };
+    let inner = Rect::from_min_max(
+        egui::pos2(bar.left() + pad_x, bar.top()),
+        egui::pos2(bar.right() - pad_x, bar.bottom() - pad_b),
+    );
+    let mut controls_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::bottom_up(egui::Align::Min)),
+    );
+    controls_ui.set_style(ui.ctx().style_of(egui::Theme::Dark));
+    controls_ui.multiply_opacity(alpha);
+
+    let (btn_rects, now) = draw_controls_body(&mut controls_ui, ctrl, &mut popup, acts);
+    let ctx = ui.ctx().clone();
+    draw_active_popup(
+        &ctx,
+        stage,
+        bar.top(),
+        ctrl,
+        &mut popup,
+        btn_rects.gear,
+        btn_rects.chapter,
+        now,
+        acts,
+    );
+    ctx.data_mut(|d| d.insert_temp(popup_state_id(), popup));
+}
+
+/// Standalone Watch controls row kept for unit tests.
+#[cfg(test)]
+pub fn watch_controls(ui: &mut Ui, ctrl: &WatchControls<'_>, acts: &mut Vec<UiAction>) {
+    let mut popup = ui
+        .ctx()
+        .data(|d| d.get_temp::<WatchPopupState>(popup_state_id()))
+        .unwrap_or_default();
+    let stage = ui.ctx().content_rect();
+    let (btn_rects, now) = ui
+        .vertical(|ui| {
+            let dragging = super::timeline::timeline(ui, ctrl, acts);
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::unique("watch-timeline-dragging"), dragging));
+            draw_control_row(ui, ctrl, &mut popup, acts)
+        })
+        .inner;
+    let ctx = ui.ctx().clone();
+    draw_active_popup(
+        &ctx,
+        stage,
+        ui.min_rect().top(),
+        ctrl,
+        &mut popup,
+        btn_rects.gear,
+        btn_rects.chapter,
+        now,
+        acts,
+    );
+    ctx.data_mut(|d| d.insert_temp(popup_state_id(), popup));
+}
+
+#[derive(Default)]
+struct ControlAnchors {
+    gear: Option<Rect>,
+    chapter: Option<Rect>,
+}
+
+fn draw_controls_body(
+    ui: &mut Ui,
+    ctrl: &WatchControls<'_>,
+    popup: &mut WatchPopupState,
+    acts: &mut Vec<UiAction>,
+) -> (ControlAnchors, f64) {
+    // Bottom-up layout places the control row flush along the bottom and the timeline above it.
+    let anchors_and_time = draw_control_row(ui, ctrl, popup, acts);
+    ui.add_space(2.0);
+    let dragging = super::timeline::timeline(ui, ctrl, acts);
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::unique("watch-timeline-dragging"), dragging));
+    anchors_and_time
+}
+
+fn draw_control_row(
+    ui: &mut Ui,
+    ctrl: &WatchControls<'_>,
+    popup: &mut WatchPopupState,
+    acts: &mut Vec<UiAction>,
+) -> (ControlAnchors, f64) {
+    let avail_w = ui.available_width();
+    let btn_sz = if avail_w < 680.0 { 32.0 } else { 38.0 };
+    let (now, dt, hover_pos) =
+        ui.input(|i| (i.time, i.stable_dt.clamp(0.0, 0.1), i.pointer.hover_pos()));
+    let mut anchors = ControlAnchors::default();
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = if avail_w < 680.0 { 2.0 } else { 4.0 };
+        ui.set_min_height(btn_sz);
+
+        // --- Left side: Play/Pause, Mute + expandable Volume, Timestamp, Chapter ---
+        let play_label = if ctrl.status.paused { "Play" } else { "Pause" };
+        if icon_btn(
+            ui,
+            "watch-play",
+            play_label,
+            btn_sz,
+            false,
+            true,
+            true,
+            |p, c, r, col| {
+                if ctrl.status.paused {
+                    draw_play_glyph(p, c, r * 1.15, col);
+                } else {
+                    draw_pause_glyph(p, c, r * 1.1, col);
+                }
+            },
+        ) {
             acts.push(UiAction::TogglePause);
         }
-        if Icon::NextTrack.button(ui, "Next") {
-            acts.push(UiAction::NextQueue);
+
+        // Mute button + hover-expandable rounded volume slider (180 ms width, 140 ms fade).
+        let vol_id = egui::Id::unique("watch-vol-expand");
+        let mut vol_st = ui
+            .data(|d| d.get_temp::<VolumeExpandState>(vol_id))
+            .unwrap_or_default();
+        let vol_cluster_id = egui::Id::unique("watch-vol-cluster-rect");
+        let prev_cluster = ui.data(|d| d.get_temp::<Rect>(vol_cluster_id));
+        let dragging_vol = ui
+            .data(|d| d.get_temp::<bool>(vol_id.with("drag")))
+            .unwrap_or(false);
+        let focus_vol = ui
+            .data(|d| d.get_temp::<bool>(vol_id.with("focus")))
+            .unwrap_or(false);
+        let vol_hovered = prev_cluster.is_some_and(|r| hover_pos.is_some_and(|p| r.contains(p)));
+        let vol_open = vol_hovered || dragging_vol || focus_vol;
+        let reduced = ui.style().animation_time == 0.0;
+        let target_v = f32::from(vol_open);
+        if reduced {
+            vol_st.width_t = target_v;
+            vol_st.alpha_t = target_v;
+        } else {
+            let move_toward = |cur: f32, dur: f32| {
+                let step = dt / dur;
+                if target_v > cur {
+                    (cur + step).min(1.0)
+                } else {
+                    (cur - step).max(0.0)
+                }
+            };
+            vol_st.width_t = move_toward(vol_st.width_t, VOL_EXPAND_SECS);
+            vol_st.alpha_t = move_toward(vol_st.alpha_t, VOL_FADE_SECS);
+            if (vol_st.width_t - target_v).abs() > 0.005
+                || (vol_st.alpha_t - target_v).abs() > 0.005
+            {
+                ui.ctx().request_repaint();
+            }
         }
-        if Icon::Stop.button(ui, "Stop") {
-            acts.push(UiAction::Stop);
-        }
-        if ui
-            .button(if ctrl.status.muted { "Unmute" } else { "Mute" })
-            .clicked()
-        {
+        let muted = ctrl.status.muted || ctrl.volume <= 0.0;
+        let mute_start = ui.cursor().left_top();
+        let mute_label = if muted { "Unmute" } else { "Mute" };
+        if icon_btn(
+            ui,
+            "watch-mute",
+            mute_label,
+            btn_sz,
+            false,
+            false,
+            true,
+            |p, c, r, col| draw_volume_glyph(p, c, r, col, muted),
+        ) {
             acts.push(UiAction::ToggleMute);
         }
-        if ctrl.is_live {
-            ui.colored_label(ui.visuals().error_fg_color, "LIVE");
-        } else {
-            ui.label(format!(
-                "{} / {}",
-                fmt_time(ctrl.status.time_pos),
-                fmt_time(ctrl.status.duration)
-            ));
+        let max_vol_w = if avail_w < 820.0 { 64.0 } else { 84.0 };
+        let vol_w = max_vol_w * super::design::ease_out_cubic(vol_st.width_t);
+        let mut cur_right = mute_start.x + btn_sz;
+        let mut vol_drag_now = false;
+        let mut vol_focus_now = false;
+        if vol_w > 1.0 {
+            let (s_rect, s_resp) =
+                ui.allocate_exact_size(vec2(vol_w, btn_sz), Sense::click_and_drag());
+            cur_right = s_rect.right();
+            vol_drag_now = s_resp.dragged();
+            vol_focus_now = s_resp.has_focus();
+            let alpha = vol_st.alpha_t;
+            let track_pad = 6.0;
+            let track = Rect::from_min_max(
+                egui::pos2(s_rect.left() + 2.0, s_rect.center().y - 2.0),
+                egui::pos2(
+                    (s_rect.right() - track_pad).max(s_rect.left() + 2.0),
+                    s_rect.center().y + 2.0,
+                ),
+            );
+            let frac = if muted {
+                0.0
+            } else {
+                (ctrl.volume / 100.0).clamp(0.0, 1.0) as f32
+            };
+            if (s_resp.dragged() || s_resp.clicked())
+                && let Some(pt) = s_resp.interact_pointer_pos()
+                && track.width() > 2.0
+            {
+                let next_v =
+                    (((pt.x - track.left()) / track.width()).clamp(0.0, 1.0) * 100.0) as f64;
+                acts.push(UiAction::SetVolume(next_v));
+            }
+            if alpha > 0.01 && track.width() > 2.0 {
+                let p = ui.painter();
+                let r_full = CornerRadius::same(2); // fully rounded 4 px track
+                p.rect_filled(
+                    track,
+                    r_full,
+                    Color32::from_white_alpha(66).gamma_multiply(alpha),
+                );
+                let fill_w = track.width() * frac;
+                if fill_w > 0.0 {
+                    p.rect_filled(
+                        Rect::from_min_size(track.min, vec2(fill_w, track.height())),
+                        r_full,
+                        Color32::from_rgb(0xF5, 0xF6, 0xF7).gamma_multiply(alpha),
+                    );
+                }
+                if vol_w > 18.0 {
+                    p.circle_filled(
+                        egui::pos2(track.left() + fill_w, track.center().y),
+                        6.0,
+                        Color32::from_rgb(0xF5, 0xF6, 0xF7).gamma_multiply(alpha),
+                    );
+                }
+            }
+            s_resp.widget_info(|| egui::WidgetInfo::slider(true, ctrl.volume, "Volume"));
         }
-        if ui
-            .button(if ctrl.fullscreen {
-                "Exit Full"
+        let cluster_rect = Rect::from_min_max(
+            egui::pos2(mute_start.x - 2.0, mute_start.y - 2.0),
+            egui::pos2(cur_right + 4.0, mute_start.y + btn_sz + 2.0),
+        );
+        ui.data_mut(|d| {
+            d.insert_temp(vol_id, vol_st);
+            d.insert_temp(vol_cluster_id, cluster_rect);
+            d.insert_temp(vol_id.with("drag"), vol_drag_now);
+            d.insert_temp(vol_id.with("focus"), vol_focus_now);
+        });
+
+        // Timestamp / LIVE badge.
+        ui.add_space(4.0);
+        if ctrl.is_live {
+            ui.label(
+                RichText::new("● LIVE")
+                    .size(12.0)
+                    .strong()
+                    .color(super::design::SEEKBAR_COLOR),
+            );
+        } else {
+            ui.label(
+                RichText::new(format!(
+                    "{} / {}",
+                    fmt_time(ctrl.status.time_pos),
+                    fmt_time(ctrl.status.duration)
+                ))
+                .size(12.0)
+                .color(Color32::from_rgb(0xE6, 0xE8, 0xEA)),
+            );
+        }
+
+        // Clickable current chapter name (opens Chapters popup).
+        if !ctrl.chapters.is_empty() {
+            let cur_title = ctrl
+                .chapters
+                .iter()
+                .rev()
+                .find(|c| ctrl.status.time_pos >= c.secs)
+                .or_else(|| ctrl.chapters.first())
+                .map_or("", |c| c.title.as_str());
+            let max_ch_w = (avail_w * 0.24).clamp(90.0, 195.0);
+            let ch_open = popup.open == Some(WatchPopupKind::Chapters);
+            let resp = ui
+                .add_sized(
+                    vec2(0.0, btn_sz - 6.0),
+                    egui::Button::new(
+                        RichText::new(format!("· {cur_title} ▾"))
+                            .size(12.0)
+                            .color(Color32::from_rgb(0xE0, 0xE4, 0xEA)),
+                    )
+                    .truncate()
+                    .corner_radius(CornerRadius::same(6))
+                    .fill(if ch_open {
+                        Color32::from_white_alpha(27)
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .stroke(Stroke::NONE),
+                )
+                .on_hover_text("Show chapters");
+            let _ = max_ch_w;
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "Show chapters")
+            });
+            anchors.chapter = Some(resp.rect);
+            if resp.clicked() {
+                if ch_open {
+                    popup.open = None;
+                } else {
+                    popup.open = Some(WatchPopupKind::Chapters);
+                    popup.opened_at = now;
+                }
+            }
+        }
+
+        // --- Right side: Audio-only, Captions, PiP, Settings, Fullscreen ---
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = if avail_w < 680.0 { 2.0 } else { 4.0 };
+
+            let fs_label = if ctrl.fullscreen {
+                "Exit fullscreen"
             } else {
                 "Fullscreen"
-            })
-            .clicked()
-        {
-            acts.push(UiAction::ToggleFullscreen);
-        }
-        let sb_btn = egui::Button::new("SB").fill(if ctrl.sponsor_skip {
-            ui.visuals().selection.bg_fill
-        } else {
-            ui.visuals().faint_bg_color
-        });
-        if ui
-            .add(sb_btn)
-            .on_hover_text("SponsorBlock auto-skip")
-            .clicked()
-        {
-            acts.push(UiAction::ToggleSponsorBlock);
-        }
-
-        let stats_btn = egui::Button::new("Stats").fill(if ctrl.show_stats {
-            ui.visuals().selection.bg_fill
-        } else {
-            ui.visuals().faint_bg_color
-        });
-        if ui
-            .add(stats_btn)
-            .on_hover_text("Toggle Stats for Nerds")
-            .clicked()
-        {
-            acts.push(UiAction::ToggleStats);
-        }
-
-        if ui
-            .selectable_label(ctrl.audio_only, "Audio")
-            .on_hover_text("Toggle Audio-Only mode (stops video stream)")
-            .clicked()
-        {
-            acts.push(UiAction::ToggleAudioOnly);
-        }
-        if ui
-            .selectable_label(ctrl.pip_open, "PiP")
-            .on_hover_text("Toggle Picture-in-Picture window (Ctrl+Shift+P)")
-            .clicked()
-        {
-            acts.push(UiAction::TogglePip);
-        }
-        if ui
-            .button("Miniplayer")
-            .on_hover_text("Switch to the floating mini-player while browsing (I)")
-            .clicked()
-        {
-            acts.push(UiAction::ToggleMiniPlayer);
-        }
-
-        ui.menu_button("Playback", |ui| {
-            ui.set_min_width(205.0);
-            ui.menu_button(format!("Quality: {}", ctrl.quality.label()), |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("quality-scroll")
-                    .max_height(260.0)
-                    .show(ui, |ui| {
-                        for preset in [
-                            QualityMode::Auto,
-                            QualityMode::BestAvailable,
-                            QualityMode::BatterySaver,
-                            QualityMode::DataSaver,
-                        ] {
-                            if ui
-                                .selectable_label(ctrl.quality == preset, preset.label())
-                                .clicked()
-                            {
-                                acts.push(UiAction::SelectQuality(preset));
-                                ui.close();
-                            }
-                        }
-                        if !ctrl.variants.is_empty() {
-                            ui.separator();
-                        }
-                        for (h, fps_list) in ctrl.variants {
-                            if fps_list.len() > 1 {
-                                for &fps in fps_list {
-                                    let opt = QualityMode::Manual {
-                                        height: *h,
-                                        fps: Some(fps),
-                                    };
-                                    if ui
-                                        .selectable_label(ctrl.quality == opt, opt.label())
-                                        .clicked()
-                                    {
-                                        acts.push(UiAction::SelectQuality(opt));
-                                        ui.close();
-                                    }
-                                }
-                            } else {
-                                let opt = QualityMode::Manual {
-                                    height: *h,
-                                    fps: None,
-                                };
-                                if ui
-                                    .selectable_label(ctrl.quality == opt, opt.label())
-                                    .clicked()
-                                {
-                                    acts.push(UiAction::SelectQuality(opt));
-                                    ui.close();
-                                }
-                            }
-                        }
-                        if ctrl.has_hls
-                            && ui
-                                .selectable_label(ctrl.quality == QualityMode::Hls, "HLS")
-                                .clicked()
-                        {
-                            acts.push(UiAction::SelectQuality(QualityMode::Hls));
-                            ui.close();
-                        }
-                    });
-            });
-
-            if ctrl.audio_tracks.len() > 1 {
-                let cur_label = ctrl
-                    .selected_audio_lang
-                    .and_then(|l| ctrl.audio_tracks.iter().find(|t| t.lang == l))
-                    .map_or_else(|| "Audio: Auto".to_owned(), |t| format!("Aud: {}", t.lang));
-                ui.menu_button(cur_label, |ui| {
-                    if ui
-                        .selectable_label(ctrl.selected_audio_lang.is_none(), "Default")
-                        .clicked()
-                    {
-                        acts.push(UiAction::SelectAudioLang(None));
-                        ui.close();
-                    }
-                    for tr in ctrl.audio_tracks {
-                        if ui
-                            .selectable_label(
-                                ctrl.selected_audio_lang == Some(tr.lang.as_str()),
-                                &tr.label,
-                            )
-                            .clicked()
-                        {
-                            acts.push(UiAction::SelectAudioLang(Some(tr.lang.clone())));
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    if ui.button(tr!(phase6_save_audio)).clicked() {
-                        acts.push(UiAction::SaveAudioPreference);
-                        ui.close();
-                    }
-                });
+            };
+            if icon_btn(
+                ui,
+                "watch-fullscreen",
+                fs_label,
+                btn_sz,
+                false,
+                false,
+                true,
+                |p, c, r, col| draw_fullscreen_glyph(p, c, r, col, ctrl.fullscreen),
+            ) {
+                acts.push(UiAction::ToggleFullscreen);
             }
 
+            let gear_open = popup.open == Some(WatchPopupKind::Settings);
+            let (gear_clicked, gear_rect) = icon_btn_rect(
+                ui,
+                "watch-settings",
+                "Playback settings",
+                btn_sz,
+                gear_open,
+                false,
+                true,
+                draw_gear_glyph,
+            );
+            anchors.gear = Some(gear_rect);
+            if gear_clicked {
+                if gear_open {
+                    popup.open = None;
+                } else {
+                    popup.open = Some(WatchPopupKind::Settings);
+                    popup.page = SettingsPage::Main;
+                    popup.opened_at = now;
+                }
+            }
+
+            if icon_btn(
+                ui,
+                "watch-pip",
+                "Picture-in-Picture",
+                btn_sz,
+                ctrl.pip_open,
+                false,
+                true,
+                draw_pip_glyph,
+            ) {
+                acts.push(UiAction::TogglePip);
+            }
+
+            let cc_on = ctrl.selected_caption.is_some();
+            let cc_enabled = !ctrl.captions.is_empty();
+            if icon_btn(
+                ui,
+                "watch-cc",
+                "Captions",
+                btn_sz,
+                cc_on,
+                false,
+                cc_enabled,
+                draw_cc_glyph,
+            ) && cc_enabled
+            {
+                if cc_on {
+                    acts.push(UiAction::SelectCaption(None));
+                } else {
+                    acts.push(UiAction::SelectCaption(Some(0)));
+                }
+            }
+
+            if icon_btn(
+                ui,
+                "watch-audio-only",
+                "Audio-only mode",
+                btn_sz,
+                ctrl.audio_only,
+                false,
+                true,
+                draw_headphones_glyph,
+            ) {
+                acts.push(UiAction::ToggleAudioOnly);
+            }
+        });
+    });
+
+    (anchors, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_active_popup(
+    ctx: &egui::Context,
+    stage: Rect,
+    bar_top: f32,
+    ctrl: &WatchControls<'_>,
+    popup: &mut WatchPopupState,
+    gear_rect: Option<Rect>,
+    chapter_rect: Option<Rect>,
+    now: f64,
+    acts: &mut Vec<UiAction>,
+) {
+    let Some(kind) = popup.open else {
+        return;
+    };
+    let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    if esc_pressed {
+        popup.open = None;
+        return;
+    }
+
+    let reduced = ctx.global_style().animation_time == 0.0;
+    let enter_t = if reduced {
+        1.0
+    } else {
+        let elapsed = (now - popup.opened_at).max(0.0);
+        if elapsed < POPUP_ENTER_SECS {
+            ctx.request_repaint();
+            super::design::ease_out_cubic((elapsed / POPUP_ENTER_SECS) as f32)
+        } else {
+            1.0
+        }
+    };
+    let slide_y = (1.0 - enter_t) * 6.0;
+    let max_h = (stage.height() - 105.0).clamp(160.0, 480.0);
+    let fade = |c: Color32| {
+        if enter_t >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(enter_t)
+        }
+    };
+
+    let (width, pos_x, area_id) = match kind {
+        WatchPopupKind::Settings => {
+            let w = 324.0_f32.min((stage.width() - 36.0).max(220.0));
+            let x = (stage.right() - 18.0 - w).max(stage.left() + 8.0);
+            (w, x, "watch-settings-popup")
+        }
+        WatchPopupKind::Chapters => {
+            let w = 350.0_f32.min((stage.width() - 36.0).max(220.0));
+            let x = (stage.left() + 18.0).min((stage.right() - w - 8.0).max(stage.left() + 8.0));
+            (w, x, "watch-chapters-popup")
+        }
+    };
+    let bottom_y = (bar_top - 8.0)
+        .min(stage.bottom() - 70.0)
+        .max(stage.top() + max_h);
+    let est_h = max_h.min(380.0);
+    let top_y = (bottom_y - est_h).max(stage.top() + 8.0) + slide_y;
+
+    let mut popup_rect = Rect::NOTHING;
+    let mut close_now = false;
+    let area_resp = egui::Area::new(egui::Id::unique(area_id))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(egui::pos2(pos_x, top_y))
+        .show(ctx, |ui| {
+            ui.set_style(ctx.style_of(egui::Theme::Dark));
+            ui.set_width(width);
+            ui.set_max_height(max_h);
+            if enter_t < 1.0 {
+                ui.multiply_opacity(enter_t);
+            }
+            let frame_resp = egui::Frame::NONE
+                .fill(fade(menu_bg()))
+                .stroke(Stroke::new(1.0, fade(MENU_BORDER)))
+                .corner_radius(CornerRadius::same(12))
+                .shadow(egui::Shadow {
+                    offset: [0, 12],
+                    blur: 42,
+                    spread: 0,
+                    color: fade(Color32::from_black_alpha(160)),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    match kind {
+                        WatchPopupKind::Chapters => {
+                            popup_header(ui, "Chapters", false, &mut close_now);
+                            egui::ScrollArea::vertical()
+                                .id_salt("watch-chapters-scroll")
+                                .max_height((max_h - 54.0).max(100.0))
+                                .show(ui, |ui| {
+                                    ui.add_space(4.0);
+                                    let active_idx = ctrl.chapters.iter().rposition(|c| {
+                                        ctrl.status.time_pos >= c.secs
+                                            && (ctrl.status.duration <= 0.0
+                                                || c.secs < ctrl.status.duration)
+                                    });
+                                    for (idx, ch) in ctrl.chapters.iter().enumerate() {
+                                        if ctrl.status.duration > 0.0
+                                            && ch.secs >= ctrl.status.duration
+                                        {
+                                            continue;
+                                        }
+                                        let is_cur = active_idx == Some(idx);
+                                        if chapter_row(ui, ch, is_cur) {
+                                            acts.push(UiAction::Seek(ch.secs));
+                                            close_now = true;
+                                        }
+                                    }
+                                    ui.add_space(4.0);
+                                });
+                        }
+                        WatchPopupKind::Settings => {
+                            let mut go_back = false;
+                            let show_back = popup.page.parent().is_some();
+                            let header_back = popup_header_with_back(
+                                ui,
+                                popup.page.title(),
+                                show_back,
+                                &mut go_back,
+                                &mut close_now,
+                            );
+                            if (header_back || go_back)
+                                && let Some(parent) = popup.page.parent()
+                            {
+                                popup.page = parent;
+                            }
+                            egui::ScrollArea::vertical()
+                                .id_salt(("watch-settings-scroll", popup.page as u8))
+                                .max_height((max_h - 54.0).max(100.0))
+                                .show(ui, |ui| {
+                                    draw_settings_page(ui, ctrl, &mut popup.page, acts);
+                                });
+                        }
+                    }
+                });
+            popup_rect = frame_resp.response.rect;
+        });
+    let _ = area_resp;
+
+    // Close on outside click (ignore clicks on the toggle button itself).
+    let outside_click = ctx.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer.press_origin().is_some_and(|p| {
+                let in_popup = popup_rect.contains(p);
+                let in_trigger = match kind {
+                    WatchPopupKind::Settings => gear_rect.is_some_and(|r| r.contains(p)),
+                    WatchPopupKind::Chapters => chapter_rect.is_some_and(|r| r.contains(p)),
+                };
+                !in_popup && !in_trigger
+            })
+    });
+    if close_now || outside_click {
+        popup.open = None;
+    }
+}
+
+fn popup_header(ui: &mut Ui, title: &str, _show_back: bool, close: &mut bool) {
+    let mut unused = false;
+    let _ = popup_header_with_back(ui, title, false, &mut unused, close);
+}
+
+fn popup_header_with_back(
+    ui: &mut Ui,
+    title: &str,
+    show_back: bool,
+    back: &mut bool,
+    close: &mut bool,
+) -> bool {
+    let mut pressed_back = false;
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if show_back
+                    && icon_btn(
+                        ui,
+                        "popup-back",
+                        "Back",
+                        28.0,
+                        false,
+                        false,
+                        true,
+                        |p, c, r, col| {
+                            p.line_segment(
+                                [c + vec2(r * 0.35, -r * 0.8), c + vec2(-r * 0.45, 0.0)],
+                                Stroke::new(1.7, col),
+                            );
+                            p.line_segment(
+                                [c + vec2(-r * 0.45, 0.0), c + vec2(r * 0.35, r * 0.8)],
+                                Stroke::new(1.7, col),
+                            );
+                        },
+                    )
+                {
+                    *back = true;
+                    pressed_back = true;
+                }
+                ui.label(
+                    RichText::new(title)
+                        .size(14.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_btn(
+                        ui,
+                        "popup-close",
+                        "Close",
+                        28.0,
+                        false,
+                        false,
+                        true,
+                        |p, c, r, col| {
+                            p.line_segment(
+                                [c + vec2(-r * 0.7, -r * 0.7), c + vec2(r * 0.7, r * 0.7)],
+                                Stroke::new(1.6, col),
+                            );
+                            p.line_segment(
+                                [c + vec2(-r * 0.7, r * 0.7), c + vec2(r * 0.7, -r * 0.7)],
+                                Stroke::new(1.6, col),
+                            );
+                        },
+                    ) {
+                        *close = true;
+                    }
+                });
+            });
+        });
+    let r = ui.min_rect();
+    ui.painter().line_segment(
+        [
+            egui::pos2(r.left(), ui.cursor().top()),
+            egui::pos2(r.right(), ui.cursor().top()),
+        ],
+        Stroke::new(1.0, Color32::from_white_alpha(21)),
+    );
+    pressed_back
+}
+
+fn chapter_row(ui: &mut Ui, ch: &crate::api::Chapter, is_current: bool) -> bool {
+    let w = (ui.available_width() - 10.0).max(160.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 46.0), Sense::click());
+    let bg = if is_current {
+        Color32::from_white_alpha(19)
+    } else if resp.hovered() || resp.has_focus() {
+        Color32::from_white_alpha(20)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if is_current {
+        Stroke::new(1.0, Color32::from_white_alpha(38))
+    } else {
+        Stroke::NONE
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(8),
+        bg,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    let text_rect = Rect::from_min_max(
+        egui::pos2(rect.left() + 10.0, rect.top() + 7.0),
+        egui::pos2(rect.right() - 26.0, rect.bottom() - 7.0),
+    );
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+    );
+    inner.spacing_mut().item_spacing.y = 2.0;
+    inner.add(
+        egui::Label::new(RichText::new(&ch.title).size(13.0).color(if is_current {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0xE5, 0xE9, 0xEE)
+        }))
+        .truncate(),
+    );
+    inner.add(
+        egui::Label::new(
+            RichText::new(fmt_time(ch.secs))
+                .size(11.0)
+                .color(Color32::from_rgb(0xB6, 0xBF, 0xC9)),
+        )
+        .truncate(),
+    );
+    if is_current {
+        ui.painter().circle_filled(
+            egui::pos2(rect.right() - 14.0, rect.center().y),
+            3.5,
+            super::design::SEEKBAR_COLOR,
+        );
+    }
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            true,
+            is_current,
+            format!("{} {}", fmt_time(ch.secs), ch.title),
+        )
+    });
+    resp.clicked()
+}
+
+fn draw_settings_page(
+    ui: &mut Ui,
+    ctrl: &WatchControls<'_>,
+    page: &mut SettingsPage,
+    acts: &mut Vec<UiAction>,
+) {
+    ui.add_space(4.0);
+    match *page {
+        SettingsPage::Main => {
+            let q_val = if ctrl.quality == QualityMode::Auto {
+                match decoded_quality_badge(ctrl.status, ctrl.audio_only) {
+                    Some(actual) => format!("Auto · {actual}"),
+                    None => "Auto".to_owned(),
+                }
+            } else {
+                ctrl.quality.label()
+            };
+            if menu_sub_row(ui, "Quality", &q_val) {
+                *page = SettingsPage::Quality;
+            }
+            let spd_val = if (ctrl.speed - 1.0).abs() < 0.01 {
+                "Normal".to_owned()
+            } else {
+                format!("{}×", ctrl.speed)
+            };
+            if menu_sub_row(ui, "Playback speed", &spd_val) {
+                *page = SettingsPage::Speed;
+            }
+            if ctrl.audio_tracks.len() > 1 {
+                let aud_val = ctrl
+                    .selected_audio_lang
+                    .and_then(|l| ctrl.audio_tracks.iter().find(|t| t.lang == l))
+                    .map_or("Default", |t| t.label.as_str());
+                if menu_sub_row(ui, "Audio track", aud_val) {
+                    *page = SettingsPage::Audio;
+                }
+            }
             if !ctrl.captions.is_empty() {
-                let cc_label = ctrl
+                let cc_val = ctrl
                     .selected_caption
                     .and_then(|i| ctrl.captions.get(i))
                     .map_or_else(
-                        || "CC: Off".to_owned(),
+                        || "Off".to_owned(),
                         |c| match ctrl.selected_tlang {
-                            Some(tl) => format!("CC: {}->{tl}", c.lang),
-                            None => format!("CC: {}", c.lang),
+                            Some(tl) => format!("{} -> {tl}", c.lang),
+                            None => c.label.clone(),
                         },
                     );
-                ui.menu_button(cc_label, |ui| {
-                    if ui
-                        .selectable_label(ctrl.selected_caption.is_none(), "Off")
-                        .clicked()
-                    {
-                        acts.push(UiAction::SelectCaption(None));
-                        ui.close();
-                    }
-                    for (idx, tr) in ctrl.captions.iter().enumerate() {
-                        let txt = if tr.is_auto {
-                            format!("{} (auto)", tr.label)
-                        } else {
-                            tr.label.clone()
+                if menu_sub_row(ui, "Captions", &cc_val) {
+                    *page = SettingsPage::Captions;
+                }
+            }
+            menu_divider(ui);
+            if menu_sub_row(
+                ui,
+                "SponsorBlock",
+                if ctrl.sponsor_skip { "On" } else { "Off" },
+            ) {
+                *page = SettingsPage::Sponsor;
+            }
+            if menu_toggle_row(ui, "Stats for Nerds", ctrl.show_stats, true) {
+                acts.push(UiAction::ToggleStats);
+            }
+            menu_divider(ui);
+            if menu_sub_row(ui, "Advanced settings", "") {
+                *page = SettingsPage::Advanced;
+            }
+        }
+        SettingsPage::Quality => {
+            menu_section(ui, "Playback preference");
+            for preset in [
+                QualityMode::Auto,
+                QualityMode::BestAvailable,
+                QualityMode::BatterySaver,
+                QualityMode::DataSaver,
+            ] {
+                if menu_choice_row(ui, &preset.label(), "", ctrl.quality == preset) {
+                    acts.push(UiAction::SelectQuality(preset));
+                }
+            }
+            if !ctrl.variants.is_empty() || ctrl.has_hls {
+                menu_divider(ui);
+                menu_section(ui, "Available resolutions");
+            }
+            for (h, fps_list) in ctrl.variants {
+                if fps_list.len() > 1 {
+                    for &fps in fps_list {
+                        let opt = QualityMode::Manual {
+                            height: *h,
+                            fps: Some(fps),
                         };
-                        if ui
-                            .selectable_label(
-                                ctrl.selected_caption == Some(idx) && ctrl.selected_tlang.is_none(),
-                                txt,
-                            )
-                            .clicked()
-                        {
-                            acts.push(UiAction::SelectCaption(Some(idx)));
-                            ui.close();
+                        let badge = match *h {
+                            2160 => "4K",
+                            1440 => "2K",
+                            _ => "",
+                        };
+                        if menu_choice_row(ui, &opt.label(), badge, ctrl.quality == opt) {
+                            acts.push(UiAction::SelectQuality(opt));
                         }
                     }
-                    if let Some(sel_idx) = ctrl.selected_caption
-                        && !ctrl.translation_languages.is_empty()
-                    {
-                        ui.separator();
-                        ui.menu_button("Translate captions", |ui| {
-                            egui::ScrollArea::vertical()
-                                .id_salt("tlang-scroll")
-                                .max_height(240.0)
-                                .show(ui, |ui| {
-                                    for tl in ctrl.translation_languages {
-                                        if ui
-                                            .selectable_label(
-                                                ctrl.selected_tlang == Some(tl.code.as_str()),
-                                                &tl.name,
-                                            )
-                                            .clicked()
-                                        {
-                                            acts.push(UiAction::SelectCaptionTranslated {
-                                                track: sel_idx,
-                                                tlang: Some(tl.code.clone()),
-                                            });
-                                            ui.close();
-                                        }
-                                    }
-                                });
+                } else {
+                    let opt = QualityMode::Manual {
+                        height: *h,
+                        fps: None,
+                    };
+                    let badge = match *h {
+                        2160 => "4K",
+                        1440 => "2K",
+                        _ => "",
+                    };
+                    if menu_choice_row(ui, &opt.label(), badge, ctrl.quality == opt) {
+                        acts.push(UiAction::SelectQuality(opt));
+                    }
+                }
+            }
+            if ctrl.has_hls && menu_choice_row(ui, "HLS", "", ctrl.quality == QualityMode::Hls) {
+                acts.push(UiAction::SelectQuality(QualityMode::Hls));
+            }
+        }
+        SettingsPage::Speed => {
+            for &sp in &[0.5_f64, 0.75, 1.0, 1.25, 1.5, 2.0] {
+                let label = if (sp - 1.0).abs() < 0.01 {
+                    "Normal (1×)".to_owned()
+                } else {
+                    format!("{sp}×")
+                };
+                if menu_choice_row(ui, &label, "", (ctrl.speed - sp).abs() < 0.01) {
+                    acts.push(UiAction::SetSpeed(sp));
+                }
+            }
+        }
+        SettingsPage::Audio => {
+            if menu_choice_row(ui, "Default", "", ctrl.selected_audio_lang.is_none()) {
+                acts.push(UiAction::SelectAudioLang(None));
+            }
+            for tr in ctrl.audio_tracks {
+                if menu_choice_row(
+                    ui,
+                    &tr.label,
+                    "",
+                    ctrl.selected_audio_lang == Some(tr.lang.as_str()),
+                ) {
+                    acts.push(UiAction::SelectAudioLang(Some(tr.lang.clone())));
+                }
+            }
+            menu_divider(ui);
+            if menu_action_row(ui, tr!(phase6_save_audio)) {
+                acts.push(UiAction::SaveAudioPreference);
+            }
+        }
+        SettingsPage::Captions => {
+            if menu_choice_row(ui, "Off", "", ctrl.selected_caption.is_none()) {
+                acts.push(UiAction::SelectCaption(None));
+            }
+            for (idx, tr) in ctrl.captions.iter().enumerate() {
+                let txt = if tr.is_auto {
+                    format!("{} (auto)", tr.label)
+                } else {
+                    tr.label.clone()
+                };
+                if menu_choice_row(
+                    ui,
+                    &txt,
+                    "",
+                    ctrl.selected_caption == Some(idx) && ctrl.selected_tlang.is_none(),
+                ) {
+                    acts.push(UiAction::SelectCaption(Some(idx)));
+                }
+            }
+            menu_divider(ui);
+            if ctrl.selected_caption.is_some() && !ctrl.translation_languages.is_empty() {
+                let tl_val = ctrl.selected_tlang.unwrap_or("Off");
+                if menu_sub_row(ui, "Translate captions", tl_val) {
+                    *page = SettingsPage::Translation;
+                }
+            }
+            if menu_sub_row(ui, "Appearance", "") {
+                *page = SettingsPage::CaptionStyle;
+            }
+        }
+        SettingsPage::CaptionStyle => {
+            ui.add_space(4.0);
+            let mut sc = ctrl.sub_font_scale;
+            if ui
+                .add(egui::Slider::new(&mut sc, 0.6..=2.0).text("Text scale"))
+                .changed()
+            {
+                acts.push(UiAction::SetSubFontScale(sc));
+            }
+            let mut bm = ctrl.sub_bottom_margin;
+            if ui
+                .add(egui::Slider::new(&mut bm, 4.0..=160.0).text("Bottom margin"))
+                .changed()
+            {
+                acts.push(UiAction::SetSubBottomMargin(bm));
+            }
+            let mut alpha = ctrl.sub_bg_alpha;
+            if ui
+                .add(egui::Slider::new(&mut alpha, 0..=255).text("Background opacity"))
+                .changed()
+            {
+                acts.push(UiAction::SetSubBgAlpha(alpha));
+            }
+            ui.add_space(4.0);
+        }
+        SettingsPage::Translation => {
+            if let Some(sel_idx) = ctrl.selected_caption {
+                for tl in ctrl.translation_languages {
+                    if menu_choice_row(
+                        ui,
+                        &tl.name,
+                        "",
+                        ctrl.selected_tlang == Some(tl.code.as_str()),
+                    ) {
+                        acts.push(UiAction::SelectCaptionTranslated {
+                            track: sel_idx,
+                            tlang: Some(tl.code.clone()),
                         });
                     }
-                    ui.separator();
-                    let mut sc = ctrl.sub_font_scale;
-                    if ui
-                        .add(egui::Slider::new(&mut sc, 0.6..=2.0).text("Scale"))
-                        .changed()
-                    {
-                        acts.push(UiAction::SetSubFontScale(sc));
-                    }
-                    let mut bm = ctrl.sub_bottom_margin;
-                    if ui
-                        .add(egui::Slider::new(&mut bm, 4.0..=160.0).text("Bottom"))
-                        .changed()
-                    {
-                        acts.push(UiAction::SetSubBottomMargin(bm));
-                    }
-                    let mut alpha = ctrl.sub_bg_alpha;
-                    if ui
-                        .add(egui::Slider::new(&mut alpha, 0..=255).text("BG"))
-                        .changed()
-                    {
-                        acts.push(UiAction::SetSubBgAlpha(alpha));
-                    }
-                });
+                }
             }
-            ui.separator();
-            let mut vol = ctrl.volume;
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Volume");
-                if ui
-                    .add(egui::Slider::new(&mut vol, 0.0..=100.0).suffix("%"))
-                    .changed()
-                {
-                    acts.push(UiAction::SetVolume(vol));
+        }
+        SettingsPage::Sponsor => {
+            if menu_toggle_row(ui, "Enable SponsorBlock", ctrl.sponsor_skip, true) {
+                acts.push(UiAction::ToggleSponsorBlock);
+            }
+            if menu_toggle_row(
+                ui,
+                "Don't skip on this channel",
+                ctrl.sb_channel_excluded,
+                true,
+            ) {
+                acts.push(UiAction::ToggleSbExcludeCurrentChannel);
+            }
+            menu_divider(ui);
+            menu_section(ui, "Skip categories");
+            let active_cats = parse_sb_categories(ctrl.sb_categories);
+            for &cat in SPONSOR_CATEGORIES {
+                let on = active_cats.iter().any(|c| c == cat);
+                if menu_choice_row(ui, cat, "", on) {
+                    acts.push(UiAction::ToggleSbCategory(cat.to_owned()));
                 }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Speed");
-                for &sp in &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
-                    let selected = (ctrl.speed - sp).abs() < 0.01;
-                    if ui.selectable_label(selected, format!("{sp}x")).clicked() {
-                        acts.push(UiAction::SetSpeed(sp));
-                    }
-                }
-            });
-            ui.menu_button("Advanced", |ui| {
-                ui.set_min_width(210.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("Step -1f")
-                        .on_hover_text("Frame step backward (,)")
-                        .clicked()
-                    {
-                        acts.push(UiAction::FrameStep(false));
-                    }
-                    if ui
-                        .button("Step +1f")
-                        .on_hover_text("Frame step forward (.)")
-                        .clicked()
-                    {
-                        acts.push(UiAction::FrameStep(true));
-                    }
-                    if ui
-                        .button("Shot")
-                        .on_hover_text("Save screenshot (S)")
-                        .clicked()
-                    {
-                        acts.push(UiAction::TakeScreenshot);
-                        ui.close();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui
-                        .selectable_label(
-                            ctrl.repeat_mode != RepeatMode::Off,
-                            ctrl.repeat_mode.label(),
-                        )
-                        .clicked()
-                    {
+            }
+        }
+        SettingsPage::Advanced => {
+            menu_section(ui, "Playback");
+            if menu_sub_row(ui, "Repeat", ctrl.repeat_mode.label()) {
+                *page = SettingsPage::Repeat;
+            }
+            if menu_sub_row(ui, "Autoplay", ctrl.autoplay_policy.label()) {
+                *page = SettingsPage::Autoplay;
+            }
+            let dev_val = ctrl
+                .audio_devices
+                .iter()
+                .find(|d| d.name == ctrl.selected_audio_device)
+                .map_or("Autoselect", |d| d.description.as_str());
+            if menu_sub_row(ui, "Audio device", dev_val) {
+                *page = SettingsPage::Device;
+            }
+            if menu_toggle_row(ui, "Normalize audio (-16 LUFS)", ctrl.loudnorm, true) {
+                acts.push(UiAction::ToggleLoudnorm);
+            }
+            if menu_sub_row(ui, "HDR tone mapping", ctrl.tone_mapping.label()) {
+                *page = SettingsPage::Hdr;
+            }
+            if menu_toggle_row(
+                ui,
+                "Frame interpolation",
+                ctrl.interpolation,
+                !ctrl.safe_mode,
+            ) {
+                acts.push(UiAction::ToggleInterpolation);
+            }
+            if menu_sub_row(ui, "Buffer profile", ctrl.buffer_profile.label()) {
+                *page = SettingsPage::Buffer;
+            }
+            if menu_sub_row(ui, "Power mode", ctrl.power_mode.label()) {
+                *page = SettingsPage::Power;
+            }
+            menu_divider(ui);
+            menu_section(ui, "Enhancements");
+            if menu_toggle_row(ui, "RYD Dislikes", ctrl.ryd_enabled, true) {
+                acts.push(UiAction::SetRydEnabled(!ctrl.ryd_enabled));
+            }
+            if menu_toggle_row(ui, "DeArrow Titles", ctrl.dearrow_enabled, true) {
+                acts.push(UiAction::SetDeArrowEnabled(!ctrl.dearrow_enabled));
+            }
+            menu_divider(ui);
+            menu_section(ui, "Tools");
+            if menu_action_row(ui, "Step backward 1 frame") {
+                acts.push(UiAction::FrameStep(false));
+            }
+            if menu_action_row(ui, "Step forward 1 frame") {
+                acts.push(UiAction::FrameStep(true));
+            }
+            if menu_action_row(ui, "Save screenshot") {
+                acts.push(UiAction::TakeScreenshot);
+            }
+        }
+        SettingsPage::Repeat => {
+            for mode in [RepeatMode::Off, RepeatMode::One, RepeatMode::All] {
+                if menu_choice_row(ui, mode.label(), "", ctrl.repeat_mode == mode) {
+                    let mut cur = ctrl.repeat_mode;
+                    for _ in 0..3 {
+                        if cur == mode {
+                            break;
+                        }
                         acts.push(UiAction::CycleRepeatMode);
+                        cur = cur.cycle();
                     }
-                    if ui
-                        .selectable_label(
-                            ctrl.autoplay_policy != AutoplayPolicy::Off,
-                            format!("Autoplay: {}", ctrl.autoplay_policy.label()),
-                        )
-                        .clicked()
-                    {
-                        acts.push(UiAction::ToggleAutoplay);
-                    }
-                });
-                ui.menu_button("SponsorBlock Categories", |ui| {
-                    if ui.button("Don't skip on this channel").clicked() {
-                        acts.push(UiAction::ToggleSbExcludeCurrentChannel);
-                        ui.close();
-                    }
-                    ui.separator();
-                    let active_cats = parse_sb_categories(ctrl.sb_categories);
-                    for &cat in SPONSOR_CATEGORIES {
-                        let on = active_cats.iter().any(|c| c == cat);
-                        if ui.selectable_label(on, cat).clicked() {
-                            acts.push(UiAction::ToggleSbCategory(cat.to_owned()));
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    let mut ryd = ctrl.ryd_enabled;
-                    if ui.checkbox(&mut ryd, "RYD Dislikes").changed() {
-                        acts.push(UiAction::SetRydEnabled(ryd));
-                    }
-                    let mut da = ctrl.dearrow_enabled;
-                    if ui.checkbox(&mut da, "DeArrow Titles").changed() {
-                        acts.push(UiAction::SetDeArrowEnabled(da));
-                    }
-                });
-                if ui
-                    .selectable_label(ctrl.loudnorm, "Normalize audio (-16 LUFS)")
-                    .clicked()
-                {
-                    acts.push(UiAction::ToggleLoudnorm);
                 }
-                ui.menu_button("Audio Device", |ui| {
-                    if ui.button("Refresh list").clicked() {
-                        acts.push(UiAction::RefreshAudioDevices);
-                    }
-                    ui.separator();
-                    if ctrl.audio_devices.is_empty() {
-                        if ui
-                            .selectable_label(ctrl.selected_audio_device == "auto", "Autoselect")
-                            .clicked()
-                        {
-                            acts.push(UiAction::SelectAudioDevice("auto".into()));
-                            ui.close();
-                        }
-                    } else {
-                        for dev in ctrl.audio_devices {
-                            let sel = ctrl.selected_audio_device == dev.name;
-                            if ui.selectable_label(sel, &dev.description).clicked() {
-                                acts.push(UiAction::SelectAudioDevice(dev.name.clone()));
-                                ui.close();
-                            }
-                        }
-                    }
-                });
-                ui.menu_button(format!("HDR Map: {}", ctrl.tone_mapping.label()), |ui| {
-                    ui.label(
-                        RichText::new("Output FBO is 8-bit SDR; maps PQ/HLG cleanly:")
-                            .size(11.0)
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                    for tm in ToneMapping::ALL {
-                        if ui
-                            .selectable_label(ctrl.tone_mapping == tm, tm.label())
-                            .clicked()
-                        {
-                            acts.push(UiAction::SelectToneMapping(tm));
-                            ui.close();
-                        }
-                    }
-                });
-                if ui
-                    .add_enabled(
-                        !ctrl.safe_mode,
-                        egui::Button::selectable(ctrl.interpolation, "Frame interpolation"),
-                    )
-                    .on_disabled_hover_text("Disabled in safe mode")
-                    .clicked()
-                {
-                    acts.push(UiAction::ToggleInterpolation);
+            }
+        }
+        SettingsPage::Autoplay => {
+            for policy in [
+                AutoplayPolicy::Off,
+                AutoplayPolicy::QueueOrPlaylist,
+                AutoplayPolicy::Related,
+                AutoplayPolicy::QueueThenRelated,
+            ] {
+                if menu_choice_row(ui, policy.label(), "", ctrl.autoplay_policy == policy) {
+                    acts.push(UiAction::SetAutoplayPolicy(policy));
                 }
-                ui.menu_button("Buffer Profile", |ui| {
-                    for profile in BufferProfile::ALL {
-                        if ui
-                            .selectable_label(ctrl.buffer_profile == profile, profile.label())
-                            .clicked()
-                        {
-                            acts.push(UiAction::SelectBufferProfile(profile));
-                            ui.close();
-                        }
+            }
+        }
+        SettingsPage::Hdr => {
+            ui.label(
+                RichText::new("Tone mapping controls SDR output of HDR sources:")
+                    .size(11.0)
+                    .color(Color32::from_rgb(0xA1, 0xAB, 0xB6)),
+            );
+            for tm in ToneMapping::ALL {
+                if menu_choice_row(ui, tm.label(), "", ctrl.tone_mapping == tm) {
+                    acts.push(UiAction::SelectToneMapping(tm));
+                }
+            }
+        }
+        SettingsPage::Device => {
+            if menu_action_row(ui, "Refresh device list") {
+                acts.push(UiAction::RefreshAudioDevices);
+            }
+            menu_divider(ui);
+            if ctrl.audio_devices.is_empty() {
+                if menu_choice_row(ui, "Autoselect", "", ctrl.selected_audio_device == "auto") {
+                    acts.push(UiAction::SelectAudioDevice("auto".into()));
+                }
+            } else {
+                for dev in ctrl.audio_devices {
+                    if menu_choice_row(
+                        ui,
+                        &dev.description,
+                        "",
+                        ctrl.selected_audio_device == dev.name,
+                    ) {
+                        acts.push(UiAction::SelectAudioDevice(dev.name.clone()));
                     }
-                });
-                ui.menu_button(format!("Power: {}", ctrl.power_mode.label()), |ui| {
-                    for pm in PowerMode::ALL {
-                        if ui
-                            .selectable_label(ctrl.power_mode == pm, pm.label())
-                            .clicked()
-                        {
-                            acts.push(UiAction::SelectPowerMode(pm));
-                            ui.close();
-                        }
-                    }
-                });
-            });
-        });
-    });
+                }
+            }
+        }
+        SettingsPage::Buffer => {
+            for profile in BufferProfile::ALL {
+                if menu_choice_row(ui, profile.label(), "", ctrl.buffer_profile == profile) {
+                    acts.push(UiAction::SelectBufferProfile(profile));
+                }
+            }
+        }
+        SettingsPage::Power => {
+            for pm in PowerMode::ALL {
+                if menu_choice_row(ui, pm.label(), "", ctrl.power_mode == pm) {
+                    acts.push(UiAction::SelectPowerMode(pm));
+                }
+            }
+        }
+    }
+    ui.add_space(6.0);
+}
+
+fn menu_section(ui: &mut Ui, label: &str) {
+    ui.label(
+        RichText::new(label)
+            .size(11.0)
+            .strong()
+            .color(Color32::from_rgb(0x9F, 0xAA, 0xB6)),
+    );
+}
+
+fn menu_divider(ui: &mut Ui) {
+    let r = ui
+        .allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover())
+        .0;
+    ui.painter().line_segment(
+        [
+            egui::pos2(r.left() + 6.0, r.center().y),
+            egui::pos2(r.right() - 6.0, r.center().y),
+        ],
+        Stroke::new(1.0, Color32::from_white_alpha(20)),
+    );
+}
+
+fn menu_row_base(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    enabled: bool,
+) -> (Rect, egui::Response) {
+    let w = (ui.available_width() - 6.0).max(160.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), sense);
+    let bg = if selected {
+        Color32::from_rgba_unmultiplied(0xFF, 0x00, 0x33, 0x1A)
+    } else if enabled && (resp.hovered() || resp.has_focus()) {
+        Color32::from_white_alpha(18)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
+    let text_col = if !enabled {
+        Color32::from_white_alpha(100)
+    } else if selected {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(0xE7, 0xEB, 0xEF)
+    };
+    ui.painter().text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.0),
+        text_col,
+    );
+    (rect, resp)
+}
+
+fn menu_sub_row(ui: &mut Ui, label: &str, value: &str) -> bool {
+    let (rect, resp) = menu_row_base(ui, label, false, true);
+    if !value.is_empty() {
+        ui.painter().text(
+            egui::pos2(rect.right() - 22.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            value,
+            egui::FontId::proportional(12.0),
+            Color32::from_rgb(0xAA, 0xB5, 0xC0),
+        );
+    }
+    ui.painter().text(
+        egui::pos2(rect.right() - 10.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        "›",
+        egui::FontId::proportional(16.0),
+        Color32::from_rgb(0xA6, 0xB3, 0xBE),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp.clicked()
+}
+
+fn menu_choice_row(ui: &mut Ui, label: &str, badge: &str, selected: bool) -> bool {
+    let (rect, resp) = menu_row_base(ui, label, selected, true);
+    if !badge.is_empty() {
+        ui.painter().text(
+            egui::pos2(rect.right() - 30.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            badge,
+            egui::FontId::proportional(11.5),
+            if selected {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(0xAA, 0xB5, 0xC0)
+            },
+        );
+    }
+    if selected {
+        ui.painter().text(
+            egui::pos2(rect.right() - 13.0, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            "✓",
+            egui::FontId::proportional(13.0),
+            super::design::SEEKBAR_COLOR,
+        );
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
+    resp.clicked()
+}
+
+fn menu_toggle_row(ui: &mut Ui, label: &str, checked: bool, enabled: bool) -> bool {
+    let (rect, resp) = menu_row_base(ui, label, false, enabled);
+    let track = Rect::from_center_size(
+        egui::pos2(rect.right() - 22.0, rect.center().y),
+        vec2(30.0, 17.0),
+    );
+    let track_fill = if checked {
+        super::design::SEEKBAR_COLOR
+    } else {
+        Color32::from_rgb(0x42, 0x4B, 0x55)
+    };
+    let track_stroke = if checked {
+        Stroke::NONE
+    } else {
+        Stroke::new(1.0, Color32::from_rgb(0x69, 0x75, 0x80))
+    };
+    ui.painter().rect(
+        track,
+        CornerRadius::same(9),
+        track_fill,
+        track_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let knob_x = if checked {
+        track.right() - 8.5
+    } else {
+        track.left() + 8.5
+    };
+    ui.painter().circle_filled(
+        egui::pos2(knob_x, track.center().y),
+        5.5,
+        if checked {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0xC9, 0xD0, 0xD7)
+        },
+    );
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, checked, label));
+    enabled && resp.clicked()
+}
+
+fn menu_action_row(ui: &mut Ui, label: &str) -> bool {
+    let (_, resp) = menu_row_base(ui, label, false, true);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp.clicked()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn icon_btn(
+    ui: &mut Ui,
+    _id: &str,
+    label: &str,
+    size: f32,
+    active: bool,
+    primary: bool,
+    enabled: bool,
+    draw_glyph: impl FnOnce(&egui::Painter, Pos2, f32, Color32),
+) -> bool {
+    icon_btn_rect(ui, _id, label, size, active, primary, enabled, draw_glyph).0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn icon_btn_rect(
+    ui: &mut Ui,
+    _id: &str,
+    label: &str,
+    size: f32,
+    active: bool,
+    primary: bool,
+    enabled: bool,
+    draw_glyph: impl FnOnce(&egui::Painter, Pos2, f32, Color32),
+) -> (bool, Rect) {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), sense);
+    let hovered = enabled && (resp.hovered() || resp.has_focus());
+    let bg = if primary {
+        if hovered {
+            Color32::from_white_alpha(54) // ~21% white hover
+        } else {
+            Color32::from_white_alpha(31) // ~12% white default
+        }
+    } else if active || hovered {
+        Color32::from_white_alpha(28)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if active && !primary {
+        Stroke::new(1.0, Color32::from_white_alpha(39))
+    } else {
+        Stroke::NONE
+    };
+    let r_corner = if primary { 10 } else { 8 };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(r_corner),
+        bg,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    let col = if enabled {
+        Color32::from_rgb(0xF5, 0xF6, 0xF7)
+    } else {
+        Color32::from_white_alpha(105)
+    };
+    draw_glyph(ui.painter(), rect.center(), size * 0.23, col);
+    if active && !primary {
+        ui.painter().circle_filled(
+            egui::pos2(rect.center().x, rect.bottom() - 4.0),
+            2.0,
+            super::design::SEEKBAR_COLOR,
+        );
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, label));
+    let resp = resp.on_hover_text(label);
+    (enabled && resp.clicked(), rect)
+}
+
+fn draw_play_glyph(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            c + vec2(-r * 0.6, -r * 0.85),
+            c + vec2(r * 0.9, 0.0),
+            c + vec2(-r * 0.6, r * 0.85),
+        ],
+        col,
+        Stroke::NONE,
+    ));
+}
+
+fn draw_pause_glyph(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
+    let w = (r * 0.34).max(2.6);
+    let h = r * 1.45;
+    p.rect_filled(
+        Rect::from_center_size(c + vec2(-r * 0.38, 0.0), vec2(w, h)),
+        1.0,
+        col,
+    );
+    p.rect_filled(
+        Rect::from_center_size(c + vec2(r * 0.38, 0.0), vec2(w, h)),
+        1.0,
+        col,
+    );
+}
+
+fn draw_volume_glyph(p: &egui::Painter, c: Pos2, r: f32, col: Color32, muted: bool) {
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            c + vec2(-r * 0.95, -r * 0.32),
+            c + vec2(-r * 0.38, -r * 0.32),
+            c + vec2(r * 0.16, -r * 0.82),
+            c + vec2(r * 0.16, r * 0.82),
+            c + vec2(-r * 0.38, r * 0.32),
+            c + vec2(-r * 0.95, r * 0.32),
+        ],
+        col,
+        Stroke::NONE,
+    ));
+    let s = Stroke::new(1.5, col);
+    if muted {
+        p.line_segment(
+            [c + vec2(r * 0.45, -r * 0.48), c + vec2(r * 1.05, r * 0.48)],
+            s,
+        );
+        p.line_segment(
+            [c + vec2(r * 1.05, -r * 0.48), c + vec2(r * 0.45, r * 0.48)],
+            s,
+        );
+    } else {
+        for (dx, h) in [(0.52, 0.38), (0.88, 0.72)] {
+            let mid = c + vec2(r * (dx + 0.25), 0.0);
+            p.line_segment([c + vec2(r * dx, -r * h), mid], s);
+            p.line_segment([mid, c + vec2(r * dx, r * h)], s);
+        }
+    }
+}
+
+fn draw_headphones_glyph(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
+    let s = Stroke::new(1.6, col);
+    let segs = 10;
+    for i in 0..segs {
+        let a0 = std::f32::consts::PI + (i as f32 / segs as f32) * std::f32::consts::PI;
+        let a1 = std::f32::consts::PI + ((i + 1) as f32 / segs as f32) * std::f32::consts::PI;
+        p.line_segment(
+            [
+                c + vec2(a0.cos() * r * 0.88, a0.sin() * r * 0.82 + r * 0.05),
+                c + vec2(a1.cos() * r * 0.88, a1.sin() * r * 0.82 + r * 0.05),
+            ],
+            s,
+        );
+    }
+    p.rect_filled(
+        Rect::from_center_size(c + vec2(-r * 0.82, r * 0.42), vec2(r * 0.48, r * 0.85)),
+        1.5,
+        col,
+    );
+    p.rect_filled(
+        Rect::from_center_size(c + vec2(r * 0.82, r * 0.42), vec2(r * 0.48, r * 0.85)),
+        1.5,
+        col,
+    );
+}
+
+fn draw_cc_glyph(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
+    let s = Stroke::new(1.5, col);
+    let box_r = Rect::from_center_size(c, vec2(r * 2.1, r * 1.5));
+    p.rect_stroke(box_r, 3.0, s, egui::StrokeKind::Middle);
+    for dx in [-r * 0.42, r * 0.36] {
+        p.line_segment(
+            [
+                c + vec2(dx - r * 0.2, -r * 0.22),
+                c + vec2(dx + r * 0.16, -r * 0.22),
+            ],
+            s,
+        );
+        p.line_segment(
+            [
+                c + vec2(dx - r * 0.2, -r * 0.22),
+                c + vec2(dx - r * 0.2, r * 0.22),
+            ],
+            s,
+        );
+        p.line_segment(
+            [
+                c + vec2(dx - r * 0.2, r * 0.22),
+                c + vec2(dx + r * 0.16, r * 0.22),
+            ],
+            s,
+        );
+    }
+}
+
+fn draw_pip_glyph(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
+    let outer = Rect::from_center_size(c, vec2(r * 2.1, r * 1.5));
+    p.rect_stroke(outer, 2.5, Stroke::new(1.5, col), egui::StrokeKind::Middle);
+    let inner = Rect::from_min_max(
+        egui::pos2(outer.center().x + 0.5, outer.center().y),
+        outer.max - vec2(2.5, 2.5),
+    );
+    p.rect_filled(inner, 1.0, col);
+}
+
+fn draw_gear_glyph(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
+    let s = Stroke::new(1.6, col);
+    p.circle_stroke(c, r * 0.68, s);
+    p.circle_stroke(c, r * 0.28, s);
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::FRAC_PI_4;
+        p.line_segment(
+            [
+                c + vec2(a.cos() * r * 0.68, a.sin() * r * 0.68),
+                c + vec2(a.cos() * r * 0.98, a.sin() * r * 0.98),
+            ],
+            Stroke::new(2.0, col),
+        );
+    }
+}
+
+fn draw_fullscreen_glyph(p: &egui::Painter, c: Pos2, r: f32, col: Color32, exit: bool) {
+    let s = Stroke::new(1.7, col);
+    let e = r * 0.85;
+    let m = r * 0.35;
+    if exit {
+        for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            p.line_segment([c + vec2(sx * e, sy * m), c + vec2(sx * m, sy * m)], s);
+            p.line_segment([c + vec2(sx * m, sy * m), c + vec2(sx * m, sy * e)], s);
+        }
+    } else {
+        for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            p.line_segment([c + vec2(sx * e, sy * m), c + vec2(sx * e, sy * e)], s);
+            p.line_segment([c + vec2(sx * e, sy * e), c + vec2(sx * m, sy * e)], s);
+        }
+    }
 }
 
 pub struct RepliesView<'a> {
