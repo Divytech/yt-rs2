@@ -409,7 +409,7 @@ pub fn search_filter(
     let menu_style = {
         let mut mv = (*ctx.style_of(egui::Theme::Dark)).clone();
         mv.visuals.override_text_color = Some(egui::Color32::from_rgb(230, 237, 243));
-        mv.visuals.window_fill = super::design::MENU_BG;
+        mv.visuals.window_fill = super::design::menu_bg();
         mv.visuals.window_stroke = egui::Stroke::new(1.0, super::design::MENU_BORDER);
         mv.visuals.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
         mv.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
@@ -437,7 +437,7 @@ pub fn search_filter(
                 ui.multiply_opacity(enter_t);
             }
             let frame = egui::Frame::NONE
-                .fill(fade(super::design::MENU_BG))
+                .fill(fade(super::design::menu_bg()))
                 .stroke(egui::Stroke::new(1.0, fade(super::design::MENU_BORDER)))
                 .corner_radius(egui::CornerRadius::same(12))
                 .shadow(egui::Shadow {

@@ -404,7 +404,7 @@ pub fn draw_card_action_menu(
     let menu_style = {
         let mut mv = (*ctx.style_of(egui::Theme::Dark)).clone();
         mv.visuals.override_text_color = Some(Color32::from_rgb(230, 237, 243));
-        mv.visuals.window_fill = super::design::MENU_BG;
+        mv.visuals.window_fill = super::design::menu_bg();
         mv.visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
         mv.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         mv.visuals.widgets.hovered.bg_fill = Color32::from_white_alpha(24);
@@ -431,7 +431,7 @@ pub fn draw_card_action_menu(
                 ui.multiply_opacity(enter_t);
             }
             let frame = egui::Frame::NONE
-                .fill(fade(super::design::MENU_BG))
+                .fill(fade(super::design::menu_bg()))
                 .stroke(Stroke::new(1.0, fade(super::design::MENU_BORDER)))
                 .corner_radius(CornerRadius::same(10))
                 .shadow(egui::Shadow {
@@ -1824,7 +1824,7 @@ pub fn paint_rich_text_interactive(ui: &mut Ui, text: &str, acts: &mut Vec<UiAct
 #[cfg(test)]
 mod fp45d3_tests {
     use super::*;
-    use crate::api::{SearchFilter, SearchGroup, SearchOption};
+    use crate::api::{ChipOption, SearchFilter, SearchGroup};
 
     fn sample_card(id: &str) -> VideoCard {
         VideoCard {
@@ -1881,7 +1881,7 @@ mod fp45d3_tests {
         assert!((CONTENT_FADE_SECS - 0.18).abs() < f32::EPSILON);
         assert!((SKELETON_SHIMMER_SECS - 1.2).abs() < f64::EPSILON);
         assert_eq!(
-            super::super::design::MENU_BG,
+            super::super::design::menu_bg(),
             Color32::from_rgba_unmultiplied(8, 8, 8, 212)
         );
     }
@@ -1956,7 +1956,7 @@ mod fp45d3_tests {
         );
 
         let click_pos = Pos2::new(title_p.x + 12.0, title_p.y + 6.0);
-        let run_ev = |events| {
+        let mut run_ev = |events| {
             let mut o = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
@@ -2010,7 +2010,7 @@ mod fp45d3_tests {
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 620.0));
         let mut scroll_y = 0.0;
         let mut acts = Vec::new();
-        let run_home = |events, acts: &mut Vec<UiAction>| {
+        let mut run_home = |events, acts: &mut Vec<UiAction>| {
             let mut o = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
@@ -2100,17 +2100,20 @@ mod fp45d3_tests {
     }
 
     #[test]
-    fn fp45d3_search_filter_popup_near_black_and_selects() {
+    fn fp45d3_search_filter_popup_near_black_and_chip() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         super::super::design::install(&ctx, crate::storage::global::Scheme::Light, true);
         let groups = vec![SearchGroup {
             title: "Upload date".to_owned(),
-            options: vec![SearchOption {
-                title: "Today".to_owned(),
-                params: Some("EgIIAg%3D%3D".to_owned()),
-                selected: false,
-            }],
+            options: vec![],
+        }];
+        let chips = vec![ChipOption {
+            title: "Music".to_owned(),
+            continuation: None,
+            browse_params: None,
+            search_params: Some("EgIQAQ%3D%3D".to_owned()),
+            selected: false,
         }];
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 540.0));
         let mut acts = Vec::new();
@@ -2127,7 +2130,7 @@ mod fp45d3_tests {
                         SearchFilter::All,
                         false,
                         &groups,
-                        &[],
+                        &chips,
                         acts,
                     );
                 },
@@ -2165,13 +2168,32 @@ mod fp45d3_tests {
             has_menu_bg(&o_open),
             "search filter popup must use RGBA(8,8,8,212)"
         );
-        let opt = find_ak_rect(&o_open, "Today").expect("Today option missing");
-        let op = opt.center();
+        assert!(
+            o_open.shapes.iter().any(|s| match &s.shape {
+                egui::Shape::Text(t) => t.galley.job.text.contains("Upload date"),
+                _ => false,
+            }),
+            "search filter popup should render group header"
+        );
+        run_f(
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut acts,
+        );
+        let o_closed = run_f(vec![], &mut acts);
+        assert!(!has_menu_bg(&o_closed), "Escape must close filter popup");
+        let chip_rect = find_ak_rect(&o_closed, "Music").expect("Music chip missing");
+        let cp = chip_rect.center();
         run_f(
             vec![
-                egui::Event::PointerMoved(op),
+                egui::Event::PointerMoved(cp),
                 egui::Event::PointerButton {
-                    pos: op,
+                    pos: cp,
                     button: egui::PointerButton::Primary,
                     pressed: true,
                     modifiers: egui::Modifiers::NONE,
@@ -2181,7 +2203,7 @@ mod fp45d3_tests {
         );
         run_f(
             vec![egui::Event::PointerButton {
-                pos: op,
+                pos: cp,
                 button: egui::PointerButton::Primary,
                 pressed: false,
                 modifiers: egui::Modifiers::NONE,
@@ -2189,10 +2211,8 @@ mod fp45d3_tests {
             &mut acts,
         );
         assert!(
-            acts.contains(&UiAction::FilterSearchParams(Some(
-                "EgIIAg%3D%3D".to_owned()
-            ))),
-            "expected FilterSearchParams, got {acts:?}"
+            acts.iter().any(|a| matches!(a, UiAction::ApplyChip(_))),
+            "expected ApplyChip, got {acts:?}"
         );
     }
 }
