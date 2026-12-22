@@ -1850,12 +1850,37 @@ mod fp45d3_tests {
         })
     }
 
+    fn shape_has_fill(shape: &egui::Shape, want: Color32) -> bool {
+        match shape {
+            egui::Shape::Rect(r) => r.fill == want,
+            egui::Shape::Vec(v) => v.iter().any(|s| shape_has_fill(s, want)),
+            _ => false,
+        }
+    }
+
+    fn collect_rect_fills(shape: &egui::Shape, out: &mut Vec<Color32>) {
+        match shape {
+            egui::Shape::Rect(r) if r.fill != Color32::TRANSPARENT => out.push(r.fill),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_rect_fills(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn has_menu_bg(out: &egui::FullOutput) -> bool {
         let want = Color32::from_rgba_unmultiplied(8, 8, 8, 212);
-        out.shapes.iter().any(|s| match &s.shape {
-            egui::Shape::Rect(r) => r.fill == want,
-            _ => false,
-        })
+        out.shapes.iter().any(|s| shape_has_fill(&s.shape, want))
+    }
+
+    fn rect_fills_debug(out: &egui::FullOutput) -> Vec<Color32> {
+        let mut fills = Vec::new();
+        for s in &out.shapes {
+            collect_rect_fills(&s.shape, &mut fills);
+        }
+        fills
     }
 
     #[test]
@@ -2059,7 +2084,9 @@ mod fp45d3_tests {
         let o_open = run_home(vec![], &mut acts);
         assert!(
             has_menu_bg(&o_open),
-            "home menu must use RGBA(8,8,8,212) even in Light theme"
+            "home menu must use RGBA(8,8,8,212): open={}, fills={:?}",
+            card_menu_open_for(&ctx, "home", "home1"),
+            rect_fills_debug(&o_open)
         );
         let item_rect = find_ak_rect(&o_open, "Copy Video ID").expect("Copy Video ID missing");
         let ip = item_rect.center();
@@ -2158,7 +2185,8 @@ mod fp45d3_tests {
         let o_open = run_f(vec![], &mut acts);
         assert!(
             has_menu_bg(&o_open),
-            "search filter popup must use RGBA(8,8,8,212)"
+            "search filter popup must use RGBA(8,8,8,212): fills={:?}",
+            rect_fills_debug(&o_open)
         );
         assert!(
             o_open.shapes.iter().any(|s| match &s.shape {
