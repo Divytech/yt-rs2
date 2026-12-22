@@ -894,3 +894,12 @@ VERDICT: PASS
 - **Build & test status (BLOCKED locally — NOT run):** This sandbox has **no `cargo`, no `rustc`, no `.git`, and no Windows toolchain**, so `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, and the Windows release EXE (`yt-rs.exe`) were **NOT executed** and **no EXE was produced**. Not pushed per explicit user instruction awaiting approval.
 
 **VERDICT: PARTIAL** (source edits and manual audit complete; `fmt`, `clippy`, `test`, Windows release EXE build, and manual testing **PENDING**).
+
+### FP4.5D.4 local build fix & release staging (2026-12-22)
+- **Base HEAD:** `009d0ee5d1756f80347b3cca4548cfadd8e6fed2` (prior FP4.5D.4 commits already in tree; uncommitted/unpushed pending approval).
+- **Root cause & fix (`src/ui/icons.rs`, `-14` lines):** FP4.5D.4 switched Favorites from `Icon::Star` to `Icon::Heart`, leaving `Icon::Star` unreferenced anywhere in `src/`. `cargo clippy --locked --all-targets -- -D warnings` failed with `dead_code` on `Icon::Star`. Removed the unused variant and its `Self::Star` path arm; no other code touched.
+- **Verification gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`10.63s`); `cargo test --locked` **`249 passed; 0 failed; 0 ignored`** (`2.77s`); `cargo build --release --locked` passed (`8m 51s`).
+- **Staged artifact:** `dist/windows-fp45d4-navigation/yt-rs.exe` (`16,921,088` B, SHA-256 `37917EC0598FEB122D47BC542C6B183CE8D89B3F04607093728EA2E1074B98AE`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`). `--version` smoke printed `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (cached `build.rs` metadata; `build.rs` omits `rerun-if-changed=.git/HEAD`).
+- **Pending verification:** Live Windows manual testing of the FP4.5D.4 navigation shell was **NOT executed** — awaiting user test results and approval before pushing or advancing phases.
+
+**VERDICT: PASS** (build fix, formatting, locked Clippy, 249/249 unit tests, `--version` smoke, and fresh Windows release EXE passed; manual visual/runtime testing **PENDING** user verification).

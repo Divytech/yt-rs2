@@ -785,3 +785,12 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
   5. Light, Dark, Black themes, DPI scaling, reduced motion, and sanity check that Home/Search/Watch/mini-players/PiP are unchanged.
 
 **VERDICT: PARTIAL** (source edits and manual audit complete; build, tests, Windows release EXE, and manual testing **PENDING**).
+
+### FP4.5D.4 local build fix & staged EXE (2026-12-22)
+- **Base HEAD:** `009d0ee5d1756f80347b3cca4548cfadd8e6fed2` (uncommitted/unpushed pending approval).
+- **Fix (1 file):** Removed unused `Icon::Star` variant and match arm from `src/ui/icons.rs` (`-14` lines), which was the sole `cargo clippy --locked --all-targets -- -D warnings` (`dead_code`) failure after Favorites moved to `Icon::Heart`.
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`10.63s`); `cargo test --locked` **`249 passed; 0 failed; 0 ignored`** (`2.77s`); `cargo build --release --locked` passed (`8m 51s`); `--version` smoke printed `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (cached `build.rs` commit metadata).
+- **Staged EXE:** [dist/windows-fp45d4-navigation/yt-rs.exe](dist/windows-fp45d4-navigation/yt-rs.exe) (`16,921,088` B, SHA-256 `37917EC0598FEB122D47BC542C6B183CE8D89B3F04607093728EA2E1074B98AE`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Pending manual verification:** Live UI testing of the checklist above is **PENDING** your run of the staged EXE. Do not push or start the next phase before approval.
+
+**VERDICT: PASS** (build fix, formatting, locked Clippy, 249/249 unit tests, `--version` smoke, and staged Windows release EXE passed; manual visual/runtime testing **PENDING**).
