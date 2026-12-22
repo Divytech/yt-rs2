@@ -777,11 +777,6 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **Limitations:** No avatar URL in `ProfileSummary`/`Session` (uses initials / `Icon::User` / `Icon::Private` fallback); no CSS `backdrop-filter: blur` shader in Glow (`RGBA(8, 8, 8, 240)` translucent fill).
 - **Windows CI (`51074710549`, `https://github.com/Divytech/yt-rs2/actions/runs/51074710549`):** Both `Dependency & License Policy Audit` (`157704030610`) and `Build, Lint & Test (Windows x64)` (`157704031597`) **success** — `Verify formatting`, `Check all targets (--locked)`, `Clippy (-D warnings)`, `Unit & integration tests (--locked)`, `Build release binary (--locked)`, `Smoke-test standalone release CLI`, and `Upload unsigned CI binary` all passed.
 - **Artifact:** `yt-rs-windows-x64-ci-unsigned.zip` (Artifact ID `17552059956`, `7,157,824` bytes, SHA-256 `93db2fa2bcfd77c111c9cd72587adb95ac3fc9d8f3c9d7eea79fc28f0f676e9e`, `https://github.com/Divytech/yt-rs2/actions/runs/51074710549/artifacts/17552059956`). Extract `yt-rs.exe` beside the pinned `libmpv-2.dll`.
-- **Manual checks pending:**
-  1. Sidebar expands/collapses (`190 px` ↔ `56 px`, `220 ms`), shows `3 px` `#FF0033` left strip + tooltips, and auto-collapses at `<= 850 px` without losing expanded preference.
-  2. Header height (`60 px`; `104 px` at `<= 620 px`), centered pill search input (`38 px` height, `19 px` radius), Back/Forward/Refresh/Clear/Search/Paste-and-open-link.
-  3. Suggestions popup directly under pill search, recent searches when empty (hidden in private mode), Arrow Up/Down/Enter/Escape/click.
-  4. `36 px` circular account avatar opens near-black `RGBA(8, 8, 8, 240)` popup with Sign in/out, local profiles, Manage profiles and data, Private session, Always on top, Hardware decoding (safe-mode tooltip), and Settings.
-  5. Light, Dark, Black themes, DPI scaling, reduced motion, and sanity check that Home/Search/Watch/mini-players/PiP are unchanged.
+- **User manual verification (2026-12-22):** User manually tested on Windows and marked FP4.5D.4 **PASS**.
 
-**VERDICT: PASS** (Windows CI run `51074710549` green including fmt, check, Clippy, tests, release build, CLI smoke test, and artifact upload; live manual Windows testing **PENDING**).
+**VERDICT: PASS** (Windows CI run `51074710549` green including fmt, check, Clippy, tests, release build, CLI smoke test, and artifact upload; user manual verification **PASS**).

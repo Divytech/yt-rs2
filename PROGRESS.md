@@ -895,6 +895,6 @@ VERDICT: PASS
   - `Dependency & License Policy Audit` (`157704030610`): **success**.
   - `Build, Lint & Test (Windows x64)` (`157704031597`): **success** — `Verify formatting`, `Check all targets (--locked)`, `Clippy (-D warnings)`, `Unit & integration tests (--locked)`, `Build release binary (--locked)`, `Smoke-test standalone release CLI`, and `Upload unsigned CI binary` all **success**.
   - Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (Artifact ID `17552059956`, `7,157,824` bytes, SHA-256 `93db2fa2bcfd77c111c9cd72587adb95ac3fc9d8f3c9d7eea79fc28f0f676e9e`, `https://github.com/Divytech/yt-rs2/actions/runs/51074710549/artifacts/17552059956`).
-- **Pending manual verification:** Live Windows runtime/visual testing has not yet been performed; awaiting user approval before marking PASS or proceeding to the next phase.
+- **User manual verification (2026-12-22):** User manually tested on Windows and marked FP4.5D.4 **PASS**.
 
-**VERDICT: PASS** (Windows CI run `51074710549` green including fmt, check, Clippy, tests, release build, CLI smoke test, and artifact upload; live manual Windows testing **PENDING**).
+**VERDICT: PASS** (Windows CI run `51074710549` green including fmt, check, Clippy, tests, release build, CLI smoke test, and artifact upload; user manual verification **PASS**).
