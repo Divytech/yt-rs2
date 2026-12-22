@@ -849,4 +849,25 @@ VERDICT: PASS
 
 **VERDICT: PASS** (code, Windows CI run `51016671986` with 239/239 tests, artifact upload, and user manual verification passed).
 
+## FP4.5D.3 — Home & Search page redesign (2026-12-22)
+
+- **Base / commits (`Divytech/yt-rs2`, `main`):** Base `581833de51930778aec08eba8c31b0a9424254bc` → `1a09f24e` → `e703ad31` → `435cd6d7` → `e30a96d3` → `f5021639` → final green **`610e4bc8d8fb78d3eeefd6c051211db1a5345a16`**.
+- **Changed files (4 code + 2 docs):** `src/ui/design.rs`, `src/ui/components.rs`, `src/ui/pages.rs`, `src/ui/discovery.rs`, `PROGRESS.md`, `HANDOFF.md`.
+- **Untouched by strict scope:** Watch page and player controls (`src/ui/controls.rs`), mini-player/PiP, sidebar/navigation/global search bar, `remote_page` and non-Home tabs (`Subscriptions`, `Music`, `Gaming`, `Live`, `Podcasts`, `History`, `WatchLater` keep legacy `video_grid_scrolled`/`skeleton`), `src/api/`, `src/storage/`, `src/auth/`, `src/mpv/`, `Cargo.toml`/`Cargo.lock`.
+- **Implementation summary:**
+  - **Shared tokens (`src/ui/design.rs`, `src/ui/components.rs`):** Added `design::menu_bg()` (`RGBA(8, 8, 8, 212)`) and `design::MENU_BORDER`; thumbnail radius `10 px`, card radius `12 px`, Home grid gaps `17 px` horizontal / `21 px` vertical, Home avatar `33 px`, Search avatar `24 px` (`20 px` narrow), Home title `14 px`, Search title `17 px` (`15 px` mid / `13 px` narrow), hover transition `140 ms`, menu entrance `150 ms`, content fade `180 ms`, skeleton shimmer `1,200 ms`.
+  - **Home page (`home_grid_scrolled`, `skeleton_home`, `feed_page` for `BrowseTab::Home` only):** Responsive `minmax(238px, 1fr)` grid, virtualized `show_rows`, rounded 16:9 thumbnails with `LIVE`/`UPCOMING`/`SHORT`/`WATCHED` badges, hover-based **Watch later** and **Add to queue** quick actions (`32×32`, `140 ms`), `33 px` initials avatar, 2-line ellipsis title, channel/meta, `•••` button + right-click near-black `RGBA(8, 8, 8, 212)` context menu (`draw_card_action_menu` with `ScrollArea`, `Escape`/outside-click close, nested submenu support, preserving all existing actions and `OpenWatchMorph`).
+  - **Search page (`search_results_scrolled`, `skeleton_search`, `search_page`):** Horizontal cards (`max 1090 px`, `12 px` row gap, responsive `<850 px` / `<530 px` breakpoints) with left 16:9 thumbnail and right metadata in exact order: (1) Title → (2) Views/publication date → (3) `24 px` initials avatar immediately before channel name → (4) optional `Live`/`Upcoming`/`Short` tag. Preserved offline notice banner, styled recent-search chips (`×` delete), hover quick actions (`>= 530 px`), `•••` + right-click near-black menu, and `OpenWatchMorph`.
+  - **Search filters (`src/ui/discovery.rs` `search_filter` only):** Rounded `34 px` filter chips and anchored near-black `RGBA(8, 8, 8, 212)` `150 ms` `Area` popup for `Search filters`, replacing `ui.menu_button` with `ScrollArea`, `Escape`/outside-click close, and all existing `FilterSearch` / `ApplyChip` / `FilterSearchParams` actions.
+  - **Tests (+4):** `fp45d3_design_tokens_exact`, `fp45d3_search_card_metadata_order_and_click`, `fp45d3_home_dots_menu_near_black_and_action`, and `fp45d3_search_filter_popup_near_black_and_chip` in `src/ui/components.rs`.
+- **Documented limitations (strict no-API-change scope):** `VideoCard` (`src/api/models.rs`) currently has no `channel_avatar` URL field and no `description` snippet field, so Home/Search use deterministic zero-network initials avatars (`design::paint_initials_avatar`) and omit video descriptions until `VideoCard` carries them. No CSS `backdrop-filter: blur` shader in Glow (uses translucent `RGBA(8, 8, 8, 212)` solid fill).
+- **Windows CI verification (`51038309664` on `610e4bc8d8fb78d3eeefd6c051211db1a5345a16`, `https://github.com/Divytech/yt-rs2/actions/runs/51038309664`):**
+  - `Dependency & License Policy Audit` (`157579710501`): **success**.
+  - `Build, Lint & Test (Windows x64)` (`157579711007`): **success** — `cargo fmt --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**`243 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.10s`**), `cargo build --release --locked` passed.
+  - Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (Artifact ID `17537874716`, `7,152,883` bytes, SHA-256 `29a127c096c847c9e2160a7b08b4bad44457ed9786a4fc7af3c86682f83cf2a6`, `https://github.com/Divytech/yt-rs2/actions/runs/51038309664/artifacts/17537874716`).
+- **Pending manual verification:** Live Windows runtime/visual testing was **NOT executed** per user instruction (*"I will perform manual testing myself"*).
+
+**VERDICT: PASS** (code, formatting, locked Clippy, 243/243 tests, Windows release build, and artifact upload passed; live Windows manual testing **PENDING** user verification).
+
+
 

@@ -755,6 +755,23 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 
 **VERDICT: PASS** (code, Windows CI run `51016671986` with 239/239 tests, and user manual verification passed).
 
+## FP4.5D.3 handoff — Home & Search page redesign (2026-12-22)
+
+- **Base / commit (`Divytech/yt-rs2`, `main`):** Base `581833de51930778aec08eba8c31b0a9424254bc` → final green `610e4bc8d8fb78d3eeefd6c051211db1a5345a16` (via `1a09f24e`, `e703ad31`, `435cd6d7`, `e30a96d3`, `f5021639`).
+- **Changed files (4 code + 2 docs):** `src/ui/design.rs`, `src/ui/components.rs`, `src/ui/pages.rs`, `src/ui/discovery.rs`, `PROGRESS.md`, `HANDOFF.md`.
+- **Untouched by strict scope:** Watch page & controls (`src/ui/controls.rs`), mini-player/PiP, sidebar/navigation/global search bar, `remote_page`/other discovery & library pages, `src/api/`, `src/storage/`, `src/auth/`, `src/mpv/`, `Cargo.toml`/`Cargo.lock`.
+- **Windows CI (`51038309664`, `https://github.com/Divytech/yt-rs2/actions/runs/51038309664`):** Both `Dependency & License Policy Audit` and `Build, Lint & Test (Windows x64)` **success** — fmt, check, clippy (`-D warnings`), `cargo test --locked` (**`243 passed; 0 failed`**, `11.10s`), `cargo build --release --locked` passed.
+- **Artifact:** `yt-rs-windows-x64-ci-unsigned.zip` (Artifact ID `17537874716`, `7,152,883` bytes, SHA-256 `29a127c096c847c9e2160a7b08b4bad44457ed9786a4fc7af3c86682f83cf2a6`, download: `https://github.com/Divytech/yt-rs2/actions/runs/51038309664/artifacts/17537874716`). Stage `yt-rs.exe` beside the pinned `libmpv-2.dll`.
+- **Limitations:** `VideoCard` lacks `channel_avatar` URL and `description` snippet fields (API/backend changes prohibited), so cards use zero-network initials avatars and omit description snippets; no CSS blur shader in Glow (`RGBA(8, 8, 8, 212)` solid translucent fill).
+- **Pending manual tests:**
+  1. Home grid spacing (`17×21 px`), `10 px` thumbnail radius, `12 px` card radius, `33 px` avatar, `14 px` title, `140 ms` hover highlighting, `Watch later` / `Add to queue` hover quick actions, `LIVE`/`UPCOMING`/`SHORT`/`WATCHED` badges, and `1,200 ms` skeleton shimmer + `180 ms` content fade.
+  2. Search horizontal cards across wide (`>= 850 px`), mid (`530–850 px`), and narrow (`< 530 px`) widths: exact metadata order (Title → Views/date → `24 px` avatar + channel name → optional tag), offline notice, recent search chips + `×` removal, filter chips, pagination, and `OpenWatchMorph`.
+  3. Near-black `RGBA(8, 8, 8, 212)` Home/Search `•••` & right-click context menus and `Search filters` popup (`150 ms` entrance, Escape/outside click, nested `Add to playlist` submenu, scrolling, Light/Dark/Black/System themes, Reduced Motion).
+  4. Sanity check that non-Home tabs, `remote_page`, Watch page, mini-players, and PiP remain unchanged.
+
+**VERDICT: PASS** (code, Windows CI run `51038309664` with 243/243 tests, and artifact upload passed; live Windows manual verification **PENDING** user testing).
+
+
 
 
 
