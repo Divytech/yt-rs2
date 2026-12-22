@@ -830,7 +830,7 @@ VERDICT: PASS
   - `Dependency & License Policy Audit` (`157412685438`): **success**.
   - `Build, Lint & Test (Windows x64)` (`157412685828`): **success** — `cargo fmt --check`, `cargo check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**`236 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.90s`**), `cargo build --release --locked` (2m 19s), and `--version` / `--help` / `--export-diagnostics` smoke checks (`yt-rs 0.1.0 (alpha, commit 6cc0b32afd22, release, x86_64-pc-windows-msvc)`).
   - Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (Artifact ID `17518092138`, 7,129,656 bytes, SHA-256 `550820c32cef1ca414af05037afdc6c66ae4cebc9b03683811f79020dd876f212`).
-- **Pending manual verification:** Live Windows visual resize/theater check remains PENDING (not run in headless CI).
+- **User manual verification (2026-12-22):** User manually tested on Windows and marked it **PASS**.
 
-**VERDICT: PASS** for code and Windows CI gates (run `50988352012`, 236/236 tests); live visual resize verification remains PENDING.
+**VERDICT: PASS** (code, Windows CI run `50988352012` with 236/236 tests, and user manual verification passed).
 

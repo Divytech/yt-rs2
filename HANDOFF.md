@@ -740,9 +740,9 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **Changed files (2 code + 2 docs):** `src/ui/pages.rs` (`watch_stage_height` helper + `watch_page` stage height calculation), `src/ui/mod.rs` (`watch_stage_height_locks_aspect_without_letterboxing`), `PROGRESS.md`, `HANDOFF.md`.
 - **Untouched by strict scope:** Mini-players (`mini_player_window`, `audio_mini_player_window`), fullscreen Watch, `video_viewport`, `fit_aspect`, playback, controls, and other pages.
 - **Windows CI (`50988352012`, `https://github.com/Divytech/yt-rs2/actions/runs/50988352012`):** Audit + fmt + check + clippy + `cargo test --locked` (**236 passed; 0 failed**, 9.90s) + `cargo build --release --locked` (2m 19s) + CLI smoke checks passed. Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (ID `17518092138`, SHA-256 `550820c32cef1ca414af05037afdc6c66ae4cebc9b03683811f79020dd876f212`).
-- **Pending manual check:** Resize the Watch window (narrow, tall, wide, Theater on/off, and a non-16:9 video if available) and confirm no top/bottom black bars appear and the aspect ratio stays locked. Confirm the mini-players behave identically.
+- **User manual verification (2026-12-22):** User manually tested on Windows and marked it **PASS**.
 
-**VERDICT: PASS** for code and Windows CI gates (run `50988352012`, 236/236 tests); live Windows visual check remains PENDING.
+**VERDICT: PASS** (code, Windows CI run `50988352012` with 236/236 tests, and user manual verification passed).
 
 
 
