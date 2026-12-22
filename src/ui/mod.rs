@@ -1079,6 +1079,163 @@ mod tests {
     }
 
     #[test]
+    fn fp45d2_quality_badge_top_right_and_settings_popup_compact_near_black() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let stage = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 540.0));
+        let status = PlaybackStatus {
+            height: 2160,
+            fps: 60.0,
+            duration: 120.0,
+            time_pos: 10.0,
+            ..Default::default()
+        };
+        // Correction B: near-black RGBA(8, 8, 8, 212).
+        assert_eq!(
+            super::controls::menu_bg_color(),
+            egui::Color32::from_rgba_unmultiplied(8, 8, 8, 212)
+        );
+        // Correction A: quality badge painted right-aligned near stage.right() - 18, stage.top() + 16.
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(stage),
+                ..Default::default()
+            },
+            |ui| {
+                super::controls::paint_quality_badge(ui.painter(), stage, &status, false, 1.0);
+            },
+        );
+        out.textures_delta.clear();
+        let badge_shape = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == "2160p60" => Some(t),
+                _ => None,
+            })
+            .next_back()
+            .expect("2160p60 badge shape missing");
+        let badge_right = badge_shape.pos.x + badge_shape.galley.size().x;
+        assert!(
+            (badge_right - (stage.right() - 18.0)).abs() < 1.5,
+            "badge right edge {badge_right} should sit at {}",
+            stage.right() - 18.0
+        );
+        assert!(
+            (badge_shape.pos.y - (stage.top() + 16.0)).abs() < 1.5,
+            "badge top edge {} should sit at {}",
+            badge_shape.pos.y,
+            stage.top() + 16.0
+        );
+
+        // Correction B: normal Watch settings popup width ~260 px vs fullscreen ~324 px.
+        let variants = vec![(2160, vec![60])];
+        let make_ctrl = |fullscreen| WatchControls {
+            status: &status,
+            is_live: false,
+            quality: QualityMode::Auto,
+            variants: &variants,
+            has_hls: false,
+            audio_tracks: &[],
+            selected_audio_lang: None,
+            captions: &[],
+            translation_languages: &[],
+            selected_caption: None,
+            selected_tlang: None,
+            sub_font_scale: 1.0,
+            sub_bottom_margin: 20.0,
+            sub_bg_alpha: 205,
+            chapters: &[],
+            sponsor_segments: &[],
+            sponsor_skip: true,
+            sb_categories: "sponsor",
+            sb_channel_excluded: false,
+            ryd_enabled: false,
+            dearrow_enabled: false,
+            repeat_mode: crate::storage::RepeatMode::Off,
+            autoplay_policy: crate::storage::AutoplayPolicy::Off,
+            fullscreen,
+            volume: 100.0,
+            speed: 1.0,
+            loudnorm: false,
+            tone_mapping: ToneMapping::Hable,
+            safe_mode: false,
+            interpolation: false,
+            audio_devices: &[],
+            selected_audio_device: "auto",
+            show_stats: false,
+            buffer_profile: BufferProfile::Balanced,
+            power_mode: PowerMode::Balanced,
+            pip_open: false,
+            audio_only: false,
+        };
+        let popup_width_for = |fullscreen: bool| {
+            let pctx = egui::Context::default();
+            pctx.enable_accesskit();
+            let ctrl = make_ctrl(fullscreen);
+            let mut acts = Vec::new();
+            let mut init = pctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+                    ..Default::default()
+                },
+                |ui| watch_controls(ui, &ctrl, &mut acts),
+            );
+            init.textures_delta.clear();
+            let gear = center_for_label(&init, "Playback settings").expect("gear missing");
+            let _ = click_pos_map(&pctx, gear, |ui| watch_controls(ui, &ctrl, &mut acts));
+            let mut o = pctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+                    time: Some(1.0),
+                    ..Default::default()
+                },
+                |ui| watch_controls(ui, &ctrl, &mut acts),
+            );
+            o.textures_delta.clear();
+            assert!(
+                super::controls::any_watch_popup_open(&pctx),
+                "settings popup failed to stay open (fullscreen={fullscreen})"
+            );
+            let expected_bg = super::controls::menu_bg_color();
+            fn find_bg_rect(
+                shapes: &[egui::epaint::ClippedShape],
+                bg: egui::Color32,
+            ) -> Option<f32> {
+                fn visit(shape: &egui::Shape, bg: egui::Color32) -> Option<f32> {
+                    match shape {
+                        egui::Shape::Rect(r) if r.fill == bg => Some(r.rect.width()),
+                        egui::Shape::Vec(vs) => vs.iter().find_map(|s| visit(s, bg)),
+                        _ => None,
+                    }
+                }
+                shapes.iter().find_map(|cs| visit(&cs.shape, bg))
+            }
+            find_bg_rect(&o.shapes, expected_bg).unwrap_or_else(|| {
+                let rects: Vec<_> = o
+                    .shapes
+                    .iter()
+                    .filter_map(|cs| match &cs.shape {
+                        egui::Shape::Rect(r) => Some((r.rect.width(), r.fill, r.corner_radius)),
+                        _ => None,
+                    })
+                    .collect();
+                panic!("near-black settings popup rect missing (expected={expected_bg:?}); rects={rects:?}")
+            })
+        };
+        let normal_w = popup_width_for(false);
+        let full_w = popup_width_for(true);
+        assert!(
+            (normal_w - 260.0).abs() <= 2.0,
+            "expected normal settings popup width ~260 px, got {normal_w}"
+        );
+        assert!(
+            (full_w - 324.0).abs() <= 2.0,
+            "expected fullscreen settings popup width ~324 px, got {full_w}"
+        );
+    }
+
+    #[test]
     fn playback_quality_audio_and_caption_submenus_stay_open() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();

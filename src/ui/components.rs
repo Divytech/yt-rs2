@@ -472,30 +472,42 @@ fn paint_related_row(
     acts: &mut Vec<UiAction>,
 ) -> Option<UiAction> {
     let row_w = ui.available_width().max(220.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, thumb_h + 12.0), Sense::click());
+    let row_h = thumb_h + 14.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
     if !ui.is_rect_visible(rect) {
         return None;
     }
+    let hovered = resp.hovered() || resp.has_focus();
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        ui.painter().rect_filled(
-            rect.expand(3.0),
-            CornerRadius::same(6),
-            ui.visuals().faint_bg_color,
+    }
+    let hov_t = super::design::timed_bool(ui, resp.id.with("rel-hov"), hovered, 0.14);
+    if hov_t > 0.01 {
+        let bg = ui.visuals().widgets.hovered.bg_fill.gamma_multiply(hov_t);
+        let stroke_col = ui.visuals().window_stroke.color.gamma_multiply(hov_t);
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(9),
+            bg,
+            Stroke::new(1.0, stroke_col),
+            egui::StrokeKind::Inside,
         );
     }
 
-    let thumb_rect = Rect::from_min_size(rect.min, vec2(thumb_w, thumb_h));
+    let thumb_rect = Rect::from_min_size(rect.min + vec2(4.0, 7.0), vec2(thumb_w, thumb_h));
     let hide_thumb = ui
         .ctx()
         .data(|d| d.get_temp::<String>(egui::Id::unique("morph-hide-card-id")))
         .is_some_and(|id| id == card.id);
-    if !hide_thumb && let Some(cache) = thumbs {
-        cache.paint(ui, thumb_rect, &card.thumbnail_url, 6.0);
+    if !hide_thumb
+        && !card.thumbnail_url.is_empty()
+        && let Some(cache) = thumbs
+    {
+        cache.paint(ui, thumb_rect, &card.thumbnail_url, 7.0);
     } else {
         ui.painter().rect_filled(
             thumb_rect,
-            CornerRadius::same(6),
+            CornerRadius::same(7),
             ui.visuals().faint_bg_color,
         );
     }
@@ -514,8 +526,11 @@ fn paint_related_row(
         card_ctx.watched_ids.contains(&card.id),
     );
 
-    let text_rect = Rect::from_min_max(Pos2::new(thumb_rect.max.x + 8.0, rect.min.y), rect.max);
-    paint_card_text(ui, text_rect, card, 12.5, true);
+    let text_rect = Rect::from_min_max(
+        Pos2::new(thumb_rect.max.x + 10.0, thumb_rect.min.y),
+        Pos2::new(rect.max.x - 6.0, rect.max.y - 6.0),
+    );
+    paint_related_text(ui, text_rect, card);
     video_context_menu(&resp, card, card_ctx, acts);
     if !resp.clicked() {
         return None;
@@ -531,6 +546,59 @@ fn paint_related_row(
     })
 }
 
+fn paint_related_text(ui: &mut Ui, text_rect: Rect, card: &VideoCard) {
+    let mut text_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+    text_ui.spacing_mut().item_spacing.y = 3.0;
+    let title_color = if card.unavailable {
+        ui.visuals().weak_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let mut job = egui::text::LayoutJob::single_section(
+        card.title.clone(),
+        egui::TextFormat {
+            font_id: FontId::proportional(12.5),
+            color: title_color,
+            line_height: Some(17.0),
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: text_rect.width().max(40.0),
+        max_rows: 2,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    text_ui.add(egui::Label::new(job).selectable(false));
+    if !card.channel.is_empty() {
+        text_ui.add(
+            egui::Label::new(
+                RichText::new(&card.channel)
+                    .size(11.0)
+                    .color(ui.visuals().weak_text_color()),
+            )
+            .truncate()
+            .selectable(false),
+        );
+    }
+    if !card.meta.is_empty() {
+        text_ui.add(
+            egui::Label::new(
+                RichText::new(&card.meta)
+                    .size(11.0)
+                    .color(ui.visuals().weak_text_color()),
+            )
+            .truncate()
+            .selectable(false),
+        );
+    }
+}
+
 pub fn related_list_scrolled(
     ui: &mut Ui,
     cards: &[VideoCard],
@@ -538,12 +606,19 @@ pub fn related_list_scrolled(
     mut thumbs: Option<&mut ThumbCache>,
     acts: &mut Vec<UiAction>,
 ) {
-    let thumb_w = 148.0;
-    let thumb_h = 83.0;
+    let avail_w = ui.available_width();
+    let (thumb_w, thumb_h) = if avail_w >= 460.0 {
+        (160.0, 90.0)
+    } else if avail_w >= 305.0 {
+        (128.0, 72.0)
+    } else {
+        (105.0, 59.0)
+    };
+    let row_h = thumb_h + 14.0;
     egui::ScrollArea::vertical()
         .id_salt("related-scroll")
-        .show_rows(ui, thumb_h + 12.0, cards.len(), |ui, row_range| {
-            ui.spacing_mut().item_spacing.y = 6.0;
+        .show_rows(ui, row_h, cards.len(), |ui, row_range| {
+            ui.spacing_mut().item_spacing.y = 5.0;
             for card in &cards[row_range] {
                 if let Some(act) = paint_related_row(
                     ui,

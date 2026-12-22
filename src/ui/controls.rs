@@ -17,11 +17,22 @@ const CONTROLS_FADE_SECS: f64 = 0.16;
 const VOL_EXPAND_SECS: f32 = 0.18;
 const VOL_FADE_SECS: f32 = 0.14;
 const POPUP_ENTER_SECS: f64 = 0.15;
-const MENU_BG_ALPHA: u8 = 212; // ~83% opacity rgba(27, 34, 43, 0.83)
+const MENU_BG_ALPHA: u8 = 212; // ~83% opacity near-black rgba(8, 8, 8, 212)
 const MENU_BORDER: Color32 = Color32::from_rgb(0x46, 0x51, 0x5D);
+const SETTINGS_NORMAL_WIDTH: f32 = 260.0;
+const SETTINGS_FULLSCREEN_WIDTH: f32 = 324.0;
 
 fn menu_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(27, 34, 43, MENU_BG_ALPHA)
+    Color32::from_rgba_unmultiplied(8, 8, 8, MENU_BG_ALPHA)
+}
+
+fn settings_compact_id() -> egui::Id {
+    egui::Id::unique("settings-popup-compact")
+}
+
+#[cfg(test)]
+pub(super) fn menu_bg_color() -> Color32 {
+    menu_bg()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,7 +144,7 @@ pub fn decoded_quality_badge(status: &PlaybackStatus, audio_only: bool) -> Optio
     Some(format!("{}p{fps_suffix}", status.height))
 }
 
-/// Paints the top-left background-less decoded quality badge over the video stage.
+/// Paints the top-right background-less decoded quality badge over the video stage.
 pub fn paint_quality_badge(
     painter: &egui::Painter,
     stage: Rect,
@@ -147,7 +158,7 @@ pub fn paint_quality_badge(
     let Some(text) = decoded_quality_badge(status, audio_only) else {
         return;
     };
-    let pos = egui::pos2(stage.left() + 18.0, stage.top() + 16.0);
+    let pos = egui::pos2(stage.right() - 18.0, stage.top() + 16.0);
     let font = egui::FontId::proportional(14.0);
     let fade = |c: Color32| {
         if alpha >= 1.0 {
@@ -159,14 +170,14 @@ pub fn paint_quality_badge(
     // Subtle dark shadow matching the HTML reference without any background box.
     painter.text(
         pos + vec2(0.0, 1.0),
-        egui::Align2::LEFT_TOP,
+        egui::Align2::RIGHT_TOP,
         &text,
         font.clone(),
         fade(Color32::from_black_alpha(190)),
     );
     painter.text(
         pos,
-        egui::Align2::LEFT_TOP,
+        egui::Align2::RIGHT_TOP,
         text,
         font,
         fade(Color32::WHITE),
@@ -756,9 +767,16 @@ fn draw_active_popup(
         }
     };
 
+    let compact_settings = kind == WatchPopupKind::Settings && !ctrl.fullscreen;
     let (width, pos_x, area_id) = match kind {
         WatchPopupKind::Settings => {
-            let w = 324.0_f32.min((stage.width() - 36.0).max(220.0));
+            let target_w = if ctrl.fullscreen {
+                SETTINGS_FULLSCREEN_WIDTH
+            } else {
+                SETTINGS_NORMAL_WIDTH
+            };
+            let min_w = if ctrl.fullscreen { 220.0 } else { 200.0 };
+            let w = target_w.min((stage.width() - 36.0).max(min_w));
             let x = (stage.right() - 18.0 - w).max(stage.left() + 8.0);
             (w, x, "watch-settings-popup")
         }
@@ -768,10 +786,15 @@ fn draw_active_popup(
             (w, x, "watch-chapters-popup")
         }
     };
+    ctx.data_mut(|d| d.insert_temp(settings_compact_id(), compact_settings));
     let bottom_y = (bar_top - 8.0)
         .min(stage.bottom() - 70.0)
         .max(stage.top() + max_h);
-    let est_h = max_h.min(380.0);
+    let est_h = if compact_settings {
+        max_h.min(320.0)
+    } else {
+        max_h.min(380.0)
+    };
     let top_y = (bottom_y - est_h).max(stage.top() + 8.0) + slide_y;
 
     let mut popup_rect = Rect::NOTHING;
@@ -843,7 +866,9 @@ fn draw_active_popup(
                             }
                             egui::ScrollArea::vertical()
                                 .id_salt(("watch-settings-scroll", popup.page as u8))
-                                .max_height((max_h - 54.0).max(100.0))
+                                .max_height(
+                                    (max_h - if compact_settings { 44.0 } else { 54.0 }).max(100.0),
+                                )
                                 .show(ui, |ui| {
                                     draw_settings_page(ui, ctrl, &mut popup.page, acts);
                                 });
@@ -883,66 +908,74 @@ fn popup_header_with_back(
     back: &mut bool,
     close: &mut bool,
 ) -> bool {
+    let compact = ui
+        .data(|d| d.get_temp::<bool>(settings_compact_id()))
+        .unwrap_or(false);
     let mut pressed_back = false;
-    egui::Frame::NONE
-        .inner_margin(egui::Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if show_back
-                    && icon_btn(
-                        ui,
-                        "popup-back",
-                        "Back",
-                        28.0,
-                        false,
-                        false,
-                        true,
-                        |p, c, r, col| {
-                            p.line_segment(
-                                [c + vec2(r * 0.35, -r * 0.8), c + vec2(-r * 0.45, 0.0)],
-                                Stroke::new(1.7, col),
-                            );
-                            p.line_segment(
-                                [c + vec2(-r * 0.45, 0.0), c + vec2(r * 0.35, r * 0.8)],
-                                Stroke::new(1.7, col),
-                            );
-                        },
-                    )
-                {
-                    *back = true;
-                    pressed_back = true;
+    let margin = if compact {
+        egui::Margin::symmetric(10, 7)
+    } else {
+        egui::Margin::symmetric(12, 10)
+    };
+    let btn_sz = if compact { 25.0 } else { 28.0 };
+    let title_sz = if compact { 13.0 } else { 14.0 };
+    egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            if show_back
+                && icon_btn(
+                    ui,
+                    "popup-back",
+                    "Back",
+                    btn_sz,
+                    false,
+                    false,
+                    true,
+                    |p, c, r, col| {
+                        p.line_segment(
+                            [c + vec2(r * 0.35, -r * 0.8), c + vec2(-r * 0.45, 0.0)],
+                            Stroke::new(1.7, col),
+                        );
+                        p.line_segment(
+                            [c + vec2(-r * 0.45, 0.0), c + vec2(r * 0.35, r * 0.8)],
+                            Stroke::new(1.7, col),
+                        );
+                    },
+                )
+            {
+                *back = true;
+                pressed_back = true;
+            }
+            ui.label(
+                RichText::new(title)
+                    .size(title_sz)
+                    .strong()
+                    .color(Color32::WHITE),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_btn(
+                    ui,
+                    "popup-close",
+                    "Close",
+                    btn_sz,
+                    false,
+                    false,
+                    true,
+                    |p, c, r, col| {
+                        p.line_segment(
+                            [c + vec2(-r * 0.7, -r * 0.7), c + vec2(r * 0.7, r * 0.7)],
+                            Stroke::new(1.6, col),
+                        );
+                        p.line_segment(
+                            [c + vec2(-r * 0.7, r * 0.7), c + vec2(r * 0.7, -r * 0.7)],
+                            Stroke::new(1.6, col),
+                        );
+                    },
+                ) {
+                    *close = true;
                 }
-                ui.label(
-                    RichText::new(title)
-                        .size(14.0)
-                        .strong()
-                        .color(Color32::WHITE),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_btn(
-                        ui,
-                        "popup-close",
-                        "Close",
-                        28.0,
-                        false,
-                        false,
-                        true,
-                        |p, c, r, col| {
-                            p.line_segment(
-                                [c + vec2(-r * 0.7, -r * 0.7), c + vec2(r * 0.7, r * 0.7)],
-                                Stroke::new(1.6, col),
-                            );
-                            p.line_segment(
-                                [c + vec2(-r * 0.7, r * 0.7), c + vec2(r * 0.7, -r * 0.7)],
-                                Stroke::new(1.6, col),
-                            );
-                        },
-                    ) {
-                        *close = true;
-                    }
-                });
             });
         });
+    });
     let r = ui.min_rect();
     ui.painter().line_segment(
         [
@@ -1399,17 +1432,25 @@ fn draw_settings_page(
 }
 
 fn menu_section(ui: &mut Ui, label: &str) {
+    let compact = ui
+        .data(|d| d.get_temp::<bool>(settings_compact_id()))
+        .unwrap_or(false);
+    ui.add_space(if compact { 2.0 } else { 4.0 });
     ui.label(
         RichText::new(label)
-            .size(11.0)
+            .size(if compact { 10.5 } else { 11.0 })
             .strong()
             .color(Color32::from_rgb(0x9F, 0xAA, 0xB6)),
     );
 }
 
 fn menu_divider(ui: &mut Ui) {
+    let compact = ui
+        .data(|d| d.get_temp::<bool>(settings_compact_id()))
+        .unwrap_or(false);
+    let h = if compact { 6.0 } else { 9.0 };
     let r = ui
-        .allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover())
+        .allocate_exact_size(vec2(ui.available_width(), h), Sense::hover())
         .0;
     ui.painter().line_segment(
         [
@@ -1420,19 +1461,49 @@ fn menu_divider(ui: &mut Ui) {
     );
 }
 
+fn truncated_galley(
+    painter: &egui::Painter,
+    text: &str,
+    font_size: f32,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(font_size),
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_width.max(16.0),
+        max_rows: 1,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
+}
+
 fn menu_row_base(
     ui: &mut Ui,
     label: &str,
     selected: bool,
     enabled: bool,
+    right_reserve: f32,
 ) -> (Rect, egui::Response) {
+    let compact = ui
+        .data(|d| d.get_temp::<bool>(settings_compact_id()))
+        .unwrap_or(false);
     let w = (ui.available_width() - 6.0).max(160.0);
+    let row_h = if compact { 30.0 } else { 36.0 };
+    let font_sz = if compact { 12.5 } else { 13.0 };
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), sense);
     let bg = if selected {
         Color32::from_rgba_unmultiplied(0xFF, 0x00, 0x33, 0x1A)
     } else if enabled && (resp.hovered() || resp.has_focus()) {
@@ -1448,25 +1519,45 @@ fn menu_row_base(
     } else {
         Color32::from_rgb(0xE7, 0xEB, 0xEF)
     };
-    ui.painter().text(
-        egui::pos2(rect.left() + 10.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        egui::FontId::proportional(13.0),
+    let max_lbl_w = (rect.width() - 16.0 - right_reserve).max(48.0);
+    let galley = truncated_galley(ui.painter(), label, font_sz, text_col, max_lbl_w);
+    ui.painter().galley(
+        egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y * 0.5),
+        galley,
         text_col,
     );
     (rect, resp)
 }
 
 fn menu_sub_row(ui: &mut Ui, label: &str, value: &str) -> bool {
-    let (rect, resp) = menu_row_base(ui, label, false, true);
-    if !value.is_empty() {
-        ui.painter().text(
-            egui::pos2(rect.right() - 22.0, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
+    let compact = ui
+        .data(|d| d.get_temp::<bool>(settings_compact_id()))
+        .unwrap_or(false);
+    let val_sz = if compact { 11.5 } else { 12.0 };
+    let val_col = Color32::from_rgb(0xAA, 0xB5, 0xC0);
+    let approx_w = (ui.available_width() - 6.0).max(160.0);
+    let val_galley = if value.is_empty() {
+        None
+    } else {
+        let max_val_w = ((approx_w - 34.0) * 0.42).max(44.0);
+        Some(truncated_galley(
+            ui.painter(),
             value,
-            egui::FontId::proportional(12.0),
-            Color32::from_rgb(0xAA, 0xB5, 0xC0),
+            val_sz,
+            val_col,
+            max_val_w,
+        ))
+    };
+    let right_reserve = 22.0 + val_galley.as_ref().map_or(0.0, |g| g.size().x + 6.0);
+    let (rect, resp) = menu_row_base(ui, label, false, true, right_reserve);
+    if let Some(g) = val_galley {
+        ui.painter().galley(
+            egui::pos2(
+                rect.right() - 22.0 - g.size().x,
+                rect.center().y - g.size().y * 0.5,
+            ),
+            g,
+            val_col,
         );
     }
     ui.painter().text(
@@ -1481,7 +1572,9 @@ fn menu_sub_row(ui: &mut Ui, label: &str, value: &str) -> bool {
 }
 
 fn menu_choice_row(ui: &mut Ui, label: &str, badge: &str, selected: bool) -> bool {
-    let (rect, resp) = menu_row_base(ui, label, selected, true);
+    let badge_w = if badge.is_empty() { 0.0 } else { 28.0 };
+    let right_reserve = (if selected { 24.0 } else { 10.0 }) + badge_w;
+    let (rect, resp) = menu_row_base(ui, label, selected, true, right_reserve);
     if !badge.is_empty() {
         ui.painter().text(
             egui::pos2(rect.right() - 30.0, rect.center().y),
@@ -1509,7 +1602,7 @@ fn menu_choice_row(ui: &mut Ui, label: &str, badge: &str, selected: bool) -> boo
 }
 
 fn menu_toggle_row(ui: &mut Ui, label: &str, checked: bool, enabled: bool) -> bool {
-    let (rect, resp) = menu_row_base(ui, label, false, enabled);
+    let (rect, resp) = menu_row_base(ui, label, false, enabled, 46.0);
     let track = Rect::from_center_size(
         egui::pos2(rect.right() - 22.0, rect.center().y),
         vec2(30.0, 17.0),
@@ -1550,7 +1643,7 @@ fn menu_toggle_row(ui: &mut Ui, label: &str, checked: bool, enabled: bool) -> bo
 }
 
 fn menu_action_row(ui: &mut Ui, label: &str) -> bool {
-    let (_, resp) = menu_row_base(ui, label, false, true);
+    let (_, resp) = menu_row_base(ui, label, false, true, 12.0);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     resp.clicked()
 }
@@ -1807,20 +1900,52 @@ pub fn comments_section(
     acts: &mut Vec<UiAction>,
 ) -> bool {
     let mut load_more = false;
-    ui.horizontal_wrapped(|ui| {
+    let divider_col = ui.visuals().window_stroke.color;
+    ui.add_space(18.0);
+    let top_rule = ui
+        .allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover())
+        .0;
+    ui.painter().line_segment(
+        [top_rule.left_center(), top_rule.right_center()],
+        Stroke::new(1.0, divider_col),
+    );
+    ui.add_space(12.0);
+
+    ui.horizontal(|ui| {
         ui.label(
-            RichText::new(format!("Comments ({})", comments.len()))
-                .size(15.0)
-                .strong(),
+            RichText::new("Comments")
+                .size(17.0)
+                .strong()
+                .color(ui.visuals().text_color()),
         );
-        for opt in sorts {
-            if ui.selectable_label(opt.selected, &opt.label).clicked() && !opt.selected && !loading
-            {
-                acts.push(UiAction::SortComments(opt.token.clone()));
-            }
+        ui.label(
+            RichText::new(comments.len().to_string())
+                .size(12.0)
+                .color(ui.visuals().weak_text_color()),
+        );
+        if !sorts.is_empty() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let selected_label = sorts
+                    .iter()
+                    .find(|o| o.selected)
+                    .or_else(|| sorts.first())
+                    .map_or("Sort", |o| o.label.as_str());
+                egui::ComboBox::from_id_salt("watch-comment-sort")
+                    .selected_text(RichText::new(selected_label).size(12.0))
+                    .show_ui(ui, |ui| {
+                        for opt in sorts {
+                            if ui.selectable_label(opt.selected, &opt.label).clicked()
+                                && !opt.selected
+                                && !loading
+                            {
+                                acts.push(UiAction::SortComments(opt.token.clone()));
+                            }
+                        }
+                    });
+            });
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(8.0);
     if loading && comments.is_empty() {
         ui.label(RichText::new("Loading comments...").color(ui.visuals().weak_text_color()));
         return false;
@@ -1838,138 +1963,320 @@ pub fn comments_section(
             && (y_top + cached_h < clip.min.y - 40.0 || y_top > clip.max.y + 40.0)
         {
             ui.allocate_space(egui::vec2(avail_w, cached_h));
-            ui.add_space(5.0);
             continue;
         }
-        let resp = egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(10, 7))
-            .show(ui, |ui| {
-                ui.set_width((avail_w - 20.0).max(1.0));
-                ui.horizontal_wrapped(|ui| {
-                    if !c.author_avatar.is_empty() {
+        let resp = ui.vertical(|ui| {
+            ui.set_width(avail_w);
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(0, 12))
+                .show(ui, |ui| {
+                    ui.set_width(avail_w);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 11.0;
                         let (av_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-                        thumbs.paint(ui, av_rect, &c.author_avatar, 10.0);
-                    }
-                    if c.is_pinned {
-                        ui.label(
-                            RichText::new("Pinned")
-                                .size(10.5)
-                                .strong()
-                                .color(ui.visuals().hyperlink_color),
-                        );
-                    }
-                    ui.label(
-                        RichText::new(&c.author)
-                            .size(12.0)
-                            .strong()
-                            .color(ui.visuals().text_color()),
-                    );
-                    if !c.published.is_empty() {
-                        ui.label(
-                            RichText::new(&c.published)
-                                .size(11.5)
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                    }
-                    if c.is_edited {
-                        ui.label(
-                            RichText::new("(edited)")
-                                .size(10.5)
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                    }
-                    if !c.likes.is_empty() {
-                        ui.label(
-                            RichText::new(format!("👍 {}", c.likes))
-                                .size(11.5)
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                    }
-                    if c.is_hearted {
-                        ui.label(
-                            RichText::new("♥ Creator")
-                                .size(11.0)
-                                .color(ui.visuals().error_fg_color),
-                        );
-                    }
-                });
-                let is_long = c.text.len() > 260 || c.text.lines().count() > 4;
-                let is_expanded = expanded.contains(&c.id);
-                if is_long && !is_expanded {
-                    let preview: String = c.text.chars().take(240).collect();
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("{preview}..."))
-                                .size(12.5)
-                                .color(ui.visuals().text_color()),
-                        )
-                        .wrap(),
-                    );
-                    if !c.id.is_empty() && ui.small_button("Read more").clicked() {
-                        acts.push(UiAction::ToggleExpandComment(c.id.clone()));
-                    }
-                } else {
-                    paint_rich_text_interactive(ui, &c.text, acts);
-                    if is_long && !c.id.is_empty() && ui.small_button("Show less").clicked() {
-                        acts.push(UiAction::ToggleExpandComment(c.id.clone()));
-                    }
-                }
-                if let Some(thread) = replies.filter(|reply| reply.parent == c.id) {
-                    if ui.small_button(tr!(phase6_hide_replies)).clicked() {
-                        acts.push(UiAction::HideReplies);
-                    }
-                    egui::ScrollArea::vertical()
-                        .id_salt(("replies", &c.id))
-                        .max_height(240.0)
-                        .show_rows(
-                            ui,
-                            ui.spacing().interact_size.y,
-                            thread.items.len(),
-                            |ui, rows| {
-                                for reply in &thread.items[rows] {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.strong(&reply.author);
-                                        paint_rich_text_interactive(ui, &reply.text, acts);
-                                    });
+                            ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+                        if !c.author_avatar.is_empty() {
+                            thumbs.paint(ui, av_rect, &c.author_avatar, 17.0);
+                        } else {
+                            super::design::paint_initials_avatar(ui, av_rect, &c.author);
+                        }
+                        ui.vertical(|ui| {
+                            ui.set_width((avail_w - 46.0).max(80.0));
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                ui.label(
+                                    RichText::new(&c.author)
+                                        .size(12.0)
+                                        .strong()
+                                        .color(ui.visuals().text_color()),
+                                );
+                                if !c.published.is_empty() {
+                                    ui.label(
+                                        RichText::new(&c.published)
+                                            .size(11.5)
+                                            .color(ui.visuals().weak_text_color()),
+                                    );
                                 }
-                            },
-                        );
-                    if thread.loading {
-                        ui.spinner();
-                    } else if let Some(token) = thread.continuation
-                        && ui.small_button(tr!(phase6_more_replies)).clicked()
-                    {
-                        acts.push(UiAction::LoadReplies {
-                            parent: c.id.clone(),
-                            token: token.to_owned(),
+                                if c.is_pinned {
+                                    comment_badge(ui, "Pinned", ui.visuals().hyperlink_color);
+                                }
+                                if c.is_edited {
+                                    comment_badge(ui, "edited", ui.visuals().weak_text_color());
+                                }
+                                if c.is_hearted {
+                                    comment_badge(ui, "♥ Creator", ui.visuals().error_fg_color);
+                                }
+                            });
+                            let is_long = c.text.len() > 260 || c.text.lines().count() > 4;
+                            let is_expanded = expanded.contains(&c.id);
+                            if is_long && !is_expanded {
+                                let preview: String = c.text.chars().take(240).collect();
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{preview}..."))
+                                            .size(13.0)
+                                            .color(ui.visuals().text_color()),
+                                    )
+                                    .wrap(),
+                                );
+                                if !c.id.is_empty()
+                                    && ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Read more")
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(ui.visuals().hyperlink_color),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                {
+                                    acts.push(UiAction::ToggleExpandComment(c.id.clone()));
+                                }
+                            } else {
+                                paint_rich_text_interactive(ui, &c.text, acts);
+                                if is_long
+                                    && !c.id.is_empty()
+                                    && ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Show less")
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(ui.visuals().hyperlink_color),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                {
+                                    acts.push(UiAction::ToggleExpandComment(c.id.clone()));
+                                }
+                            }
+                            let show_tools = !c.likes.is_empty()
+                                || c.reply_token.is_some()
+                                || replies.is_some_and(|r| r.parent == c.id);
+                            if show_tools {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 12.0;
+                                    if !c.likes.is_empty() {
+                                        ui.label(
+                                            RichText::new(format!("👍 {}", c.likes))
+                                                .size(11.5)
+                                                .color(ui.visuals().weak_text_color()),
+                                        );
+                                    }
+                                    if replies.is_some_and(|r| r.parent == c.id) {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(tr!(phase6_hide_replies))
+                                                        .size(12.0)
+                                                        .strong()
+                                                        .color(ui.visuals().hyperlink_color),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .clicked()
+                                        {
+                                            acts.push(UiAction::HideReplies);
+                                        }
+                                    } else if let Some(token) = &c.reply_token
+                                        && !c.id.is_empty()
+                                        && ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(tr!(phase6_show_replies))
+                                                        .size(12.0)
+                                                        .strong()
+                                                        .color(ui.visuals().hyperlink_color),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .clicked()
+                                    {
+                                        acts.push(UiAction::LoadReplies {
+                                            parent: c.id.clone(),
+                                            token: token.clone(),
+                                        });
+                                    }
+                                });
+                            }
+                            if let Some(thread) = replies.filter(|reply| reply.parent == c.id) {
+                                let fade_t = super::design::timed_appear(
+                                    ui,
+                                    egui::Id::unique(("replies-fade", c.id.as_str())),
+                                    0.18,
+                                );
+                                ui.scope(|ui| {
+                                    if fade_t < 1.0 {
+                                        ui.multiply_opacity(fade_t);
+                                    }
+                                    let left_bar = ui.visuals().window_stroke.color;
+                                    egui::Frame::NONE
+                                        .inner_margin(egui::Margin {
+                                            left: 13,
+                                            right: 0,
+                                            top: 4,
+                                            bottom: 2,
+                                        })
+                                        .show(ui, |ui| {
+                                            let bar_rect = ui.max_rect();
+                                            let start_y = ui.cursor().top();
+                                            let reply_inner = ui.vertical(|ui| {
+                                                egui::ScrollArea::vertical()
+                                                    .id_salt(("replies", &c.id))
+                                                    .max_height(240.0)
+                                                    .show_rows(
+                                                        ui,
+                                                        42.0,
+                                                        thread.items.len(),
+                                                        |ui, rows| {
+                                                            for reply in &thread.items[rows] {
+                                                                ui.horizontal_top(|ui| {
+                                                                    ui.spacing_mut()
+                                                                        .item_spacing
+                                                                        .x = 9.0;
+                                                                    let (r_av, _) = ui
+                                                                        .allocate_exact_size(
+                                                                            egui::vec2(29.0, 29.0),
+                                                                            egui::Sense::hover(),
+                                                                        );
+                                                                    if !reply
+                                                                        .author_avatar
+                                                                        .is_empty()
+                                                                    {
+                                                                        thumbs.paint(
+                                                                            ui,
+                                                                            r_av,
+                                                                            &reply.author_avatar,
+                                                                            14.5,
+                                                                        );
+                                                                    } else {
+                                                                        super::design::paint_initials_avatar(
+                                                                            ui,
+                                                                            r_av,
+                                                                            &reply.author,
+                                                                        );
+                                                                    }
+                                                                    ui.vertical(|ui| {
+                                                                        ui.spacing_mut()
+                                                                            .item_spacing
+                                                                            .y = 2.0;
+                                                                        ui.horizontal_wrapped(
+                                                                            |ui| {
+                                                                                ui.label(
+                                                                                    RichText::new(
+                                                                                        &reply
+                                                                                            .author,
+                                                                                    )
+                                                                                    .size(12.0)
+                                                                                    .strong(),
+                                                                                );
+                                                                                if !reply
+                                                                                    .published
+                                                                                    .is_empty()
+                                                                                {
+                                                                                    ui.label(
+                                                                                        RichText::new(
+                                                                                            &reply.published,
+                                                                                        )
+                                                                                        .size(11.0)
+                                                                                        .color(ui.visuals().weak_text_color()),
+                                                                                    );
+                                                                                }
+                                                                                if !reply
+                                                                                    .likes
+                                                                                    .is_empty()
+                                                                                {
+                                                                                    ui.label(
+                                                                                        RichText::new(format!("👍 {}", reply.likes))
+                                                                                            .size(11.0)
+                                                                                            .color(ui.visuals().weak_text_color()),
+                                                                                    );
+                                                                                }
+                                                                            },
+                                                                        );
+                                                                        paint_rich_text_interactive(
+                                                                            ui,
+                                                                            &reply.text,
+                                                                            acts,
+                                                                        );
+                                                                    });
+                                                                });
+                                                                ui.add_space(6.0);
+                                                            }
+                                                        },
+                                                    );
+                                                if thread.loading {
+                                                    ui.spinner();
+                                                } else if let Some(token) = thread.continuation
+                                                    && ui
+                                                        .small_button(tr!(phase6_more_replies))
+                                                        .clicked()
+                                                {
+                                                    acts.push(UiAction::LoadReplies {
+                                                        parent: c.id.clone(),
+                                                        token: token.to_owned(),
+                                                    });
+                                                }
+                                            });
+                                            let end_y = reply_inner.response.rect.bottom();
+                                            ui.painter().line_segment(
+                                                [
+                                                    egui::pos2(bar_rect.left() - 12.0, start_y),
+                                                    egui::pos2(bar_rect.left() - 12.0, end_y),
+                                                ],
+                                                Stroke::new(1.0, left_bar),
+                                            );
+                                        });
+                                });
+                            }
                         });
-                    }
-                } else if let Some(token) = &c.reply_token
-                    && !c.id.is_empty()
-                    && ui.small_button(tr!(phase6_show_replies)).clicked()
-                {
-                    acts.push(UiAction::LoadReplies {
-                        parent: c.id.clone(),
-                        token: token.clone(),
                     });
-                }
-            });
+                });
+            let rule = ui
+                .allocate_exact_size(vec2(avail_w, 1.0), Sense::hover())
+                .0;
+            ui.painter().line_segment(
+                [rule.left_center(), rule.right_center()],
+                Stroke::new(1.0, divider_col.gamma_multiply(0.75)),
+            );
+        });
         height_cache[idx] = (avail_w, resp.response.rect.height());
-        ui.add_space(5.0);
     }
     if has_more {
-        let resp = ui.button(if loading {
-            "Loading..."
-        } else {
-            "Load more comments"
+        ui.add_space(12.0);
+        ui.vertical_centered(|ui| {
+            let btn = egui::Button::new(
+                RichText::new(if loading {
+                    "Loading..."
+                } else {
+                    "Load more comments"
+                })
+                .size(12.0),
+            )
+            .corner_radius(CornerRadius::same(8))
+            .min_size(vec2(150.0, 34.0));
+            let resp = ui.add(btn);
+            // Keyboard focus arriving on this button must scroll it into view:
+            // PHASE9 recorded focus landing below the visible viewport.
+            super::design::scroll_focused_into_view(ui, &resp);
+            if resp.clicked() && !loading {
+                load_more = true;
+            }
         });
-        // Keyboard focus arriving on this button must scroll it into view:
-        // PHASE9 recorded focus landing below the visible viewport.
-        super::design::scroll_focused_into_view(ui, &resp);
-        if resp.clicked() && !loading {
-            load_more = true;
-        }
     }
     load_more
+}
+
+fn comment_badge(ui: &mut Ui, text: &str, color: Color32) {
+    egui::Frame::NONE
+        .stroke(Stroke::new(1.0, ui.visuals().window_stroke.color))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(egui::Margin::symmetric(5, 1))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(10.0).color(color));
+        });
 }

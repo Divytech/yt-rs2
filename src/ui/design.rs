@@ -5,7 +5,7 @@ use eframe::egui::{self, Color32, FontId, Response, Stroke, TextStyle, Theme, Ui
 pub const GAP: f32 = 14.0;
 pub const CARD_META: f32 = 80.0;
 pub const RAIL_BREAKPOINT: f32 = 1060.0;
-pub const WATCH_BREAKPOINT: f32 = 920.0;
+pub const WATCH_BREAKPOINT: f32 = 1000.0;
 /// Shared-element morph durations (seconds) — FP4.5C locked specifications.
 pub const MORPH_SECS: f32 = 0.28; // Card -> Watch, Watch <-> Video/Audio mini-player
 pub const MORPH_BACK_CARD_SECS: f32 = 0.26; // Watch -> original video card
@@ -172,6 +172,68 @@ pub fn appear_on_change(ui: &Ui, id: egui::Id, key: u64) -> f32 {
         entry.1
     });
     eased_progress(ui, started)
+}
+
+/// Smooth eased bool transition with an explicit duration (seconds).
+/// Returns exact `0.0`/`1.0` under reduced motion and stops repainting when settled.
+pub fn timed_bool(ui: &Ui, id: egui::Id, active: bool, secs: f32) -> f32 {
+    if ui.style().animation_time == 0.0 || secs <= 0.0 {
+        return f32::from(active);
+    }
+    let raw = ui.ctx().animate_bool_with_time(id, active, secs);
+    ease_out_cubic(raw)
+}
+
+/// One-shot appear fade over an explicit duration (seconds); instant under reduced motion.
+pub fn timed_appear(ui: &Ui, id: egui::Id, secs: f32) -> f32 {
+    if ui.style().animation_time == 0.0 || secs <= 0.0 {
+        return 1.0;
+    }
+    let now = ui.input(|i| i.time);
+    let started = ui.data_mut(|d| {
+        let key = id.with("timed-appear-start");
+        *d.get_temp_mut_or_insert_with(key, || now)
+    });
+    let t = ((now - started) as f32 / secs).clamp(0.0, 1.0);
+    if t < 1.0 {
+        let remaining = (secs * (1.0 - t)).max(0.001);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(remaining as f64));
+    }
+    ease_out_cubic(t)
+}
+
+/// Deterministic circular initials avatar fallback when no channel/author image URL is available.
+pub fn paint_initials_avatar(ui: &Ui, rect: egui::Rect, name: &str) {
+    const PALETTE: &[(u8, u8, u8)] = &[
+        (0x36, 0x4B, 0x54),
+        (0x3D, 0x46, 0x63),
+        (0x3C, 0x52, 0x43),
+        (0x5E, 0x42, 0x3D),
+        (0x4E, 0x3E, 0x59),
+        (0x38, 0x4A, 0x5C),
+    ];
+    let hash = name.bytes().fold(2166136261u32, |acc, b| {
+        acc.wrapping_mul(16777619) ^ b as u32
+    });
+    let (r, g, b) = PALETTE[(hash as usize) % PALETTE.len()];
+    let bg = Color32::from_rgb(r, g, b);
+    let fg = Color32::from_rgb(0xEC, 0xF3, 0xF6);
+    let ch_str: String = name
+        .trim()
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_owned());
+    let radius = rect.width().min(rect.height()) * 0.5;
+    ui.painter().circle_filled(rect.center(), radius, bg);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        ch_str,
+        FontId::proportional((rect.height() * 0.39).clamp(11.0, 16.0)),
+        fg,
+    );
 }
 
 /// Scrolls a widget into view once, exactly when it gains keyboard focus.

@@ -12,6 +12,7 @@ use super::helpers::UiAction;
 
 #[derive(Clone, Default)]
 struct TranscriptView {
+    open: bool,
     filter: String,
     matches: std::sync::Arc<[usize]>,
     cue_count: usize,
@@ -28,101 +29,187 @@ pub fn transcript(
     acts: &mut Vec<UiAction>,
 ) {
     let id = ui.make_persistent_id(("caption-transcript", video_id, track));
-    egui::CollapsingHeader::new(tr!(phase6_transcript))
-        .id_salt(id)
+    let mut state = ui
+        .data_mut(|data| data.get_temp::<TranscriptView>(id))
+        .unwrap_or_default();
+    let fade_t = super::design::timed_bool(ui, id.with("open-fade"), state.open, 0.18);
+    let chev_t = super::design::timed_bool(ui, id.with("open-chev"), state.open, 0.18);
+    let card_fill = ui.visuals().faint_bg_color;
+    let card_stroke = egui::Stroke::new(1.0, ui.visuals().window_stroke.color);
+
+    egui::Frame::NONE
+        .fill(card_fill)
+        .stroke(card_stroke)
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(13, 2))
         .show(ui, |ui| {
-            let mut state = ui
-                .data_mut(|data| data.get_temp::<TranscriptView>(id))
-                .unwrap_or_default();
-            let active = cues
-                .partition_point(|cue| cue.start_ms <= (position * 1000.0) as u64)
-                .checked_sub(1)
-                .filter(|&idx| cues[idx].end_ms > (position * 1000.0) as u64);
-            ui.horizontal_wrapped(|ui| {
-                let changed = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut state.filter)
-                            .hint_text(tr!(phase6_search_transcript)),
-                    )
-                    .changed();
-                if changed || state.cue_count != cues.len() {
-                    state.cue_count = cues.len();
-                    let filter = state.filter.trim().to_lowercase();
-                    state.matches = if filter.is_empty() {
-                        Default::default()
-                    } else {
-                        cues.iter()
-                            .enumerate()
-                            .filter_map(|(index, cue)| {
-                                cue.text.to_lowercase().contains(&filter).then_some(index)
-                            })
-                            .collect()
-                    };
-                }
-                if ui
-                    .checkbox(&mut state.follow, tr!(phase6_follow_transcript))
-                    .changed()
-                {
-                    state.last_active = None;
-                }
-                if ui.small_button("Copy Text").clicked() {
-                    acts.push(UiAction::CopyTranscript {
-                        with_timestamps: false,
-                    });
-                }
-                if ui.small_button("Copy w/ Time").clicked() {
-                    acts.push(UiAction::CopyTranscript {
-                        with_timestamps: true,
-                    });
-                }
+            ui.set_width(ui.available_width());
+            let (hdr_rect, hdr_resp) = ui
+                .allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::click());
+            if hdr_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            ui.painter().text(
+                egui::pos2(hdr_rect.left(), hdr_rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                tr!(phase6_transcript),
+                egui::FontId::proportional(13.0),
+                ui.visuals().text_color(),
+            );
+            // Smooth chevron rotation (down when closed, up when expanded).
+            let cx = hdr_rect.right() - 8.0;
+            let cy = hdr_rect.center().y;
+            let dir = 1.0 - 2.0 * chev_t;
+            let s = egui::Stroke::new(1.6, ui.visuals().weak_text_color());
+            ui.painter().line_segment(
+                [
+                    egui::pos2(cx - 4.5, cy - 2.0 * dir),
+                    egui::pos2(cx, cy + 2.5 * dir),
+                ],
+                s,
+            );
+            ui.painter().line_segment(
+                [
+                    egui::pos2(cx, cy + 2.5 * dir),
+                    egui::pos2(cx + 4.5, cy - 2.0 * dir),
+                ],
+                s,
+            );
+            hdr_resp.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::Button,
+                    true,
+                    state.open,
+                    tr!(phase6_transcript),
+                )
             });
-            let filtered = !state.filter.trim().is_empty();
-            let count = if filtered {
-                state.matches.len()
-            } else {
-                cues.len()
-            };
-            if filtered {
-                ui.label(
-                    RichText::new(format!("{count} matches"))
-                        .size(11.0)
-                        .color(ui.visuals().weak_text_color()),
-                );
+            if hdr_resp.clicked() {
+                state.open = !state.open;
             }
-            let row_height = ui.spacing().interact_size.y;
-            let mut scroll = egui::ScrollArea::vertical().id_salt(id).max_height(220.0);
-            if state.follow
-                && !filtered
-                && state.last_active != active
-                && let Some(index) = active
-            {
-                scroll = scroll.vertical_scroll_offset(
-                    (index.saturating_sub(3) as f32) * (row_height + ui.spacing().item_spacing.y),
-                );
-            }
-            state.last_active = active;
-            scroll.show_rows(ui, row_height, count, |ui, range| {
-                for row in range {
-                    let index = if filtered { state.matches[row] } else { row };
-                    let cue = &cues[index];
-                    let seconds = cue.start_ms as f64 / 1000.0;
-                    ui.horizontal(|ui| {
-                        if ui
-                            .selectable_label(
-                                active == Some(index),
-                                super::helpers::fmt_time(seconds),
+
+            if fade_t > 0.01 {
+                ui.scope(|ui| {
+                    if fade_t < 1.0 {
+                        ui.multiply_opacity(fade_t);
+                    }
+                    let active = cues
+                        .partition_point(|cue| cue.start_ms <= (position * 1000.0) as u64)
+                        .checked_sub(1)
+                        .filter(|&idx| cues[idx].end_ms > (position * 1000.0) as u64);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let search_w = (ui.available_width() - 280.0).clamp(120.0, 260.0);
+                        let changed = ui
+                            .add_sized(
+                                egui::vec2(search_w, 30.0),
+                                egui::TextEdit::singleline(&mut state.filter)
+                                    .hint_text(tr!(phase6_search_transcript)),
                             )
-                            .clicked()
-                        {
-                            acts.push(UiAction::Seek(seconds));
+                            .changed();
+                        if changed || state.cue_count != cues.len() {
+                            state.cue_count = cues.len();
+                            let filter = state.filter.trim().to_lowercase();
+                            state.matches = if filter.is_empty() {
+                                Default::default()
+                            } else {
+                                cues.iter()
+                                    .enumerate()
+                                    .filter_map(|(index, cue)| {
+                                        cue.text.to_lowercase().contains(&filter).then_some(index)
+                                    })
+                                    .collect()
+                            };
                         }
-                        ui.add(egui::Label::new(cue.text.replace('\n', " ")).truncate())
-                            .on_hover_text(&cue.text);
+                        let follow_btn = egui::Button::selectable(
+                            state.follow,
+                            RichText::new(tr!(phase6_follow_transcript)).size(12.0),
+                        )
+                        .corner_radius(egui::CornerRadius::same(7));
+                        if ui.add_sized(egui::vec2(0.0, 30.0), follow_btn).clicked() {
+                            state.follow = !state.follow;
+                            state.last_active = None;
+                        }
+                        let copy_btn = egui::Button::new(RichText::new("Copy Text").size(12.0))
+                            .corner_radius(egui::CornerRadius::same(7));
+                        if ui.add_sized(egui::vec2(0.0, 30.0), copy_btn).clicked() {
+                            acts.push(UiAction::CopyTranscript {
+                                with_timestamps: false,
+                            });
+                        }
+                        let copy_t_btn =
+                            egui::Button::new(RichText::new("Copy w/ Time").size(12.0))
+                                .corner_radius(egui::CornerRadius::same(7));
+                        if ui.add_sized(egui::vec2(0.0, 30.0), copy_t_btn).clicked() {
+                            acts.push(UiAction::CopyTranscript {
+                                with_timestamps: true,
+                            });
+                        }
                     });
-                }
-            });
-            ui.data_mut(|data| data.insert_temp(id, state));
+                    ui.add_space(4.0);
+                    let filtered = !state.filter.trim().is_empty();
+                    let count = if filtered {
+                        state.matches.len()
+                    } else {
+                        cues.len()
+                    };
+                    if filtered {
+                        ui.label(
+                            RichText::new(format!("{count} matches"))
+                                .size(11.0)
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                    }
+                    let row_height = 26.0;
+                    let mut scroll = egui::ScrollArea::vertical().id_salt(id).max_height(190.0);
+                    if state.follow
+                        && !filtered
+                        && state.last_active != active
+                        && let Some(index) = active
+                    {
+                        scroll = scroll.vertical_scroll_offset(
+                            (index.saturating_sub(3) as f32)
+                                * (row_height + ui.spacing().item_spacing.y),
+                        );
+                    }
+                    state.last_active = active;
+                    scroll.show_rows(ui, row_height, count, |ui, range| {
+                        for row in range {
+                            let index = if filtered { state.matches[row] } else { row };
+                            let cue = &cues[index];
+                            let seconds = cue.start_ms as f64 / 1000.0;
+                            let is_active = active == Some(index);
+                            ui.horizontal(|ui| {
+                                let ts_btn = egui::Button::selectable(
+                                    is_active,
+                                    RichText::new(super::helpers::fmt_time(seconds))
+                                        .size(11.5)
+                                        .color(ui.visuals().hyperlink_color),
+                                )
+                                .corner_radius(egui::CornerRadius::same(5));
+                                if ui.add_sized(egui::vec2(48.0, 22.0), ts_btn).clicked() {
+                                    acts.push(UiAction::Seek(seconds));
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(cue.text.replace('\n', " "))
+                                            .size(12.0)
+                                            .color(if is_active {
+                                                ui.visuals().text_color()
+                                            } else {
+                                                ui.visuals().weak_text_color()
+                                            }),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&cue.text);
+                            });
+                        }
+                    });
+                    ui.add_space(6.0);
+                });
+            }
         });
+    ui.data_mut(|data| data.insert_temp(id, state));
 }
 
 pub fn browse_controls(

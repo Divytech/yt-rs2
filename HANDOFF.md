@@ -711,4 +711,27 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 
 **VERDICT: PASS** (build/lint/unit-test gates, fresh release EXE, and user manual verification passed; uncommitted/unpushed).
 
+## FP4.5D.2 handoff — Watch page redesign & two FP4.5D.1 corrections (2026-12-22)
+
+- **Base HEAD:** `d166276a2655bc155a9bb336a46e3affad083e09` (clean working tree at preflight; uncommitted/unpushed pending approval).
+- **Staged Windows release EXE:** [dist/windows-fp45d2-watch-page/yt-rs.exe](dist/windows-fp45d2-watch-page/yt-rs.exe) (`16,885,248` B, SHA-256 `3503B970BBB97949929A3447E7B51E27FCBA5BF5D3C948CB85B4FE1822A8354A`), pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Changed files (6):** `src/ui/{design,components,controls,discovery,pages,mod}.rs`.
+- **Summary:**
+  - **Correction A:** Actual decoded quality/FPS badge moved to top-right (`18 px` right, `16 px` top, `Align2::RIGHT_TOP`), background-free.
+  - **Correction B:** Settings menu background set to near-black `RGBA(8, 8, 8, 212)`; normal Watch mode compacted to `260 px` target width with tighter `30 px` rows and label/value ellipsis clamping; fullscreen retains `324 px` / `36 px` rows, `12 px` radius, `150 ms` entrance, scrollable body, and all options/submenus.
+  - **Watch page redesign:** Responsive 2-column grid (`24 px` gap wide, `Up next` below comments under `1000 px`), `20–25 px` bold title + DeArrow + hashtags, `40 px` channel avatar (with initials fallback) + verified + subs + high-contrast `Subscribe (Local)` button (`37 px` / `9 px`), flush-right engagement cluster with split Like/Dislike pill (Google Account when signed in; read-only counts when signed out), rounded `Share`/`Save`/`••• More` popovers preserving local-library vs Google-account separation, `12 px` animated expandable description (`220 ms`/`180 ms`), collapsible `10 px` transcript card, redesigned comments with `34/29 px` avatars + initials + badges + `180 ms` reply thread border + sort `ComboBox`, and horizontal `Up next` recommendation cards (`7 px` thumbnail radius, `140 ms` hover). Respects Light, Dark, Black, System themes, and reduced motion.
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings (`5.56s`); `cargo test --locked` **`235 passed; 0 failed`** (`2.85s`); `cargo build --release --locked` passed (`5m 25s`).
+- **Limitations:** No CSS `backdrop-filter: blur` shader in Glow; description expand caches collapsed/full heights on first pass per width bucket.
+- **Pending manual tests:**
+  1. Top-right quality badge alignment (`1080p60`/`2160p60`/`Audio`, no bg, hides when idle).
+  2. Settings menu width/padding in normal Watch (`~260 px`, zero label/value overlap) vs fullscreen (`~324 px`), near-black ~83% opacity background, scrolling & all submenus.
+  3. Watch layout resizing across wide (`>= 1190 px`), mid (`1000–1190 px`), narrow (`< 1000 px` — `Up next` moves below comments), and Theater toggle.
+  4. Channel row (`40 px` avatar/initials fallback, verified, subs, `Subscribe (Local)`), Like/Dislike split pill (signed in & signed out), and `Share` / `Save` / `••• More` popovers (local vs Google Account sections, Escape/outside click).
+  5. Description expand/collapse (`220 ms` / `180 ms`, clickable timestamps/links), Transcript collapse/search/follow/copy/seek, Comments sort/badges/`Read more`/threaded replies/`Load more comments`.
+  6. `Up next` card hover (`140 ms`), thumbnail radius (`7 px`), right-click menu, click morph into Watch.
+  7. Light, Dark, Black, and System themes + Reduced Motion toggle.
+  8. Quick sanity check that FP4.5D.1 controls, mini-players, PiP, and Audio-only/Video switching still work unchanged.
+
+**VERDICT: PASS** (build/lint/unit-test gates and fresh Windows release EXE passed; live runtime/visual verification **PENDING** user manual testing; uncommitted/unpushed).
+
 

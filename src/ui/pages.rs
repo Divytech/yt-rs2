@@ -2725,6 +2725,292 @@ fn related_pager(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WatchMetaPop {
+    Share,
+    Save,
+    More,
+}
+
+#[derive(Clone, Copy)]
+struct WatchMetaPopState {
+    open: WatchMetaPop,
+    opened_at: f64,
+}
+
+fn watch_meta_pop_id() -> egui::Id {
+    egui::Id::unique("watch-meta-popover-state")
+}
+
+fn watch_action_btn(
+    ui: &mut Ui,
+    label: &str,
+    pressed: bool,
+    min_w: f32,
+    corner: egui::CornerRadius,
+) -> egui::Response {
+    let font = egui::FontId::proportional(12.5);
+    let text_col = if pressed {
+        ui.visuals().selection.stroke.color
+    } else {
+        ui.visuals().text_color()
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, text_col);
+    let w = (galley.size().x + 24.0).max(min_w);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 37.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let hov = super::design::timed_bool(
+        ui,
+        resp.id.with("hov"),
+        resp.hovered() || resp.has_focus(),
+        0.14,
+    );
+    let base_fill = if pressed {
+        ui.visuals().selection.bg_fill
+    } else {
+        ui.visuals().faint_bg_color
+    };
+    let hover_fill = if pressed {
+        ui.visuals().selection.bg_fill
+    } else {
+        ui.visuals().widgets.hovered.bg_fill
+    };
+    let fill = egui::Color32::from_rgba_unmultiplied(
+        (base_fill.r() as f32 + (hover_fill.r() as f32 - base_fill.r() as f32) * hov) as u8,
+        (base_fill.g() as f32 + (hover_fill.g() as f32 - base_fill.g() as f32) * hov) as u8,
+        (base_fill.b() as f32 + (hover_fill.b() as f32 - base_fill.b() as f32) * hov) as u8,
+        (base_fill.a() as f32 + (hover_fill.a() as f32 - base_fill.a() as f32) * hov) as u8,
+    );
+    let stroke = if resp.has_focus() || pressed {
+        ui.visuals().selection.stroke
+    } else if hov > 0.05 {
+        Stroke::new(1.0, ui.visuals().widgets.hovered.bg_stroke.color)
+    } else {
+        Stroke::new(1.0, ui.visuals().window_stroke.color)
+    };
+    ui.painter()
+        .rect(rect, corner, fill, stroke, egui::StrokeKind::Inside);
+    ui.painter().galley(
+        egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        text_col,
+    );
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pressed, label));
+    resp
+}
+
+fn watch_subscribe_btn(ui: &mut Ui, subscribed: bool, label: &str) -> egui::Response {
+    let font = egui::FontId::proportional(12.5);
+    let (base_fill, hover_fill, text_col, border) = if subscribed {
+        (
+            ui.visuals().faint_bg_color,
+            ui.visuals().widgets.hovered.bg_fill,
+            ui.visuals().text_color(),
+            Stroke::new(1.0, ui.visuals().window_stroke.color),
+        )
+    } else {
+        let fg = ui.visuals().strong_text_color();
+        let bg = ui.visuals().panel_fill;
+        (fg, fg.gamma_multiply(0.88), bg, Stroke::NONE)
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, text_col);
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2((galley.size().x + 28.0).max(100.0), 37.0),
+        Sense::click(),
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let hov = super::design::timed_bool(
+        ui,
+        resp.id.with("sub-hov"),
+        resp.hovered() || resp.has_focus(),
+        0.14,
+    );
+    let fill = if hov > 0.5 { hover_fill } else { base_fill };
+    let stroke = if resp.has_focus() {
+        ui.visuals().selection.stroke
+    } else {
+        border
+    };
+    ui.painter().rect(
+        rect,
+        egui::CornerRadius::same(9),
+        fill,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        text_col,
+    );
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, subscribed, label));
+    resp
+}
+
+fn watch_pop_section(ui: &mut Ui, title: &str) {
+    egui::Frame::NONE
+        .inner_margin(egui::Margin {
+            left: 10,
+            right: 10,
+            top: 7,
+            bottom: 3,
+        })
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(title)
+                    .size(10.5)
+                    .strong()
+                    .color(ui.visuals().weak_text_color()),
+            );
+        });
+}
+
+fn watch_pop_divider(ui: &mut Ui) {
+    let r = ui
+        .allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover())
+        .0;
+    ui.painter().line_segment(
+        [
+            egui::pos2(r.left() + 8.0, r.center().y),
+            egui::pos2(r.right() - 8.0, r.center().y),
+        ],
+        Stroke::new(1.0, ui.visuals().window_stroke.color),
+    );
+}
+
+fn watch_pop_item(ui: &mut Ui, label: &str, checked: bool) -> bool {
+    let w = (ui.available_width() - 4.0).max(150.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(6),
+            ui.visuals().widgets.hovered.bg_fill,
+        );
+    }
+    ui.painter().text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.5),
+        ui.visuals().text_color(),
+    );
+    if checked {
+        ui.painter().text(
+            egui::pos2(rect.right() - 10.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            "✓",
+            egui::FontId::proportional(12.5),
+            ui.visuals().hyperlink_color,
+        );
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, checked, label));
+    resp.clicked()
+}
+
+fn toggle_watch_meta_pop(ctx: &egui::Context, pop: WatchMetaPop, now: f64) {
+    ctx.data_mut(|d| {
+        let cur = d.get_temp::<WatchMetaPopState>(watch_meta_pop_id());
+        if cur.is_some_and(|s| s.open == pop) {
+            d.remove::<WatchMetaPopState>(watch_meta_pop_id());
+        } else {
+            d.insert_temp(
+                watch_meta_pop_id(),
+                WatchMetaPopState {
+                    open: pop,
+                    opened_at: now,
+                },
+            );
+        }
+    });
+}
+
+fn draw_watch_meta_popover(
+    ctx: &egui::Context,
+    anchor: egui::Rect,
+    state: WatchMetaPopState,
+    now: f64,
+    content: impl FnOnce(&mut Ui, &mut bool),
+) {
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.remove::<WatchMetaPopState>(watch_meta_pop_id()));
+        return;
+    }
+    let reduced = ctx.global_style().animation_time == 0.0;
+    let enter_t = if reduced {
+        1.0
+    } else {
+        let elapsed = (now - state.opened_at).max(0.0);
+        if elapsed < 0.15 {
+            ctx.request_repaint();
+            super::design::ease_out_cubic((elapsed / 0.15) as f32)
+        } else {
+            1.0
+        }
+    };
+    let screen = ctx.content_rect();
+    let pop_w = 250.0_f32.min((screen.width() - 24.0).max(190.0));
+    let pos_x = (anchor.right() - pop_w)
+        .max(screen.left() + 8.0)
+        .min((screen.right() - pop_w - 8.0).max(screen.left() + 8.0));
+    let pos_y = (anchor.bottom() + 6.0).min((screen.bottom() - 200.0).max(screen.top() + 8.0))
+        + (1.0 - enter_t) * 6.0;
+    let mut close_now = false;
+    let mut popup_rect = egui::Rect::NOTHING;
+    let visuals = ctx.global_style().visuals.clone();
+    egui::Area::new(egui::Id::unique("watch-meta-popover-area"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(egui::pos2(pos_x, pos_y))
+        .show(ctx, |ui| {
+            ui.set_width(pop_w);
+            if enter_t < 1.0 {
+                ui.multiply_opacity(enter_t);
+            }
+            let frame = egui::Frame::NONE
+                .fill(visuals.window_fill.gamma_multiply(0.97))
+                .stroke(Stroke::new(1.0, visuals.window_stroke.color))
+                .corner_radius(egui::CornerRadius::same(11))
+                .shadow(egui::Shadow {
+                    offset: [0, 10],
+                    blur: 28,
+                    spread: 0,
+                    color: Color32::from_black_alpha(120),
+                })
+                .inner_margin(egui::Margin::symmetric(5, 5))
+                .show(ui, |ui| {
+                    ui.set_width(pop_w - 10.0);
+                    content(ui, &mut close_now);
+                });
+            popup_rect = frame.response.rect;
+        });
+    let outside = ctx.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .press_origin()
+                .is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
+    });
+    if close_now || outside {
+        ctx.data_mut(|d| d.remove::<WatchMetaPopState>(watch_meta_pop_id()));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn watch_page(
     ui: &mut Ui,
@@ -2748,8 +3034,8 @@ pub fn watch_page(
     let rail_factor = 1.0 - theater_t; // 1.0 = rail fully visible
     let wide_geom = full.width() >= super::design::WATCH_BREAKPOINT && rail_factor > 0.01;
     let wide = wide_geom && rail_factor > 0.5; // content columns at settled state
-    let gap = 12.0;
-    let right_w = 340.0;
+    let gap = if full.width() >= 1190.0 { 24.0 } else { 15.0 };
+    let right_w = if full.width() >= 1190.0 { 348.0 } else { 286.0 };
 
     let mut right_rect = None;
     let main_rect = if wide_geom {
@@ -2778,10 +3064,13 @@ pub fn watch_page(
     );
     main_ui.set_clip_rect(main_rect);
 
+    let now = ui.input(|i| i.time);
+    let mut pop_anchors: [Option<egui::Rect>; 3] = [None, None, None];
+
     egui::ScrollArea::vertical()
         .id_salt("watch-main-scroll")
         .show(&mut main_ui, |ui| {
-            let avail_w = (ui.available_width() - 10.0).max(320.0);
+            let avail_w = (ui.available_width() - 8.0).max(320.0);
             let max_h = (ui.ctx().content_rect().height() - 210.0).clamp(320.0, 760.0);
             let compact_h = (avail_w * 9.0 / 16.0).clamp(190.0, max_h);
             let player_h = if props.status.height > props.status.width {
@@ -2841,6 +3130,7 @@ pub fn watch_page(
             }
 
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 if ui.selectable_label(theater, "Theater").clicked() {
                     ui.data_mut(|d| d.insert_temp(theater_id, !theater));
                 }
@@ -2859,9 +3149,9 @@ pub fn watch_page(
                 }
             });
             paint_telemetry_line(ui, props);
-            ui.separator();
 
             if let Some(note) = props.offline_notice {
+                ui.add_space(4.0);
                 ui.label(
                     RichText::new(note)
                         .size(12.5)
@@ -2869,18 +3159,29 @@ pub fn watch_page(
                 );
             }
             if props.loading_watch && props.watch.is_none() {
-                ui.label("Loading video details...");
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Loading video details...")
+                        .color(ui.visuals().weak_text_color()),
+                );
             } else if let Some(w) = props.watch {
                 let d = &w.details;
+                ui.add_space(14.0);
                 let dearrow_title = props
                     .dearrow_info
                     .and_then(|da| da.title.as_deref())
                     .filter(|_| props.dearrow_enabled && !props.dearrow_show_original);
+                let title_sz = (avail_w * 0.026).clamp(20.0, 25.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(dearrow_title.unwrap_or(&d.title))
-                            .size(18.0)
-                            .strong(),
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(dearrow_title.unwrap_or(&d.title))
+                                .size(title_sz)
+                                .strong()
+                                .color(ui.visuals().text_color()),
+                        )
+                        .wrap(),
                     );
                     if dearrow_title.is_some() {
                         if ui
@@ -2891,13 +3192,17 @@ pub fn watch_page(
                             acts.push(UiAction::ToggleDeArrowOriginal);
                         }
                     } else if props.dearrow_show_original
-                        && props.dearrow_info.and_then(|da| da.title.as_deref()).is_some()
+                        && props
+                            .dearrow_info
+                            .and_then(|da| da.title.as_deref())
+                            .is_some()
                         && ui.small_button("[Show DeArrow Title]").clicked()
                     {
                         acts.push(UiAction::ToggleDeArrowOriginal);
                     }
                 });
                 if !d.hashtags.is_empty() {
+                    ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         for tag in &d.hashtags {
                             if ui
@@ -2913,291 +3218,297 @@ pub fn watch_page(
                         }
                     });
                 }
-                ui.horizontal_wrapped(|ui| {
-                    if !d.channel_avatar.is_empty() {
-                        let (av_r, _) =
-                            ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-                        thumbs.paint(ui, av_r, &d.channel_avatar, 13.0);
-                    }
-                    let ch_target = if crate::api::is_channel_id(&d.channel_id) {
-                        Some(crate::api::RemoteTarget::Channel(d.channel_id.clone()))
-                    } else if d.channel_handle.starts_with('@') {
-                        Some(crate::api::RemoteTarget::Channel(d.channel_handle.clone()))
-                    } else {
-                        None
-                    };
-                    if let Some(target) = ch_target {
-                        if ui.link(RichText::new(&d.channel).strong()).clicked() {
-                            acts.push(UiAction::OpenRemote(target));
-                        }
-                    } else {
-                        ui.label(RichText::new(&d.channel).strong());
-                    }
-                    if d.channel_verified {
-                        ui.label(
-                            RichText::new("✓")
-                                .size(12.0)
-                                .color(ui.visuals().hyperlink_color),
-                        )
-                        .on_hover_text("Verified channel");
-                    }
-                    if !d.subscribers.is_empty() {
-                        ui.label(RichText::new(&d.subscribers).color(ui.visuals().weak_text_color()));
-                    }
-                    if !d.views.is_empty() {
-                        ui.label(
-                            RichText::new(format!("• {}", d.views)).color(ui.visuals().weak_text_color()),
-                        );
-                    }
-                    if !d.likes.is_empty() {
-                        ui.label(
-                            RichText::new(format!("• 👍 {}", d.likes))
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                    }
-                    if props.ryd_enabled
-                        && let Some(ryd) = props.ryd_votes
-                    {
-                        ui.label(
-                            RichText::new(format!("👎 {}", ryd.dislikes))
-                                .color(ui.visuals().error_fg_color),
-                        )
-                        .on_hover_text(format!(
-                            "Estimated dislikes via Return YouTube Dislike ({} likes, rating {:.1}/5)",
-                            ryd.likes, ryd.rating
-                        ));
-                    }
-                    if !d.duration_text.is_empty() {
-                        ui.label(
-                            RichText::new(format!("• {}", d.duration_text))
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                    }
-                    if !d.published.is_empty() {
-                        ui.label(
-                            RichText::new(format!("• {}", d.published))
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                    }
-                    if let Some(qpos) = props.queue_pos {
-                        ui.label(
-                            RichText::new(format!("• Queue {}/{}", qpos + 1, props.queue_len))
-                                .color(ui.visuals().hyperlink_color),
-                        );
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if !d.channel_id.is_empty() {
-                        let sub_lbl = if props.library_flags.subscribed_channel {
-                            tr!(library_subscribed_local)
-                        } else {
-                            tr!(library_subscribe_local)
-                        };
-                        if ui
-                            .selectable_label(props.library_flags.subscribed_channel, sub_lbl)
-                            .clicked()
-                        {
-                            acts.push(UiAction::ToggleSubscribeCurrent);
-                        }
-                    }
-                    ui.menu_button(tr!(phase6_queue), |ui| {
-                        for (label, next) in [
-                            (tr!(phase6_play_next), true),
-                            (tr!(library_add_to_queue), false),
-                        ] {
-                            if ui.button(label).clicked() {
-                                acts.push(UiAction::Enqueue {
-                                    video_id: w.streams.video_id.clone(),
-                                    next,
-                                });
-                                ui.close();
-                            }
-                        }
-                        if props.queue_len > 0 {
-                            ui.separator();
-                            if ui.button("Previous in Queue").clicked() {
-                                acts.push(UiAction::PrevQueue);
-                                ui.close();
-                            }
-                            if ui.button("Next in Queue").clicked() {
-                                acts.push(UiAction::NextQueue);
-                                ui.close();
-                            }
-                        }
-                    });
-                    ui.menu_button(tr!(phase6_share), |ui| {
-                        if ui.button(tr!(phase6_copy_link)).clicked() {
-                            acts.push(UiAction::CopyVideoLink {
-                                video_id: w.streams.video_id.clone(),
-                                start: None,
-                            });
-                            ui.close();
-                        }
-                        if ui.button(tr!(phase6_copy_timestamp)).clicked() {
-                            acts.push(UiAction::CopyVideoLink {
-                                video_id: w.streams.video_id.clone(),
-                                start: Some(props.status.time_pos.max(0.0) as u64),
-                            });
-                            ui.close();
-                        }
-                        if ui.button(tr!(phase6_open_browser)).clicked() {
-                            acts.push(UiAction::OpenVideoInBrowser(w.streams.video_id.clone()));
-                            ui.close();
-                        }
-                    });
-                    let wl_lbl = if props.library_flags.in_watch_later {
-                        "In Watch Later"
-                    } else {
-                        tr!(library_watch_later_2)
-                    };
-                    if ui
-                        .selectable_label(props.library_flags.in_watch_later, wl_lbl)
-                        .clicked()
-                    {
-                        acts.push(UiAction::ToggleWatchLaterCurrent);
-                    }
-                    let fav_lbl = if props.library_flags.in_favorites {
-                        "Favorited (Local)"
-                    } else {
-                        "Favorite (Local)"
-                    };
-                    if ui
-                        .selectable_label(props.library_flags.in_favorites, fav_lbl)
-                        .clicked()
-                    {
-                        acts.push(UiAction::ToggleFavoriteCurrent);
-                    }
-                    let user_pls: Vec<&CollectionSummary> = props
-                        .playlists
-                        .iter()
-                        .filter(|c| c.kind == CollectionKind::Playlist)
-                        .collect();
-                    if !user_pls.is_empty() {
-                        ui.menu_button(tr!(library_add_to_playlist), |ui| {
-                            for p in user_pls {
-                                if ui.button(&p.name).clicked() {
-                                    acts.push(UiAction::AddCurrentToPlaylist(p.id));
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                    if !d.channel_id.is_empty()
-                        && ui
-                            .selectable_label(props.sb_channel_excluded, "SB Whitelist")
-                            .on_hover_text("Skip SponsorBlock segments on this channel?")
-                            .clicked()
-                    {
-                        acts.push(UiAction::ToggleSbExcludeCurrentChannel);
-                    }
-                    let is_watched = props.watched_ids.contains(&w.streams.video_id);
-                    if ui
-                        .selectable_label(
-                            is_watched,
-                            if is_watched { "✓ Watched" } else { "Mark watched" },
-                        )
-                        .clicked()
-                    {
-                        acts.push(UiAction::MarkWatched {
-                            card: VideoCard {
-                                id: w.streams.video_id.clone(),
-                                title: d.title.clone(),
-                                channel: d.channel.clone(),
-                                channel_id: d.channel_id.clone(),
-                                duration: d.duration_text.clone(),
-                                ..Default::default()
-                            },
-                            watched: !is_watched,
-                        });
-                    }
-                    if props.status.duration > 15.0
-                        && props.status.time_pos >= 5.0
-                        && ui.button("Restart 0:00").clicked()
-                    {
-                        acts.push(UiAction::RestartVideo);
-                    }
-                });
-                if props.signed_in {
+
+                // Channel row + right-aligned engagement action cluster (wraps cleanly on narrow widths).
+                ui.add_space(12.0);
+                let active_pop = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<WatchMetaPopState>(watch_meta_pop_id()))
+                    .map(|s| s.open);
+                let mut channel_group = |ui: &mut Ui, acts: &mut Vec<UiAction>| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.weak("Google Account:");
-                        if ui
-                            .selectable_label(props.account_liked == Some(true), "👍 Like (YT)")
-                            .clicked()
-                        {
-                            let act = if props.account_liked == Some(true) {
-                                AccountActionKind::RemoveLike
-                            } else {
-                                AccountActionKind::Like
-                            };
-                            acts.push(UiAction::AccountPerform(act));
+                        ui.spacing_mut().item_spacing.x = 11.0;
+                        let (av_r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                        if !d.channel_avatar.is_empty() {
+                            thumbs.paint(ui, av_r, &d.channel_avatar, 20.0);
+                        } else {
+                            super::design::paint_initials_avatar(ui, av_r, &d.channel);
                         }
-                        if ui
-                            .selectable_label(props.account_liked == Some(false), "👎 Dislike (YT)")
-                            .clicked()
-                        {
-                            let act = if props.account_liked == Some(false) {
-                                AccountActionKind::RemoveLike
-                            } else {
-                                AccountActionKind::Dislike
-                            };
-                            acts.push(UiAction::AccountPerform(act));
-                        }
-                        if crate::api::is_channel_id(&d.channel_id) {
-                            if ui.button("Subscribe (YT)").clicked() {
-                                acts.push(UiAction::AccountPerform(
-                                    AccountActionKind::SubscribeChannel(d.channel_id.clone()),
-                                ));
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                let ch_target = if crate::api::is_channel_id(&d.channel_id) {
+                                    Some(crate::api::RemoteTarget::Channel(d.channel_id.clone()))
+                                } else if d.channel_handle.starts_with('@') {
+                                    Some(crate::api::RemoteTarget::Channel(
+                                        d.channel_handle.clone(),
+                                    ))
+                                } else {
+                                    None
+                                };
+                                let name_txt = RichText::new(&d.channel).size(14.0).strong();
+                                if let Some(target) = ch_target {
+                                    if ui.link(name_txt).clicked() {
+                                        acts.push(UiAction::OpenRemote(target));
+                                    }
+                                } else {
+                                    ui.label(name_txt);
+                                }
+                                if d.channel_verified {
+                                    ui.label(
+                                        RichText::new("✓")
+                                            .size(11.5)
+                                            .color(ui.visuals().hyperlink_color),
+                                    )
+                                    .on_hover_text("Verified channel");
+                                }
+                            });
+                            if !d.subscribers.is_empty() {
+                                ui.label(
+                                    RichText::new(&d.subscribers)
+                                        .size(12.0)
+                                        .color(ui.visuals().weak_text_color()),
+                                );
                             }
-                            if ui.button("Unsubscribe (YT)").clicked() {
-                                acts.push(UiAction::AccountPerform(
-                                    AccountActionKind::UnsubscribeChannel(d.channel_id.clone()),
-                                ));
+                        });
+                        if !d.channel_id.is_empty() {
+                            let sub_lbl = if props.library_flags.subscribed_channel {
+                                tr!(library_subscribed_local)
+                            } else {
+                                tr!(library_subscribe_local)
+                            };
+                            if watch_subscribe_btn(
+                                ui,
+                                props.library_flags.subscribed_channel,
+                                sub_lbl,
+                            )
+                            .on_hover_text("Local library subscription")
+                            .clicked()
+                            {
+                                acts.push(UiAction::ToggleSubscribeCurrent);
                             }
                         }
-                        if ui.button("Save to YT Watch Later").clicked() {
-                            acts.push(UiAction::AccountPerform(
-                                AccountActionKind::AddToPlaylist {
-                                    playlist_id: "WL".into(),
-                                    video_id: w.streams.video_id.clone(),
+                    });
+                };
+                let draw_like_dislike = |ui: &mut Ui, rtl: bool, acts: &mut Vec<UiAction>| {
+                    let ryd_cnt = props
+                        .ryd_votes
+                        .filter(|_| props.ryd_enabled)
+                        .map(|r| r.dislikes);
+                    if props.signed_in {
+                        let draw_like = |ui: &mut Ui, acts: &mut Vec<UiAction>| {
+                            let like_lbl = if d.likes.is_empty() {
+                                "👍".to_owned()
+                            } else {
+                                format!("👍 {}", d.likes)
+                            };
+                            if watch_action_btn(
+                                ui,
+                                &like_lbl,
+                                props.account_liked == Some(true),
+                                52.0,
+                                egui::CornerRadius {
+                                    nw: 9,
+                                    sw: 9,
+                                    ne: 0,
+                                    se: 0,
                                 },
-                            ));
+                            )
+                            .on_hover_text("Like on YouTube (Google Account)")
+                            .clicked()
+                            {
+                                let act = if props.account_liked == Some(true) {
+                                    AccountActionKind::RemoveLike
+                                } else {
+                                    AccountActionKind::Like
+                                };
+                                acts.push(UiAction::AccountPerform(act));
+                            }
+                        };
+                        let draw_dislike = |ui: &mut Ui, acts: &mut Vec<UiAction>| {
+                            let dislike_lbl = match ryd_cnt {
+                                Some(cnt) => format!("👎 {cnt}"),
+                                None => "👎".to_owned(),
+                            };
+                            if watch_action_btn(
+                                ui,
+                                &dislike_lbl,
+                                props.account_liked == Some(false),
+                                40.0,
+                                egui::CornerRadius {
+                                    nw: 0,
+                                    sw: 0,
+                                    ne: 9,
+                                    se: 9,
+                                },
+                            )
+                            .on_hover_text("Dislike on YouTube (Google Account)")
+                            .clicked()
+                            {
+                                let act = if props.account_liked == Some(false) {
+                                    AccountActionKind::RemoveLike
+                                } else {
+                                    AccountActionKind::Dislike
+                                };
+                                acts.push(UiAction::AccountPerform(act));
+                            }
+                        };
+                        ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            if rtl {
+                                draw_dislike(ui, acts);
+                                draw_like(ui, acts);
+                            } else {
+                                draw_like(ui, acts);
+                                draw_dislike(ui, acts);
+                            }
+                        });
+                    } else if !d.likes.is_empty() || ryd_cnt.is_some() {
+                        egui::Frame::NONE
+                            .fill(ui.visuals().faint_bg_color)
+                            .stroke(Stroke::new(1.0, ui.visuals().window_stroke.color))
+                            .corner_radius(egui::CornerRadius::same(9))
+                            .inner_margin(egui::Margin::symmetric(11, 8))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if !d.likes.is_empty() {
+                                        ui.label(
+                                            RichText::new(format!("👍 {}", d.likes))
+                                                .size(12.5)
+                                                .color(ui.visuals().text_color()),
+                                        )
+                                        .on_hover_text("Sign in to like on YouTube");
+                                    }
+                                    if let Some(ryd) = props.ryd_votes.filter(|_| props.ryd_enabled)
+                                    {
+                                        ui.label(
+                                            RichText::new(format!("👎 {}", ryd.dislikes))
+                                                .size(12.5)
+                                                .color(ui.visuals().error_fg_color),
+                                        )
+                                        .on_hover_text(format!(
+                                            "Estimated dislikes via Return YouTube Dislike ({} likes, rating {:.1}/5)",
+                                            ryd.likes, ryd.rating
+                                        ));
+                                    }
+                                });
+                            });
+                    }
+                };
+                let draw_share = |ui: &mut Ui, pop_anchors: &mut [Option<egui::Rect>; 3]| {
+                    let share_resp = watch_action_btn(
+                        ui,
+                        tr!(phase6_share),
+                        active_pop == Some(WatchMetaPop::Share),
+                        68.0,
+                        egui::CornerRadius::same(9),
+                    )
+                    .on_hover_text("Share or open in browser");
+                    pop_anchors[0] = Some(share_resp.rect);
+                    if share_resp.clicked() {
+                        toggle_watch_meta_pop(ui.ctx(), WatchMetaPop::Share, now);
+                    }
+                };
+                let draw_save = |ui: &mut Ui, pop_anchors: &mut [Option<egui::Rect>; 3]| {
+                    let saved_any =
+                        props.library_flags.in_watch_later || props.library_flags.in_favorites;
+                    let save_resp = watch_action_btn(
+                        ui,
+                        if saved_any { "Saved" } else { "Save" },
+                        active_pop == Some(WatchMetaPop::Save),
+                        68.0,
+                        egui::CornerRadius::same(9),
+                    )
+                    .on_hover_text("Save to local library or playlists");
+                    pop_anchors[1] = Some(save_resp.rect);
+                    if save_resp.clicked() {
+                        toggle_watch_meta_pop(ui.ctx(), WatchMetaPop::Save, now);
+                    }
+                };
+                let draw_more = |ui: &mut Ui, pop_anchors: &mut [Option<egui::Rect>; 3]| {
+                    let more_resp = watch_action_btn(
+                        ui,
+                        "•••",
+                        active_pop == Some(WatchMetaPop::More),
+                        37.0,
+                        egui::CornerRadius::same(9),
+                    )
+                    .on_hover_text("More actions");
+                    pop_anchors[2] = Some(more_resp.rect);
+                    if more_resp.clicked() {
+                        toggle_watch_meta_pop(ui.ctx(), WatchMetaPop::More, now);
+                    }
+                };
+                if avail_w >= 760.0 {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        channel_group(ui, acts);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            draw_more(ui, &mut pop_anchors);
+                            draw_save(ui, &mut pop_anchors);
+                            draw_share(ui, &mut pop_anchors);
+                            draw_like_dislike(ui, true, acts);
+                        });
+                    });
+                } else {
+                    channel_group(ui, acts);
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        draw_like_dislike(ui, false, acts);
+                        draw_share(ui, &mut pop_anchors);
+                        draw_save(ui, &mut pop_anchors);
+                        draw_more(ui, &mut pop_anchors);
+                    });
+                }
+
+                // Live / Upcoming / Live Chat / Undo Sponsor Skip row (only when applicable).
+                let show_status_row = w.streams.is_live
+                    || d.is_live
+                    || d.is_upcoming
+                    || props.has_live_chat
+                    || props.can_undo_sponsor;
+                if show_status_row {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if w.streams.is_live || d.is_live {
+                            ui.colored_label(ui.visuals().error_fg_color, tr!(phase6_live));
+                            if props.status.seekable
+                                && !props.status.buffered_ranges.is_empty()
+                                && ui.button(tr!(phase6_go_live)).clicked()
+                            {
+                                acts.push(UiAction::GoLive);
+                            }
+                        } else if d.is_upcoming {
+                            let msg = if d.premiere_text.is_empty() {
+                                "UPCOMING / PREMIERE".to_owned()
+                            } else {
+                                format!("UPCOMING / PREMIERE ({})", d.premiere_text)
+                            };
+                            ui.colored_label(ui.visuals().warn_fg_color, msg);
+                        }
+                        if props.has_live_chat
+                            && ui
+                                .selectable_label(props.live_chat_open, "Live Chat")
+                                .clicked()
+                        {
+                            acts.push(UiAction::ToggleLiveChat);
+                        }
+                        if props.can_undo_sponsor && ui.button(tr!(phase6_undo_sponsor)).clicked() {
+                            acts.push(UiAction::UndoSponsorSkip);
                         }
                     });
                 }
-                ui.horizontal_wrapped(|ui| {
-                    if w.streams.is_live || d.is_live {
-                        ui.colored_label(ui.visuals().error_fg_color, tr!(phase6_live));
-                        if props.status.seekable
-                            && !props.status.buffered_ranges.is_empty()
-                            && ui.button(tr!(phase6_go_live)).clicked()
-                        {
-                            acts.push(UiAction::GoLive);
-                        }
-                    } else if d.is_upcoming {
-                        let msg = if d.premiere_text.is_empty() {
-                            "UPCOMING / PREMIERE".to_owned()
-                        } else {
-                            format!("UPCOMING / PREMIERE ({})", d.premiere_text)
-                        };
-                        ui.colored_label(ui.visuals().warn_fg_color, msg);
-                    }
-                    if props.has_live_chat
-                        && ui
-                            .selectable_label(props.live_chat_open, "Live Chat")
-                            .clicked()
-                    {
-                        acts.push(UiAction::ToggleLiveChat);
-                    }
-                    if props.can_undo_sponsor && ui.button(tr!(phase6_undo_sponsor)).clicked() {
-                        acts.push(UiAction::UndoSponsorSkip);
-                    }
-                });
                 if props.live_chat_open {
+                    ui.add_space(6.0);
                     egui::Frame::NONE
                         .fill(ui.visuals().faint_bg_color)
                         .stroke(Stroke::new(1.0, ui.visuals().window_stroke.color))
-                        .corner_radius(6.0)
-                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(10, 8))
                         .show(ui, |ui| {
                             ui.label(RichText::new("Live Chat (Read-only)").strong().size(12.0));
                             egui::ScrollArea::vertical()
@@ -3223,49 +3534,331 @@ pub fn watch_page(
                                 });
                         });
                 }
-                ui.add_space(6.0);
-                chapters_bar_with_source(
-                    ui,
-                    &d.chapters,
-                    d.chapters_official,
-                    props.status.time_pos,
-                    acts,
-                );
                 if !d.chapters.is_empty() {
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
+                    chapters_bar_with_source(
+                        ui,
+                        &d.chapters,
+                        d.chapters_official,
+                        props.status.time_pos,
+                        acts,
+                    );
                 }
-                if !d.description.is_empty() {
+
+                // Expandable Description card (12 px radius, 220 ms expand, 180 ms fade).
+                let has_meta = !d.views.is_empty()
+                    || !d.published.is_empty()
+                    || !d.duration_text.is_empty()
+                    || props.queue_pos.is_some();
+                if has_meta || !d.description.is_empty() {
+                    ui.add_space(12.0);
+                    let desc_id = egui::Id::unique(("watch-desc-anim", w.streams.video_id.as_str()));
+                    let can_expand = d.description.chars().count() > 220;
+                    let exp_t = if can_expand {
+                        super::design::timed_bool(ui, desc_id.with("exp"), *show_full_desc, 0.22)
+                    } else {
+                        0.0
+                    };
+                    let fade_t = if can_expand {
+                        super::design::timed_bool(ui, desc_id.with("fade"), *show_full_desc, 0.18)
+                    } else {
+                        1.0
+                    };
                     egui::Frame::NONE
                         .fill(ui.visuals().faint_bg_color)
-                        .corner_radius(6.0)
-                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .stroke(Stroke::new(1.0, ui.visuals().window_stroke.color))
+                        .corner_radius(egui::CornerRadius::same(12))
+                        .inner_margin(egui::Margin::symmetric(15, 13))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            let preview: String =
-                                if *show_full_desc || d.description.chars().count() <= 220 {
-                                    d.description.clone()
-                                } else {
-                                    format!(
+                            if has_meta {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 12.0;
+                                    if !d.views.is_empty() {
+                                        ui.label(
+                                            RichText::new(&d.views)
+                                                .size(12.0)
+                                                .strong()
+                                                .color(ui.visuals().text_color()),
+                                        );
+                                    }
+                                    if !d.published.is_empty() {
+                                        ui.label(
+                                            RichText::new(&d.published)
+                                                .size(12.0)
+                                                .strong()
+                                                .color(ui.visuals().text_color()),
+                                        );
+                                    }
+                                    if !d.duration_text.is_empty() {
+                                        ui.label(
+                                            RichText::new(&d.duration_text)
+                                                .size(12.0)
+                                                .color(ui.visuals().weak_text_color()),
+                                        );
+                                    }
+                                    if let Some(qpos) = props.queue_pos {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Queue {}/{}",
+                                                qpos + 1,
+                                                props.queue_len
+                                            ))
+                                            .size(12.0)
+                                            .color(ui.visuals().hyperlink_color),
+                                        );
+                                    }
+                                });
+                                if !d.description.is_empty() {
+                                    ui.add_space(7.0);
+                                }
+                            }
+                            if !d.description.is_empty() {
+                                let w_key = (ui.available_width() / 16.0).round() as i32;
+                                let heights_key = desc_id.with(("h", w_key));
+                                let (mut collapsed_h, mut full_h) = ui
+                                    .data(|d| d.get_temp::<(f32, f32)>(heights_key))
+                                    .unwrap_or((60.0, 140.0));
+                                if !can_expand {
+                                    paint_rich_text_interactive(ui, &d.description, acts);
+                                } else if exp_t <= 0.001 {
+                                    let preview: String = format!(
                                         "{}...",
                                         d.description.chars().take(220).collect::<String>()
-                                    )
-                                };
-                            paint_rich_text_interactive(ui, &preview, acts);
-                            if d.description.chars().count() > 220
-                                && ui
-                                    .button(if *show_full_desc {
-                                        "Show less"
+                                    );
+                                    let r = ui
+                                        .vertical(|ui| {
+                                            paint_rich_text_interactive(ui, &preview, acts);
+                                        })
+                                        .response
+                                        .rect;
+                                    collapsed_h = r.height().max(20.0);
+                                } else if exp_t >= 0.999 {
+                                    let r = ui
+                                        .vertical(|ui| {
+                                            paint_rich_text_interactive(ui, &d.description, acts);
+                                        })
+                                        .response
+                                        .rect;
+                                    full_h = r.height().max(collapsed_h);
+                                } else {
+                                    let shown_h = (collapsed_h
+                                        + (full_h.max(collapsed_h + 24.0) - collapsed_h) * exp_t)
+                                        .max(20.0);
+                                    let slot = ui
+                                        .allocate_exact_size(
+                                            vec2(ui.available_width(), shown_h),
+                                            Sense::hover(),
+                                        )
+                                        .0;
+                                    let mut clip_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(slot)
+                                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                                    );
+                                    clip_ui.set_clip_rect(slot.intersect(ui.clip_rect()));
+                                    clip_ui.multiply_opacity(0.65 + 0.35 * fade_t);
+                                    paint_rich_text_interactive(&mut clip_ui, &d.description, acts);
+                                }
+                                ui.data_mut(|data| {
+                                    data.insert_temp(heights_key, (collapsed_h, full_h));
+                                });
+                                if can_expand {
+                                    ui.add_space(6.0);
+                                    let toggle_lbl = if *show_full_desc {
+                                        "Show less ▴"
                                     } else {
-                                        "Show more"
-                                    })
-                                    .clicked()
-                            {
-                                *show_full_desc = !*show_full_desc;
+                                        "Show more ▾"
+                                    };
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(toggle_lbl)
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(ui.visuals().text_color()),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        *show_full_desc = !*show_full_desc;
+                                    }
+                                }
                             }
                         });
                 }
-                ui.add_space(10.0);
+
+                // Render anchored Share / Save / More popovers (outside ScrollArea clip).
+                if let Some(pop_st) = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<WatchMetaPopState>(watch_meta_pop_id()))
+                {
+                    let anchor_opt = match pop_st.open {
+                        WatchMetaPop::Share => pop_anchors[0],
+                        WatchMetaPop::Save => pop_anchors[1],
+                        WatchMetaPop::More => pop_anchors[2],
+                    };
+                    if let Some(anchor) = anchor_opt {
+                        let ctx = ui.ctx().clone();
+                        draw_watch_meta_popover(&ctx, anchor, pop_st, now, |ui, close| {
+                            match pop_st.open {
+                                WatchMetaPop::Share => {
+                                    if watch_pop_item(ui, tr!(phase6_copy_link), false) {
+                                        acts.push(UiAction::CopyVideoLink {
+                                            video_id: w.streams.video_id.clone(),
+                                            start: None,
+                                        });
+                                        *close = true;
+                                    }
+                                    if watch_pop_item(ui, tr!(phase6_copy_timestamp), false) {
+                                        acts.push(UiAction::CopyVideoLink {
+                                            video_id: w.streams.video_id.clone(),
+                                            start: Some(props.status.time_pos.max(0.0) as u64),
+                                        });
+                                        *close = true;
+                                    }
+                                    if watch_pop_item(ui, tr!(phase6_open_browser), false) {
+                                        acts.push(UiAction::OpenVideoInBrowser(
+                                            w.streams.video_id.clone(),
+                                        ));
+                                        *close = true;
+                                    }
+                                }
+                                WatchMetaPop::Save => {
+                                    watch_pop_section(ui, "LOCAL LIBRARY");
+                                    if watch_pop_item(
+                                        ui,
+                                        tr!(library_watch_later_2),
+                                        props.library_flags.in_watch_later,
+                                    ) {
+                                        acts.push(UiAction::ToggleWatchLaterCurrent);
+                                        *close = true;
+                                    }
+                                    if watch_pop_item(
+                                        ui,
+                                        "Favorites",
+                                        props.library_flags.in_favorites,
+                                    ) {
+                                        acts.push(UiAction::ToggleFavoriteCurrent);
+                                        *close = true;
+                                    }
+                                    for p in props
+                                        .playlists
+                                        .iter()
+                                        .filter(|c| c.kind == CollectionKind::Playlist)
+                                    {
+                                        if watch_pop_item(
+                                            ui,
+                                            &format!("Add to playlist · {}", p.name),
+                                            false,
+                                        ) {
+                                            acts.push(UiAction::AddCurrentToPlaylist(p.id));
+                                            *close = true;
+                                        }
+                                    }
+                                    if props.signed_in {
+                                        watch_pop_divider(ui);
+                                        watch_pop_section(ui, "GOOGLE ACCOUNT");
+                                        if watch_pop_item(ui, "Save to YT Watch Later", false) {
+                                            acts.push(UiAction::AccountPerform(
+                                                AccountActionKind::AddToPlaylist {
+                                                    playlist_id: "WL".into(),
+                                                    video_id: w.streams.video_id.clone(),
+                                                },
+                                            ));
+                                            *close = true;
+                                        }
+                                    }
+                                }
+                                WatchMetaPop::More => {
+                                    watch_pop_section(ui, "QUEUE");
+                                    if watch_pop_item(ui, tr!(phase6_play_next), false) {
+                                        acts.push(UiAction::Enqueue {
+                                            video_id: w.streams.video_id.clone(),
+                                            next: true,
+                                        });
+                                        *close = true;
+                                    }
+                                    if watch_pop_item(ui, tr!(library_add_to_queue), false) {
+                                        acts.push(UiAction::Enqueue {
+                                            video_id: w.streams.video_id.clone(),
+                                            next: false,
+                                        });
+                                        *close = true;
+                                    }
+                                    if props.queue_len > 0 {
+                                        if watch_pop_item(ui, "Previous in queue", false) {
+                                            acts.push(UiAction::PrevQueue);
+                                            *close = true;
+                                        }
+                                        if watch_pop_item(ui, "Next in queue", false) {
+                                            acts.push(UiAction::NextQueue);
+                                            *close = true;
+                                        }
+                                    }
+                                    watch_pop_divider(ui);
+                                    watch_pop_section(ui, "VIDEO");
+                                    let is_watched = props.watched_ids.contains(&w.streams.video_id);
+                                    if watch_pop_item(ui, "Mark watched", is_watched) {
+                                        acts.push(UiAction::MarkWatched {
+                                            card: VideoCard {
+                                                id: w.streams.video_id.clone(),
+                                                title: d.title.clone(),
+                                                channel: d.channel.clone(),
+                                                channel_id: d.channel_id.clone(),
+                                                duration: d.duration_text.clone(),
+                                                ..Default::default()
+                                            },
+                                            watched: !is_watched,
+                                        });
+                                        *close = true;
+                                    }
+                                    if !d.channel_id.is_empty()
+                                        && watch_pop_item(
+                                            ui,
+                                            "SponsorBlock channel whitelist",
+                                            props.sb_channel_excluded,
+                                        )
+                                    {
+                                        acts.push(UiAction::ToggleSbExcludeCurrentChannel);
+                                        *close = true;
+                                    }
+                                    if props.status.duration > 15.0
+                                        && props.status.time_pos >= 5.0
+                                        && watch_pop_item(ui, "Restart from 0:00", false)
+                                    {
+                                        acts.push(UiAction::RestartVideo);
+                                        *close = true;
+                                    }
+                                    if props.signed_in && crate::api::is_channel_id(&d.channel_id) {
+                                        watch_pop_divider(ui);
+                                        watch_pop_section(ui, "GOOGLE ACCOUNT");
+                                        if watch_pop_item(ui, "Subscribe (YT)", false) {
+                                            acts.push(UiAction::AccountPerform(
+                                                AccountActionKind::SubscribeChannel(
+                                                    d.channel_id.clone(),
+                                                ),
+                                            ));
+                                            *close = true;
+                                        }
+                                        if watch_pop_item(ui, "Unsubscribe (YT)", false) {
+                                            acts.push(UiAction::AccountPerform(
+                                                AccountActionKind::UnsubscribeChannel(
+                                                    d.channel_id.clone(),
+                                                ),
+                                            ));
+                                            *close = true;
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+
                 if !props.caption_cues.is_empty() {
+                    ui.add_space(12.0);
                     super::discovery::transcript(
                         ui,
                         &w.streams.video_id,
@@ -3290,12 +3883,40 @@ pub fn watch_page(
                     acts.push(UiAction::LoadMoreComments);
                 }
                 if !wide && !visible_related.is_empty() {
-                    ui.add_space(12.0);
-                    ui.label(RichText::new("Related").size(15.0).strong());
-                    related_pager(ui, d, props.loading_related, acts);
+                    ui.add_space(20.0);
+                    let div = ui
+                        .allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover())
+                        .0;
+                    ui.painter().line_segment(
+                        [div.left_center(), div.right_center()],
+                        Stroke::new(1.0, ui.visuals().window_stroke.color),
+                    );
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Up next").size(17.0).strong());
+                        if let Some(qpos) = props.queue_pos {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Queue {}/{}",
+                                            qpos + 1,
+                                            props.queue_len
+                                        ))
+                                        .size(12.0)
+                                        .color(ui.visuals().weak_text_color()),
+                                    );
+                                },
+                            );
+                        }
+                    });
+                    ui.add_space(8.0);
                     ui.allocate_ui(vec2(ui.available_width(), 360.0), |ui| {
                         related_list_scrolled(ui, visible_related, card_ctx, Some(thumbs), acts);
                     });
+                    ui.add_space(6.0);
+                    related_pager(ui, d, props.loading_related, acts);
                 }
             }
         });
@@ -3312,14 +3933,36 @@ pub fn watch_page(
         if combined < 1.0 {
             right_ui.set_opacity(combined);
         }
-        right_ui.label(RichText::new("Related").size(15.0).strong());
-        right_ui.add_space(4.0);
-        if let Some(w) = props.watch {
-            related_pager(&mut right_ui, &w.details, props.loading_related, acts);
-            if !w.details.related.is_empty() || !visible_related.is_empty() {
-                related_list_scrolled(&mut right_ui, visible_related, card_ctx, Some(thumbs), acts);
-            }
-        }
+        let pad_l = if full.width() >= 1190.0 { 10.0 } else { 6.0 };
+        egui::Frame::NONE
+            .inner_margin(egui::Margin {
+                left: pad_l as i8,
+                right: 0,
+                top: 0,
+                bottom: 0,
+            })
+            .show(&mut right_ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Up next").size(17.0).strong());
+                    if let Some(qpos) = props.queue_pos {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("Queue {}/{}", qpos + 1, props.queue_len))
+                                    .size(12.0)
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                        });
+                    }
+                });
+                ui.add_space(8.0);
+                if let Some(w) = props.watch {
+                    if !w.details.related.is_empty() || !visible_related.is_empty() {
+                        related_list_scrolled(ui, visible_related, card_ctx, Some(thumbs), acts);
+                    }
+                    ui.add_space(6.0);
+                    related_pager(ui, &w.details, props.loading_related, acts);
+                }
+            });
     }
     ui.allocate_rect(full, Sense::hover());
 }
