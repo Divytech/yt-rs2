@@ -4322,52 +4322,81 @@ mod watch_action_icon_tests {
     #[test]
     fn watch_share_popover_item_clicks_and_closes() {
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         let anchor = egui::Rect::from_min_size(egui::pos2(260.0, 20.0), vec2(37.0, 37.0));
         let pop = WatchMetaPopState {
             open: WatchMetaPop::Share,
             opened_at: 0.0,
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0));
-        let frame_input = |events| egui::RawInput {
+        let frame_input = |time: f64, events| egui::RawInput {
             screen_rect: Some(screen),
-            time: Some(1.0),
+            time: Some(time),
             events,
             ..Default::default()
         };
         ctx.data_mut(|d| d.insert_temp(watch_meta_pop_id(), pop));
-        let mut click_pos = egui::Pos2::ZERO;
-        let mut out = ctx.run_ui(frame_input(Vec::new()), |ui| {
+        let mut cursor_click_pos = egui::Pos2::ZERO;
+        let mut out = ctx.run_ui(frame_input(1.0, Vec::new()), |ui| {
             draw_watch_meta_popover(ui.ctx(), anchor, pop, 1.0, |ui, _close| {
                 let r = ui.cursor();
-                click_pos = egui::pos2(r.left() + 40.0, r.top() + 17.0);
+                cursor_click_pos = egui::pos2(r.left() + 40.0, r.top() + 17.0);
                 let _ = watch_pop_item(ui, "Copy link", false);
             });
         });
         out.textures_delta.clear();
-        let press = frame_input(vec![
-            egui::Event::PointerMoved(click_pos),
-            egui::Event::PointerButton {
+        let ak_center = out.platform_output.accesskit_update.as_ref().and_then(|u| {
+            u.nodes.iter().find_map(|(_, n)| {
+                (n.label() == Some("Copy link"))
+                    .then_some(n.bounds()?)
+                    .map(|b| {
+                        egui::pos2(
+                            (b.x0 as f32 + b.x1 as f32) * 0.5,
+                            (b.y0 as f32 + b.y1 as f32) * 0.5,
+                        )
+                    })
+            })
+        });
+        let click_pos = ak_center.unwrap_or(cursor_click_pos);
+        // Second layout frame ensures egui's Area layer bounds are finalized before hit-testing.
+        let mut out = ctx.run_ui(frame_input(1.02, Vec::new()), |ui| {
+            draw_watch_meta_popover(ui.ctx(), anchor, pop, 1.02, |ui, _close| {
+                let _ = watch_pop_item(ui, "Copy link", false);
+            });
+        });
+        out.textures_delta.clear();
+        let press = frame_input(
+            1.04,
+            vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let mut item_rect = egui::Rect::NOTHING;
+        let mut out = ctx.run_ui(press, |ui| {
+            draw_watch_meta_popover(ui.ctx(), anchor, pop, 1.04, |ui, _close| {
+                item_rect = ui.cursor();
+                let _ = watch_pop_item(ui, "Copy link", false);
+            });
+        });
+        out.textures_delta.clear();
+        let release = frame_input(
+            1.06,
+            vec![egui::Event::PointerButton {
                 pos: click_pos,
                 button: egui::PointerButton::Primary,
-                pressed: true,
+                pressed: false,
                 modifiers: egui::Modifiers::NONE,
-            },
-        ]);
-        let mut out = ctx.run_ui(press, |ui| {
-            draw_watch_meta_popover(ui.ctx(), anchor, pop, 1.0, |ui, _close| {
-                let _ = watch_pop_item(ui, "Copy link", false);
-            });
-        });
-        out.textures_delta.clear();
-        let release = frame_input(vec![egui::Event::PointerButton {
-            pos: click_pos,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        }]);
+            }],
+        );
         let mut clicked = false;
         let mut out = ctx.run_ui(release, |ui| {
-            draw_watch_meta_popover(ui.ctx(), anchor, pop, 1.0, |ui, close| {
+            draw_watch_meta_popover(ui.ctx(), anchor, pop, 1.06, |ui, close| {
                 if watch_pop_item(ui, "Copy link", false) {
                     clicked = true;
                     *close = true;
@@ -4375,11 +4404,13 @@ mod watch_action_icon_tests {
             });
         });
         out.textures_delta.clear();
-        assert!(clicked, "Share popover item must fire click");
+        let still_open = ctx
+            .data(|d| d.get_temp::<WatchMetaPopState>(watch_meta_pop_id()))
+            .is_some();
         assert!(
-            ctx.data(|d| d.get_temp::<WatchMetaPopState>(watch_meta_pop_id()))
-                .is_none(),
-            "Share popover must close after item click"
+            clicked,
+            "Share popover item must fire click (click_pos={click_pos:?}, ak_center={ak_center:?}, cursor_click_pos={cursor_click_pos:?}, item_rect={item_rect:?}, still_open={still_open})"
         );
+        assert!(!still_open, "Share popover must close after item click");
     }
 }
