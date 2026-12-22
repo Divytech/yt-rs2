@@ -770,27 +770,18 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 
 ## FP4.5D.4 handoff — Navigation shell redesign (2026-12-22)
 
-- **Base (`Divytech/yt-rs2`, `main`):** `217965599bbc0712077f41f80c237add14587cbc`. **Not pushed** per user instruction awaiting approval.
+- **Commits (`Divytech/yt-rs2`, `main`):** Base `217965599bbc0712077f41f80c237add14587cbc` → `26f387f2` (base64 bridge fix + `cargo fmt`) → `d1b58b10` (const colors, `TextEdit::frame(egui::Frame::NONE)`, `Pos2` import) → `009d0ee5` (`.clamp(...)` popup bounds) → final green **`cf785f35a20c144738a7479ad9de3ee4186eb419`** (user removed unused `Icon::Star` for `clippy::dead_code`).
 - **Changed files (3 code + 2 docs):** `src/ui/design.rs`, `src/ui/icons.rs`, `src/ui/shell.rs`, `PROGRESS.md`, `HANDOFF.md`.
 - **Untouched by strict scope:** Home, Search, Watch, player controls, mini-players, PiP, morphs, other discovery/library views, `src/app/*`, `src/api/*`, `src/auth/*`, `src/storage/*`, `src/mpv/*`, `Cargo.toml`/`Cargo.lock`, `.github/workflows/*`.
 - **Key highlights:** `60 px` header (`104 px` compact at `<= 620 px`), centered pill-shaped search input (`38 px` height, `19 px` radius = half height), `190 px` / `56 px` `220 ms` animated sidebar with `3 px` `#FF0033` left accent strip and narrow-window auto-collapse (`<= 850 px`), `36 px` circular account avatar with near-black `RGBA(8, 8, 8, 240)` `12 px` / `150 ms` popup preserving all account/profile/toggle options, and anchored near-black suggestions popup with recent searches (suppressed in private mode) and keyboard navigation. Respects Light/Dark/Black themes, DPI scaling, and reduced motion.
 - **Limitations:** No avatar URL in `ProfileSummary`/`Session` (uses initials / `Icon::User` / `Icon::Private` fallback); no CSS `backdrop-filter: blur` shader in Glow (`RGBA(8, 8, 8, 240)` translucent fill).
-- **Build & EXE status (NOT built locally):** Sandbox has no `rustc`, no `cargo`, no `.git`, and no Windows toolchain. `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (+4 new tests), and `cargo build --release --locked` were **NOT run**, and **no `yt-rs.exe` exists yet**.
-- **Next step:** Approve pushing these 5 files to `Divytech/yt-rs2` (`main`) so GitHub Actions (`windows-build.yml`) runs formatting, Clippy, tests, and produces the Windows release artifact (`yt-rs-windows-x64-ci-unsigned.zip` containing `yt-rs.exe`), or build locally on Windows.
-- **Manual checks after build:**
+- **Windows CI (`51074710549`, `https://github.com/Divytech/yt-rs2/actions/runs/51074710549`):** Both `Dependency & License Policy Audit` (`157704030610`) and `Build, Lint & Test (Windows x64)` (`157704031597`) **success** — `Verify formatting`, `Check all targets (--locked)`, `Clippy (-D warnings)`, `Unit & integration tests (--locked)`, `Build release binary (--locked)`, `Smoke-test standalone release CLI`, and `Upload unsigned CI binary` all passed.
+- **Artifact:** `yt-rs-windows-x64-ci-unsigned.zip` (Artifact ID `17552059956`, `7,157,824` bytes, SHA-256 `93db2fa2bcfd77c111c9cd72587adb95ac3fc9d8f3c9d7eea79fc28f0f676e9e`, `https://github.com/Divytech/yt-rs2/actions/runs/51074710549/artifacts/17552059956`). Extract `yt-rs.exe` beside the pinned `libmpv-2.dll`.
+- **Manual checks pending:**
   1. Sidebar expands/collapses (`190 px` ↔ `56 px`, `220 ms`), shows `3 px` `#FF0033` left strip + tooltips, and auto-collapses at `<= 850 px` without losing expanded preference.
   2. Header height (`60 px`; `104 px` at `<= 620 px`), centered pill search input (`38 px` height, `19 px` radius), Back/Forward/Refresh/Clear/Search/Paste-and-open-link.
   3. Suggestions popup directly under pill search, recent searches when empty (hidden in private mode), Arrow Up/Down/Enter/Escape/click.
   4. `36 px` circular account avatar opens near-black `RGBA(8, 8, 8, 240)` popup with Sign in/out, local profiles, Manage profiles and data, Private session, Always on top, Hardware decoding (safe-mode tooltip), and Settings.
   5. Light, Dark, Black themes, DPI scaling, reduced motion, and sanity check that Home/Search/Watch/mini-players/PiP are unchanged.
 
-**VERDICT: PARTIAL** (source edits and manual audit complete; build, tests, Windows release EXE, and manual testing **PENDING**).
-
-### FP4.5D.4 local build fix & staged EXE (2026-12-22)
-- **Base HEAD:** `009d0ee5d1756f80347b3cca4548cfadd8e6fed2` (uncommitted/unpushed pending approval).
-- **Fix (1 file):** Removed unused `Icon::Star` variant and match arm from `src/ui/icons.rs` (`-14` lines), which was the sole `cargo clippy --locked --all-targets -- -D warnings` (`dead_code`) failure after Favorites moved to `Icon::Heart`.
-- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`10.63s`); `cargo test --locked` **`249 passed; 0 failed; 0 ignored`** (`2.77s`); `cargo build --release --locked` passed (`8m 51s`); `--version` smoke printed `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (cached `build.rs` commit metadata).
-- **Staged EXE:** [dist/windows-fp45d4-navigation/yt-rs.exe](dist/windows-fp45d4-navigation/yt-rs.exe) (`16,921,088` B, SHA-256 `37917EC0598FEB122D47BC542C6B183CE8D89B3F04607093728EA2E1074B98AE`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
-- **Pending manual verification:** Live UI testing of the checklist above is **PENDING** your run of the staged EXE. Do not push or start the next phase before approval.
-
-**VERDICT: PASS** (build fix, formatting, locked Clippy, 249/249 unit tests, `--version` smoke, and staged Windows release EXE passed; manual visual/runtime testing **PENDING**).
+**VERDICT: PASS** (Windows CI run `51074710549` green including fmt, check, Clippy, tests, release build, CLI smoke test, and artifact upload; live manual Windows testing **PENDING**).
