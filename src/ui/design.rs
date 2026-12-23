@@ -114,7 +114,11 @@ pub fn playlist_detail_row_metrics(avail_w: f32) -> (f32, f32, f32) {
     } else if avail_w >= 600.0 {
         (106.0, 160.0, 90.0)
     } else {
-        (PLAYLIST_ROW_MIN_H, PLAYLIST_ROW_THUMB_W, PLAYLIST_ROW_THUMB_H)
+        (
+            PLAYLIST_ROW_MIN_H,
+            PLAYLIST_ROW_THUMB_W,
+            PLAYLIST_ROW_THUMB_H,
+        )
     }
 }
 

@@ -1894,7 +1894,10 @@ fn draw_remote_playlist_row(
         egui::vec2(index_w, 32.0),
     );
     let thumb_rect = egui::Rect::from_min_size(
-        egui::pos2(index_rect.right() + index_gap, row_rect.center().y - thumb_h * 0.5),
+        egui::pos2(
+            index_rect.right() + index_gap,
+            row_rect.center().y - thumb_h * 0.5,
+        ),
         egui::vec2(thumb_w, thumb_h),
     );
     let click_sense = if can_play {
@@ -1911,7 +1914,10 @@ fn draw_remote_playlist_row(
     let text_left = thumb_rect.right() + text_gap;
     let text_rect = egui::Rect::from_min_max(
         egui::pos2(text_left, row_rect.top() + 4.0),
-        egui::pos2((tools_left - text_gap).max(text_left + 20.0), row_rect.bottom() - 4.0),
+        egui::pos2(
+            (tools_left - text_gap).max(text_left + 20.0),
+            row_rect.bottom() - 4.0,
+        ),
     );
     let text_resp = ui.interact(
         text_rect,

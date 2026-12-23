@@ -2408,7 +2408,10 @@ fn draw_playlist_video_row(
     let drag_resp = ui.interact(drag_rect, drag_id, Sense::drag());
 
     let thumb_rect = Rect::from_min_size(
-        egui::pos2(drag_rect.right() + drag_gap, row_rect.center().y - thumb_h * 0.5),
+        egui::pos2(
+            drag_rect.right() + drag_gap,
+            row_rect.center().y - thumb_h * 0.5,
+        ),
         vec2(thumb_w, thumb_h),
     );
     let thumb_resp = ui.interact(
@@ -2421,7 +2424,10 @@ fn draw_playlist_video_row(
     let text_left = thumb_rect.right() + text_gap;
     let text_rect = Rect::from_min_max(
         egui::pos2(text_left, row_rect.top() + 4.0),
-        egui::pos2((tools_left - text_gap).max(text_left + 20.0), row_rect.bottom() - 4.0),
+        egui::pos2(
+            (tools_left - text_gap).max(text_left + 20.0),
+            row_rect.bottom() - 4.0,
+        ),
     );
     let text_resp = ui.interact(
         text_rect,
@@ -4457,9 +4463,18 @@ mod playlist_tests {
         assert_eq!(design::PLAYLIST_DETAIL_ROW_TITLE_SIZE, 16.0);
         assert_eq!(design::PLAYLIST_DETAIL_ROW_META_SIZE, 13.0);
         assert_eq!(design::PLAYLIST_DETAIL_ROW_TEXT_GAP, 16.0);
-        assert_eq!(design::playlist_detail_row_metrics(900.0), (124.0, 192.0, 108.0));
-        assert_eq!(design::playlist_detail_row_metrics(600.0), (106.0, 160.0, 90.0));
-        assert_eq!(design::playlist_detail_row_metrics(599.0), (80.0, 112.0, 63.0));
+        assert_eq!(
+            design::playlist_detail_row_metrics(900.0),
+            (124.0, 192.0, 108.0)
+        );
+        assert_eq!(
+            design::playlist_detail_row_metrics(600.0),
+            (106.0, 160.0, 90.0)
+        );
+        assert_eq!(
+            design::playlist_detail_row_metrics(599.0),
+            (80.0, 112.0, 63.0)
+        );
     }
 
     #[test]
