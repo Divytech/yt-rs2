@@ -103,7 +103,6 @@ pub const PLAYLIST_MENU_RADIUS: f32 = 11.0;
 pub const PLAYLIST_DIALOG_W: f32 = 410.0;
 pub const PLAYLIST_DIALOG_RADIUS: f32 = 14.0;
 
-
 pub fn install(ctx: &egui::Context, scheme: Scheme, reduced_motion: bool) {
     ctx.set_theme(match scheme {
         Scheme::System => egui::ThemePreference::System,
