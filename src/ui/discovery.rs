@@ -5650,6 +5650,7 @@ pub fn queue_page(
                             super::design::PLAYLIST_COVER_RADIUS,
                         );
                         if !entry.duration.is_empty() {
+                            let p = ui.painter();
                             let badge_font = egui::FontId::proportional(10.5);
                             let bg_galley = p.layout_no_wrap(
                                 entry.duration.clone(),
@@ -5681,6 +5682,7 @@ pub fn queue_page(
                             );
                         }
                     } else {
+                        let p = ui.painter();
                         p.rect_filled(
                             thumb_rect,
                             thumb_rad,
@@ -5704,6 +5706,7 @@ pub fn queue_page(
                             pal.cover_empty_icon,
                         );
                     }
+                    let p = ui.painter();
 
                     // Status + 2-line title + 1-line metadata.
                     let status_h = if is_active || entry.unavailable {
@@ -7645,7 +7648,7 @@ mod fp45d5_tests {
             ..Default::default()
         };
         ctx.run_ui(input, |ui| {
-            egui::CentralPanel::default().show_inside(ui, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 queue_page(ui, props, thumbs, acts);
             });
         })
