@@ -1027,3 +1027,23 @@ VERDICT: PASS
 - **Pending verification:** Interactive Windows visual/runtime verification of Parts C & D remains **PENDING** user manual testing. Pre-existing `remove_queued` quirk (`src/app/library.rs:1100–1112`) and unrelated priority bug `WIN-FP4.5D6-001` remain open.
 
 **VERDICT: PASS** (Windows CI run `51322424229` green: audit, fmt, locked check, Clippy 0 warnings, 268/268 tests, release build, `--version` smoke, and artifact upload; interactive Windows manual testing **PENDING**).
+
+### Playlist detail video row sizing and hover backdrop removal (2026-12-23)
+- **Base HEAD:** `3d88ceb83d5c6ee7049ef9f3a9ce6b5292b3cf75` (online playlist cover scrim fix; Windows CI run `51327046394` = `success`).
+- **Commits pushed (`Divytech/yt-rs2`, `main`):**
+  - `ac58d2650ba627d32a8822661ae5bd9f3b572ce8` (initial implementation; CI `51333673141` failed on `cargo fmt --check`)
+  - `ee1eea94c61f26d4d5d410e7843970a6b1d12199` (`rustfmt` wrapping; CI `51334139881` passed fmt/check, failed Clippy `-D warnings` on unused `PlaylistPalette::surface_hover`)
+  - `ad5e262463e613fc27ac50c6dcc1753f9acbf295` (removed unused `PlaylistPalette::surface_hover`; **CI 100% green**)
+- **Changed code files (3):**
+  - `src/ui/design.rs`: added `PLAYLIST_DETAIL_ROW_TITLE_SIZE` (`16.0`), `PLAYLIST_DETAIL_ROW_META_SIZE` (`13.0`), `PLAYLIST_DETAIL_ROW_TEXT_GAP` (`16.0`), and `playlist_detail_row_metrics(avail_w)` (`>= 900px` → `124px` row / `192×108px` thumb; `600–899px` → `106px` row / `160×90px` thumb; `< 600px` → `80px` row / `112×63px` thumb) without modifying shared `PLAYLIST_*` constants used by queue and summary panels.
+  - `src/ui/discovery.rs`: updated `draw_remote_playlist_row` to use `playlist_detail_row_metrics`, `10px` thumbnail radius, `16px` thumb-to-text gap, `16px`/`13px` fonts, vertical text block centering, and removed row hover backdrop; zeroed `item_spacing.y` around the row loop in `draw_remote_playlist_videos_pane` so allocated height plus `3px` gap match rendered height; updated `fp45d6b_online_playlist_summary_width_and_actions_match_spec` (`160×90` at `1240px` viewport + all breakpoint assertions).
+  - `src/ui/library_views.rs`: updated `draw_playlist_video_row` to match the same sizing/fonts/spacing/vertical centering and removed row hover backdrop (keeping `hovered` for index→grip swap and `is_drop_target` for drag-and-drop) plus dead `PlaylistPalette::surface_hover`; zeroed `item_spacing.y` around the row loop in `draw_playlist_videos_pane`; updated `playlist_layout_tokens_and_responsive_helpers_match_spec` and `playlist_detail_renders_summary_rows_and_preserves_pagination` (`192×108` at `1280px` viewport).
+- **Windows CI verification (run `51334919255`, commit `ad5e262463e613fc27ac50c6dcc1753f9acbf295`):**
+  - `Dependency & License Policy Audit` (`158591257439`): **success**
+  - `Build, Lint & Test (Windows x64)` (`158591258161`): **success** (`cargo fmt --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings` with **0 warnings**)
+  - Tests: **`268 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.65s`**
+  - `--version` smoke: **`yt-rs 0.1.0 (alpha, commit ad5e262463e6, release, x86_64-pc-windows-msvc)`**
+  - Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (ID `17664356265`, `7,371,461` bytes, SHA-256 `cb48c919a3ba374df184c9626b74254613a1562c4b7f965ed962191eb9af233c2`, `https://github.com/Divytech/yt-rs2/actions/runs/51334919255/artifacts/17664356265`)
+- **Pending verification:** Interactive Windows visual check across `< 600px`, `600–899px`, and `>= 900px` list widths remains **PENDING**.
+
+**VERDICT: PASS** (Windows CI run `51334919255` green; interactive Windows visual verification **PENDING**).
