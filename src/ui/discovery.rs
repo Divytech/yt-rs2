@@ -4440,8 +4440,8 @@ fn draw_channel_playlist_card(
     );
 
     if ui.is_rect_visible(card_rect) {
-        let p = ui.painter();
         if hover_t > 0.01 {
+            let p = ui.painter();
             let rad = egui::CornerRadius::same(super::design::PLAYLIST_CARD_RADIUS as u8);
             p.rect_filled(card_rect, rad, pal.surface_hover.gamma_multiply(hover_t));
             p.rect_stroke(
@@ -4464,6 +4464,7 @@ fn draw_channel_playlist_card(
             thumbs,
             pal,
         );
+        let p = ui.painter();
 
         let mut title_job = egui::text::LayoutJob::single_section(
             link.title.clone(),
