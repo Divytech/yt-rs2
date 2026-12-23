@@ -2406,7 +2406,7 @@ fn remote_playlist_page(
                         );
                         ui.add_space(28.0);
                     });
-                    *scroll_y = out.state.offset.y;
+                    *scroll_y = out.state.offset().y;
                 },
             );
         });
@@ -2455,7 +2455,7 @@ fn remote_playlist_page(
                     );
                 });
         });
-        *scroll_y = out.state.offset.y;
+        *scroll_y = out.state.offset().y;
     }
 
     if let Some(menu) = open_menu {
