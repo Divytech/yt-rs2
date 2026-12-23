@@ -79,6 +79,30 @@ pub const COMMUNITY_GAP: f32 = 14.0;
 pub const COMMUNITY_AVATAR: f32 = 36.0;
 pub const CHANNEL_APPEAR_SECS: f32 = 0.18;
 pub const MENU_BORDER: Color32 = Color32::from_rgb(0x46, 0x51, 0x5D);
+/// FP4.5D.6 local playlist redesign tokens (logical pixels / seconds).
+pub const PLAYLIST_CARD_RADIUS: f32 = 12.0;
+pub const PLAYLIST_COVER_RADIUS: f32 = 10.0;
+pub const PLAYLIST_CARD_MIN_W: f32 = 225.0;
+pub const PLAYLIST_CARD_COL_GAP: f32 = 16.0;
+pub const PLAYLIST_CARD_ROW_GAP: f32 = 22.0;
+pub const PLAYLIST_DETAIL_BREAKPOINT: f32 = 850.0;
+pub const PLAYLIST_SUMMARY_MIN_W: f32 = 238.0;
+pub const PLAYLIST_SUMMARY_MAX_W: f32 = 300.0;
+pub const PLAYLIST_SUMMARY_RADIUS: f32 = 13.0;
+pub const PLAYLIST_ROW_MIN_H: f32 = 80.0;
+pub const PLAYLIST_ROW_THUMB_W: f32 = 112.0;
+pub const PLAYLIST_ROW_THUMB_H: f32 = 63.0;
+pub const PLAYLIST_ROW_RADIUS: f32 = 10.0;
+pub const PLAYLIST_BUTTON_H: f32 = 36.0;
+pub const PLAYLIST_ICON_BTN: f32 = 32.0;
+pub const PLAYLIST_TITLE_SIZE: f32 = 14.0;
+pub const PLAYLIST_META_SIZE: f32 = 12.0;
+pub const PLAYLIST_APPEAR_SECS: f32 = 0.18;
+pub const PLAYLIST_MENU_W: f32 = 232.0;
+pub const PLAYLIST_MENU_RADIUS: f32 = 11.0;
+pub const PLAYLIST_DIALOG_W: f32 = 410.0;
+pub const PLAYLIST_DIALOG_RADIUS: f32 = 14.0;
+
 
 pub fn install(ctx: &egui::Context, scheme: Scheme, reduced_motion: bool) {
     ctx.set_theme(match scheme {

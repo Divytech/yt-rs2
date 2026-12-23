@@ -805,7 +805,14 @@ pub fn list_collections(
 ) -> Result<Vec<CollectionSummary>, AppError> {
     let mut stmt = conn
         .prepare(
-            "SELECT c.id, c.kind, c.name, COUNT(i.id), c.updated_at
+            "SELECT c.id, c.kind, c.name, COUNT(i.id), c.updated_at,
+                    COALESCE((
+                        SELECT ci.thumb_url
+                        FROM collection_items ci
+                        WHERE ci.collection_id = c.id AND ci.thumb_url <> ''
+                        ORDER BY ci.position ASC, ci.id ASC
+                        LIMIT 1
+                    ), '')
              FROM collections c
              LEFT JOIN collection_items i ON i.collection_id = c.id
              WHERE c.profile_id = ?1
@@ -826,6 +833,7 @@ pub fn list_collections(
             name: r.get(2)?,
             item_count: usize::try_from(cnt.max(0)).unwrap_or(0),
             updated_at: r.get(4)?,
+            cover_thumb_url: r.get(5)?,
         })
     })
     .map_err(|e| map_err("query list_collections", e))?

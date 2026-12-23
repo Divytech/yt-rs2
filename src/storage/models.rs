@@ -578,6 +578,8 @@ pub struct CollectionSummary {
     pub name: String,
     pub item_count: usize,
     pub updated_at: i64,
+    #[serde(default)]
+    pub cover_thumb_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
