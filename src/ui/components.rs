@@ -3350,17 +3350,16 @@ mod fp45d3_tests {
                 },
             );
             o.textures_delta.clear();
-            o
+            scroll_y
         };
 
         let mut acts = Vec::new();
         // Far from bottom: no auto-load triggered.
-        let _ = run_p(1.0, &entries, Some(400.0), Some("tok_a"), &mut acts);
+        let saved_scroll = run_p(1.0, &entries, Some(400.0), Some("tok_a"), &mut acts);
         assert!(
             acts.is_empty(),
             "far from bottom must not trigger LoadMoreBrowse: {acts:?}"
         );
-        let saved_scroll = scroll_y;
         assert!(
             saved_scroll > 300.0,
             "expected scrolled offset, got {saved_scroll}"
@@ -3377,10 +3376,10 @@ mod fp45d3_tests {
                 ..Default::default()
             }));
         }
-        let _ = run_p(2.0, &entries, None, Some("tok_b"), &mut acts);
+        let after_append = run_p(2.0, &entries, None, Some("tok_b"), &mut acts);
         assert!(
-            (scroll_y - saved_scroll).abs() < 1.0,
-            "append reset scroll: before={saved_scroll} after={scroll_y}"
+            (after_append - saved_scroll).abs() < 1.0,
+            "append reset scroll: before={saved_scroll} after={after_append}"
         );
 
         // Scrolling near the bottom (within 420px) triggers auto-load.
