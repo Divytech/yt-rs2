@@ -961,3 +961,17 @@ VERDICT: PASS
 - **User manual verification (2026-12-22):** User manually tested `dist/windows-fp45d5-channel-page-fix3/yt-rs.exe` on Windows and marked FP4.5D.5 (including all selective channel-page fix passes) **PASS**. Uncommitted/unpushed pending approval.
 
 **VERDICT: PASS** (local Windows `fmt`, locked Clippy, 261/261 unit tests, `--version` smoke, staged release EXE, and user manual verification passed).
+
+### FP4.5D.6 local playlists — build/test fixes & Windows release staging (2026-12-23)
+- **Base HEAD:** `a0183fdcab302ae6a356db6d3bb2d7927a4cad1c` (`fix(test): use PlatformCapabilities::detect() in playlist_tests`). Zero dependency or `Cargo.toml`/`Cargo.lock` changes; uncommitted/unpushed pending approval.
+- **Fixes in `src/ui/library_views.rs` (+17/-5):**
+  1. `draw_playlist_icon_btn` (`id_salt`): added `+ std::fmt::Debug` bound required by `egui 0.37.0` `AsIdSalt`.
+  2. `draw_playlist_dialog`: removed redundant initial `mut` assignment (`let mut submit_label = "Save";` → `let submit_label;`) to fix `unused_assignments`.
+  3. Added `#[allow(clippy::too_many_arguments)]` on `draw_playlist_btn`, `draw_playlist_icon_btn`, and `draw_playlist_cover`.
+  4. `playlist_layout_tokens_and_responsive_helpers_match_spec`: changed exact float check `playlist_summary_width(920.0) == 248.4` (`248.40001` in `f32`) to `(playlist_summary_width(920.0) - 248.4).abs() < 0.01`.
+  5. `playlist_grid_renders_menu_with_rgba_8_8_8_240_and_gates_delete_behind_confirm`: added a hidden `egui::Area` first-frame sizing pass before asserting the visible popup/dialog `RGBA(8, 8, 8, 240)` fill, and moved `textures_delta.clear()` immediately after each `ctx.run_ui(...)` so panics cannot abort with `epaint::textures::TexturesDelta` double-panic (`0xc0000409`).
+- **Verification gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`7.71s`); `cargo test --locked` **`264 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`2.66s`); `cargo build --release --locked` passed (`4m 27s`); `--version` smoke printed `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (cached `build.rs` commit metadata — `build.rs` omits `rerun-if-changed=.git/HEAD`).
+- **Staged artifact:** `dist/windows-fp45d6-local-playlists/yt-rs.exe` (`17,274,880` B, SHA-256 `F8DE96DE844E8C62C0C687CE5100080C2AB0855AF22F9E5481A2A7FEF547EF98`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Pending verification:** Live Windows UI/runtime verification of FP4.5D.6 local playlists remains **PENDING** user manual testing.
+
+**VERDICT: PASS** (local Windows `fmt`, locked Clippy, 264/264 unit tests, `--version` smoke, and staged release EXE passed; manual testing **PENDING**).

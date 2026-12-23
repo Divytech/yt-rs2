@@ -842,3 +842,17 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **User manual verification (2026-12-22):** User manually tested [dist/windows-fp45d5-channel-page-fix3/yt-rs.exe](dist/windows-fp45d5-channel-page-fix3/yt-rs.exe) on Windows and marked FP4.5D.5 (including all selective channel-page fixes) **PASS**. Uncommitted/unpushed pending approval.
 
 **VERDICT: PASS** (local Windows gates, `--version` smoke, staged release EXE, and user manual verification passed).
+
+### FP4.5D.6 local playlists build/test fixes & staged EXE (2026-12-23)
+- **Base HEAD:** `a0183fdcab302ae6a356db6d3bb2d7927a4cad1c` (`fix(test): use PlatformCapabilities::detect() in playlist_tests`). Uncommitted/unpushed pending approval.
+- **Changed file (1):** `src/ui/library_views.rs` (+17/-5):
+  - Added `+ std::fmt::Debug` to `draw_playlist_icon_btn`'s `id_salt` (`egui 0.37.0` `AsIdSalt`).
+  - Fixed `unused_assignments` on `submit_label` in `draw_playlist_dialog`.
+  - Added `#[allow(clippy::too_many_arguments)]` on `draw_playlist_btn`, `draw_playlist_icon_btn`, and `draw_playlist_cover`.
+  - Fixed `f32` precision check in `playlist_layout_tokens_and_responsive_helpers_match_spec` (`playlist_summary_width(920.0)` ≈ `248.4` within `0.01`).
+  - Fixed `playlist_grid_renders_menu_with_rgba_8_8_8_240_and_gates_delete_behind_confirm` by running a hidden first-frame `egui::Area` sizing pass for both the menu and Delete dialog and clearing `textures_delta` immediately after every `ctx.run_ui(...)`.
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`7.71s`); `cargo test --locked` **`264 passed; 0 failed; 0 ignored`** (`2.66s`); `cargo build --release --locked` passed (`4m 27s`); `--version` smoke printed `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (cached `build.rs` metadata).
+- **Staged EXE:** [dist/windows-fp45d6-local-playlists/yt-rs.exe](dist/windows-fp45d6-local-playlists/yt-rs.exe) (`17,274,880` B, SHA-256 `F8DE96DE844E8C62C0C687CE5100080C2AB0855AF22F9E5481A2A7FEF547EF98`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Pending manual verification:** Live UI/runtime verification of FP4.5D.6 local playlists (grid, detail view, context menu, create/rename/delete confirmation dialogs, drag/reorder, CSV export) is **PENDING** user manual testing.
+
+**VERDICT: PASS** (local Windows gates, `--version` smoke, and staged release EXE passed; manual testing **PENDING**).

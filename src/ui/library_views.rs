@@ -1049,6 +1049,7 @@ fn playlist_appear(ui: &Ui, page_key: i64) -> f32 {
     design::ease_out_cubic(t)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_playlist_btn(
     ui: &mut Ui,
     label: &str,
@@ -1161,9 +1162,10 @@ fn draw_playlist_btn(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_playlist_icon_btn(
     ui: &mut Ui,
-    id_salt: impl std::hash::Hash,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
     glyph: PlGlyph,
     tooltip: &str,
     size: f32,
@@ -1355,6 +1357,7 @@ fn paint_pl_glyph(p: &egui::Painter, glyph: PlGlyph, c: Pos2, sz: f32, col: Colo
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_playlist_cover(
     ui: &mut Ui,
     thumbs: &mut ThumbCache,
@@ -3188,7 +3191,7 @@ fn draw_playlist_dialog(
                     ui.add_space(10.0);
 
                     let mut submitted = false;
-                    let mut submit_label = "Save";
+                    let submit_label;
                     let mut submit_danger = false;
 
                     match &mut dlg.kind {
@@ -4468,7 +4471,7 @@ mod playlist_tests {
             Color32::from_rgba_unmultiplied(8, 8, 8, 240)
         );
         assert_eq!(playlist_summary_width(1280.0), 300.0);
-        assert_eq!(playlist_summary_width(920.0), 248.4);
+        assert!((playlist_summary_width(920.0) - 248.4).abs() < 0.01);
         assert_eq!(playlist_summary_width(600.0), 238.0);
         let (cols_wide, _) = playlist_grid_columns(1200.0);
         assert!(cols_wide >= 4);
@@ -4532,9 +4535,15 @@ mod playlist_tests {
             )),
             ..Default::default()
         };
+        // egui::Area runs a hidden sizing pass on the first frame an area appears.
+        let mut sizing = ctx.run_ui(raw.clone(), |ui| {
+            library_page(ui, &props, &mut form, &card_ctx, &mut thumbs, &mut acts);
+        });
+        sizing.textures_delta.clear();
         let mut out = ctx.run_ui(raw.clone(), |ui| {
             library_page(ui, &props, &mut form, &card_ctx, &mut thumbs, &mut acts);
         });
+        out.textures_delta.clear();
         assert!(
             out.shapes
                 .iter()
@@ -4547,7 +4556,6 @@ mod playlist_tests {
                 .any(|a| matches!(a, UiAction::DeletePlaylist(_))),
             "delete must not fire without confirmation"
         );
-        out.textures_delta.clear();
 
         // Pre-open the Delete confirmation dialog and verify RGBA(8,8,8,240) modal & no auto-delete.
         ctx.data_mut(|d| {
@@ -4571,9 +4579,14 @@ mod playlist_tests {
             );
         });
         acts.clear();
+        let mut sizing2 = ctx.run_ui(raw.clone(), |ui| {
+            library_page(ui, &props, &mut form, &card_ctx, &mut thumbs, &mut acts);
+        });
+        sizing2.textures_delta.clear();
         let mut out2 = ctx.run_ui(raw, |ui| {
             library_page(ui, &props, &mut form, &card_ctx, &mut thumbs, &mut acts);
         });
+        out2.textures_delta.clear();
         assert!(
             out2.shapes
                 .iter()
@@ -4586,7 +4599,6 @@ mod playlist_tests {
                 .any(|a| matches!(a, UiAction::DeletePlaylist(_))),
             "delete must wait for explicit confirm click"
         );
-        out2.textures_delta.clear();
     }
 
     #[test]
