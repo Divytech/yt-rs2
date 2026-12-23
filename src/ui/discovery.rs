@@ -7751,7 +7751,7 @@ mod fp45d5_tests {
             "clicking channel playlist card must route to RemoteTarget::Playlist"
         );
 
-        let menu_id = channel_playlist_menu_id("UC123456789");
+        let menu_id = channel_playlist_menu_id(&channel_state_key(&target));
         ctx.data_mut(|d| {
             d.insert_temp(
                 menu_id,
