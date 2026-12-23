@@ -1047,3 +1047,19 @@ VERDICT: PASS
 - **Pending verification:** Interactive Windows visual check across `< 600px`, `600–899px`, and `>= 900px` list widths remains **PENDING**.
 
 **VERDICT: PASS** (Windows CI run `51334919255` green; interactive Windows visual verification **PENDING**).
+
+### Playlist detail row overlap fix (2026-12-23)
+- **Root cause (from user screenshot `image_3d85fe44.png`, `1242×792`):** `draw_remote_playlist_row` (`src/ui/discovery.rs`) and `draw_playlist_video_row` (`src/ui/library_views.rs`) placed their centered 32px action button bar via `ui.scope_builder(UiBuilder::new().max_rect(...))`. In `egui 0.37`, `scope_builder` rewinds the parent cursor's `y` back to `more_rect.bottom()` (`center + 16`), collapsing row stride from `106 + 3 = 109px` to `16 + 3 + 53 = 72px` so 90px-tall thumbnails overlapped by 18px (exact match to measured screenshot centers `252, 324, 396, 468, 540, 612, 684, 756`).
+- **Commit pushed (`Divytech/yt-rs2`, `main`):** `139d702dadfec2b88b5a19e44dff1e1df09a1fa6`
+- **Changed code files (2):**
+  - `src/ui/discovery.rs`: replaced `ui.scope_builder` with `ui.new_child` for the `•••` button in `draw_remote_playlist_row`; updated `fp45d6b_online_playlist_summary_width_and_actions_match_spec` to assert two `160×90px` thumbnails with `109px` (`106 + 3`) vertical stride.
+  - `src/ui/library_views.rs`: replaced `ui.scope_builder` with `ui.new_child` for the right-aligned row tools bar in `draw_playlist_video_row`; added a second item in `playlist_detail_renders_summary_rows_and_preserves_pagination` to assert two `192×108px` thumbnails with `127px` (`124 + 3`) vertical stride.
+- **Windows CI verification (run `51337607460`, commit `139d702dadfec2b88b5a19e44dff1e1df09a1fa6`):**
+  - `Dependency & License Policy Audit` (`158600419398`): **success**
+  - `Build, Lint & Test (Windows x64)` (`158600419995`): **success** (`cargo fmt --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`)
+  - Tests: **`268 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.19s`** (both stride regression tests passed)
+  - `--version` smoke: **`yt-rs 0.1.0 (alpha, commit 139d702dadfe, release, x86_64-pc-windows-msvc)`**
+  - Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (ID `17665262103`, `7,371,174` bytes, SHA-256 `f0e2467dc1e6b6c455666e0fd188ca824a16c5ed76b52cddbb0e01d8dc47c074`, `https://github.com/Divytech/yt-rs2/actions/runs/51337607460/artifacts/17665262103`)
+- **Pending verification:** Interactive Windows visual check of the new artifact remains **PENDING**.
+
+**VERDICT: PASS** (Windows CI run `51337607460` green; interactive Windows visual check **PENDING**).
