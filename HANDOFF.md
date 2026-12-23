@@ -856,3 +856,36 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **User manual verification (2026-12-23):** User manually tested [dist/windows-fp45d6-local-playlists/yt-rs.exe](dist/windows-fp45d6-local-playlists/yt-rs.exe) on Windows and marked FP4.5D.6 local playlists **PASS**. Priority follow-up logged in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) (`WIN-FP4.5D6-001`): `Add to playlist` from the `•••` (3-dot) menu is not working. Uncommitted/unpushed pending approval.
 
 **VERDICT: PASS** (local Windows gates, `--version` smoke, staged release EXE, and user manual verification passed; priority bug `WIN-FP4.5D6-001` logged for follow-up).
+
+## FP4.5D.6 Part B handoff — Online playlist detail redesign (2026-12-23)
+
+- **Commit (`Divytech/yt-rs2`, `main`):** `c3ff285d2884c36fe5e78b8f8360df8b71410efb` (base Part A: `9c73198b44c0517da05bc147100b06b1c9ce021f`; supersedes `9c1f9196` and `79ebcfa9`).
+- **Changed code file (1):** `src/ui/discovery.rs` (`RemoteTarget::Playlist` branch in `remote_page` → `remote_playlist_page` + private helpers, 2 new tests replacing `fp45d5_playlist_page_keeps_legacy_layout`).
+- **Untouched by strict scope:** `channel_page`, Part A local playlists (`src/ui/library_views.rs`, `src/storage/*`), `src/ui/design.rs`, `src/api/*`, `src/app/*`, Search, queue UI, playback behavior. Automatic pagination deferred to D.6B. Part C **not started**. Unrelated priority bug `WIN-FP4.5D6-001` remains open.
+- **Windows CI (`51298716432`):** **ALL GREEN** — `Dependency & License Policy Audit` success; `Verify formatting` passed; `Check all targets (--locked)` passed; `Clippy (-D warnings)` 0 warnings; `cargo test --locked` **`265 passed; 0 failed; 0 ignored`** (`10.91s`, including both `fp45d6b_` tests); release `--version` smoke `yt-rs 0.1.0 (alpha, commit c3ff285d2884, release, x86_64-pc-windows-msvc)`.
+- **CI artifact:** `yt-rs-windows-x64-ci-unsigned.zip` (ID `17647973020`, `7,315,691` bytes, SHA-256 `e720ba1ea4eb138acf577a7347e6b17310af902af7b4916078a24d524c2d33c0`, `https://github.com/Divytech/yt-rs2/actions/runs/51298716432/artifacts/17647973020`).
+- **Windows manual-verification checklist (stage `yt-rs.exe` next to pinned `libmpv-2.dll`):**
+  1. Wide (`>= 850px`): confirm summary panel width stays within `238–300px` with an independently scrollable video list; resize across `< 850px` and `< 620px` to verify single-scroll responsive stacking.
+  2. Thumbnails & rows: verify `112×63px` rounded thumbnails (`80×45px` narrow), duration/`LIVE` badge, 1-based read-only indices, 2-line title / 1-line metadata truncation, and clicking cover or title plays from that item.
+  3. Metadata honesty: confirm only real title, owner (`page.byline`), privacy (`page.privacy`), and video count (`+` when more pages exist) render, with missing fields omitted cleanly.
+  4. Actions: verify `Play all`, `Shuffle`, `Add to queue`, `Save locally`, and `Open in browser` work from both the summary panel and its `•••` menu.
+  5. Unavailable rows & pagination: verify unavailable videos show `Unavailable` status with play disabled, and manual `Load More` loads additional items cleanly.
+  6. Menus & themes: verify summary and row `•••` menus use `RGBA(8, 8, 8, 240)` with `150ms` entrance animation, Escape/outside-click close, screen clamping, reduced-motion instant reveal, and clean contrast across Light/Dark/Black themes.
+
+**VERDICT: PASS** (Windows CI run `51298716432` green, 265/265 tests, artifact uploaded; interactive Windows manual testing **PENDING**).
+
+## FP4.5D.6 Parts C & D handoff — Channel playlist cards and playback queue redesign (2026-12-23)
+
+- **Commit (`Divytech/yt-rs2`, `main`):** `bba91272bbf6c9ccc2609f31e8766c30318fc57c` (base Part B: `c3ff285d2884c36fe5e78b8f8360df8b71410efb`; supersedes `5caa4244`, `0251b429`, `e4ade3c1`).
+- **Changed code files (3):** `src/api/discovery.rs` (optional `DiscoveryLink` metadata parsing + 1 test), `src/api/mod.rs` (re-export `DiscoveryLink`), `src/ui/discovery.rs` (Part C `channel_playlist_grid` in `channel_page` + Part D `queue_page` redesign + 2 tests).
+- **Untouched by strict scope:** Parts A & B designs (`src/ui/library_views.rs`, `remote_playlist_page`), channel banner/avatar/tabs/subscribe/community posts, Home/Search/Watch/mini-player/PiP/navigation, playback engine, and queue semantics (`src/app/library.rs`). Unrelated priority bug `WIN-FP4.5D6-001` remains open.
+- **Windows CI (`51322424229`):** **ALL GREEN** — `Dependency & License Policy Audit` success; `cargo fmt --check` passed; `cargo check --locked --all-targets` passed; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings; `cargo test --locked` **`268 passed; 0 failed; 0 ignored`** (`11.37s`, all 3 new tests passed); release build `2m 50s`; `--version` smoke `yt-rs 0.1.0 (alpha, commit bba91272bbf6, release, x86_64-pc-windows-msvc)`.
+- **CI artifact:** `yt-rs-windows-x64-ci-unsigned.zip` (ID `17658805810`, `7,370,901` bytes, SHA-256 `d4a184a0cc76656e0e8bd7fc5b06d8ee39fa87353b2d61b387535243db4b0377`, `https://github.com/Divytech/yt-rs2/actions/runs/51322424229/artifacts/17658805810`).
+- **Windows manual-verification checklist (stage `yt-rs.exe` next to pinned `libmpv-2.dll`):**
+  1. **Channel playlists (Part C):** open a channel's Playlists tab; confirm responsive 16:9 stacked thumbnail cards (`12px` card radius, `140ms` hover), real-only title/owner/video count (missing fields omitted cleanly), `•••` menu (`RGBA(8, 8, 8, 240)`, `150ms`), clicking a card opens the redesigned Part B online playlist page, and scrolling loads continuation pages cleanly.
+  2. **Queue layout (Part D):** confirm horizontal rows with `112×63px` thumbnails (`96×54px` narrow `< 850px`), `80px` min desktop row height, `32×32px` icon buttons, `14px` 2-line title, `12px` metadata, and current item highlighted with subtle background + **3px `#FF0033` left indicator**.
+  3. **Queue controls & reordering:** test drag-and-drop (and `Alt+Up`/`Alt+Down`), up/down buttons, removal, row `•••` menu, `Previous`/`Next`, `Shuffle`, `Repeat`, `Autoplay queue`, all 4 `Autoplay policy` options (`RGBA(8, 8, 8, 240)`, `150ms`), `Persist queue`, and restart restoration; verify the current video identity stays highlighted after reordering.
+  4. **Clear confirmation & empty state:** click `Clear queue` and verify confirmation modal opens without clearing; test `Cancel`/Escape/`×`/backdrop close safely, then confirm clearing shows empty state and `Restore queue` when a saved queue exists.
+  5. **Themes & motion:** verify contrast and transitions across Light/Dark/Black themes and reduced-motion mode.
+
+**VERDICT: PASS** (Windows CI run `51322424229` green, 268/268 tests, artifact uploaded; interactive Windows manual testing **PENDING**).

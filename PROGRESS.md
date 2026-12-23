@@ -975,3 +975,55 @@ VERDICT: PASS
 - **User manual verification (2026-12-23):** User manually tested `dist/windows-fp45d6-local-playlists/yt-rs.exe` on Windows and marked FP4.5D.6 local playlists **PASS**. Priority follow-up logged in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) (`WIN-FP4.5D6-001`): `Add to playlist` from the `•••` (3-dot) menu is not working. Uncommitted/unpushed pending approval.
 
 **VERDICT: PASS** (local Windows `fmt`, locked Clippy, 264/264 unit tests, `--version` smoke, staged release EXE, and user manual verification passed; priority bug `WIN-FP4.5D6-001` logged for follow-up).
+
+### FP4.5D.6 Part B — online playlist detail redesign (2026-12-23)
+- **Base HEAD (Part A verified):** `9c73198b44c0517da05bc147100b06b1c9ce021f` (CI run `51294981194` = `success`). Confirmed Part A files (`src/storage/models.rs`, `src/storage/repo_library.rs`, `src/ui/design.rs`, `src/ui/library_views.rs`) and `src/ui/discovery.rs` matched `9c73198b` before editing.
+- **Commits pushed (`Divytech/yt-rs2`, `main`):** `9c1f9196ae034978c2348c8ec1205bd86dbbe00c` (initial Part B implementation; CI failed on private `State::offset` field) → `79ebcfa93962e369be0f892491e6d519e90cca65` (`offset().y`; CI failed on deprecated `State::offset` under Clippy `-D warnings`) → `c3ff285d2884c36fe5e78b8f8360df8b71410efb` (`clamped_offset().y`; **CI 100% green**).
+- **Strict scope (1 code file modified: `src/ui/discovery.rs`):**
+  - Dispatched `RemoteTarget::Playlist(playlist_id)` in `remote_page` to new `remote_playlist_page` and cohesive private helpers reusing existing `super::design::*` tokens (zero edits to `src/ui/design.rs`, `channel_page`, Part A local playlists, Search, queue UI, playback behavior, `src/api/*`, or `src/app/*`; automatic pagination deferred to D.6B; Part C not started).
+  - Wide (`>= 850px`) 2-column layout with `238–300px` summary panel (`(avail_w * 0.27).clamp(238.0, 300.0)`) + independently scrollable videos pane preserving scroll offset via `clamped_offset().y`; narrow (`< 850px`) single-scroll stacked layout (`180px` cover at `>= 620px`).
+  - Summary panel shows stacked 16:9 rounded cover (`page.artwork` → first playable video's thumbnail → empty placeholder), actual title, owner (`page.byline`), privacy (`page.privacy`), and video count only when available (`+` suffix when `continuation.is_some()`), plus interactive description in a bounded scroll area.
+  - Preserved all 5 actions on both the summary panel and its `•••` menu: `Play all`, `Add to queue`, `Shuffle`, `Save locally`, and `Open in browser`.
+  - Horizontal video rows: read-only 1-based index, `112×63px` (`80×45px` narrow) rounded thumbnail with duration/`LIVE` badge or honest unavailable/empty placeholder, `Unavailable` status handling with disabled play, 2-line title, 1-line metadata, click cover/title → `PlayRemotePlaylistFrom`, and row `•••` menu (`Play now`, `Add to queue`, `Play next`, `Open video`, `Open in browser`).
+  - Menus use `RGBA(8, 8, 8, 240)` (`design::shell_popup_bg()`), `150ms` entrance animation (`design::SHELL_POPUP_ANIM_SECS`), Escape/outside-click close, screen-clamped positioning, and reduced-motion support.
+  - Preserved manual `Load More` pagination (`UiAction::LoadMoreBrowse`) + spinner and collapsible `page.links` list.
+- **Tests (replaced obsolete `fp45d5_playlist_page_keeps_legacy_layout`):**
+  - `ui::discovery::fp45d5_tests::fp45d6b_online_playlist_summary_width_and_actions_match_spec`
+  - `ui::discovery::fp45d5_tests::fp45d6b_online_playlist_omits_missing_metadata_and_handles_unavailable_and_menu`
+- **Windows CI verification (run `51298716432`, commit `c3ff285d2884c36fe5e78b8f8360df8b71410efb`):**
+  - `Dependency & License Policy Audit`: **success**
+  - `Build, Lint & Test (Windows x64)`: **success** (`Verify formatting` passed, `Check all targets (--locked)` passed, `Clippy (-D warnings)` passed with **0 warnings**)
+  - `Unit & integration tests (--locked)`: **`265 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.91s`** (both new `fp45d6b_` tests passed)
+  - `Build release binary (--locked)` + `--version` smoke: **`yt-rs 0.1.0 (alpha, commit c3ff285d2884, release, x86_64-pc-windows-msvc)`**
+  - Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (ID `17647973020`, `7,315,691` bytes, SHA-256 `e720ba1ea4eb138acf577a7347e6b17310af902af7b4916078a24d524c2d33c0`, `https://github.com/Divytech/yt-rs2/actions/runs/51298716432/artifacts/17647973020`)
+- **Pending verification:** Interactive Windows visual/runtime verification of the CI artifact remains **PENDING** user manual testing. Unrelated priority bug `WIN-FP4.5D6-001` remains open.
+
+**VERDICT: PASS** (Windows CI run `51298716432` green: audit, fmt, locked check, Clippy 0 warnings, 265/265 tests, release build, `--version` smoke, and artifact upload; interactive Windows manual testing **PENDING**).
+
+### FP4.5D.6 Parts C & D — channel playlist cards and playback queue redesign (2026-12-23)
+- **Base HEAD (Part B verified):** `c3ff285d2884c36fe5e78b8f8360df8b71410efb` (CI run `51298716432` = `success`). Confirmed Parts A (`src/ui/library_views.rs`) and B (`remote_playlist_page` in `src/ui/discovery.rs`) were present and untouched.
+- **Commits pushed (`Divytech/yt-rs2`, `main`):**
+  - `5caa424468ab147fcb5f159bac36c6ae1bd47d85` (Parts C & D implementation + 3 tests; CI failed on `DiscoveryLink` visibility, `ui.painter()` borrow across `thumbs.paint`, deprecated `show_inside`)
+  - `0251b42943a6e4363ef372d890a5853755657ca9` (`pub use DiscoveryLink`, `show`, painter rebind in queue row; CI failed on `ui.painter()` borrow across `draw_rp_cover`)
+  - `e4ade3c1fbbe234bac9f698e1188676b4df1b1ab` (painter rebind in channel playlist card; fmt/check/Clippy 0 warnings passed, 267/268 tests passed — test used raw channel ID instead of `channel_state_key(&target)`)
+  - `bba91272bbf6c9ccc2609f31e8766c30318fc57c` (`channel_state_key(&target)` in test; **CI 100% green**)
+- **Changed code files (3):**
+  - `src/api/discovery.rs`: added optional `owner`, `video_count`, and `thumb_url` fields on `DiscoveryLink` and private metadata helpers (`pick_link_thumb`, `normalize_count_text`, `playlist_link_meta`, `lockup_link_meta`) populated strictly from existing renderer JSON (`playlistRenderer`, `gridPlaylistRenderer`, `compactPlaylistRenderer`, `compactRadioRenderer`, `lockupViewModel` playlist/mix) with `sanitize_image_url` filtering and zero extra network requests; added parser regression test.
+  - `src/api/mod.rs`: re-exported `DiscoveryLink`.
+  - `src/ui/discovery.rs`:
+    - **Part C (`channel_page`):** partitioned `page.links` so channel links stay in the existing collapsed header while playlist links render as responsive 16:9 stacked thumbnail cards (`channel_playlist_grid`, `draw_channel_playlist_card`, `12px` card radius, `10px` cover radius, `140ms` hover transition, `15px` title, `12px` count/owner metadata omitting missing fields, clicking cover/title emits `UiAction::OpenRemote(link.target.clone())`, `32×32` `•••` menu with `RGBA(8, 8, 8, 240)` and `150ms` entrance animation). Preserved channel banner, avatar, tabs, subscription controls, community posts, and continuation auto-load (`|| !page.links.is_empty()` / `|| !playlist_links.is_empty()`).
+    - **Part D (`queue_page`):** redesigned horizontal virtualized rows (`ScrollArea::show_rows`), `112×63px` thumbnails (`96×54px` compact), `80px` min desktop row height (`72px` compact), `32×32px` icon buttons, `14px` 2-line title, `12px` metadata, active row subtle selected background + **3px red `#FF0033` left indicator**, drag handle + identity-validated `QueueDrag` drop + `Alt+Up`/`Alt+Down`, up/down/remove/play-now controls, shuffle/repeat/prev/next, all 4 `AutoplayPolicy` options in an `RGBA(8, 8, 8, 240)` `150ms` menu, `Persist queue`, empty-state `Restore queue`, identity-checked row `•••` menu, and `Clear queue` confirmation modal (`RGBA(8, 8, 8, 240)`, `150ms`, Cancel/Escape/×/backdrop safe close). Reused existing `UiAction`s, `QueuePageProps`, `ThumbCache`, and `src/app/library.rs` queue semantics untouched.
+- **New regression tests (3):**
+  - `api::discovery::tests::parses_playlist_link_metadata_without_fabricating_missing_fields`
+  - `ui::discovery::fp45d5_tests::fp45d6c_channel_playlist_cards_display_metadata_and_route_to_playlist`
+  - `ui::discovery::fp45d5_tests::fp45d6d_queue_rows_active_bar_reorder_and_clear_confirmation`
+- **Windows CI verification (run `51322424229`, commit `bba91272bbf6c9ccc2609f31e8766c30318fc57c`):**
+  - `Dependency & License Policy Audit`: **success**
+  - `Build, Lint & Test (Windows x64)`: **success** (`cargo fmt --check` passed, `cargo check --locked --all-targets` passed, `cargo clippy --locked --all-targets -- -D warnings` passed with **0 warnings**)
+  - `Unit & integration tests (--locked)`: **`268 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.37s`** (all 3 new tests passed)
+  - `Build release binary (--locked)`: `Finished release profile [optimized] target(s) in 2m 50s`
+  - `--version` smoke: **`yt-rs 0.1.0 (alpha, commit bba91272bbf6, release, x86_64-pc-windows-msvc)`**
+  - Artifact: `yt-rs-windows-x64-ci-unsigned.zip` (ID `17658805810`, `7,370,901` bytes, SHA-256 `d4a184a0cc76656e0e8bd7fc5b06d8ee39fa87353b2d61b387535243db4b0377`, `https://github.com/Divytech/yt-rs2/actions/runs/51322424229/artifacts/17658805810`)
+- **Pending verification:** Interactive Windows visual/runtime verification of Parts C & D remains **PENDING** user manual testing. Pre-existing `remove_queued` quirk (`src/app/library.rs:1100–1112`) and unrelated priority bug `WIN-FP4.5D6-001` remain open.
+
+**VERDICT: PASS** (Windows CI run `51322424229` green: audit, fmt, locked check, Clippy 0 warnings, 268/268 tests, release build, `--version` smoke, and artifact upload; interactive Windows manual testing **PENDING**).

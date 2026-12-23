@@ -333,5 +333,21 @@ Unchanged open items in this pass: `WIN-FP4.5A-005` (mini-player clipping/contro
 | `WIN-FP4.5D6-001` | **High (Priority)** | **Open — reported during user manual verification (2026-12-23).** The `Add to playlist` option in the video `•••` (3-dot) menu is not working. Prioritize reproducing, diagnosing, and fixing in the next pass. |
 | Local playlists redesign runtime verification | Medium | **CLOSED — user manually verified PASS (2026-12-23) on `dist/windows-fp45d6-local-playlists/yt-rs.exe` (SHA-256 `F8DE96DE844E8C62C0C687CE5100080C2AB0855AF22F9E5481A2A7FEF547EF98`).** Tracked priority follow-up: `WIN-FP4.5D6-001` above. |
 
-Earlier open items are unchanged: WIN-FP4.2-002 (deferred), WIN-FP4.3-002/003,
+### FP4.5D.6 Part B online playlist detail status (2026-12-23)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| Online playlist detail Windows runtime verification | Medium | **PENDING user manual testing on CI run `51298716432` artifact (`yt-rs-windows-x64-ci-unsigned.zip`, ID `17647973020`, SHA-256 `e720ba1ea4eb138acf577a7347e6b17310af902af7b4916078a24d524c2d33c0`, commit `c3ff285d2884c36fe5e78b8f8360df8b71410efb`).** Verify: summary panel `238–300px` & responsive `< 850px` / `< 620px` stacking, `112×63px` rounded thumbnails (`80×45px` narrow), all 5 actions (`Play all`, `Shuffle`, `Add to queue`, `Save locally`, `Open in browser`), real-only metadata omission, unavailable video handling, manual `Load More` pagination, `RGBA(8, 8, 8, 240)` menus with `150ms` entrance / Escape & outside-click close, and Light/Dark/Black themes. Automated CI gates passed (audit, fmt, check, Clippy 0 warnings, `265/265` tests, release `--version` smoke). |
+| Automatic playlist pagination | Low | **Deferred to D.6B (by scope).** Part B preserves the existing manual `Load More` button (`UiAction::LoadMoreBrowse`). |
+| Parts C & D | — | **Implemented & CI green (see section below).** |
+
+### FP4.5D.6 Parts C & D channel playlists & playback queue status (2026-12-23)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| Channel playlist cards & queue Windows runtime verification | Medium | **PENDING user manual testing on CI run `51322424229` artifact (`yt-rs-windows-x64-ci-unsigned.zip`, ID `17658805810`, SHA-256 `d4a184a0cc76656e0e8bd7fc5b06d8ee39fa87353b2d61b387535243db4b0377`, commit `bba91272bbf6c9ccc2609f31e8766c30318fc57c`).** Automated CI gates passed (audit, fmt, locked check, Clippy 0 warnings, `268/268` tests, release `--version` smoke). Verify checklist in [HANDOFF.md](HANDOFF.md). |
+| Pre-existing `remove_queued` active-index shift (`src/app/library.rs:1100–1112`) | Low | **Observed, left untouched (no queue semantics changes allowed in Parts C & D).** Deleting the currently active queue entry runs `current.checked_sub(1)`, shifting `queue_idx` to the previous row instead of clearing it (`None`). `reorder_queue` (`src/app/library.rs:1080–1098`) correctly preserves active video identity. |
+
+Earlier open items are unchanged: `WIN-FP4.5D6-001` (priority), WIN-FP4.2-002 (deferred), WIN-FP4.3-002/003,
 WIN-FP4.4-001/002/003, and the release blockers in section 8.
+
