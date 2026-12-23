@@ -8,7 +8,7 @@ use std::sync::{Arc, RwLock};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha1::{Digest, Sha1};
 
-use crate::api::{VideoCard, WatchDetails};
+use crate::api::{SearchEntry, VideoCard, WatchDetails};
 use crate::error::AppError;
 use crate::platform;
 
@@ -34,6 +34,14 @@ pub struct CachedWatchMeta {
 #[derive(Debug, Clone)]
 pub struct CachedFeed {
     pub cards: Vec<VideoCard>,
+    pub is_stale: bool,
+}
+
+/// FP4.5D.6B.1: cached ordered search results (typed mixed entries), sharing the
+/// `feed_cache` table with the legacy video-only rows under `search:<hex>` keys.
+#[derive(Debug, Clone)]
+pub struct CachedSearch {
+    pub entries: Vec<SearchEntry>,
     pub is_stale: bool,
 }
 
@@ -670,6 +678,105 @@ pub fn load_feed_cache(
     }))
 }
 
+/// FP4.5D.6B.1: persists the ordered typed search entries under a `search:<hex>` key in the
+/// shared `feed_cache` table (same upsert/LRU trim as `store_feed_cache`).
+pub fn store_search_entries_cache(
+    conn: &Connection,
+    cache_key: &str,
+    entries: &[SearchEntry],
+    now: i64,
+) -> Result<(), AppError> {
+    if !is_public_cacheable_feed_key(cache_key) {
+        return Ok(());
+    }
+    let entries_json = serde_json::to_string(entries)
+        .map_err(|e| AppError::Storage(format!("serialize search cache: {e}")))?;
+    let expires_at = now.saturating_add(FEED_MAX_AGE_SECS);
+    conn.execute(
+        "INSERT INTO feed_cache(cache_key, cards_json, created_at, last_accessed, expires_at)
+         VALUES(?1, ?2, ?3, ?3, ?4)
+         ON CONFLICT(cache_key) DO UPDATE SET
+            cards_json = excluded.cards_json,
+            created_at = excluded.created_at,
+            last_accessed = excluded.last_accessed,
+            expires_at = excluded.expires_at",
+        params![cache_key, entries_json, now, expires_at],
+    )
+    .map_err(|e| AppError::Storage(format!("upsert search cache: {e}")))?;
+    conn.execute(
+        "DELETE FROM feed_cache WHERE cache_key IN (
+            SELECT cache_key FROM feed_cache
+            ORDER BY last_accessed DESC, created_at DESC
+            LIMIT -1 OFFSET ?1
+         )",
+        params![MAX_FEED_ENTRIES],
+    )
+    .map_err(|e| AppError::Storage(format!("trim search cache: {e}")))?;
+    Ok(())
+}
+
+/// FP4.5D.6B.1: loads ordered search entries. Rows written by the legacy video-only format
+/// are decoded gracefully and wrapped as `Video` entries (order preserved), so old caches
+/// stay usable; unparseable rows are dropped as cache misses.
+pub fn load_search_entries_cache(
+    conn: &Connection,
+    cache_key: &str,
+    now: i64,
+) -> Result<Option<CachedSearch>, AppError> {
+    if !is_public_cacheable_feed_key(cache_key) {
+        return Ok(None);
+    }
+    let row = conn
+        .query_row(
+            "SELECT cards_json, created_at, expires_at FROM feed_cache WHERE cache_key = ?1",
+            params![cache_key],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| AppError::Storage(format!("query search cache: {e}")))?;
+    let Some((json, created_at, expires_at)) = row else {
+        return Ok(None);
+    };
+    if expires_at <= now {
+        let _ = conn.execute(
+            "DELETE FROM feed_cache WHERE cache_key = ?1",
+            params![cache_key],
+        );
+        return Ok(None);
+    }
+    let entries = serde_json::from_str::<Vec<SearchEntry>>(&json)
+        .or_else(|_| {
+            serde_json::from_str::<Vec<VideoCard>>(&json).map(|cards| {
+                cards
+                    .into_iter()
+                    .map(SearchEntry::from_card)
+                    .collect::<Vec<_>>()
+            })
+        })
+        .ok();
+    let Some(entries) = entries else {
+        let _ = conn.execute(
+            "DELETE FROM feed_cache WHERE cache_key = ?1",
+            params![cache_key],
+        );
+        return Ok(None);
+    };
+    let _ = conn.execute(
+        "UPDATE feed_cache SET last_accessed = MAX(last_accessed, ?2) WHERE cache_key = ?1",
+        params![cache_key, now],
+    );
+    Ok(Some(CachedSearch {
+        entries,
+        is_stale: now.saturating_sub(created_at) > FEED_FRESH_SECS,
+    }))
+}
+
 pub fn clear_all_caches(
     conn: &mut Connection,
     paths: &StoragePaths,
@@ -929,6 +1036,81 @@ mod tests {
             load_feed_cache(&cache, "feed:music", 1100)
                 .unwrap()
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn search_entries_cache_round_trip_and_legacy_video_rows_stay_readable() {
+        use crate::api::{DiscoveryLink, RemoteTarget};
+
+        let dir = TestTempDir::new("search");
+        let paths = StoragePaths::for_root(dir.path());
+        paths.ensure_dirs().unwrap();
+        let cache = open_cache_db(&paths.cache_db_path()).unwrap();
+        let key = search_cache_key("rust lang", "All", None);
+
+        let video = VideoCard {
+            id: "aaaaaaaaaaa".into(),
+            title: "Video A".into(),
+            channel: "Chan A".into(),
+            ..Default::default()
+        };
+        let live = VideoCard {
+            id: "bbbbbbbbbbb".into(),
+            title: "Live B".into(),
+            is_live: true,
+            ..Default::default()
+        };
+        let playlist = DiscoveryLink {
+            title: "Playlist C".into(),
+            target: RemoteTarget::Playlist("PLtest0001".into()),
+            owner: "Owner C".into(),
+            video_count: "12 videos".into(),
+            thumb_url: "https://i.ytimg.com/vi/a/hqdefault.jpg".into(),
+        };
+        let channel = DiscoveryLink {
+            title: "Channel D".into(),
+            target: RemoteTarget::Channel("UC0123456789012345678901".into()),
+            owner: String::new(),
+            video_count: String::new(),
+            thumb_url: String::new(),
+        };
+        let entries = vec![
+            SearchEntry::Video(video.clone()),
+            SearchEntry::Live(live),
+            SearchEntry::Playlist(playlist),
+            SearchEntry::Channel(channel),
+        ];
+        store_search_entries_cache(&cache, &key, &entries, 1000).unwrap();
+        let hit = load_search_entries_cache(&cache, &key, 1000)
+            .unwrap()
+            .unwrap();
+        assert!(!hit.is_stale);
+        assert_eq!(hit.entries, entries);
+
+        let stale = load_search_entries_cache(&cache, &key, 1000 + FEED_FRESH_SECS + 1)
+            .unwrap()
+            .unwrap();
+        assert!(stale.is_stale);
+        assert!(
+            load_search_entries_cache(&cache, &key, 1000 + FEED_MAX_AGE_SECS + 1)
+                .unwrap()
+                .is_none()
+        );
+
+        // Legacy video-only rows (written before FP4.5D.6B.1) decode as ordered Video entries.
+        store_feed_cache(&cache, &key, std::slice::from_ref(&video), 1000).unwrap();
+        let legacy = load_search_entries_cache(&cache, &key, 1000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(legacy.entries, vec![SearchEntry::Video(video)]);
+
+        // Non-public feed keys are never written or read by the ordered entries cache.
+        store_search_entries_cache(&cache, "feed:subscriptions", &entries, 1000).unwrap();
+        assert!(
+            load_search_entries_cache(&cache, "feed:subscriptions", 1000)
+                .unwrap()
+                .is_none()
         );
     }
 }

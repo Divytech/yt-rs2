@@ -9,12 +9,12 @@ use std::thread::JoinHandle;
 use eframe::egui;
 use rusqlite::Connection;
 
-use crate::api::{VideoCard, WatchDetails};
+use crate::api::{SearchEntry, VideoCard, WatchDetails};
 use crate::error::AppError;
 
 use super::backup::{self, BackupSummary};
 use super::dirs::StoragePaths;
-use super::disk_cache::{self, CachedFeed, CachedWatchMeta, DiskThumbBacking};
+use super::disk_cache::{self, CachedFeed, CachedSearch, CachedWatchMeta, DiskThumbBacking};
 use super::global::GlobalConfig;
 use super::models::{
     CollectionItem, CollectionKind, HistoryEntry, LocalSubscription, ProfileSettings,
@@ -252,6 +252,14 @@ pub enum StorageCmd {
     LookupFeedCache {
         cache_key: String,
         reply: SyncSender<Option<CachedFeed>>,
+    },
+    StoreSearchCache {
+        cache_key: String,
+        entries: Vec<SearchEntry>,
+    },
+    LookupSearchCache {
+        cache_key: String,
+        reply: SyncSender<Option<CachedSearch>>,
     },
     ClearAllCaches {
         epoch: u64,
@@ -1262,6 +1270,16 @@ fn run_loop(
             }
             StorageCmd::LookupFeedCache { cache_key, reply } => {
                 let res = disk_cache::load_feed_cache(cache, &cache_key, now_unix())
+                    .ok()
+                    .flatten();
+                let _ = reply.send(res);
+            }
+            StorageCmd::StoreSearchCache { cache_key, entries } => {
+                let _ =
+                    disk_cache::store_search_entries_cache(cache, &cache_key, &entries, now_unix());
+            }
+            StorageCmd::LookupSearchCache { cache_key, reply } => {
+                let res = disk_cache::load_search_entries_cache(cache, &cache_key, now_unix())
                     .ok()
                     .flatten();
                 let _ = reply.send(res);

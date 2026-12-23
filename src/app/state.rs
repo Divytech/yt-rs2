@@ -1993,7 +1993,7 @@ impl YtApp {
                     epoch,
                     gen_id,
                     query,
-                    cards,
+                    entries,
                     is_stale,
                 } => {
                     if epoch == self.account_epoch
@@ -2003,11 +2003,31 @@ impl YtApp {
                         && *self.current_route() == Route::Search(query)
                     {
                         self.loading_list = false;
-                        self.search_cards = cards;
+                        // FP4.5D.6B.1: offline restore rebuilds the ordered typed entries; the
+                        // video grid and legacy links list are projections so the unchanged
+                        // Search UI renders exactly as the video-only cache did.
+                        self.discovery.page.entries = entries;
+                        self.search_cards = self
+                            .discovery
+                            .page
+                            .entries
+                            .iter()
+                            .filter_map(crate::api::SearchEntry::video_card)
+                            .cloned()
+                            .collect();
+                        self.discovery.page.links = self
+                            .discovery
+                            .page
+                            .entries
+                            .iter()
+                            .filter_map(crate::api::SearchEntry::link)
+                            .take(100)
+                            .cloned()
+                            .collect();
                         if crate::diagnostics::trace_enabled() {
                             println!(
-                                "TRACE_DISCOVERY_CACHE kind=search videos={} stale={is_stale}",
-                                self.search_cards.len()
+                                "TRACE_DISCOVERY_CACHE kind=search entries={} stale={is_stale}",
+                                self.discovery.page.entries.len()
                             );
                         }
                         self.lib.offline_notice = Some(if is_stale {

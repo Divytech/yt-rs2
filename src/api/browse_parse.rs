@@ -23,7 +23,7 @@ pub(super) fn text_of(v: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn pick_thumbnail(sources: Option<&Vec<Value>>, id: &str) -> String {
+pub(super) fn pick_thumbnail(sources: Option<&Vec<Value>>, id: &str) -> String {
     sources
         .and_then(|arr| {
             arr.iter()
@@ -107,7 +107,7 @@ fn has_badge_style(v: &Value, needle: &str) -> bool {
         })
 }
 
-fn parse_video_renderer(vr: &Value, allow_unavailable: bool) -> Option<VideoCard> {
+pub(super) fn parse_video_renderer(vr: &Value, allow_unavailable: bool) -> Option<VideoCard> {
     let raw_id = vr["videoId"].as_str().filter(|id| is_video_id(id));
     let title = text_of(&vr["title"]);
     let playable = vr["isPlayable"].as_bool().unwrap_or(true);
@@ -185,7 +185,7 @@ fn parse_video_renderer(vr: &Value, allow_unavailable: bool) -> Option<VideoCard
     })
 }
 
-fn parse_lockup(lv: &Value) -> Option<VideoCard> {
+pub(super) fn parse_lockup(lv: &Value) -> Option<VideoCard> {
     let id = lv["contentId"].as_str()?;
     let kind = lv["contentType"].as_str().unwrap_or_default();
     if !kind.is_empty() && kind != "LOCKUP_CONTENT_TYPE_VIDEO" {

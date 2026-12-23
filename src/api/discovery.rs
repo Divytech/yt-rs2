@@ -4,11 +4,13 @@ use serde_json::{Value, json};
 
 use crate::error::AppError;
 
-use super::browse_parse::{parse_cards, parse_playlist_cards, text_of};
+use super::browse_parse::{
+    parse_cards, parse_lockup, parse_playlist_cards, parse_video_renderer, pick_thumbnail, text_of,
+};
 use super::links::{is_playlist_id, sanitize_external_https_url, sanitize_image_url};
 use super::{
     ChannelAbout, ChannelExternalLink, CommunityPost, InnerTubeSession, PollChoice, RemoteTarget,
-    VideoCard, is_channel_id,
+    VideoCard, is_channel_id, is_video_id,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,13 +43,62 @@ impl SearchFilter {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiscoveryLink {
     pub title: String,
     pub target: RemoteTarget,
     pub owner: String,
     pub video_count: String,
     pub thumb_url: String,
+}
+
+/// FP4.5D.6B.1: one typed, ordered search-result entry. `BrowsePage.entries` preserves the
+/// exact upstream interleaving of videos, live videos, playlists and channels; it is built
+/// during parsing (never by concatenating the separate video/link lists) and carries the
+/// genuine parsed metadata unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SearchEntry {
+    Video(VideoCard),
+    Live(VideoCard),
+    Playlist(DiscoveryLink),
+    Channel(DiscoveryLink),
+}
+
+impl SearchEntry {
+    /// Classifies a parsed video card; live streams get their own typed variant.
+    pub fn from_card(card: VideoCard) -> Self {
+        if card.is_live {
+            Self::Live(card)
+        } else {
+            Self::Video(card)
+        }
+    }
+
+    pub fn video_card(&self) -> Option<&VideoCard> {
+        match self {
+            Self::Video(card) | Self::Live(card) => Some(card),
+            Self::Playlist(_) | Self::Channel(_) => None,
+        }
+    }
+
+    pub fn link(&self) -> Option<&DiscoveryLink> {
+        match self {
+            Self::Playlist(link) | Self::Channel(link) => Some(link),
+            Self::Video(_) | Self::Live(_) => None,
+        }
+    }
+
+    /// Stable de-duplication identity: the video id (live and regular videos share one
+    /// identity) or the link target, mirroring the legacy per-list de-dup keys.
+    pub fn dedup_key(&self) -> String {
+        match self {
+            Self::Video(card) | Self::Live(card) => format!("v:{}", card.id),
+            Self::Playlist(link) | Self::Channel(link) => match &link.target {
+                RemoteTarget::Playlist(id) => format!("p:{id}"),
+                RemoteTarget::Channel(id) => format!("c:{id}"),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -91,6 +142,9 @@ pub struct ChipOption {
 pub struct BrowsePage {
     pub videos: Vec<VideoCard>,
     pub links: Vec<DiscoveryLink>,
+    /// FP4.5D.6B.1: typed search results in exact upstream order (only search-endpoint
+    /// responses populate this; videos/links stay authoritative for every other route).
+    pub entries: Vec<SearchEntry>,
     pub continuation: Option<String>,
     pub title: String,
     pub description: String,
@@ -258,6 +312,32 @@ fn lockup_link_meta(renderer: &Value) -> (String, String, String) {
     (owner, video_count, thumb_url)
 }
 
+/// Validates and assembles a discovery link exactly like the legacy `insert_link` path
+/// (channel/playlist id shape, non-empty title) without pushing it anywhere.
+fn build_link(
+    id: &str,
+    title: String,
+    is_channel: bool,
+    owner: String,
+    video_count: String,
+    thumb_url: String,
+) -> Option<DiscoveryLink> {
+    let target = if is_channel && is_channel_id(id) {
+        RemoteTarget::Channel(id.to_owned())
+    } else if !is_channel && is_playlist_id(id) {
+        RemoteTarget::Playlist(id.to_owned())
+    } else {
+        return None;
+    };
+    (!title.is_empty()).then_some(DiscoveryLink {
+        title,
+        target,
+        owner,
+        video_count,
+        thumb_url,
+    })
+}
+
 fn insert_link(
     page: &mut BrowsePage,
     id: &str,
@@ -267,24 +347,151 @@ fn insert_link(
     video_count: String,
     thumb_url: String,
 ) {
-    let target = if is_channel && is_channel_id(id) {
-        RemoteTarget::Channel(id.to_owned())
-    } else if !is_channel && is_playlist_id(id) {
-        RemoteTarget::Playlist(id.to_owned())
-    } else {
-        return;
-    };
-    if !title.is_empty()
+    if let Some(link) = build_link(id, title, is_channel, owner, video_count, thumb_url)
         && page.links.len() < 100
-        && !page.links.iter().any(|link| link.target == target)
+        && !page
+            .links
+            .iter()
+            .any(|existing| existing.target == link.target)
     {
-        page.links.push(DiscoveryLink {
-            title,
-            target,
-            owner,
-            video_count,
-            thumb_url,
-        });
+        page.links.push(link);
+    }
+}
+
+/// FP4.5D.6B.1: single document-order walk over a search response producing the typed
+/// ordered entries. Mirrors the renderer set handled by `collect_cards` + `collect_links`
+/// (reusing `parse_video_renderer`, `parse_lockup`, `playlist_link_meta`, `lockup_link_meta`
+/// and `build_link`), so every entry keeps its genuine parsed metadata and the interleaved
+/// upstream order is preserved exactly.
+fn collect_search_entries(value: &Value, out: &mut Vec<SearchEntry>, seen: &mut HashSet<String>) {
+    if out.len() >= MAX_BROWSE_ITEMS {
+        return;
+    }
+    let mut push_video = |card: Option<VideoCard>, out: &mut Vec<SearchEntry>| {
+        if let Some(card) = card
+            && out.len() < MAX_BROWSE_ITEMS
+            && seen.insert(format!("v:{}", card.id))
+        {
+            out.push(SearchEntry::from_card(card));
+        }
+    };
+    match value {
+        Value::Object(map) => {
+            if let Some(vr) = map
+                .get("videoRenderer")
+                .or_else(|| map.get("gridVideoRenderer"))
+                .or_else(|| map.get("videoCardRenderer"))
+                .or_else(|| map.get("compactVideoRenderer"))
+                .or_else(|| map.get("playlistVideoRenderer"))
+            {
+                push_video(parse_video_renderer(vr, false), out);
+                return;
+            }
+            if let Some(lv) = map.get("lockupViewModel") {
+                if matches!(
+                    lv["contentType"].as_str(),
+                    Some("LOCKUP_CONTENT_TYPE_PLAYLIST" | "LOCKUP_CONTENT_TYPE_MIX")
+                ) {
+                    if let Some(id) = lv["contentId"].as_str() {
+                        let (owner, video_count, thumb_url) = lockup_link_meta(lv);
+                        if let Some(link) = build_link(
+                            id,
+                            text_of(&lv["metadata"]["lockupMetadataViewModel"]["title"]),
+                            false,
+                            owner,
+                            video_count,
+                            thumb_url,
+                        ) && out.len() < MAX_BROWSE_ITEMS
+                            && seen.insert(format!("p:{id}"))
+                        {
+                            out.push(SearchEntry::Playlist(link));
+                        }
+                    }
+                } else {
+                    // Video (or unclassified) lockups: parse_lockup rejects non-video kinds.
+                    push_video(parse_lockup(lv), out);
+                }
+                return;
+            }
+            if let Some(short) = map.get("shortsLockupViewModel") {
+                if let Some(id) = short
+                    .pointer("/onTap/innertubeCommand/reelWatchEndpoint/videoId")
+                    .and_then(Value::as_str)
+                    .filter(|id| is_video_id(id))
+                {
+                    let card = VideoCard {
+                        id: id.to_owned(),
+                        title: text_of(&short["overlayMetadata"]["primaryText"]),
+                        channel: String::new(),
+                        channel_id: String::new(),
+                        channel_avatar: String::new(),
+                        meta: text_of(&short["overlayMetadata"]["secondaryText"]),
+                        duration: String::new(),
+                        thumbnail_url: pick_thumbnail(short["thumbnail"]["sources"].as_array(), id),
+                        is_short: true,
+                        is_live: false,
+                        is_upcoming: false,
+                        unavailable: false,
+                    };
+                    push_video(Some(card), out);
+                }
+                return;
+            }
+            if let Some(r) = map
+                .get("channelRenderer")
+                .or_else(|| map.get("gridChannelRenderer"))
+            {
+                if let Some(id) = r["channelId"].as_str() {
+                    let link = build_link(
+                        id,
+                        text_of(&r["title"]),
+                        true,
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                    );
+                    if let Some(link) = link
+                        && out.len() < MAX_BROWSE_ITEMS
+                        && seen.insert(format!("c:{id}"))
+                    {
+                        out.push(SearchEntry::Channel(link));
+                    }
+                }
+                return;
+            }
+            if let Some(r) = map
+                .get("playlistRenderer")
+                .or_else(|| map.get("gridPlaylistRenderer"))
+                .or_else(|| map.get("compactPlaylistRenderer"))
+                .or_else(|| map.get("compactRadioRenderer"))
+            {
+                if let Some(id) = r["playlistId"].as_str() {
+                    let (owner, video_count, thumb_url) = playlist_link_meta(r);
+                    if let Some(link) = build_link(
+                        id,
+                        text_of(&r["title"]),
+                        false,
+                        owner,
+                        video_count,
+                        thumb_url,
+                    ) && out.len() < MAX_BROWSE_ITEMS
+                        && seen.insert(format!("p:{id}"))
+                    {
+                        out.push(SearchEntry::Playlist(link));
+                    }
+                }
+                return;
+            }
+            for child in map.values() {
+                collect_search_entries(child, out, seen);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_search_entries(child, out, seen);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -743,13 +950,20 @@ pub(super) fn continuation_token(value: &Value) -> Option<String> {
 }
 
 fn parse_page(response: &Value, channel_id: Option<&str>) -> BrowsePage {
-    parse_page_with_mode(response, channel_id, false)
+    parse_page_with_mode(response, channel_id, false, false)
+}
+
+/// FP4.5D.6B.1: search responses parse the typed ordered entries (authoritative) and derive
+/// the legacy `videos`/`links` lists as order-preserving projections of it.
+fn parse_search_page(response: &Value) -> BrowsePage {
+    parse_page_with_mode(response, None, false, true)
 }
 
 fn parse_page_with_mode(
     response: &Value,
     channel_id: Option<&str>,
     allow_unavailable: bool,
+    is_search: bool,
 ) -> BrowsePage {
     let tabs = response
         .pointer("/contents/twoColumnBrowseResultsRenderer/tabs")
@@ -831,7 +1045,21 @@ fn parse_page_with_mode(
     let playlist_scope = allow_unavailable
         .then(|| find_playlist_items_container(content))
         .flatten();
-    let videos = if allow_unavailable {
+    // FP4.5D.6B.1: search responses walk the document once and keep the typed ordered entries;
+    // videos/links are projections of that order (never reconstructed by concatenation).
+    let search_entries = is_search.then(|| {
+        let mut entries = Vec::new();
+        let mut seen = HashSet::new();
+        collect_search_entries(content, &mut entries, &mut seen);
+        entries
+    });
+    let videos = if let Some(entries) = &search_entries {
+        entries
+            .iter()
+            .filter_map(SearchEntry::video_card)
+            .cloned()
+            .collect()
+    } else if allow_unavailable {
         parse_playlist_cards(playlist_scope.unwrap_or(content), MAX_BROWSE_ITEMS)
     } else {
         parse_cards(content, MAX_BROWSE_ITEMS)
@@ -884,7 +1112,20 @@ fn parse_page_with_mode(
         about,
         ..BrowsePage::default()
     };
-    collect_links(content, &mut page);
+    if let Some(entries) = search_entries {
+        page.entries = entries;
+        // Legacy projection so the unchanged Search UI keeps rendering the collapsed
+        // channel/playlist list exactly as `collect_links` did (first 100, document order).
+        page.links = page
+            .entries
+            .iter()
+            .filter_map(SearchEntry::link)
+            .take(100)
+            .cloned()
+            .collect();
+    } else {
+        collect_links(content, &mut page);
+    }
     // WIN-FP2-001: the live playlist layout no longer ships `playlistVideoListRenderer`, and
     // YouTube still appends a trailing continuation item to complete finite playlists. When the
     // header's advertised total is already covered by the parsed items, drop the token so Load
@@ -959,6 +1200,7 @@ fn parse_continuation_response(response: &Value, endpoint: &'static str) -> Opti
             &Value::Array(merged_items),
             None,
             endpoint == "browse",
+            endpoint == "search",
         ));
     }
     if saw_action_array {
@@ -966,7 +1208,12 @@ fn parse_continuation_response(response: &Value, endpoint: &'static str) -> Opti
     }
     let contents = &response["continuationContents"];
     if contents.is_object() {
-        return Some(parse_page_with_mode(contents, None, endpoint == "browse"));
+        return Some(parse_page_with_mode(
+            contents,
+            None,
+            endpoint == "browse",
+            endpoint == "search",
+        ));
     }
     // WIN-FP2-001: complete finite playlists still advertise a trailing continuation token, and
     // following it returns a valid InnerTube response with no continuation payload at all. Treat
@@ -1004,8 +1251,12 @@ impl InnerTubeSession {
         }
         let response = self.post_web("browse", body).await?;
         let is_channel = is_channel_id(id);
-        let mut page =
-            parse_page_with_mode(&response, is_channel.then_some(id), id.starts_with("VL"));
+        let mut page = parse_page_with_mode(
+            &response,
+            is_channel.then_some(id),
+            id.starts_with("VL"),
+            false,
+        );
         // Modern YouTube channel pages defer `aboutChannelViewModel` to an engagement-panel
         // continuation token. Fetch it softly so full About details populate dynamically.
         if is_channel
@@ -1051,7 +1302,7 @@ impl InnerTubeSession {
             body["params"] = json!(params);
         }
         let response = self.post_web("search", body).await?;
-        Ok(parse_page(&response, None))
+        Ok(parse_search_page(&response))
     }
 
     pub async fn discover_remote(
@@ -1145,6 +1396,123 @@ impl InnerTubeSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_page_preserves_exact_upstream_mixed_order_and_metadata() {
+        // FP4.5D.6B.1: Video A -> Playlist B -> Video C -> Channel D must stay in exactly
+        // that interleaved order, with genuine metadata and consistent projections.
+        let page = parse_search_page(&json!({
+            "contents": {"twoColumnSearchResultsRenderer": {"primaryContents": [
+                {"videoRenderer": {"videoId": "aaaaaaaaaaa", "title": {"simpleText": "Video A"},
+                    "ownerText": {"runs": [{"text": "Chan A"}]},
+                    "viewCountText": {"simpleText": "1.2M views"},
+                    "publishedTimeText": {"simpleText": "2 years ago"}}},
+                {"playlistRenderer": {"playlistId": "PLbbbbbbbb1", "title": {"simpleText": "Playlist B"},
+                    "videoCountText": {"runs": [{"text": "12 videos"}]},
+                    "shortBylineText": {"runs": [{"text": "Owner B"}]},
+                    "thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/vi/a/hqdefault.jpg", "width": 360}]}}},
+                {"videoRenderer": {"videoId": "ccccccccccc", "title": {"simpleText": "Video C"}}},
+                {"channelRenderer": {"channelId": "UC0123456789012345678901", "title": {"simpleText": "Channel D"}}},
+                {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "page-two"}}}}
+            ]}}
+        }));
+        assert_eq!(page.entries.len(), 4);
+        assert!(
+            matches!(&page.entries[0], SearchEntry::Video(c) if c.id == "aaaaaaaaaaa" && c.channel == "Chan A")
+        );
+        let SearchEntry::Playlist(playlist) = &page.entries[1] else {
+            panic!("second entry must be the playlist");
+        };
+        assert_eq!(playlist.title, "Playlist B");
+        assert_eq!(playlist.owner, "Owner B");
+        assert_eq!(playlist.video_count, "12 videos");
+        assert_eq!(playlist.thumb_url, "https://i.ytimg.com/vi/a/hqdefault.jpg");
+        assert!(matches!(&page.entries[2], SearchEntry::Video(c) if c.id == "ccccccccccc"));
+        assert!(matches!(&page.entries[3], SearchEntry::Channel(l) if l.title == "Channel D"));
+        // Channel entries keep the legacy honest metadata (nothing fabricated).
+        let SearchEntry::Channel(channel) = &page.entries[3] else {
+            unreachable!()
+        };
+        assert!(
+            channel.owner.is_empty()
+                && channel.video_count.is_empty()
+                && channel.thumb_url.is_empty()
+        );
+        // Legacy projections are order-preserving views of the entries, never concatenations.
+        assert_eq!(
+            page.videos
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            ["aaaaaaaaaaa", "ccccccccccc"]
+        );
+        assert_eq!(page.links.len(), 2);
+        assert_eq!(page.links[0].title, "Playlist B");
+        assert_eq!(page.links[1].title, "Channel D");
+        assert_eq!(page.continuation.as_deref(), Some("page-two"));
+    }
+
+    #[test]
+    fn search_page_types_live_streams_and_deduplicates_repeated_results() {
+        let page = parse_search_page(&json!({
+            "contents": [
+                {"videoRenderer": {"videoId": "ddddddddddd", "title": {"simpleText": "Live D"},
+                    "lengthText": {"simpleText": "LIVE"}}},
+                {"videoRenderer": {"videoId": "ddddddddddd", "title": {"simpleText": "Live D duplicate"}}},
+                {"playlistRenderer": {"playlistId": "PLdup000001", "title": {"simpleText": "Mix"}}},
+                {"playlistRenderer": {"playlistId": "PLdup000001", "title": {"simpleText": "Mix duplicate"}}},
+                {"videoRenderer": {"videoId": "eeeeeeeeeee", "title": {"simpleText": "Video E"}}}
+            ]
+        }));
+        // Live streams get the typed Live variant; duplicates keep the first occurrence
+        // and order is preserved.
+        assert!(
+            matches!(&page.entries[0], SearchEntry::Live(c) if c.id == "ddddddddddd" && c.is_live)
+        );
+        assert_eq!(page.entries.len(), 3);
+        assert!(matches!(&page.entries[1], SearchEntry::Playlist(l) if l.title == "Mix"));
+        assert!(
+            matches!(&page.entries[2], SearchEntry::Video(c) if c.id == "eeeeeeeeeee" && !c.is_live)
+        );
+        assert_eq!(page.videos.len(), 2);
+    }
+
+    #[test]
+    fn search_continuation_fragment_parses_ordered_entries_for_append() {
+        // Search continuations (onResponseReceivedActions) parse into ordered entries too.
+        let page = parse_continuation_response(
+            &json!({
+                "responseContext": "x",
+                "onResponseReceivedActions": [
+                    {"appendContinuationItemsAction": {"continuationItems": [
+                        {"videoRenderer": {"videoId": "fffffffffff", "title": {"simpleText": "Video F"}}},
+                        {"playlistRenderer": {"playlistId": "PLgggggggg1", "title": {"simpleText": "Playlist G"}}},
+                        {"channelRenderer": {"channelId": "UC0123456789012345678901", "title": {"simpleText": "Channel H"}}}
+                    ]}}
+                ]
+            }),
+            "search",
+        )
+        .expect("search continuation page");
+        assert_eq!(page.entries.len(), 3);
+        assert!(matches!(&page.entries[0], SearchEntry::Video(c) if c.id == "fffffffffff"));
+        assert!(matches!(&page.entries[1], SearchEntry::Playlist(l) if l.title == "Playlist G"));
+        assert!(matches!(&page.entries[2], SearchEntry::Channel(l) if l.title == "Channel H"));
+        // Non-search continuations (browse/next) never populate entries.
+        let browse = parse_continuation_response(
+            &json!({
+                "onResponseReceivedActions": [
+                    {"appendContinuationItemsAction": {"continuationItems": [
+                        {"videoRenderer": {"videoId": "fffffffffff", "title": {"simpleText": "Video F"}}}
+                    ]}}
+                ]
+            }),
+            "browse",
+        )
+        .expect("browse continuation page");
+        assert!(browse.entries.is_empty());
+        assert_eq!(browse.videos.len(), 1);
+    }
 
     #[test]
     fn extracts_primary_channel_and_playlist_results_with_continuation() {
@@ -1375,7 +1743,7 @@ mod tests {
                 }
             }
         });
-        let page = parse_page_with_mode(&response, None, true);
+        let page = parse_page_with_mode(&response, None, true, false);
         assert_eq!(page.videos.len(), 17);
         assert!(page.videos[16].unavailable);
         assert!(!page.videos.iter().any(|v| v.id == "rec99999999"));
@@ -1439,7 +1807,7 @@ mod tests {
         let items: Vec<Value> = (0..3)
             .map(|i| live_lockup(&format!("lockup0000{i}")))
             .collect();
-        let page = parse_page_with_mode(&live_playlist_page(items, "3"), None, true);
+        let page = parse_page_with_mode(&live_playlist_page(items, "3"), None, true, false);
         assert_eq!(page.videos.len(), 3);
         assert_eq!(page.videos[0].id, "lockup00000");
         assert_eq!(page.continuation, None);
@@ -1450,7 +1818,7 @@ mod tests {
         let items: Vec<Value> = (0..2)
             .map(|i| live_lockup(&format!("lockup0000{i}")))
             .collect();
-        let page = parse_page_with_mode(&live_playlist_page(items, "1,769"), None, true);
+        let page = parse_page_with_mode(&live_playlist_page(items, "1,769"), None, true, false);
         assert_eq!(page.videos.len(), 2);
         assert_eq!(page.continuation.as_deref(), Some("live-trailing-token"));
     }
@@ -1487,7 +1855,7 @@ mod tests {
                 }
             }]}}
         });
-        let page = parse_page_with_mode(&response, None, true);
+        let page = parse_page_with_mode(&response, None, true, false);
         assert_eq!(page.videos.len(), 100);
         assert_eq!(
             page.continuation.as_deref(),
@@ -1514,7 +1882,7 @@ mod tests {
                 }
             }]}}
         });
-        let page2 = parse_page_with_mode(&no_more, None, true);
+        let page2 = parse_page_with_mode(&no_more, None, true, false);
         assert_eq!(page2.videos.len(), 1);
         assert_eq!(page2.continuation, None);
     }

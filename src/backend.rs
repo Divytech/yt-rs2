@@ -9,12 +9,14 @@ use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::api::{
     AccountActionKind, BrowsePage, CaptionCue, Comment, DeArrowInfo, InnerTubeSession,
-    LiveChatMessage, PlayerStreams, PlaylistAction, RemoteTarget, RydVotes, SearchFilter,
-    SkipSegment, VideoCard, WatchDetails, WatchLoad,
+    LiveChatMessage, PlayerStreams, PlaylistAction, RemoteTarget, RydVotes, SearchEntry,
+    SearchFilter, SkipSegment, VideoCard, WatchDetails, WatchLoad,
 };
 use crate::auth::{self, Session};
 use crate::error::AppError;
-use crate::storage::{CachedFeed, CachedWatchMeta, StorageCmd, disk_cache::search_cache_key};
+use crate::storage::{
+    CachedFeed, CachedSearch, CachedWatchMeta, StorageCmd, disk_cache::search_cache_key,
+};
 use crate::streams::resolver;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +98,7 @@ pub enum BgMessage {
         epoch: u64,
         gen_id: u64,
         query: String,
-        cards: Vec<VideoCard>,
+        entries: Vec<SearchEntry>,
         is_stale: bool,
     },
     Suggestions {
@@ -510,17 +512,19 @@ impl Backend {
         let h = self.rt.spawn(async move {
             let cards = api.discover_search(&query, filter, params.as_deref()).await;
             match &cards {
+                // FP4.5D.6B.1: cache the ordered typed entries (covers playlists/channels-only
+                // results too); the shared feed_cache table is keyed by `search:<hex>`.
                 Ok(page)
-                    if !page.videos.is_empty()
+                    if !page.entries.is_empty()
                         && cache_allowed
                         && cache_enabled.load(Ordering::Relaxed)
                         && api.epoch() == epoch
                         && !private.load(Ordering::Relaxed)
                         && let (Some(key), Some(ct)) = (&cache_key, &cache_tx) =>
                 {
-                    let _ = ct.try_send(StorageCmd::StoreFeedCache {
+                    let _ = ct.try_send(StorageCmd::StoreSearchCache {
                         cache_key: key.clone(),
-                        cards: page.videos.clone(),
+                        entries: page.entries.clone(),
                     });
                 }
                 Err(e)
@@ -530,10 +534,10 @@ impl Backend {
                         && api.epoch() == epoch
                         && let (Some(key), Some(ct)) = (&cache_key, &cache_tx) =>
                 {
-                    if let Some(CachedFeed {
-                        cards: cached,
+                    if let Some(CachedSearch {
+                        entries: cached,
                         is_stale,
-                    }) = lookup_feed_async(ct, key).await
+                    }) = lookup_search_cache_async(ct, key).await
                         && api.epoch() == epoch
                         && !private.load(Ordering::Relaxed)
                     {
@@ -541,7 +545,7 @@ impl Backend {
                             epoch,
                             gen_id,
                             query,
-                            cards: cached,
+                            entries: cached,
                             is_stale,
                         });
                         ctx.request_repaint();
@@ -1104,6 +1108,31 @@ async fn lookup_feed_async(ct: &SyncSender<StorageCmd>, cache_key: &str) -> Opti
         let (rtx, rrx) = std::sync::mpsc::sync_channel(1);
         if ct
             .try_send(StorageCmd::LookupFeedCache {
+                cache_key: key,
+                reply: rtx,
+            })
+            .is_err()
+        {
+            return None;
+        }
+        rrx.recv_timeout(Duration::from_millis(120)).ok().flatten()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// FP4.5D.6B.1: async lookup of the cached ordered search entries (offline fallback path).
+async fn lookup_search_cache_async(
+    ct: &SyncSender<StorageCmd>,
+    cache_key: &str,
+) -> Option<CachedSearch> {
+    let ct = ct.clone();
+    let key = cache_key.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let (rtx, rrx) = std::sync::mpsc::sync_channel(1);
+        if ct
+            .try_send(StorageCmd::LookupSearchCache {
                 cache_key: key,
                 reply: rtx,
             })

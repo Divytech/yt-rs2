@@ -10,8 +10,8 @@ pub use browse_parse::{parse_cards, parse_watch, sanitize_chapters};
 #[cfg(test)]
 pub use discovery::ChannelTab; // FP4.5D.5: construct backend tabs in UI regression tests.
 pub use discovery::{
-    BrowsePage, ChipOption, DiscoveryLink, MAX_BROWSE_ITEMS, PlaylistAction, SearchFilter,
-    SearchGroup,
+    BrowsePage, ChipOption, DiscoveryLink, MAX_BROWSE_ITEMS, PlaylistAction, SearchEntry,
+    SearchFilter, SearchGroup,
 };
 pub use enrich::{
     AccountActionKind, DeArrowInfo, RydVotes, SPONSOR_CATEGORIES, parse_sb_categories,

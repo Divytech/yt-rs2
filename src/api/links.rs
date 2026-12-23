@@ -2,7 +2,7 @@ use reqwest::Url;
 
 use super::is_video_id;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum RemoteTarget {
     Channel(String),
     Playlist(String),

@@ -902,3 +902,28 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **Still open:** `WIN-FP4.5D6-001` (`Add to playlist` from 3-dot menu) was outside this pass and remains open.
 
 **VERDICT: PASS** (local Windows gates, `--version` smoke, staged release EXE, and user manual verification passed).
+
+## FP4.5D.6B.1 handoff — Backend support for correctly ordered mixed Search results (2026-12-23)
+
+- **Base HEAD (`Divytech/yt-rs2`, `main`):** `48537e4d715ef67b9cdea39d88e30a91b9339d88` (verified present; working tree clean at preflight). Backend-only change; **stops before B.2** (Search UI mixed-row rendering + automatic pagination — not started, by instruction).
+- **Changed files (11 code + 3 docs):** `src/api/discovery.rs` (`SearchEntry` enum, `BrowsePage.entries`, `collect_search_entries` document-order walk, `build_link` refactor, `parse_page_with_mode(..., is_search)` projection-based videos/links, search continuation fragment parsing), `src/api/browse_parse.rs` (`pub(super)` reuse of the existing video/lockup/thumbnail parsers), `src/api/mod.rs` (re-export), `src/app/discovery.rs` (`apply_search_page` ordered accumulation + dedup + caps, entries cleared on filter change), `src/app/state.rs` (offline `SearchCached` restores ordered entries), `src/backend.rs` (`SearchCached` carries entries; ordered-entries cache store/lookup; `lookup_search_cache_async`), `src/storage/disk_cache.rs` (`CachedSearch`, `store_search_entries_cache`/`load_search_entries_cache` with legacy-row fallback), `src/storage/worker.rs` + `src/storage/mod.rs` (new cache commands), `src/app/tests.rs` (8 fixtures migrated), plus `PROGRESS.md`/`HANDOFF.md`/`KNOWN_ISSUES.md`.
+- **Design contract for B.2:** read `discovery.page.entries` (`Vec<SearchEntry>`) — it is the authoritative, exact-upstream-order list for the Search route; `search_cards` and `page.links` (≤100) are order-preserving projections kept only so the unchanged UI keeps working, and must not be used to rebuild mixed order.
+- **Untouched by strict scope:** Search UI (`search_page`/filter strip/video grid/collapsed links list), automatic pagination, playback, playlists, queue, channel UI, Home, navigation, auth, `Cargo.toml`/`Cargo.lock`, CI.
+- **Cloud verification (Linux sandbox, exact results):** `cargo fmt --check` clean; `cargo check --locked --all-targets` 0 warnings; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings; `cargo test --locked` **`274 passed; 0 failed`**; `cargo build --release --locked` passed (`8m 10.9s`); `--version` smoke `yt-rs 0.1.0 (alpha, commit 48537e4d715e, release, x86_64-unknown-linux-gnu)`; `git diff --check` clean. Windows compilation and live visual/runtime verification were **not** performed from this Linux sandbox.
+- **Windows manual-verification checklist (optional at this stage — backend only):**
+  1. Search any term with mixed results: the video grid and the collapsed "Channels & playlists" list render exactly as before (regression check, no visual change expected).
+  2. Load More still pages; repeated items are not duplicated; pagination ends cleanly.
+  3. Search filters (All/Videos/Channels/Playlists/Live) and topic chips still reset and reload results correctly.
+  4. Offline: disconnect, search a previously cached public query — cached results (videos, and now playlists/channels in cache) render with the offline banner; Private Session still blocks cache store/restore and search history.
+  5. Navigate away and back (snapshot restore): the same results, order, scroll position and filter are preserved.
+- **FP4.5D.6B.2 remaining:** mixed-row Search UI rendering from `page.entries` and automatic pagination (sentinel within 420 logical px of list end, single request per route/query/filter+token, append-once, scroll preservation, stale-route cancellation, terminal/failure feedback, no Load More on affected routes) are **pending** and were not started.
+
+**VERDICT: PASS** (code, fmt, locked Clippy, 274/274 tests, Linux release build, `--version` smoke, `git diff --check`; live Windows verification **PENDING**; FP4.5D.6B.2 not started; uncommitted/unpushed pending approval).
+
+### FP4.5D.6B.1 local Windows release build & staged EXE (2026-12-23)
+- **Base HEAD:** `48537e4d715ef67b9cdea39d88e30a91b9339d88` (compiled existing uncommitted working tree directly; zero source changes made).
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings**; `cargo test --locked` **`275 passed; 0 failed; 0 ignored`** (`2.63s`); `cargo build --release --locked` passed (`4m 35s`); `--version` smoke passed (`EXIT=0`, cached `build.rs` commit `d633aefe9427`).
+- **Staged EXE:** [dist/windows-fp45d6b1-search-order/yt-rs.exe](dist/windows-fp45d6b1-search-order/yt-rs.exe) (`17,641,984` B, SHA-256 `D2E71319E1AED2EB0E458ADC658903E3D39235CBBB8F78BDD370D3A0B9AAE6B1`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Pending manual verification:** Live Windows runtime testing of the checklist above remains **PENDING**. Uncommitted/unpushed pending approval.
+
+**VERDICT: PASS** (local Windows gates, `--version` smoke, and staged release EXE passed; manual testing **PENDING**).

@@ -1,8 +1,8 @@
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 
 use crate::api::{
-    CaptionCue, CaptionTrack, Chapter, DynamicRange, MediaFormat, PlayerStreams, SkipSegment,
-    VISIONOS_UA, VideoCard, WatchDetails, WatchLoad,
+    CaptionCue, CaptionTrack, Chapter, DynamicRange, MediaFormat, PlayerStreams, SearchEntry,
+    SkipSegment, VISIONOS_UA, VideoCard, WatchDetails, WatchLoad,
 };
 use crate::auth::Session;
 use crate::backend::{BgMessage, BrowseTab};
@@ -273,7 +273,7 @@ fn miniplayer_toggle_round_trip_preserves_playback_and_browse_state() {
         gen_id: app.list_gen,
         query: "rust".into(),
         cards: Ok(crate::api::BrowsePage {
-            videos: vec![VideoCard {
+            entries: vec![crate::api::SearchEntry::from_card(VideoCard {
                 id: "5C_HPTJg5ek".into(),
                 title: "Rust in 100 Seconds".into(),
                 channel: "Fireship".into(),
@@ -281,7 +281,7 @@ fn miniplayer_toggle_round_trip_preserves_playback_and_browse_state() {
                 duration: "02:29".into(),
                 thumbnail_url: String::new(),
                 ..Default::default()
-            }],
+            })],
             ..Default::default()
         }),
     });
@@ -1523,6 +1523,136 @@ fn playlist_queue_advances_and_offline_watch_uses_cached_meta() {
 }
 
 #[test]
+fn fp45d6b1_search_mixed_entries_accumulate_and_continuations_append_without_duplicates() {
+    use crate::api::{BrowsePage, DiscoveryLink, RemoteTarget};
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let make = |id: &str| VideoCard {
+        id: id.into(),
+        title: id.into(),
+        channel: String::new(),
+        meta: String::new(),
+        duration: String::new(),
+        thumbnail_url: String::new(),
+        ..Default::default()
+    };
+    let playlist = SearchEntry::Playlist(DiscoveryLink {
+        title: "Playlist B".into(),
+        target: RemoteTarget::Playlist("PLbbbbbbbb1".into()),
+        owner: "Owner B".into(),
+        video_count: "12 videos".into(),
+        thumb_url: "https://i.ytimg.com/vi/a/hqdefault.jpg".into(),
+    });
+    let channel = SearchEntry::Channel(DiscoveryLink {
+        title: "Channel D".into(),
+        target: RemoteTarget::Channel("UC0123456789012345678901".into()),
+        owner: String::new(),
+        video_count: String::new(),
+        thumb_url: String::new(),
+    });
+
+    // First page: Video A -> Playlist B -> Video C -> Channel D in exact upstream order.
+    app.navigate(Route::Search("mixed query".into()), &ctx);
+    app.backend.send_test(BgMessage::Search {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        query: "mixed query".into(),
+        cards: Ok(BrowsePage {
+            entries: vec![
+                SearchEntry::from_card(make("aaaaaaaaaaa")),
+                playlist,
+                SearchEntry::from_card(make("ccccccccccc")),
+                channel,
+            ],
+            continuation: Some("p2".into()),
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    let kind = |entry: &SearchEntry| match entry {
+        SearchEntry::Video(_) => "video",
+        SearchEntry::Live(_) => "live",
+        SearchEntry::Playlist(_) => "playlist",
+        SearchEntry::Channel(_) => "channel",
+    };
+    assert_eq!(
+        app.discovery
+            .page
+            .entries
+            .iter()
+            .map(kind)
+            .collect::<Vec<_>>(),
+        ["video", "playlist", "video", "channel"]
+    );
+    // The unchanged Search UI keeps consuming the order-preserving projections.
+    assert_eq!(
+        app.search_cards
+            .iter()
+            .map(|card| card.id.as_str())
+            .collect::<Vec<_>>(),
+        ["aaaaaaaaaaa", "ccccccccccc"]
+    );
+    assert_eq!(app.discovery.page.links.len(), 2);
+    assert_eq!(app.discovery.page.links[0].title, "Playlist B");
+    assert_eq!(app.discovery.page.links[1].title, "Channel D");
+    assert!(app.discovery.page.continuation.is_some());
+
+    // Continuation fragment: a duplicate of Video C, a new live stream and a new video,
+    // appended in fragment order with the duplicate dropped (no re-ordering, no dupes).
+    app.load_next_browse_page(&ctx);
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: true,
+        result: Ok(BrowsePage {
+            entries: vec![
+                SearchEntry::from_card(make("ccccccccccc")),
+                SearchEntry::from_card(VideoCard {
+                    id: "ddddddddddd".into(),
+                    title: "Live D".into(),
+                    is_live: true,
+                    ..Default::default()
+                }),
+                SearchEntry::from_card(make("eeeeeeeeeee")),
+            ],
+            continuation: None,
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(
+        app.discovery
+            .page
+            .entries
+            .iter()
+            .map(|entry| entry.dedup_key())
+            .collect::<Vec<_>>(),
+        [
+            "v:aaaaaaaaaaa",
+            "p:PLbbbbbbbb1",
+            "v:ccccccccccc",
+            "c:UC0123456789012345678901",
+            "v:ddddddddddd",
+            "v:eeeeeeeeeee"
+        ]
+    );
+    assert_eq!(app.search_cards.len(), 4);
+    assert!(matches!(
+        &app.discovery.page.entries[4],
+        SearchEntry::Live(c) if c.id == "ddddddddddd"
+    ));
+    assert!(app.discovery.page.continuation.is_none());
+
+    // Filter changes reset the ordered accumulation (no stale entries leak into the new page).
+    app.apply_actions(
+        vec![UiAction::FilterSearch(crate::api::SearchFilter::Videos)],
+        &ctx,
+    );
+    assert!(app.discovery.page.entries.is_empty());
+    assert!(app.search_cards.is_empty());
+}
+
+#[test]
 fn discovery_preserves_order_on_append_and_rejects_stale_pages() {
     use crate::api::BrowsePage;
     let ctx = egui::Context::default();
@@ -1542,7 +1672,7 @@ fn discovery_preserves_order_on_append_and_rejects_stale_pages() {
         gen_id: app.list_gen,
         query: "test results".into(),
         cards: Ok(BrowsePage {
-            videos: vec![make("aaaaaaaaaaa")],
+            entries: vec![SearchEntry::from_card(make("aaaaaaaaaaa"))],
             continuation: Some("more".into()),
             ..Default::default()
         }),
@@ -1554,7 +1684,10 @@ fn discovery_preserves_order_on_append_and_rejects_stale_pages() {
         gen_id: app.list_gen,
         append: true,
         result: Ok(BrowsePage {
-            videos: vec![make("aaaaaaaaaaa"), make("bbbbbbbbbbb")],
+            entries: vec![
+                SearchEntry::from_card(make("aaaaaaaaaaa")),
+                SearchEntry::from_card(make("bbbbbbbbbbb")),
+            ],
             continuation: Some("more".into()),
             ..Default::default()
         }),
@@ -1947,7 +2080,7 @@ fn discovery_snapshot_scroll_refresh_error_and_offline_search_fallback() {
         gen_id: app.list_gen,
         query: "rustlang".into(),
         cards: Ok(BrowsePage {
-            videos: vec![make("aaaaaaaaaaa")],
+            entries: vec![SearchEntry::from_card(make("aaaaaaaaaaa"))],
             continuation: Some("p2".into()),
             ..Default::default()
         }),
@@ -1982,7 +2115,7 @@ fn discovery_snapshot_scroll_refresh_error_and_offline_search_fallback() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         query: "cached query".into(),
-        cards: vec![make("bbbbbbbbbbb")],
+        entries: vec![crate::api::SearchEntry::from_card(make("bbbbbbbbbbb"))],
         is_stale: true,
     });
     app.drain_messages(&ctx);
@@ -2794,11 +2927,11 @@ fn profile_isolation_delete_and_private_session_unlatch() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         query: "secret private query".into(),
-        cards: vec![VideoCard {
+        entries: vec![crate::api::SearchEntry::from_card(VideoCard {
             id: "cached00001".into(),
             title: "Should Be Ignored".into(),
             ..Default::default()
-        }],
+        })],
         is_stale: false,
     });
     app.drain_messages(&ctx);
@@ -3202,11 +3335,11 @@ fn startup_search_waits_for_snapshot_to_enable_offline_cache_unless_private() {
             epoch: app.account_epoch,
             gen_id: app.list_gen,
             query: "offline rust".into(),
-            cards: vec![VideoCard {
+            entries: vec![crate::api::SearchEntry::from_card(VideoCard {
                 id: "offlinesrch".into(),
                 title: "Cached Offline Result".into(),
                 ..Default::default()
-            }],
+            })],
             is_stale: false,
         });
         app.drain_messages(&ctx);
@@ -3250,11 +3383,11 @@ fn startup_search_waits_for_snapshot_to_enable_offline_cache_unless_private() {
             epoch: app2.account_epoch,
             gen_id: app2.list_gen,
             query: "private startup".into(),
-            cards: vec![VideoCard {
+            entries: vec![crate::api::SearchEntry::from_card(VideoCard {
                 id: "privcached1".into(),
                 title: "Should Stay Blocked".into(),
                 ..Default::default()
-            }],
+            })],
             is_stale: false,
         });
         app2.drain_messages(&ctx);

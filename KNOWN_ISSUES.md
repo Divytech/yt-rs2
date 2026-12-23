@@ -351,3 +351,16 @@ Unchanged open items in this pass: `WIN-FP4.5A-005` (mini-player clipping/contro
 Earlier open items are unchanged: `WIN-FP4.5D6-001` (priority), WIN-FP4.2-002 (deferred), WIN-FP4.3-002/003,
 WIN-FP4.4-001/002/003, and the release blockers in section 8.
 
+
+### FP4.5D.6B.1 ordered mixed Search results backend status (2026-12-23)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| Mixed ordering backend | — | **Implemented & cloud-verified (see PROGRESS.md).** `BrowsePage.entries` (`SearchEntry`: `Video`/`Live`/`Playlist`/`Channel`) preserves the exact upstream interleaving from a single document-order parse; continuation fragments append in original order with stable-identity dedup; the legacy `videos`/`links` lists are order-preserving projections (never concatenation). All six Linux gates green (`fmt`, locked check, locked Clippy `-D warnings`, 274/274 tests, release build + `--version` smoke, `git diff --check`). Windows runtime verification pending. |
+| Search UI still video-grid only | Low | **By scope (B.2 pending).** The Search page renders the unchanged video grid + collapsed ≤100 links list from the projections; nothing consumes the ordered entries for rendering yet. B.2 must read `discovery.page.entries` directly. |
+| Channel entry metadata | Low | **Honest-by-design.** Channel entries carry exactly the metadata the legacy `collect_links` extracted (title + target; owner/video-count/thumb empty — not fabricated). Enriching channel metadata is left to B.2 if the reference design requires it. |
+| Offline search cache format | Low | **Extended, backward compatible.** Search rows under `search:<hex>` keys now store `Vec<SearchEntry>` in the shared `feed_cache` table; pre-existing video-only rows decode as ordered `Video` entries; unparseable rows drop as cache misses. Private sessions still never write or read the cache. |
+| Legacy links cap 100 | Low | **Preserved.** `page.links` remains capped at 100 (legacy UI contract); the ordered entries themselves are capped at `MAX_BROWSE_ITEMS` (2048). |
+| One platform-gated test | Low | **Pre-existing.** Pristine `48537e4` runs 269 tests on this Linux sandbox (270 on Windows CI); the B.1 run is 274/274 with zero failures. |
+
+Earlier open items are unchanged: `WIN-FP4.5D6-001` (priority), `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/003`, `WIN-FP4.4-001/002/003`, and the section 8 release blockers.

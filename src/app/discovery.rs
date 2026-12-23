@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use eframe::egui;
 
 use crate::api::{
-    BrowsePage, ChipOption, MAX_BROWSE_ITEMS, PlaylistAction, RemoteTarget, SearchFilter,
-    VideoCard, is_video_id,
+    BrowsePage, ChipOption, MAX_BROWSE_ITEMS, PlaylistAction, RemoteTarget, SearchEntry,
+    SearchFilter, VideoCard, is_video_id,
 };
 use crate::storage::{QueueEntry, RepeatMode};
 
@@ -204,6 +204,7 @@ impl YtApp {
             self.discovery.search_params = params;
             self.discovery.loaded = false;
             self.discovery.page.links.clear();
+            self.discovery.page.entries.clear();
             self.discovery.page.continuation = None;
             self.discovery.consumed.clear();
             self.discovery.scroll_y = 0.0;
@@ -389,6 +390,10 @@ impl YtApp {
     }
 
     pub(super) fn apply_discovery_page(&mut self, mut page: BrowsePage, append: bool) {
+        if matches!(self.current_route(), Route::Search(_)) {
+            self.apply_search_page(page, append);
+            return;
+        }
         let playlist = matches!(
             self.current_route(),
             Route::Remote(RemoteTarget::Playlist(_), _)
@@ -500,6 +505,82 @@ impl YtApp {
             Route::Feed(_) => self.feed_cards = videos,
             Route::Search(_) => self.search_cards = videos,
             _ => self.discovery.page.videos = videos,
+        }
+    }
+    /// FP4.5D.6B.1: Search-route accumulation. The typed ordered entries are the single
+    /// source of truth: continuation fragments append in their original upstream order,
+    /// de-duplicated by stable identity (video id / link target), and the legacy
+    /// `search_cards` grid plus the capped `page.links` list are projections of it so the
+    /// unchanged Search UI renders exactly as before.
+    fn apply_search_page(&mut self, mut page: BrowsePage, append: bool) {
+        let mut entries = if append {
+            std::mem::take(&mut self.discovery.page.entries)
+        } else {
+            Vec::new()
+        };
+        let mut seen: HashSet<String> = entries.iter().map(SearchEntry::dedup_key).collect();
+        let prev_len = entries.len();
+        let remaining = MAX_BROWSE_ITEMS.saturating_sub(entries.len());
+        entries.extend(
+            page.entries
+                .drain(..)
+                .filter(|entry| seen.insert(entry.dedup_key()))
+                .take(remaining),
+        );
+        let added_entries = entries.len().saturating_sub(prev_len);
+        if !append {
+            self.discovery.consumed.clear();
+            self.discovery.page = page;
+        } else {
+            if let Some(token) = self.discovery.in_flight.take() {
+                self.discovery.consumed.insert(token);
+            }
+            for post in page.posts {
+                if self.discovery.page.posts.len() < 100 {
+                    self.discovery.page.posts.push(post);
+                }
+            }
+            self.discovery.page.continuation = page.continuation;
+        }
+        self.discovery.page.entries = entries;
+        self.search_cards = self
+            .discovery
+            .page
+            .entries
+            .iter()
+            .filter_map(SearchEntry::video_card)
+            .cloned()
+            .collect();
+        self.discovery.page.links = self
+            .discovery
+            .page
+            .entries
+            .iter()
+            .filter_map(SearchEntry::link)
+            .take(100)
+            .cloned()
+            .collect();
+        self.discovery.loaded = true;
+        if (append && added_entries == 0)
+            || self.discovery.page.entries.len() >= MAX_BROWSE_ITEMS
+            || self.discovery.consumed.len() >= 64
+            || self
+                .discovery
+                .page
+                .continuation
+                .as_ref()
+                .is_some_and(|token| self.discovery.consumed.contains(token))
+        {
+            self.discovery.page.continuation = None;
+        }
+        if crate::diagnostics::trace_enabled() {
+            println!(
+                "TRACE_DISCOVERY appended={append} entries={} videos={} links={} more={}",
+                self.discovery.page.entries.len(),
+                self.search_cards.len(),
+                self.discovery.page.links.len(),
+                self.discovery.page.continuation.is_some()
+            );
         }
     }
 }
