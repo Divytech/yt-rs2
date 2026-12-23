@@ -326,5 +326,12 @@ Unchanged open items in this pass: `WIN-FP4.5A-005` (mini-player clipping/contro
 | `Open in Browser` on Windows | Low | **Inherited behaviour (unchanged scope).** The channel action keeps the pre-existing `ctx.open_url` path from the legacy remote page. If Windows shell-open is needed here, reuse the Share-fix `open_url_in_browser` in a follow-up phase; changing it was outside this visual-redesign scope. |
 | Glow blur / backdrop | Low | **Known engine limitation.** No CSS `backdrop-filter: blur` shader in Glow; the About dialog and account menu use solid translucent near-black fills (`RGBA(12, 12, 12, 245)` / `RGBA(8, 8, 8, 240)`). |
 
+### FP4.5D.6 local playlists status (2026-12-23)
+
+| ID | Severity | Status and evidence |
+| --- | --- | --- |
+| `WIN-FP4.5D6-001` | **High (Priority)** | **Open — reported during user manual verification (2026-12-23).** The `Add to playlist` option in the video `•••` (3-dot) menu is not working. Prioritize reproducing, diagnosing, and fixing in the next pass. |
+| Local playlists redesign runtime verification | Medium | **CLOSED — user manually verified PASS (2026-12-23) on `dist/windows-fp45d6-local-playlists/yt-rs.exe` (SHA-256 `F8DE96DE844E8C62C0C687CE5100080C2AB0855AF22F9E5481A2A7FEF547EF98`).** Tracked priority follow-up: `WIN-FP4.5D6-001` above. |
+
 Earlier open items are unchanged: WIN-FP4.2-002 (deferred), WIN-FP4.3-002/003,
 WIN-FP4.4-001/002/003, and the release blockers in section 8.
