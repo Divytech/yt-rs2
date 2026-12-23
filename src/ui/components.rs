@@ -1620,9 +1620,11 @@ fn paint_search_tag(text_ui: &mut Ui, label: &str) {
     );
     let tag_pad = vec2(6.0, 2.5);
     let (tr_rect, _) = text_ui.allocate_exact_size(tag_gal.size() + tag_pad * 2.0, Sense::hover());
-    text_ui
-        .painter()
-        .rect_filled(tr_rect, CornerRadius::same(5), text_ui.visuals().faint_bg_color);
+    text_ui.painter().rect_filled(
+        tr_rect,
+        CornerRadius::same(5),
+        text_ui.visuals().faint_bg_color,
+    );
     text_ui.painter().galley(
         tr_rect.min + tag_pad,
         tag_gal,
@@ -1678,7 +1680,10 @@ fn paint_search_playlist_thumb(
         .layout_no_wrap(badge_text.to_owned(), FontId::proportional(11.0), fg);
     let icon_w = 11.0;
     let pad = vec2(6.0, 3.0);
-    let pill_sz = vec2(icon_w + 4.0 + gal.size().x + pad.x * 2.0, gal.size().y + pad.y * 2.0);
+    let pill_sz = vec2(
+        icon_w + 4.0 + gal.size().x + pad.x * 2.0,
+        gal.size().y + pad.y * 2.0,
+    );
     let pill_rect = Rect::from_min_size(
         Pos2::new(
             thumb_rect.right() - 7.0 - pill_sz.x,
@@ -1693,7 +1698,10 @@ fn paint_search_playlist_thumb(
     );
     paint_playlist_bars_icon(
         ui.painter(),
-        Pos2::new(pill_rect.left() + pad.x + icon_w * 0.5, pill_rect.center().y),
+        Pos2::new(
+            pill_rect.left() + pad.x + icon_w * 0.5,
+            pill_rect.center().y,
+        ),
         9.0,
         fg,
     );
@@ -2152,24 +2160,18 @@ pub fn search_entries_scrolled(
                 if loading && count > 0 {
                     ui.allocate_exact_size(vec2(row_w, 8.0), Sense::hover());
                     let (foot_rect, _) = ui.allocate_exact_size(vec2(row_w, 32.0), Sense::hover());
-                    let mut foot_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(foot_rect)
-                            .layout(egui::Layout::centered_and_justified(
-                                egui::Direction::LeftToRight,
-                            )),
-                    );
+                    let mut foot_ui =
+                        ui.new_child(egui::UiBuilder::new().max_rect(foot_rect).layout(
+                            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        ));
                     foot_ui.spinner();
                 } else if pagination_failed {
                     ui.allocate_exact_size(vec2(row_w, 8.0), Sense::hover());
                     let (foot_rect, _) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::hover());
-                    let mut foot_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(foot_rect)
-                            .layout(egui::Layout::centered_and_justified(
-                                egui::Direction::LeftToRight,
-                            )),
-                    );
+                    let mut foot_ui =
+                        ui.new_child(egui::UiBuilder::new().max_rect(foot_rect).layout(
+                            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        ));
                     foot_ui.label(
                         RichText::new("Couldn't load more results. Refresh to try again.")
                             .size(12.0)
@@ -3194,7 +3196,10 @@ mod fp45d3_tests {
         let o_menu = run(vec![], &mut acts);
         let want_bg = Color32::from_rgba_unmultiplied(8, 8, 8, 240);
         assert!(
-            o_menu.shapes.iter().any(|s| shape_has_fill(&s.shape, want_bg)),
+            o_menu
+                .shapes
+                .iter()
+                .any(|s| shape_has_fill(&s.shape, want_bg)),
             "search link menu must use RGBA(8,8,8,240): fills={:?}",
             rect_fills_debug(&o_menu)
         );
@@ -3284,7 +3289,10 @@ mod fp45d3_tests {
 
         // Terminal page (None) stops cleanly.
         let _ = run_page(20.0, None, false, false, &mut acts);
-        assert!(acts.is_empty(), "terminal page must not emit LoadMoreBrowse");
+        assert!(
+            acts.is_empty(),
+            "terminal page must not emit LoadMoreBrowse"
+        );
     }
 
     #[test]
@@ -3353,7 +3361,10 @@ mod fp45d3_tests {
             "far from bottom must not trigger LoadMoreBrowse: {acts:?}"
         );
         let saved_scroll = scroll_y;
-        assert!(saved_scroll > 300.0, "expected scrolled offset, got {saved_scroll}");
+        assert!(
+            saved_scroll > 300.0,
+            "expected scrolled offset, got {saved_scroll}"
+        );
 
         // Appending more entries preserves scroll position without resetting to 0.
         for i in 20..25 {

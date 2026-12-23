@@ -302,7 +302,8 @@ impl YtApp {
             self.loading_list = true;
             self.error = None;
             self.discovery.in_flight = Some(token.clone());
-            self.backend.fetch_next(self.list_gen, is_search, token, ctx);
+            self.backend
+                .fetch_next(self.list_gen, is_search, token, ctx);
         }
     }
 
