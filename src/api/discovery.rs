@@ -45,6 +45,9 @@ impl SearchFilter {
 pub struct DiscoveryLink {
     pub title: String,
     pub target: RemoteTarget,
+    pub owner: String,
+    pub video_count: String,
+    pub thumb_url: String,
 }
 
 #[derive(Clone, Debug)]
@@ -108,7 +111,162 @@ pub struct BrowsePage {
 
 pub const MAX_BROWSE_ITEMS: usize = 2048;
 
-fn insert_link(page: &mut BrowsePage, id: &str, title: String, is_channel: bool) {
+fn pick_link_thumb(sources: Option<&Vec<Value>>) -> String {
+    sources
+        .and_then(|arr| {
+            arr.iter()
+                .filter_map(|s| {
+                    let clean = sanitize_image_url(s["url"].as_str()?)?;
+                    Some((s["width"].as_u64().unwrap_or(0), clean))
+                })
+                .min_by_key(|(w, _)| w.abs_diff(360))
+                .map(|(_, u)| u)
+        })
+        .unwrap_or_default()
+}
+
+fn normalize_count_text(raw: String) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn playlist_link_meta(renderer: &Value) -> (String, String, String) {
+    let owner = [
+        text_of(&renderer["shortBylineText"]),
+        text_of(&renderer["longBylineText"]),
+        text_of(&renderer["ownerText"]),
+    ]
+    .into_iter()
+    .find(|s| !s.trim().is_empty())
+    .map(|s| s.trim().to_owned())
+    .unwrap_or_default();
+
+    let mut video_count = [
+        text_of(&renderer["videoCountShortText"]),
+        text_of(&renderer["videoCountText"]),
+        text_of(&renderer["thumbnailText"]),
+    ]
+    .into_iter()
+    .map(normalize_count_text)
+    .find(|s| !s.is_empty())
+    .unwrap_or_default();
+    if video_count.is_empty()
+        && let Some(overlays) = renderer["thumbnailOverlays"].as_array()
+    {
+        for ov in overlays {
+            let txt = text_of(&ov["thumbnailOverlayBottomPanelRenderer"]["text"])
+                .if_empty_or(|| text_of(&ov["thumbnailOverlaySidePanelRenderer"]["text"]));
+            let norm = normalize_count_text(txt);
+            if !norm.is_empty() {
+                video_count = norm;
+                break;
+            }
+        }
+    }
+    if video_count.is_empty()
+        && let Some(n) = renderer["videoCount"]
+            .as_u64()
+            .or_else(|| renderer["videoCount"].as_str().and_then(|s| s.parse().ok()))
+    {
+        video_count = if n == 1 {
+            "1 video".to_owned()
+        } else {
+            format!("{n} videos")
+        };
+    }
+
+    let thumb_sources = renderer
+        .pointer("/thumbnail/thumbnails")
+        .or_else(|| renderer.pointer("/thumbnails/0/thumbnails"))
+        .or_else(|| {
+            renderer
+                .pointer("/thumbnailRenderer/playlistVideoThumbnailRenderer/thumbnail/thumbnails")
+        })
+        .or_else(|| {
+            renderer
+                .pointer("/thumbnailRenderer/playlistCustomThumbnailRenderer/thumbnail/thumbnails")
+        })
+        .and_then(Value::as_array);
+    let thumb_url = pick_link_thumb(thumb_sources);
+    (owner, video_count, thumb_url)
+}
+
+fn lockup_link_meta(renderer: &Value) -> (String, String, String) {
+    let thumb_sources = renderer
+        .pointer("/contentImage/collectionThumbnailViewModel/primaryThumbnail/thumbnailViewModel/image/sources")
+        .or_else(|| renderer.pointer("/contentImage/thumbnailViewModel/image/sources"))
+        .and_then(Value::as_array);
+    let thumb_url = pick_link_thumb(thumb_sources);
+
+    let mut video_count = renderer
+        .pointer("/contentImage/collectionThumbnailViewModel/primaryThumbnail/thumbnailViewModel/overlays")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find_map(|o| {
+            o.pointer("/thumbnailOverlayBadgeViewModel/thumbnailBadges")
+                .and_then(Value::as_array)?
+                .iter()
+                .find_map(|b| {
+                    let s = normalize_count_text(text_of(&b["thumbnailBadgeViewModel"]["text"]));
+                    (!s.is_empty()).then_some(s)
+                })
+        })
+        .unwrap_or_default();
+    if video_count.is_empty() {
+        video_count = renderer
+            .pointer("/contentImage/thumbnailViewModel/overlays")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find_map(|o| {
+                o.pointer("/thumbnailBottomOverlayViewModel/badges")
+                    .and_then(Value::as_array)?
+                    .iter()
+                    .find_map(|b| {
+                        let s =
+                            normalize_count_text(text_of(&b["thumbnailBadgeViewModel"]["text"]));
+                        (!s.is_empty()).then_some(s)
+                    })
+            })
+            .unwrap_or_default();
+    }
+
+    let owner = renderer
+        .pointer("/metadata/lockupMetadataViewModel/metadata/contentMetadataViewModel/metadataRows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|row| row["metadataParts"].as_array().into_iter().flatten())
+        .map(|part| text_of(&part["text"]).trim().to_owned())
+        .find(|s| {
+            let lower = s.to_ascii_lowercase();
+            !s.is_empty()
+                && !matches!(
+                    lower.as_str(),
+                    "playlist"
+                        | "course"
+                        | "podcast"
+                        | "mix"
+                        | "view full playlist"
+                        | "view full course"
+                        | "view full podcast"
+                )
+                && !lower.starts_with("updated ")
+        })
+        .unwrap_or_default();
+
+    (owner, video_count, thumb_url)
+}
+
+fn insert_link(
+    page: &mut BrowsePage,
+    id: &str,
+    title: String,
+    is_channel: bool,
+    owner: String,
+    video_count: String,
+    thumb_url: String,
+) {
     let target = if is_channel && is_channel_id(id) {
         RemoteTarget::Channel(id.to_owned())
     } else if !is_channel && is_playlist_id(id) {
@@ -120,7 +278,13 @@ fn insert_link(page: &mut BrowsePage, id: &str, title: String, is_channel: bool)
         && page.links.len() < 100
         && !page.links.iter().any(|link| link.target == target)
     {
-        page.links.push(DiscoveryLink { title, target });
+        page.links.push(DiscoveryLink {
+            title,
+            target,
+            owner,
+            video_count,
+            thumb_url,
+        });
     }
 }
 
@@ -131,7 +295,15 @@ fn collect_links(value: &Value, page: &mut BrowsePage) {
                 match key.as_str() {
                     "channelRenderer" | "gridChannelRenderer" => {
                         if let Some(id) = renderer["channelId"].as_str() {
-                            insert_link(page, id, text_of(&renderer["title"]), true);
+                            insert_link(
+                                page,
+                                id,
+                                text_of(&renderer["title"]),
+                                true,
+                                String::new(),
+                                String::new(),
+                                String::new(),
+                            );
                         }
                     }
                     "playlistRenderer"
@@ -139,7 +311,16 @@ fn collect_links(value: &Value, page: &mut BrowsePage) {
                     | "compactPlaylistRenderer"
                     | "compactRadioRenderer" => {
                         if let Some(id) = renderer["playlistId"].as_str() {
-                            insert_link(page, id, text_of(&renderer["title"]), false);
+                            let (owner, video_count, thumb_url) = playlist_link_meta(renderer);
+                            insert_link(
+                                page,
+                                id,
+                                text_of(&renderer["title"]),
+                                false,
+                                owner,
+                                video_count,
+                                thumb_url,
+                            );
                         }
                     }
                     "lockupViewModel" => {
@@ -149,11 +330,15 @@ fn collect_links(value: &Value, page: &mut BrowsePage) {
                                 Some("LOCKUP_CONTENT_TYPE_PLAYLIST" | "LOCKUP_CONTENT_TYPE_MIX")
                             )
                         {
+                            let (owner, video_count, thumb_url) = lockup_link_meta(renderer);
                             insert_link(
                                 page,
                                 id,
                                 text_of(&renderer["metadata"]["lockupMetadataViewModel"]["title"]),
                                 false,
+                                owner,
+                                video_count,
+                                thumb_url,
                             );
                         }
                     }
@@ -1435,5 +1620,124 @@ mod tests {
         assert_eq!(about.canonical_url, "https://www.youtube.com/@demo");
         assert_eq!(about.external_links.len(), 1);
         assert_eq!(about.external_links[0].url, "https://example.org/home");
+    }
+
+    #[test]
+    fn parses_playlist_link_metadata_without_fabricating_missing_fields() {
+        let json = json!({
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "selected": true,
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "gridPlaylistRenderer": {
+                                                "playlistId": "PL_GRID_META_1",
+                                                "title": {"simpleText": "Grid Set"},
+                                                "ownerText": {"simpleText": "Northbound"},
+                                                "videoCountShortText": {"simpleText": "14  videos"},
+                                                "thumbnails": [{
+                                                    "thumbnails": [
+                                                        {"url": "javascript:alert(1)", "width": 360},
+                                                        {"url": "https://i.ytimg.com/vi/abc123def45/hqdefault.jpg", "width": 480}
+                                                    ]
+                                                }]
+                                            }
+                                        },
+                                        {
+                                            "lockupViewModel": {
+                                                "contentId": "PL_LOCKUP_META_2",
+                                                "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                                                "contentImage": {
+                                                    "collectionThumbnailViewModel": {
+                                                        "primaryThumbnail": {
+                                                            "thumbnailViewModel": {
+                                                                "image": {
+                                                                    "sources": [
+                                                                        {"url": "https://i.ytimg.com/vi/xyz987uvw65/mqdefault.jpg", "width": 320}
+                                                                    ]
+                                                                },
+                                                                "overlays": [{
+                                                                    "thumbnailOverlayBadgeViewModel": {
+                                                                        "thumbnailBadges": [{
+                                                                            "thumbnailBadgeViewModel": {
+                                                                                "text": "8 videos"
+                                                                            }
+                                                                        }]
+                                                                    }
+                                                                }]
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                "metadata": {
+                                                    "lockupMetadataViewModel": {
+                                                        "title": {"content": "Lockup Set"},
+                                                        "metadata": {
+                                                            "contentMetadataViewModel": {
+                                                                "metadataRows": [{
+                                                                    "metadataParts": [
+                                                                        {"text": {"content": "Playlist"}},
+                                                                        {"text": {"content": "Field Notes"}},
+                                                                        {"text": {"content": "Updated today"}}
+                                                                    ]
+                                                                }]
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        {
+                                            "playlistRenderer": {
+                                                "playlistId": "PL_MINIMAL_3",
+                                                "title": {"simpleText": "Bare List"}
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+
+        let page = parse_page(&json, None);
+        let grid = page
+            .links
+            .iter()
+            .find(|l| l.target == RemoteTarget::Playlist("PL_GRID_META_1".to_owned()))
+            .expect("grid playlist parsed");
+        assert_eq!(grid.owner, "Northbound");
+        assert_eq!(grid.video_count, "14 videos");
+        assert_eq!(
+            grid.thumb_url,
+            "https://i.ytimg.com/vi/abc123def45/hqdefault.jpg"
+        );
+
+        let lockup = page
+            .links
+            .iter()
+            .find(|l| l.target == RemoteTarget::Playlist("PL_LOCKUP_META_2".to_owned()))
+            .expect("lockup playlist parsed");
+        assert_eq!(lockup.owner, "Field Notes");
+        assert_eq!(lockup.video_count, "8 videos");
+        assert_eq!(
+            lockup.thumb_url,
+            "https://i.ytimg.com/vi/xyz987uvw65/mqdefault.jpg"
+        );
+
+        let minimal = page
+            .links
+            .iter()
+            .find(|l| l.target == RemoteTarget::Playlist("PL_MINIMAL_3".to_owned()))
+            .expect("minimal playlist parsed");
+        assert!(minimal.owner.is_empty());
+        assert!(minimal.video_count.is_empty());
+        assert!(minimal.thumb_url.is_empty());
     }
 }

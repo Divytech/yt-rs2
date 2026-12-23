@@ -4198,21 +4198,21 @@ fn channel_page(
             });
         }
 
-        if !page.links.is_empty() {
+        let (channel_links, playlist_links): (Vec<_>, Vec<_>) = page
+            .links
+            .iter()
+            .partition(|link| matches!(link.target, RemoteTarget::Channel(_)));
+        if !channel_links.is_empty() {
             ui.add_space(8.0);
             egui::CollapsingHeader::new(tr!(phase6_channels_playlists))
                 .default_open(false)
                 .show(ui, |ui| {
-                    for link in &page.links {
+                    for link in &channel_links {
                         ui.horizontal(|ui| {
-                            let kind = match link.target {
-                                RemoteTarget::Channel(_) => tr!(phase6_channel),
-                                RemoteTarget::Playlist(_) => tr!(phase6_playlist),
-                            };
                             if ui.link(&link.title).clicked() {
                                 acts.push(UiAction::OpenRemote(link.target.clone()));
                             }
-                            ui.weak(kind);
+                            ui.weak(tr!(phase6_channel));
                         });
                     }
                 });
@@ -4240,14 +4240,20 @@ fn channel_page(
             channel_community_posts(ui, page, card_ctx, narrow, thumbs, acts);
         } else if loading && page.videos.is_empty() && page.links.is_empty() {
             super::components::skeleton_home_inline(ui, false, 2);
-        } else {
+        } else if !page.videos.is_empty() {
             super::components::home_grid_inline(ui, &page.videos, card_ctx, Some(thumbs), acts);
+        }
+        if !playlist_links.is_empty() {
+            if !page.videos.is_empty() || !page.posts.is_empty() {
+                ui.add_space(16.0);
+            }
+            channel_playlist_grid(ui, &key, &playlist_links, thumbs, acts);
         }
 
         if loading && !page.videos.is_empty() {
             ui.add_space(12.0);
             super::components::skeleton_home_inline(ui, false, 1);
-        } else if loading && !page.posts.is_empty() {
+        } else if loading && (!page.posts.is_empty() || !playlist_links.is_empty()) {
             ui.add_space(14.0);
             ui.vertical_centered(|ui| {
                 ui.spinner();
@@ -4259,7 +4265,7 @@ fn channel_page(
     *scroll_y = out.state.clamped_offset().y;
 
     // Infinite scroll: auto-fetch the next page near the bottom instead of showing a Load More button.
-    let has_content = !page.videos.is_empty() || !page.posts.is_empty();
+    let has_content = !page.videos.is_empty() || !page.posts.is_empty() || !page.links.is_empty();
     let remaining = out.content_size.y - (out.state.clamped_offset().y + out.inner_rect.height());
     let auto_id = ui.make_persistent_id(("channel-auto-load", &key));
     if let Some(tok) = page.continuation.as_deref() {
@@ -4277,11 +4283,356 @@ fn channel_page(
         ui.ctx().data_mut(|d| d.remove::<(String, f64)>(auto_id));
     }
 
-    // Anchored card 3-dot/context menu, Google-account menu, and the About dialog.
+    // Anchored card 3-dot/context menu, Google-account menu, channel playlist menu, and the About dialog.
     super::components::draw_card_action_menu(ui.ctx(), "home", card_ctx, acts);
+    channel_playlist_menu(ui, &key, acts);
     channel_account_menu(ui, target, page, account_anchor, acts);
     channel_about_dialog(ui, target, page, acts);
 }
+
+// ---------------------------------------------------------------------------
+// FP4.5D.6 Part C — Channel playlist thumbnail cards
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct ChannelPlaylistMenuState {
+    anchor: egui::Rect,
+    opened_at: f64,
+    target: RemoteTarget,
+}
+
+fn channel_playlist_menu_id(channel_key: &str) -> egui::Id {
+    egui::Id::unique(("fp45d6c-ch-pl-menu", channel_key.to_owned()))
+}
+
+fn channel_playlist_grid_columns(avail_w: f32) -> (usize, f32) {
+    let gap = super::design::PLAYLIST_CARD_COL_GAP;
+    let safe_w = avail_w.max(150.0);
+    let cols = ((safe_w + gap) / (super::design::PLAYLIST_CARD_MIN_W + gap))
+        .floor()
+        .max(1.0) as usize;
+    let card_w = ((safe_w - gap * (cols - 1) as f32) / cols as f32).max(150.0);
+    (cols, card_w)
+}
+
+fn channel_playlist_meta_line(link: &crate::api::DiscoveryLink) -> String {
+    let mut parts = Vec::new();
+    if !link.video_count.trim().is_empty() {
+        parts.push(link.video_count.trim());
+    }
+    if !link.owner.trim().is_empty() {
+        parts.push(link.owner.trim());
+    }
+    parts.join(" · ")
+}
+
+fn channel_playlist_grid(
+    ui: &mut egui::Ui,
+    channel_key: &str,
+    playlists: &[&crate::api::DiscoveryLink],
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    let pal = remote_playlist_palette(ui);
+    let avail_w = ui.available_width().max(150.0);
+    let (cols, card_w) = channel_playlist_grid_columns(avail_w);
+    let menu_id = channel_playlist_menu_id(channel_key);
+    let open_target = ui
+        .ctx()
+        .data(|d| d.get_temp::<ChannelPlaylistMenuState>(menu_id))
+        .map(|s| s.target);
+    let now = ui.input(|i| i.time);
+
+    for row in playlists.chunks(cols) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = super::design::PLAYLIST_CARD_COL_GAP;
+            for link in row {
+                let menu_open = open_target.as_ref() == Some(&link.target);
+                draw_channel_playlist_card(
+                    ui, link, card_w, menu_id, menu_open, thumbs, &pal, now, acts,
+                );
+            }
+        });
+        ui.add_space(super::design::PLAYLIST_CARD_ROW_GAP);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_channel_playlist_card(
+    ui: &mut egui::Ui,
+    link: &crate::api::DiscoveryLink,
+    card_w: f32,
+    menu_id: egui::Id,
+    menu_open: bool,
+    thumbs: &mut ThumbCache,
+    pal: &RemotePlaylistPalette,
+    now: f64,
+    acts: &mut Vec<UiAction>,
+) {
+    let pad = 7.0;
+    let inner_w = (card_w - pad * 2.0).max(80.0);
+    let cover_h = inner_w * 9.0 / 16.0;
+    let stack_headroom = 8.0;
+    let info_gap = 10.0;
+    let info_h = 42.0;
+    let card_h = pad + stack_headroom + cover_h + info_gap + info_h + pad;
+
+    let (card_rect, _) = ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
+    let cover_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            card_rect.left() + pad,
+            card_rect.top() + pad + stack_headroom,
+        ),
+        egui::vec2(inner_w, cover_h),
+    );
+    let salt = link.target.url();
+    let cover_resp = ui.interact(
+        cover_rect,
+        ui.make_persistent_id(("ch-pl-cover", &salt)),
+        egui::Sense::click(),
+    );
+    cover_resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open {}", link.title))
+    });
+
+    let info_top = cover_rect.bottom() + info_gap;
+    let menu_sz = super::design::PLAYLIST_ICON_BTN;
+    let menu_rect = egui::Rect::from_min_size(
+        egui::pos2(card_rect.right() - pad - menu_sz, info_top),
+        egui::vec2(menu_sz, menu_sz),
+    );
+    let name_rect = egui::Rect::from_min_max(
+        egui::pos2(card_rect.left() + pad, info_top),
+        egui::pos2(
+            (menu_rect.left() - 6.0).max(card_rect.left() + pad + 20.0),
+            info_top + info_h,
+        ),
+    );
+    let name_resp = ui.interact(
+        name_rect,
+        ui.make_persistent_id(("ch-pl-name", &salt)),
+        egui::Sense::click(),
+    );
+    name_resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open {}", link.title))
+    });
+
+    let menu_resp = ui.interact(
+        menu_rect,
+        ui.make_persistent_id(("ch-pl-menu-btn", &salt)),
+        egui::Sense::click(),
+    );
+    menu_resp
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Playlist actions"));
+
+    let hovered = cover_resp.hovered()
+        || name_resp.hovered()
+        || menu_resp.hovered()
+        || cover_resp.has_focus()
+        || name_resp.has_focus()
+        || menu_resp.has_focus()
+        || menu_open;
+    let hover_t = super::design::timed_bool(
+        ui,
+        ui.make_persistent_id(("ch-pl-hover", &salt)),
+        hovered,
+        super::design::SHELL_HOVER_SECS,
+    );
+
+    if ui.is_rect_visible(card_rect) {
+        let p = ui.painter();
+        if hover_t > 0.01 {
+            let rad = egui::CornerRadius::same(super::design::PLAYLIST_CARD_RADIUS as u8);
+            p.rect_filled(card_rect, rad, pal.surface_hover.gamma_multiply(hover_t));
+            p.rect_stroke(
+                card_rect,
+                rad,
+                egui::Stroke::new(1.0, pal.surface_stroke.gamma_multiply(hover_t)),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        let badge = (!link.video_count.trim().is_empty()).then_some(link.video_count.trim());
+        draw_rp_cover(
+            ui,
+            cover_rect,
+            &link.thumb_url,
+            super::design::PLAYLIST_COVER_RADIUS,
+            badge,
+            false,
+            true,
+            thumbs,
+            pal,
+        );
+
+        let mut title_job = egui::text::LayoutJob::single_section(
+            link.title.clone(),
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(15.0),
+                color: pal.text,
+                ..Default::default()
+            },
+        );
+        title_job.wrap = egui::text::TextWrapping {
+            max_width: name_rect.width().max(24.0),
+            max_rows: 1,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        let title_galley = p.layout_job(title_job);
+        p.galley(
+            egui::pos2(name_rect.left(), name_rect.top() + 1.0),
+            title_galley,
+            pal.text,
+        );
+
+        let meta = channel_playlist_meta_line(link);
+        if !meta.is_empty() {
+            let mut meta_job = egui::text::LayoutJob::single_section(
+                meta,
+                egui::TextFormat {
+                    font_id: egui::FontId::proportional(super::design::PLAYLIST_META_SIZE),
+                    color: pal.muted,
+                    ..Default::default()
+                },
+            );
+            meta_job.wrap = egui::text::TextWrapping {
+                max_width: name_rect.width().max(24.0),
+                max_rows: 1,
+                break_anywhere: false,
+                overflow_character: Some('…'),
+            };
+            let meta_galley = p.layout_job(meta_job);
+            p.galley(
+                egui::pos2(name_rect.left(), name_rect.top() + 23.0),
+                meta_galley,
+                pal.muted,
+            );
+        }
+
+        let dots_hov = super::design::timed_bool(
+            ui,
+            ui.make_persistent_id(("ch-pl-dots-hov", &salt)),
+            menu_resp.hovered() || menu_resp.has_focus() || menu_open,
+            super::design::SHELL_HOVER_SECS,
+        );
+        if dots_hov > 0.01 {
+            p.rect_filled(
+                menu_rect,
+                egui::CornerRadius::same(7),
+                pal.icon_hover_bg.gamma_multiply(dots_hov),
+            );
+        }
+        paint_rp_glyph(
+            p,
+            RpGlyph::Dots,
+            menu_rect.center(),
+            16.0,
+            if dots_hov > 0.3 {
+                pal.text
+            } else {
+                pal.icon_fg
+            },
+        );
+    }
+
+    if cover_resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+        || name_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    {
+        acts.push(UiAction::OpenRemote(link.target.clone()));
+    }
+    if menu_resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Playlist actions")
+        .clicked()
+    {
+        if menu_open {
+            ui.ctx()
+                .data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
+        } else {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    menu_id,
+                    ChannelPlaylistMenuState {
+                        anchor: menu_rect,
+                        opened_at: now,
+                        target: link.target.clone(),
+                    },
+                );
+            });
+        }
+    }
+}
+
+fn channel_playlist_menu(ui: &egui::Ui, channel_key: &str, acts: &mut Vec<UiAction>) {
+    let ctx = ui.ctx();
+    let menu_id = channel_playlist_menu_id(channel_key);
+    let Some(state) = ctx.data(|d| d.get_temp::<ChannelPlaylistMenuState>(menu_id)) else {
+        return;
+    };
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    let t = rp_popup_enter(ctx, state.opened_at, now);
+    let screen = ctx.content_rect();
+    let menu_w = super::design::PLAYLIST_MENU_W;
+    let est_h = 88.0;
+    let left =
+        (state.anchor.right() - menu_w).clamp(screen.left() + 8.0, screen.right() - menu_w - 8.0);
+    let top = (state.anchor.bottom() + 5.0 - (1.0 - t) * 5.0)
+        .clamp(screen.top() + 8.0, screen.bottom() - est_h - 8.0);
+
+    let area = egui::Area::new(menu_id.with("area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(left, top))
+        .show(ctx, |ui| {
+            if t < 1.0 {
+                ui.multiply_opacity(t);
+            }
+            egui::Frame::NONE
+                .fill(super::design::shell_popup_bg().gamma_multiply(t))
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    super::design::MENU_BORDER.gamma_multiply(t),
+                ))
+                .corner_radius(egui::CornerRadius::same(
+                    super::design::PLAYLIST_MENU_RADIUS as u8,
+                ))
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    let row_w = menu_w - 10.0;
+                    ui.set_width(row_w);
+                    if draw_rp_menu_item(ui, row_w, RpGlyph::Folder, "Open playlist", true) {
+                        acts.push(UiAction::OpenRemote(state.target.clone()));
+                        ctx.data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
+                    }
+                    if draw_rp_menu_item(ui, row_w, RpGlyph::External, "Open in browser", true) {
+                        ctx.open_url(egui::OpenUrl::new_tab(state.target.url()));
+                        ctx.data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
+                    }
+                });
+        });
+
+    let clicked_outside = ctx.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|pos| !area.response.rect.contains(pos) && !state.anchor.contains(pos))
+    });
+    if clicked_outside {
+        ctx.data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FP4.5D.6 Part D — Playback queue redesign
+// ---------------------------------------------------------------------------
 
 pub struct QueuePageProps<'a> {
     pub queue: &'a [QueueEntry],
@@ -4293,9 +4644,438 @@ pub struct QueuePageProps<'a> {
     pub has_saved_queue: bool,
 }
 
+#[derive(Clone)]
 struct QueueDrag {
     index: usize,
     id: String,
+}
+
+#[derive(Clone)]
+struct QueueRowMenuState {
+    index: usize,
+    video_id: String,
+    unavailable: bool,
+    total: usize,
+    anchor: egui::Rect,
+    opened_at: f64,
+}
+
+#[derive(Clone)]
+struct QueuePolicyMenuState {
+    anchor: egui::Rect,
+    opened_at: f64,
+}
+
+#[derive(Clone)]
+struct QueueClearConfirmState {
+    opened_at: f64,
+}
+
+fn queue_row_menu_id() -> egui::Id {
+    egui::Id::unique("fp45d6d-queue-row-menu")
+}
+
+fn queue_policy_menu_id() -> egui::Id {
+    egui::Id::unique("fp45d6d-queue-policy-menu")
+}
+
+fn queue_clear_dialog_id() -> egui::Id {
+    egui::Id::unique("fp45d6d-queue-clear-confirm")
+}
+
+fn queue_row_metrics(avail_w: f32) -> (f32, f32, f32) {
+    if avail_w >= super::design::PLAYLIST_DETAIL_BREAKPOINT {
+        (
+            super::design::PLAYLIST_ROW_MIN_H,
+            super::design::PLAYLIST_ROW_THUMB_W,
+            super::design::PLAYLIST_ROW_THUMB_H,
+        )
+    } else {
+        (72.0, 96.0, 54.0)
+    }
+}
+
+fn queue_count_label(len: usize, active: Option<usize>) -> String {
+    let noun = if len == 1 { "video" } else { "videos" };
+    match active.filter(|&i| i < len) {
+        Some(idx) => format!("{len} {noun} · {} of {len}", idx + 1),
+        None => format!("{len} {noun}"),
+    }
+}
+
+fn queue_meta_line(entry: &QueueEntry) -> String {
+    let mut parts = Vec::new();
+    if !entry.channel_name.trim().is_empty() {
+        parts.push(entry.channel_name.trim());
+    }
+    if !entry.duration.trim().is_empty() {
+        parts.push(entry.duration.trim());
+    }
+    if entry.manual {
+        parts.push("Manual");
+    }
+    parts.join(" · ")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QGlyph {
+    None,
+    Prev,
+    Next,
+    Shuffle,
+    Repeat,
+    Queue,
+    Trash,
+    Restore,
+    Up,
+    Down,
+    Grip,
+    Dots,
+    Play,
+    Alert,
+    Close,
+    Check,
+}
+
+fn paint_q_glyph(p: &egui::Painter, glyph: QGlyph, c: egui::Pos2, sz: f32, col: egui::Color32) {
+    let s = sz / 18.0;
+    let pt = |x: f32, y: f32| c + egui::vec2((x - 9.0) * s, (y - 9.0) * s);
+    let st = egui::Stroke::new((1.65 * s).max(1.2), col);
+    match glyph {
+        QGlyph::None => {}
+        QGlyph::Prev => {
+            p.line_segment([pt(4.0, 3.8), pt(4.0, 14.2)], st);
+            let pts = vec![pt(14.5, 4.0), pt(6.5, 9.0), pt(14.5, 14.0)];
+            p.add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+        }
+        QGlyph::Next => {
+            p.line_segment([pt(14.0, 3.8), pt(14.0, 14.2)], st);
+            let pts = vec![pt(3.5, 4.0), pt(11.5, 9.0), pt(3.5, 14.0)];
+            p.add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+        }
+        QGlyph::Shuffle => paint_rp_glyph(p, RpGlyph::Shuffle, c, sz, col),
+        QGlyph::Queue => paint_rp_glyph(p, RpGlyph::Queue, c, sz, col),
+        QGlyph::Dots => paint_rp_glyph(p, RpGlyph::Dots, c, sz, col),
+        QGlyph::Play => paint_rp_glyph(p, RpGlyph::Play, c, sz, col),
+        QGlyph::Alert => paint_rp_glyph(p, RpGlyph::Alert, c, sz, col),
+        QGlyph::Repeat => {
+            p.line_segment([pt(3.0, 6.0), pt(14.0, 6.0)], st);
+            p.line_segment([pt(11.8, 3.8), pt(14.0, 6.0)], st);
+            p.line_segment([pt(11.8, 8.2), pt(14.0, 6.0)], st);
+            p.line_segment([pt(15.0, 12.0), pt(4.0, 12.0)], st);
+            p.line_segment([pt(6.2, 9.8), pt(4.0, 12.0)], st);
+            p.line_segment([pt(6.2, 14.2), pt(4.0, 12.0)], st);
+            p.line_segment([pt(3.0, 6.0), pt(3.0, 9.5)], st);
+            p.line_segment([pt(15.0, 8.5), pt(15.0, 12.0)], st);
+        }
+        QGlyph::Trash => {
+            p.line_segment([pt(3.0, 5.2), pt(15.0, 5.2)], st);
+            p.line_segment([pt(6.8, 5.2), pt(6.8, 3.0)], st);
+            p.line_segment([pt(6.8, 3.0), pt(11.2, 3.0)], st);
+            p.line_segment([pt(11.2, 3.0), pt(11.2, 5.2)], st);
+            p.line_segment([pt(4.8, 5.2), pt(5.5, 14.8)], st);
+            p.line_segment([pt(5.5, 14.8), pt(12.5, 14.8)], st);
+            p.line_segment([pt(12.5, 14.8), pt(13.2, 5.2)], st);
+            p.line_segment([pt(7.6, 8.2), pt(7.6, 12.2)], st);
+            p.line_segment([pt(10.4, 8.2), pt(10.4, 12.2)], st);
+        }
+        QGlyph::Restore => {
+            p.line_segment([pt(3.0, 4.0), pt(3.0, 8.2)], st);
+            p.line_segment([pt(3.0, 8.2), pt(7.2, 8.2)], st);
+            p.add(egui::Shape::line(
+                (0..=12)
+                    .map(|i| {
+                        let a = -std::f32::consts::PI * 0.78
+                            + (i as f32 / 12.0) * std::f32::consts::PI * 1.65;
+                        pt(9.2 + a.cos() * 5.6, 9.2 + a.sin() * 5.6)
+                    })
+                    .collect(),
+                st,
+            ));
+        }
+        QGlyph::Up => {
+            p.line_segment([pt(4.5, 11.2), pt(9.0, 6.7)], st);
+            p.line_segment([pt(9.0, 6.7), pt(13.5, 11.2)], st);
+        }
+        QGlyph::Down => {
+            p.line_segment([pt(4.5, 6.8), pt(9.0, 11.3)], st);
+            p.line_segment([pt(9.0, 11.3), pt(13.5, 6.8)], st);
+        }
+        QGlyph::Grip => {
+            let r = (1.15 * s).max(1.0);
+            for y in [4.5, 9.0, 13.5] {
+                p.circle_filled(pt(6.8, y), r, col);
+                p.circle_filled(pt(11.2, y), r, col);
+            }
+        }
+        QGlyph::Close => {
+            p.line_segment([pt(4.5, 4.5), pt(13.5, 13.5)], st);
+            p.line_segment([pt(13.5, 4.5), pt(4.5, 13.5)], st);
+        }
+        QGlyph::Check => {
+            p.line_segment([pt(3.8, 9.2), pt(7.3, 12.7)], st);
+            p.line_segment([pt(7.3, 12.7), pt(14.2, 5.5)], st);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_q_btn(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    label: &str,
+    glyph: QGlyph,
+    primary: bool,
+    active: bool,
+    danger: bool,
+    enabled: bool,
+    pal: &RemotePlaylistPalette,
+) -> egui::Response {
+    let font = egui::FontId::proportional(12.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), pal.text);
+    let has_icon = glyph != QGlyph::None;
+    let icon_w = if has_icon { 21.0 } else { 0.0 };
+    let w = (galley.size().x + icon_w + 24.0).max(40.0);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(w, super::design::PLAYLIST_BUTTON_H), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let hover_t = super::design::timed_bool(
+        ui,
+        ui.make_persistent_id(("q-btn-hov", id_salt, label)),
+        enabled && (resp.hovered() || resp.has_focus()),
+        super::design::SHELL_HOVER_SECS,
+    );
+    if ui.is_rect_visible(rect) {
+        let alpha = if enabled { 1.0 } else { 0.38 };
+        let (base_bg, hov_bg, base_st, hov_st, fg) = if danger {
+            (
+                egui::Color32::from_rgb(0x86, 0x27, 0x3F),
+                egui::Color32::from_rgb(0xA2, 0x33, 0x4F),
+                egui::Color32::from_rgb(0xA4, 0x3C, 0x53),
+                egui::Color32::from_rgb(0xC2, 0x4C, 0x67),
+                egui::Color32::WHITE,
+            )
+        } else if primary {
+            (
+                pal.primary_bg,
+                pal.primary_hover,
+                egui::Color32::TRANSPARENT,
+                egui::Color32::TRANSPARENT,
+                pal.primary_fg,
+            )
+        } else if active {
+            if ui.visuals().dark_mode {
+                (
+                    egui::Color32::from_rgb(0x47, 0x2C, 0x39),
+                    egui::Color32::from_rgb(0x58, 0x37, 0x47),
+                    egui::Color32::from_rgb(0x71, 0x43, 0x56),
+                    egui::Color32::from_rgb(0x98, 0x58, 0x73),
+                    egui::Color32::from_rgb(0xF7, 0xDC, 0xE4),
+                )
+            } else {
+                (
+                    ui.visuals().selection.bg_fill,
+                    ui.visuals().selection.bg_fill,
+                    ui.visuals().selection.stroke.color,
+                    ui.visuals().selection.stroke.color,
+                    pal.text,
+                )
+            }
+        } else {
+            (
+                pal.btn_bg,
+                pal.btn_hover,
+                pal.btn_stroke,
+                pal.btn_hover_stroke,
+                pal.text,
+            )
+        };
+        let bg = rp_lerp_color(base_bg, hov_bg, hover_t).gamma_multiply(alpha);
+        let st_col = rp_lerp_color(base_st, hov_st, hover_t).gamma_multiply(alpha);
+        let fg = fg.gamma_multiply(alpha);
+        let p = ui.painter();
+        p.rect_filled(rect, egui::CornerRadius::same(8), bg);
+        if st_col != egui::Color32::TRANSPARENT {
+            p.rect_stroke(
+                rect,
+                egui::CornerRadius::same(8),
+                egui::Stroke::new(1.0, st_col),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect,
+                egui::CornerRadius::same(8),
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let content_w = galley.size().x + icon_w;
+        let mut x = rect.center().x - content_w * 0.5;
+        if has_icon {
+            paint_q_glyph(p, glyph, egui::pos2(x + 7.5, rect.center().y), 15.0, fg);
+            x += icon_w;
+        }
+        p.text(
+            egui::pos2(x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            font,
+            fg,
+        );
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_q_icon_btn<S: std::hash::Hash + std::fmt::Debug>(
+    ui: &mut egui::Ui,
+    id_salt: S,
+    label: &str,
+    glyph: QGlyph,
+    enabled: bool,
+    active: bool,
+    pal: &RemotePlaylistPalette,
+) -> egui::Response {
+    let sz = super::design::PLAYLIST_ICON_BTN;
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(sz, sz), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let hover_t = super::design::timed_bool(
+        ui,
+        ui.make_persistent_id(("q-icon-hov", &id_salt)),
+        enabled && (resp.hovered() || resp.has_focus() || active),
+        super::design::SHELL_HOVER_SECS,
+    );
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if hover_t > 0.01 {
+            p.rect_filled(
+                rect,
+                egui::CornerRadius::same(7),
+                pal.icon_hover_bg.gamma_multiply(hover_t),
+            );
+        }
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect,
+                egui::CornerRadius::same(7),
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let fg = if !enabled {
+            pal.icon_fg.gamma_multiply(0.38)
+        } else if hover_t > 0.3 {
+            pal.text
+        } else {
+            pal.icon_fg
+        };
+        paint_q_glyph(p, glyph, rect.center(), 17.0, fg);
+    }
+    let resp = resp.on_hover_text(label);
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_q_menu_item(
+    ui: &mut egui::Ui,
+    label: &str,
+    glyph: QGlyph,
+    enabled: bool,
+    danger: bool,
+    width: f32,
+    pal: &RemotePlaylistPalette,
+    alpha: f32,
+) -> egui::Response {
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width.max(80.0), 34.0), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let hov = enabled && (resp.hovered() || resp.has_focus());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if hov {
+            p.rect_filled(
+                rect,
+                egui::CornerRadius::same(6),
+                egui::Color32::from_white_alpha(21).gamma_multiply(alpha),
+            );
+        }
+        let base_fg = if danger {
+            egui::Color32::from_rgb(0xFF, 0xA4, 0xB8)
+        } else {
+            pal.text
+        };
+        let fg = base_fg.gamma_multiply(alpha * if enabled { 1.0 } else { 0.38 });
+        let ico_fg = if danger {
+            base_fg
+        } else {
+            egui::Color32::from_rgb(0xAA, 0xB9, 0xC8)
+        }
+        .gamma_multiply(alpha * if enabled { 1.0 } else { 0.38 });
+        if glyph != QGlyph::None {
+            paint_q_glyph(
+                p,
+                glyph,
+                egui::pos2(rect.left() + 18.0, rect.center().y),
+                15.0,
+                ico_fg,
+            );
+        }
+        p.text(
+            egui::pos2(rect.left() + 36.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(12.5),
+            fg,
+        );
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+fn queue_page_appear(ui: &egui::Ui) -> f32 {
+    let secs = super::design::PLAYLIST_APPEAR_SECS;
+    if ui.style().animation_time == 0.0 || secs <= 0.0 {
+        return 1.0;
+    }
+    let now = ui.input(|i| i.time);
+    let slot = egui::Id::unique("fp45d6d-queue-appear");
+    let started = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(slot, || now));
+    let t = ((now - started) as f32 / secs).clamp(0.0, 1.0);
+    if t < 1.0 {
+        let remaining = (secs * (1.0 - t)).max(0.001);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(remaining as f64));
+    }
+    super::design::ease_out_cubic(t)
 }
 
 pub fn queue_page(
@@ -4304,162 +5084,767 @@ pub fn queue_page(
     thumbs: &mut ThumbCache,
     acts: &mut Vec<UiAction>,
 ) {
+    let pal = remote_playlist_palette(ui);
+    let now = ui.input(|i| i.time);
+    let appear = queue_page_appear(ui);
+    if appear < 1.0 {
+        ui.multiply_opacity(appear);
+    }
+    let avail_w = ui.available_width().max(260.0);
+    let (row_h, thumb_w, thumb_h) = queue_row_metrics(avail_w);
+    let list_max_w = avail_w.min(1120.0);
+
+    // Header: title + count + Clear queue (opens confirmation dialog).
     ui.horizontal_wrapped(|ui| {
-        if ui
-            .add_enabled(
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Queue").size(27.0).strong().color(pal.text));
+            ui.label(
+                RichText::new(queue_count_label(props.queue.len(), props.active))
+                    .size(super::design::PLAYLIST_META_SIZE)
+                    .color(pal.muted),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if draw_q_btn(
+                ui,
+                "clear-trigger",
+                "Clear queue",
+                QGlyph::Trash,
+                false,
+                false,
+                false,
                 !props.queue.is_empty(),
-                egui::Button::new(tr!(phase6_shuffle)),
+                &pal,
             )
             .clicked()
-        {
-            acts.push(UiAction::ShuffleQueue);
-        }
-        if ui
-            .selectable_label(props.autoplay_queue, tr!(phase6_autoplay_queue))
-            .clicked()
-        {
-            acts.push(UiAction::AutoplayQueue);
-        }
-        if ui.button(props.repeat_mode.label()).clicked() {
-            acts.push(UiAction::CycleRepeatMode);
-        }
-        egui::ComboBox::from_id_salt("queue-autoplay-policy")
-            .selected_text(format!("Autoplay: {}", props.autoplay_policy.label()))
-            .show_ui(ui, |ui| {
-                for pol in [
-                    AutoplayPolicy::Off,
-                    AutoplayPolicy::QueueOrPlaylist,
-                    AutoplayPolicy::Related,
-                    AutoplayPolicy::QueueThenRelated,
-                ] {
-                    if ui
-                        .selectable_label(props.autoplay_policy == pol, pol.label())
-                        .clicked()
-                    {
-                        acts.push(UiAction::SetAutoplayPolicy(pol));
+            {
+                ui.ctx().data_mut(|d| {
+                    d.remove::<QueueRowMenuState>(queue_row_menu_id());
+                    d.remove::<QueuePolicyMenuState>(queue_policy_menu_id());
+                    d.insert_temp(
+                        queue_clear_dialog_id(),
+                        QueueClearConfirmState { opened_at: now },
+                    );
+                });
+            }
+        });
+    });
+    ui.add_space(16.0);
+
+    // Toolbar: prev / next / shuffle / repeat | autoplay queue / policy menu / persist queue.
+    let toolbar_bg = if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(0x1B, 0x21, 0x28)
+    } else {
+        pal.summary_bg
+    };
+    let toolbar_stroke = if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(0x36, 0x41, 0x4C)
+    } else {
+        pal.summary_stroke
+    };
+    egui::Frame::NONE
+        .fill(toolbar_bg)
+        .stroke(egui::Stroke::new(1.0, toolbar_stroke))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width((avail_w - 26.0).max(200.0));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(7.0, 6.0);
+                let can_prev = props.active.is_some_and(|i| {
+                    i > 0 || (props.repeat_mode == RepeatMode::All && !props.queue.is_empty())
+                });
+                if draw_q_icon_btn(
+                    ui,
+                    "q-prev",
+                    "Previous in queue",
+                    QGlyph::Prev,
+                    can_prev,
+                    false,
+                    &pal,
+                )
+                .clicked()
+                {
+                    acts.push(UiAction::PrevQueue);
+                }
+                if draw_q_icon_btn(
+                    ui,
+                    "q-next",
+                    "Next in queue",
+                    QGlyph::Next,
+                    !props.queue.is_empty(),
+                    false,
+                    &pal,
+                )
+                .clicked()
+                {
+                    acts.push(UiAction::NextQueue);
+                }
+                if draw_q_btn(
+                    ui,
+                    "q-shuffle",
+                    tr!(phase6_shuffle),
+                    QGlyph::Shuffle,
+                    false,
+                    false,
+                    false,
+                    !props.queue.is_empty(),
+                    &pal,
+                )
+                .clicked()
+                {
+                    acts.push(UiAction::ShuffleQueue);
+                }
+                let repeat_label = format!(
+                    "Repeat: {}",
+                    props.repeat_mode.label().trim_start_matches("Repeat: ")
+                );
+                if draw_q_btn(
+                    ui,
+                    "q-repeat",
+                    &repeat_label,
+                    QGlyph::Repeat,
+                    false,
+                    props.repeat_mode != RepeatMode::Off,
+                    false,
+                    true,
+                    &pal,
+                )
+                .clicked()
+                {
+                    acts.push(UiAction::CycleRepeatMode);
+                }
+                if avail_w >= 620.0 {
+                    let (sep_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(1.0, 24.0), egui::Sense::hover());
+                    ui.painter().rect_filled(sep_rect, 0, toolbar_stroke);
+                }
+                if draw_q_btn(
+                    ui,
+                    "q-autoplay",
+                    tr!(phase6_autoplay_queue),
+                    QGlyph::Queue,
+                    false,
+                    props.autoplay_queue,
+                    false,
+                    true,
+                    &pal,
+                )
+                .clicked()
+                {
+                    acts.push(UiAction::AutoplayQueue);
+                }
+                let policy_id = queue_policy_menu_id();
+                let policy_open = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<QueuePolicyMenuState>(policy_id))
+                    .is_some();
+                let pol_label = format!("Autoplay: {} ▾", props.autoplay_policy.label());
+                let pol_resp = draw_q_btn(
+                    ui,
+                    "q-policy",
+                    &pol_label,
+                    QGlyph::None,
+                    false,
+                    policy_open,
+                    false,
+                    true,
+                    &pal,
+                );
+                if pol_resp.clicked() {
+                    if policy_open {
+                        ui.ctx()
+                            .data_mut(|d| d.remove::<QueuePolicyMenuState>(policy_id));
+                    } else {
+                        ui.ctx().data_mut(|d| {
+                            d.remove::<QueueRowMenuState>(queue_row_menu_id());
+                            d.insert_temp(
+                                policy_id,
+                                QueuePolicyMenuState {
+                                    anchor: pol_resp.rect,
+                                    opened_at: now,
+                                },
+                            );
+                        });
                     }
                 }
+                let mut persist = props.persist_queue;
+                if ui
+                    .checkbox(
+                        &mut persist,
+                        RichText::new("Persist queue")
+                            .size(super::design::PLAYLIST_META_SIZE)
+                            .color(pal.text),
+                    )
+                    .changed()
+                {
+                    acts.push(UiAction::SetPersistQueue(persist));
+                }
             });
-        let mut persist = props.persist_queue;
-        if ui.checkbox(&mut persist, "Persist Queue").changed() {
-            acts.push(UiAction::SetPersistQueue(persist));
-        }
-        if props.queue.is_empty() && props.has_saved_queue && ui.button("Restore Queue").clicked() {
-            acts.push(UiAction::PlayQueued(0));
-        }
-        if !props.queue.is_empty() && ui.button(tr!(phase6_clear)).clicked() {
-            acts.push(UiAction::ClearQueue);
-        }
-        if ui
-            .add_enabled(
-                props
-                    .active
-                    .is_some_and(|i| i > 0 || props.repeat_mode == RepeatMode::All),
-                egui::Button::new(tr!(library_previous)),
-            )
-            .clicked()
-        {
-            acts.push(UiAction::PrevQueue);
-        }
-        if ui
-            .add_enabled(
-                !props.queue.is_empty(),
-                egui::Button::new(tr!(library_next_2)),
-            )
-            .clicked()
-        {
-            acts.push(UiAction::NextQueue);
-        }
-    });
+        });
+
+    ui.add_space(16.0);
+
     if props.queue.is_empty() {
-        ui.add_space(6.0);
-        ui.label(tr!(phase6_empty_queue));
+        let desired = egui::vec2(list_max_w, 178.0);
+        let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+        if ui.is_rect_visible(rect) {
+            draw_rp_dashed_rect(
+                ui.painter(),
+                rect,
+                egui::Stroke::new(1.0, pal.dashed_stroke),
+                6.0,
+            );
+            paint_q_glyph(
+                ui.painter(),
+                QGlyph::Queue,
+                egui::pos2(rect.center().x, rect.top() + 42.0),
+                28.0,
+                pal.muted,
+            );
+            ui.painter().text(
+                egui::pos2(rect.center().x, rect.top() + 74.0),
+                egui::Align2::CENTER_CENTER,
+                "Your queue is empty",
+                egui::FontId::proportional(16.0),
+                pal.text,
+            );
+            ui.painter().text(
+                egui::pos2(rect.center().x, rect.top() + 99.0),
+                egui::Align2::CENTER_CENTER,
+                "Add videos from a playlist or video card.",
+                egui::FontId::proportional(super::design::PLAYLIST_META_SIZE),
+                pal.muted,
+            );
+            if props.has_saved_queue {
+                let btn_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.center().x, rect.top() + 138.0),
+                    egui::vec2(148.0, super::design::PLAYLIST_BUTTON_H),
+                );
+                if ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(btn_rect), |ui| {
+                        draw_q_btn(
+                            ui,
+                            "q-restore",
+                            "Restore queue",
+                            QGlyph::Restore,
+                            true,
+                            false,
+                            false,
+                            true,
+                            &pal,
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    acts.push(UiAction::PlayQueued(0));
+                }
+            }
+        }
+        draw_queue_policy_menu(ui, props.autoplay_policy, &pal, acts);
+        draw_queue_clear_dialog(ui, props.queue.len(), &pal, acts);
         return;
     }
-    ui.separator();
+
+    ui.label(
+        RichText::new("Playback order")
+            .size(16.0)
+            .strong()
+            .color(pal.text),
+    );
+    ui.add_space(8.0);
+
+    let row_menu_id = queue_row_menu_id();
+    let open_row_menu = ui
+        .ctx()
+        .data(|d| d.get_temp::<QueueRowMenuState>(row_menu_id))
+        .filter(|m| {
+            props
+                .queue
+                .get(m.index)
+                .is_some_and(|q| q.video_id == m.video_id)
+        });
+    let current_accent = egui::Color32::from_rgb(0xFF, 0x00, 0x33);
+    let current_bg = if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(0x2C, 0x27, 0x31)
+    } else {
+        ui.visuals().selection.bg_fill.gamma_multiply(0.55)
+    };
+    let current_stroke = if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(0x57, 0x40, 0x52)
+    } else {
+        ui.visuals().selection.stroke.color.gamma_multiply(0.6)
+    };
+    let drop_accent = egui::Color32::from_rgb(0xA6, 0xC2, 0xE0);
+    let stride = row_h + 3.0;
+
     egui::ScrollArea::vertical()
         .id_salt("playback-queue")
-        .show_rows(ui, 46.0, props.queue.len(), |ui, range| {
+        .max_width(list_max_w)
+        .show_rows(ui, stride, props.queue.len(), |ui, range| {
+            let row_w = ui.available_width().min(list_max_w).max(240.0);
             for index in range {
                 let entry = &props.queue[index];
-                let active = props.active == Some(index);
-                let label = if entry.title.is_empty() {
+                let is_active = props.active == Some(index);
+                let title_text = if entry.title.is_empty() {
                     entry.video_id.as_str()
                 } else {
                     entry.title.as_str()
                 };
-                let row = ui
-                    .horizontal(|ui| {
-                        let (r, handle) =
-                            ui.allocate_exact_size(egui::vec2(64.0, 36.0), egui::Sense::drag());
-                        if handle.drag_started() {
-                            handle.dnd_set_drag_payload(QueueDrag {
-                                index,
-                                id: entry.video_id.clone(),
-                            });
-                        }
-                        handle
-                            .on_hover_cursor(egui::CursorIcon::Grab)
-                            .on_hover_text("Drag to reorder");
-                        if !entry.thumb_url.is_empty() {
-                            thumbs.paint(ui, r, &entry.thumb_url, 4.0);
-                        } else {
-                            ui.painter()
-                                .rect_filled(r, 4.0, ui.visuals().faint_bg_color);
-                        }
-                        let text_width = (ui.available_width() - 176.0).max(60.0);
-                        let title = if active {
-                            format!("Current - {label}")
-                        } else if entry.unavailable {
-                            format!("Unavailable - {label}")
-                        } else {
-                            label.to_owned()
-                        };
-                        let info = format!(
-                            "{}  {}  {}  {}",
-                            label,
-                            entry.channel_name,
-                            entry.duration,
-                            if entry.manual { "Manual" } else { "" }
-                        );
-                        let button = egui::Button::selectable(active, title).truncate();
-                        let response = ui
-                            .add_enabled_ui(!entry.unavailable, |ui| {
-                                ui.add_sized([text_width, 32.0], button)
-                            })
-                            .inner;
-                        if response.on_hover_text(info).clicked() {
-                            acts.push(UiAction::PlayQueued(index));
-                        }
-                        if ui
-                            .add_enabled(index > 0, egui::Button::new(tr!(library_up)).small())
-                            .clicked()
-                        {
-                            acts.push(UiAction::MoveQueued { index, up: true });
-                        }
-                        if ui
-                            .add_enabled(
-                                index + 1 < props.queue.len(),
-                                egui::Button::new(tr!(library_down)).small(),
-                            )
-                            .clicked()
-                        {
-                            acts.push(UiAction::MoveQueued { index, up: false });
-                        }
-                        if ui.small_button(tr!(library_remove)).clicked() {
-                            acts.push(UiAction::RemoveQueued(index));
-                        }
-                    })
-                    .response;
-                if row.dnd_hover_payload::<QueueDrag>().is_some() {
-                    ui.painter().rect_stroke(
-                        row.rect,
-                        5,
-                        ui.visuals().selection.stroke,
-                        egui::StrokeKind::Inside,
-                    );
+                let (slot_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(row_w, stride), egui::Sense::hover());
+                let row_rect = egui::Rect::from_min_size(slot_rect.min, egui::vec2(row_w, row_h));
+                let row_resp = ui.interact(
+                    row_rect,
+                    ui.make_persistent_id(("q-row-drop", index, &entry.video_id)),
+                    egui::Sense::hover(),
+                );
+                let drag_hover = row_resp.dnd_hover_payload::<QueueDrag>().is_some();
+
+                let gap = 12.0;
+                let drag_w = 28.0;
+                let drag_rect = egui::Rect::from_min_size(
+                    egui::pos2(row_rect.left() + 6.0, row_rect.center().y - 22.0),
+                    egui::vec2(drag_w, 44.0),
+                );
+                let drag_resp = ui.interact(
+                    drag_rect,
+                    ui.make_persistent_id(("q-drag", index, &entry.video_id)),
+                    egui::Sense::drag(),
+                );
+                let dragging_self = drag_resp.dragged();
+                drag_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        format!("Reorder {}", title_text),
+                    )
+                });
+                if drag_resp.drag_started() {
+                    drag_resp.dnd_set_drag_payload(QueueDrag {
+                        index,
+                        id: entry.video_id.clone(),
+                    });
                 }
-                if let Some(source) = row.dnd_release_payload::<QueueDrag>()
+                if drag_resp.has_focus() {
+                    if ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowUp))
+                        && index > 0
+                    {
+                        acts.push(UiAction::MoveQueued { index, up: true });
+                    } else if ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowDown))
+                        && index + 1 < props.queue.len()
+                    {
+                        acts.push(UiAction::MoveQueued { index, up: false });
+                    }
+                }
+
+                let thumb_rect = egui::Rect::from_min_size(
+                    egui::pos2(drag_rect.right() + gap, row_rect.center().y - thumb_h * 0.5),
+                    egui::vec2(thumb_w, thumb_h),
+                );
+                let play_sense = if entry.unavailable {
+                    egui::Sense::hover()
+                } else {
+                    egui::Sense::click()
+                };
+                let cover_resp = ui.interact(
+                    thumb_rect,
+                    ui.make_persistent_id(("q-cover", index, &entry.video_id)),
+                    play_sense,
+                );
+                cover_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        !entry.unavailable,
+                        format!("Play {}", title_text),
+                    )
+                });
+
+                let icon_sz = super::design::PLAYLIST_ICON_BTN;
+                let tools_w = icon_sz * 3.0 + 4.0;
+                let more_rect = egui::Rect::from_min_size(
+                    egui::pos2(
+                        row_rect.right() - 8.0 - icon_sz,
+                        row_rect.center().y - icon_sz * 0.5,
+                    ),
+                    egui::vec2(icon_sz, icon_sz),
+                );
+                let down_rect = egui::Rect::from_min_size(
+                    egui::pos2(more_rect.left() - 2.0 - icon_sz, more_rect.top()),
+                    egui::vec2(icon_sz, icon_sz),
+                );
+                let up_rect = egui::Rect::from_min_size(
+                    egui::pos2(down_rect.left() - 2.0 - icon_sz, more_rect.top()),
+                    egui::vec2(icon_sz, icon_sz),
+                );
+
+                let text_left = thumb_rect.right() + gap;
+                let text_right = (row_rect.right() - 8.0 - tools_w - 8.0).max(text_left + 40.0);
+                let text_rect = egui::Rect::from_min_max(
+                    egui::pos2(text_left, row_rect.top() + 8.0),
+                    egui::pos2(text_right, row_rect.bottom() - 8.0),
+                );
+                let text_resp = ui.interact(
+                    text_rect,
+                    ui.make_persistent_id(("q-text", index, &entry.video_id)),
+                    play_sense,
+                );
+                text_resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        !entry.unavailable,
+                        title_text.to_owned(),
+                    )
+                });
+
+                let can_up = index > 0;
+                let can_down = index + 1 < props.queue.len();
+                let up_resp = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(up_rect), |ui| {
+                        draw_q_icon_btn(
+                            ui,
+                            ("q-up", index, &entry.video_id),
+                            "Move up",
+                            QGlyph::Up,
+                            can_up,
+                            false,
+                            &pal,
+                        )
+                    })
+                    .inner;
+                let down_resp = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(down_rect), |ui| {
+                        draw_q_icon_btn(
+                            ui,
+                            ("q-down", index, &entry.video_id),
+                            "Move down",
+                            QGlyph::Down,
+                            can_down,
+                            false,
+                            &pal,
+                        )
+                    })
+                    .inner;
+                let menu_open = open_row_menu
+                    .as_ref()
+                    .is_some_and(|m| m.index == index && m.video_id == entry.video_id);
+                let more_resp = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(more_rect), |ui| {
+                        draw_q_icon_btn(
+                            ui,
+                            ("q-more", index, &entry.video_id),
+                            "More actions",
+                            QGlyph::Dots,
+                            true,
+                            menu_open,
+                            &pal,
+                        )
+                    })
+                    .inner;
+
+                let hovered = row_resp.hovered()
+                    || drag_resp.hovered()
+                    || drag_resp.has_focus()
+                    || cover_resp.hovered()
+                    || cover_resp.has_focus()
+                    || text_resp.hovered()
+                    || text_resp.has_focus()
+                    || up_resp.hovered()
+                    || down_resp.hovered()
+                    || more_resp.hovered()
+                    || menu_open;
+                let hover_t = super::design::timed_bool(
+                    ui,
+                    ui.make_persistent_id(("q-row-hov", index, &entry.video_id)),
+                    hovered,
+                    super::design::SHELL_HOVER_SECS,
+                );
+
+                if ui.is_rect_visible(row_rect) {
+                    let row_alpha = if dragging_self { 0.5 } else { 1.0 };
+                    let p = ui.painter();
+                    let rad = egui::CornerRadius::same(super::design::PLAYLIST_ROW_RADIUS as u8);
+                    if is_active {
+                        p.rect_filled(row_rect, rad, current_bg.gamma_multiply(row_alpha));
+                        p.rect_stroke(
+                            row_rect,
+                            rad,
+                            egui::Stroke::new(1.0, current_stroke.gamma_multiply(row_alpha)),
+                            egui::StrokeKind::Inside,
+                        );
+                        let bar = egui::Rect::from_min_max(
+                            egui::pos2(row_rect.left(), row_rect.top() + 11.0),
+                            egui::pos2(row_rect.left() + 3.0, row_rect.bottom() - 11.0),
+                        );
+                        p.rect_filled(
+                            bar,
+                            egui::CornerRadius {
+                                nw: 0,
+                                sw: 0,
+                                ne: 4,
+                                se: 4,
+                            },
+                            current_accent.gamma_multiply(row_alpha),
+                        );
+                    } else if hover_t > 0.01 {
+                        p.rect_filled(
+                            row_rect,
+                            rad,
+                            pal.surface_hover.gamma_multiply(hover_t * row_alpha),
+                        );
+                        p.rect_stroke(
+                            row_rect,
+                            rad,
+                            egui::Stroke::new(
+                                1.0,
+                                pal.surface_stroke.gamma_multiply(hover_t * row_alpha),
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    if drag_hover {
+                        p.rect_stroke(
+                            row_rect,
+                            rad,
+                            egui::Stroke::new(1.5, drop_accent),
+                            egui::StrokeKind::Inside,
+                        );
+                        p.rect_filled(
+                            egui::Rect::from_min_size(
+                                row_rect.min,
+                                egui::vec2(row_rect.width(), 2.0),
+                            ),
+                            0,
+                            drop_accent,
+                        );
+                    }
+
+                    // Drag handle / 1-based index.
+                    if hovered || drag_resp.has_focus() {
+                        paint_q_glyph(
+                            p,
+                            QGlyph::Grip,
+                            drag_rect.center(),
+                            15.0,
+                            pal.muted.gamma_multiply(row_alpha),
+                        );
+                    } else {
+                        p.text(
+                            drag_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            (index + 1).to_string(),
+                            egui::FontId::proportional(super::design::PLAYLIST_META_SIZE),
+                            pal.muted.gamma_multiply(row_alpha),
+                        );
+                    }
+
+                    // Thumbnail with 10px rounded corners and duration badge or honest placeholder.
+                    let thumb_rad =
+                        egui::CornerRadius::same(super::design::PLAYLIST_COVER_RADIUS as u8);
+                    if !entry.unavailable && !entry.thumb_url.is_empty() {
+                        thumbs.paint(
+                            ui,
+                            thumb_rect,
+                            &entry.thumb_url,
+                            super::design::PLAYLIST_COVER_RADIUS,
+                        );
+                        if !entry.duration.is_empty() {
+                            let badge_font = egui::FontId::proportional(10.5);
+                            let bg_galley = p.layout_no_wrap(
+                                entry.duration.clone(),
+                                badge_font,
+                                egui::Color32::WHITE,
+                            );
+                            let pad_x = 5.0;
+                            let bh = 17.0;
+                            let bw = bg_galley.size().x + pad_x * 2.0;
+                            let b_rect = egui::Rect::from_min_size(
+                                egui::pos2(
+                                    thumb_rect.right() - 5.0 - bw,
+                                    thumb_rect.bottom() - 5.0 - bh,
+                                ),
+                                egui::vec2(bw, bh),
+                            );
+                            p.rect_filled(
+                                b_rect,
+                                egui::CornerRadius::same(4),
+                                egui::Color32::from_rgba_unmultiplied(16, 20, 25, 232),
+                            );
+                            p.galley(
+                                egui::pos2(
+                                    b_rect.left() + pad_x,
+                                    b_rect.center().y - bg_galley.size().y * 0.5,
+                                ),
+                                bg_galley,
+                                egui::Color32::WHITE,
+                            );
+                        }
+                    } else {
+                        p.rect_filled(
+                            thumb_rect,
+                            thumb_rad,
+                            pal.cover_empty_bg.gamma_multiply(row_alpha),
+                        );
+                        p.rect_stroke(
+                            thumb_rect,
+                            thumb_rad,
+                            egui::Stroke::new(1.0, pal.cover_empty_stroke),
+                            egui::StrokeKind::Inside,
+                        );
+                        paint_q_glyph(
+                            p,
+                            if entry.unavailable {
+                                QGlyph::Alert
+                            } else {
+                                QGlyph::Queue
+                            },
+                            thumb_rect.center(),
+                            20.0,
+                            pal.cover_empty_icon,
+                        );
+                    }
+
+                    // Status + 2-line title + 1-line metadata.
+                    let status_h = if is_active || entry.unavailable {
+                        16.0
+                    } else {
+                        0.0
+                    };
+                    let meta = queue_meta_line(entry);
+                    let meta_h = if meta.is_empty() { 0.0 } else { 18.0 };
+                    let mut title_job = egui::text::LayoutJob::single_section(
+                        title_text.to_owned(),
+                        egui::TextFormat {
+                            font_id: egui::FontId::proportional(super::design::PLAYLIST_TITLE_SIZE),
+                            color: if entry.unavailable {
+                                pal.muted
+                            } else {
+                                pal.text
+                            }
+                            .gamma_multiply(row_alpha),
+                            ..Default::default()
+                        },
+                    );
+                    title_job.wrap = egui::text::TextWrapping {
+                        max_width: text_rect.width().max(40.0),
+                        max_rows: 2,
+                        break_anywhere: false,
+                        overflow_character: Some('…'),
+                    };
+                    let title_galley = p.layout_job(title_job);
+                    let total_h = status_h + title_galley.size().y + meta_h;
+                    let mut y = text_rect.center().y - total_h * 0.5;
+                    if is_active {
+                        let status_col = if ui.visuals().dark_mode {
+                            egui::Color32::from_rgb(0xFF, 0x78, 0x94)
+                        } else {
+                            egui::Color32::from_rgb(0xAE, 0x29, 0x29)
+                        };
+                        paint_q_glyph(
+                            p,
+                            QGlyph::Play,
+                            egui::pos2(text_rect.left() + 6.0, y + 6.5),
+                            11.0,
+                            status_col,
+                        );
+                        p.text(
+                            egui::pos2(text_rect.left() + 16.0, y + 6.5),
+                            egui::Align2::LEFT_CENTER,
+                            "Current",
+                            egui::FontId::proportional(10.5),
+                            status_col,
+                        );
+                        y += status_h;
+                    } else if entry.unavailable {
+                        p.text(
+                            egui::pos2(text_rect.left(), y + 6.5),
+                            egui::Align2::LEFT_CENTER,
+                            "Unavailable",
+                            egui::FontId::proportional(10.5),
+                            pal.unavailable_fg,
+                        );
+                        y += status_h;
+                    }
+                    let title_col = if entry.unavailable {
+                        pal.muted
+                    } else {
+                        pal.text
+                    }
+                    .gamma_multiply(row_alpha);
+                    p.galley(
+                        egui::pos2(text_rect.left(), y),
+                        title_galley.clone(),
+                        title_col,
+                    );
+                    y += title_galley.size().y;
+                    if !meta.is_empty() {
+                        let mut meta_job = egui::text::LayoutJob::single_section(
+                            meta,
+                            egui::TextFormat {
+                                font_id: egui::FontId::proportional(
+                                    super::design::PLAYLIST_META_SIZE,
+                                ),
+                                color: pal.muted.gamma_multiply(row_alpha),
+                                ..Default::default()
+                            },
+                        );
+                        meta_job.wrap = egui::text::TextWrapping {
+                            max_width: text_rect.width().max(40.0),
+                            max_rows: 1,
+                            break_anywhere: false,
+                            overflow_character: Some('…'),
+                        };
+                        let meta_galley = p.layout_job(meta_job);
+                        p.galley(
+                            egui::pos2(text_rect.left(), y + 3.0),
+                            meta_galley,
+                            pal.muted.gamma_multiply(row_alpha),
+                        );
+                    }
+                }
+
+                drag_resp
+                    .on_hover_cursor(egui::CursorIcon::Grab)
+                    .on_hover_text("Drag to reorder");
+                if !entry.unavailable
+                    && (cover_resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                        || text_resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked())
+                {
+                    acts.push(UiAction::PlayQueued(index));
+                }
+                if up_resp.clicked() {
+                    acts.push(UiAction::MoveQueued { index, up: true });
+                }
+                if down_resp.clicked() {
+                    acts.push(UiAction::MoveQueued { index, up: false });
+                }
+                if more_resp.clicked() {
+                    if menu_open {
+                        ui.ctx()
+                            .data_mut(|d| d.remove::<QueueRowMenuState>(row_menu_id));
+                    } else {
+                        ui.ctx().data_mut(|d| {
+                            d.remove::<QueuePolicyMenuState>(queue_policy_menu_id());
+                            d.insert_temp(
+                                row_menu_id,
+                                QueueRowMenuState {
+                                    index,
+                                    video_id: entry.video_id.clone(),
+                                    unavailable: entry.unavailable,
+                                    total: props.queue.len(),
+                                    anchor: more_rect,
+                                    opened_at: now,
+                                },
+                            );
+                        });
+                    }
+                }
+                if let Some(source) = row_resp.dnd_release_payload::<QueueDrag>()
                     && props
                         .queue
                         .get(source.index)
@@ -4472,6 +5857,344 @@ pub fn queue_page(
                 }
             }
         });
+
+    draw_queue_policy_menu(ui, props.autoplay_policy, &pal, acts);
+    draw_queue_row_menu(ui, props.queue, &pal, acts);
+    draw_queue_clear_dialog(ui, props.queue.len(), &pal, acts);
+}
+
+fn draw_queue_policy_menu(
+    ui: &egui::Ui,
+    current: AutoplayPolicy,
+    pal: &RemotePlaylistPalette,
+    acts: &mut Vec<UiAction>,
+) {
+    let ctx = ui.ctx();
+    let menu_id = queue_policy_menu_id();
+    let Some(state) = ctx.data(|d| d.get_temp::<QueuePolicyMenuState>(menu_id)) else {
+        return;
+    };
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.remove::<QueuePolicyMenuState>(menu_id));
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    let t = rp_popup_enter(ctx, state.opened_at, now);
+    let screen = ctx.content_rect();
+    let menu_w = super::design::PLAYLIST_MENU_W;
+    let est_h = 156.0;
+    let left = state
+        .anchor
+        .left()
+        .clamp(screen.left() + 8.0, screen.right() - menu_w - 8.0);
+    let top = (state.anchor.bottom() + 5.0 - (1.0 - t) * 5.0)
+        .clamp(screen.top() + 8.0, screen.bottom() - est_h - 8.0);
+
+    let area = egui::Area::new(menu_id.with("area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(left, top))
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(super::design::shell_popup_bg().gamma_multiply(t))
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    super::design::MENU_BORDER.gamma_multiply(t),
+                ))
+                .corner_radius(egui::CornerRadius::same(
+                    super::design::PLAYLIST_MENU_RADIUS as u8,
+                ))
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    let row_w = menu_w - 10.0;
+                    ui.set_width(row_w);
+                    for pol in [
+                        AutoplayPolicy::Off,
+                        AutoplayPolicy::QueueOrPlaylist,
+                        AutoplayPolicy::Related,
+                        AutoplayPolicy::QueueThenRelated,
+                    ] {
+                        let glyph = if current == pol {
+                            QGlyph::Check
+                        } else {
+                            QGlyph::None
+                        };
+                        if draw_q_menu_item(ui, pol.label(), glyph, true, false, row_w, pal, t)
+                            .clicked()
+                        {
+                            acts.push(UiAction::SetAutoplayPolicy(pol));
+                            ctx.data_mut(|d| d.remove::<QueuePolicyMenuState>(menu_id));
+                        }
+                    }
+                });
+        });
+
+    let clicked_outside = ctx.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|pos| !area.response.rect.contains(pos) && !state.anchor.contains(pos))
+    });
+    if clicked_outside {
+        ctx.data_mut(|d| d.remove::<QueuePolicyMenuState>(menu_id));
+    }
+}
+
+fn draw_queue_row_menu(
+    ui: &egui::Ui,
+    queue: &[QueueEntry],
+    pal: &RemotePlaylistPalette,
+    acts: &mut Vec<UiAction>,
+) {
+    let ctx = ui.ctx();
+    let menu_id = queue_row_menu_id();
+    let Some(state) = ctx.data(|d| d.get_temp::<QueueRowMenuState>(menu_id)) else {
+        return;
+    };
+    if !queue
+        .get(state.index)
+        .is_some_and(|q| q.video_id == state.video_id)
+        || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+    {
+        ctx.data_mut(|d| d.remove::<QueueRowMenuState>(menu_id));
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    let t = rp_popup_enter(ctx, state.opened_at, now);
+    let screen = ctx.content_rect();
+    let menu_w = super::design::PLAYLIST_MENU_W;
+    let est_h = 178.0;
+    let left =
+        (state.anchor.right() - menu_w).clamp(screen.left() + 8.0, screen.right() - menu_w - 8.0);
+    let top = (state.anchor.bottom() + 5.0 - (1.0 - t) * 5.0)
+        .clamp(screen.top() + 8.0, screen.bottom() - est_h - 8.0);
+
+    let area = egui::Area::new(menu_id.with("area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(left, top))
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(super::design::shell_popup_bg().gamma_multiply(t))
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    super::design::MENU_BORDER.gamma_multiply(t),
+                ))
+                .corner_radius(egui::CornerRadius::same(
+                    super::design::PLAYLIST_MENU_RADIUS as u8,
+                ))
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    let row_w = menu_w - 10.0;
+                    ui.set_width(row_w);
+                    if draw_q_menu_item(
+                        ui,
+                        "Play now",
+                        QGlyph::Play,
+                        !state.unavailable,
+                        false,
+                        row_w,
+                        pal,
+                        t,
+                    )
+                    .clicked()
+                    {
+                        acts.push(UiAction::PlayQueued(state.index));
+                        ctx.data_mut(|d| d.remove::<QueueRowMenuState>(menu_id));
+                    }
+                    draw_rp_menu_divider(ui, row_w);
+                    if draw_q_menu_item(
+                        ui,
+                        "Move up",
+                        QGlyph::Up,
+                        state.index > 0,
+                        false,
+                        row_w,
+                        pal,
+                        t,
+                    )
+                    .clicked()
+                    {
+                        acts.push(UiAction::MoveQueued {
+                            index: state.index,
+                            up: true,
+                        });
+                        ctx.data_mut(|d| d.remove::<QueueRowMenuState>(menu_id));
+                    }
+                    if draw_q_menu_item(
+                        ui,
+                        "Move down",
+                        QGlyph::Down,
+                        state.index + 1 < state.total,
+                        false,
+                        row_w,
+                        pal,
+                        t,
+                    )
+                    .clicked()
+                    {
+                        acts.push(UiAction::MoveQueued {
+                            index: state.index,
+                            up: false,
+                        });
+                        ctx.data_mut(|d| d.remove::<QueueRowMenuState>(menu_id));
+                    }
+                    draw_rp_menu_divider(ui, row_w);
+                    if draw_q_menu_item(
+                        ui,
+                        "Remove from queue",
+                        QGlyph::Trash,
+                        true,
+                        true,
+                        row_w,
+                        pal,
+                        t,
+                    )
+                    .clicked()
+                    {
+                        acts.push(UiAction::RemoveQueued(state.index));
+                        ctx.data_mut(|d| d.remove::<QueueRowMenuState>(menu_id));
+                    }
+                });
+        });
+
+    let clicked_outside = ctx.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|pos| !area.response.rect.contains(pos) && !state.anchor.contains(pos))
+    });
+    if clicked_outside {
+        ctx.data_mut(|d| d.remove::<QueueRowMenuState>(menu_id));
+    }
+}
+
+fn draw_queue_clear_dialog(
+    ui: &egui::Ui,
+    queue_len: usize,
+    pal: &RemotePlaylistPalette,
+    acts: &mut Vec<UiAction>,
+) {
+    let ctx = ui.ctx();
+    let dialog_id = queue_clear_dialog_id();
+    let Some(state) = ctx.data(|d| d.get_temp::<QueueClearConfirmState>(dialog_id)) else {
+        return;
+    };
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.remove::<QueueClearConfirmState>(dialog_id));
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    let t = rp_popup_enter(ctx, state.opened_at, now);
+    let screen = ctx.content_rect();
+    let dlg_w = super::design::PLAYLIST_DIALOG_W.min((screen.width() - 28.0).max(260.0));
+
+    let backdrop = egui::Area::new(dialog_id.with("backdrop"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter().rect_filled(
+                rect,
+                0,
+                egui::Color32::from_black_alpha((140.0 * t).round() as u8),
+            );
+            resp
+        });
+
+    let mut close_now = backdrop.inner.clicked();
+    egui::Area::new(dialog_id.with("panel"))
+        .order(egui::Order::Tooltip)
+        .anchor(
+            egui::Align2::CENTER_CENTER,
+            egui::vec2(0.0, -(1.0 - t) * 5.0),
+        )
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(super::design::shell_popup_bg().gamma_multiply(t))
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    super::design::MENU_BORDER.gamma_multiply(t),
+                ))
+                .corner_radius(egui::CornerRadius::same(
+                    super::design::PLAYLIST_DIALOG_RADIUS as u8,
+                ))
+                .inner_margin(egui::Margin::same(20))
+                .show(ui, |ui| {
+                    ui.set_width(dlg_w - 40.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Clear the queue?")
+                                .size(18.0)
+                                .strong()
+                                .color(pal.text.gamma_multiply(t)),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if draw_q_icon_btn(
+                                ui,
+                                "q-clear-close",
+                                "Close",
+                                QGlyph::Close,
+                                true,
+                                false,
+                                pal,
+                            )
+                            .clicked()
+                            {
+                                close_now = true;
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+                    let body = if queue_len == 0 {
+                        "Remove all entries from the playback queue.".to_owned()
+                    } else {
+                        let noun = if queue_len == 1 { "entry" } else { "entries" };
+                        format!("Remove all {queue_len} {noun} from the playback queue.")
+                    };
+                    ui.label(
+                        RichText::new(body)
+                            .size(13.0)
+                            .color(pal.muted.gamma_multiply(t)),
+                    );
+                    ui.add_space(20.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if draw_q_btn(
+                            ui,
+                            "q-clear-confirm",
+                            "Clear queue",
+                            QGlyph::None,
+                            false,
+                            false,
+                            true,
+                            true,
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            acts.push(UiAction::ClearQueue);
+                            close_now = true;
+                        }
+                        if draw_q_btn(
+                            ui,
+                            "q-clear-cancel",
+                            "Cancel",
+                            QGlyph::None,
+                            false,
+                            false,
+                            false,
+                            true,
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            close_now = true;
+                        }
+                    });
+                });
+        });
+
+    if close_now {
+        ctx.data_mut(|d| d.remove::<QueueClearConfirmState>(dialog_id));
+    }
 }
 
 #[cfg(test)]
@@ -5905,5 +7628,389 @@ mod fp45d5_tests {
             "expected RGBA(8,8,8,240) playlist menu background"
         );
         out.textures_delta.clear();
+    }
+
+    fn run_queue(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        size: egui::Vec2,
+        props: &QueuePageProps<'_>,
+        thumbs: &mut ThumbCache,
+        acts: &mut Vec<UiAction>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            events,
+            time: Some(1.0),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show_inside(ui, |ui| {
+                queue_page(ui, props, thumbs, acts);
+            });
+        })
+    }
+
+    #[test]
+    fn fp45d6c_channel_playlist_cards_display_metadata_and_route_to_playlist() {
+        assert_eq!(channel_playlist_grid_columns(980.0).0, 4);
+        assert_eq!(channel_playlist_grid_columns(500.0).0, 2);
+        assert_eq!(channel_playlist_grid_columns(300.0).0, 1);
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let mut page = sample_channel_page();
+        page.links = vec![
+            crate::api::DiscoveryLink {
+                title: "Coastal Journeys".to_owned(),
+                target: RemoteTarget::Playlist("PL_CARD_1".to_owned()),
+                owner: "Northbound".to_owned(),
+                video_count: "12 videos".to_owned(),
+                thumb_url: "https://i.ytimg.com/vi/abc123def45/hqdefault.jpg".to_owned(),
+            },
+            crate::api::DiscoveryLink {
+                title: "Minimal List".to_owned(),
+                target: RemoteTarget::Playlist("PL_CARD_2".to_owned()),
+                owner: String::new(),
+                video_count: String::new(),
+                thumb_url: String::new(),
+            },
+            crate::api::DiscoveryLink {
+                title: "Sister Channel".to_owned(),
+                target: RemoteTarget::Channel("UC0123456789012345678901".to_owned()),
+                owner: String::new(),
+                video_count: String::new(),
+                thumb_url: String::new(),
+            },
+        ];
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+
+        let mut out = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(
+            text_pos(&out, "Coastal Journeys").is_some(),
+            "playlist card title missing"
+        );
+        assert!(
+            text_pos(&out, "12 videos · Northbound").is_some(),
+            "playlist card metadata missing"
+        );
+        assert!(
+            text_pos(&out, "Minimal List").is_some(),
+            "minimal playlist card title missing"
+        );
+        let card_hit = find_ak_rect(&out, "Open Coastal Journeys")
+            .expect("playlist card click target missing");
+        let click = card_hit.center();
+        out.textures_delta.clear();
+
+        let mut out_press = run_remote(
+            &ctx,
+            move_and_press(click),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        out_press.textures_delta.clear();
+        let mut out_rel = run_remote(
+            &ctx,
+            click_events(click, false),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        out_rel.textures_delta.clear();
+        assert!(
+            acts.iter().any(|a| matches!(
+                a,
+                UiAction::OpenRemote(RemoteTarget::Playlist(id)) if id == "PL_CARD_1"
+            )),
+            "clicking channel playlist card must route to RemoteTarget::Playlist"
+        );
+
+        let menu_id = channel_playlist_menu_id("UC123456789");
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                menu_id,
+                ChannelPlaylistMenuState {
+                    anchor: Rect::from_min_size(Pos2::new(200.0, 320.0), vec2(32.0, 32.0)),
+                    opened_at: 0.0,
+                    target: RemoteTarget::Playlist("PL_CARD_1".to_owned()),
+                },
+            );
+        });
+        let mut warm = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        warm.textures_delta.clear();
+        let mut menu_out = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(
+            menu_out
+                .shapes
+                .iter()
+                .any(|s| shape_has_fill(&s.shape, super::super::design::shell_popup_bg())),
+            "expected RGBA(8,8,8,240) channel playlist menu background"
+        );
+        menu_out.textures_delta.clear();
+    }
+
+    #[test]
+    fn fp45d6d_queue_rows_active_bar_reorder_and_clear_confirmation() {
+        assert_eq!(queue_row_metrics(1240.0), (80.0, 112.0, 63.0));
+        assert_eq!(queue_row_metrics(760.0), (72.0, 96.0, 54.0));
+        assert_eq!(queue_count_label(3, Some(1)), "3 videos · 2 of 3");
+        assert_eq!(queue_count_label(1, None), "1 video");
+
+        let queue = vec![
+            QueueEntry {
+                video_id: "vid_1".to_owned(),
+                title: "First item".to_owned(),
+                channel_name: "Northbound".to_owned(),
+                duration: "14:00".to_owned(),
+                thumb_url: "https://i.ytimg.com/vi/vid_1/hqdefault.jpg".to_owned(),
+                manual: false,
+                unavailable: false,
+            },
+            QueueEntry {
+                video_id: "vid_2".to_owned(),
+                title: "Active item".to_owned(),
+                channel_name: "Field Notes".to_owned(),
+                duration: "22:18".to_owned(),
+                thumb_url: "https://i.ytimg.com/vi/vid_2/hqdefault.jpg".to_owned(),
+                manual: true,
+                unavailable: false,
+            },
+            QueueEntry {
+                video_id: "vid_3".to_owned(),
+                title: "Deleted item".to_owned(),
+                channel_name: String::new(),
+                duration: String::new(),
+                thumb_url: String::new(),
+                manual: false,
+                unavailable: true,
+            },
+        ];
+        let props = QueuePageProps {
+            queue: &queue,
+            active: Some(1),
+            repeat_mode: RepeatMode::All,
+            autoplay_policy: AutoplayPolicy::QueueThenRelated,
+            autoplay_queue: true,
+            persist_queue: true,
+            has_saved_queue: true,
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let (_rt, mut thumbs) = test_cache();
+        let mut acts = Vec::new();
+        let size = vec2(1240.0, 900.0);
+
+        let mut out = run_queue(&ctx, Vec::new(), size, &props, &mut thumbs, &mut acts);
+        assert!(
+            text_pos(&out, "Current").is_some(),
+            "active row status missing"
+        );
+        assert!(
+            text_pos(&out, "Unavailable").is_some(),
+            "unavailable row status missing"
+        );
+        assert!(
+            text_pos(&out, "Field Notes · 22:18 · Manual").is_some(),
+            "queue metadata line missing"
+        );
+        assert!(
+            out.shapes.iter().any(|s| match &s.shape {
+                Shape::Rect(r) => {
+                    (r.rect.width() - 3.0).abs() < 0.2
+                        && r.fill == Color32::from_rgb(0xFF, 0x00, 0x33)
+                }
+                _ => false,
+            }),
+            "expected 3px red left indicator on active queue row"
+        );
+        let clear_btn = find_ak_rect(&out, "Clear queue").expect("Clear queue button missing");
+        let down_btn = find_ak_rect(&out, "Move down").expect("Move down button missing");
+        out.textures_delta.clear();
+
+        // Clicking Move down emits MoveQueued without clearing.
+        let mut p1 = run_queue(
+            &ctx,
+            move_and_press(down_btn.center()),
+            size,
+            &props,
+            &mut thumbs,
+            &mut acts,
+        );
+        p1.textures_delta.clear();
+        let mut p2 = run_queue(
+            &ctx,
+            click_events(down_btn.center(), false),
+            size,
+            &props,
+            &mut thumbs,
+            &mut acts,
+        );
+        p2.textures_delta.clear();
+        assert!(
+            acts.iter().any(|a| matches!(
+                a,
+                UiAction::MoveQueued {
+                    index: 0,
+                    up: false
+                }
+            )),
+            "expected MoveQueued from Move down button"
+        );
+        acts.clear();
+
+        // Clicking Clear queue opens confirmation instead of clearing immediately.
+        let mut c1 = run_queue(
+            &ctx,
+            move_and_press(clear_btn.center()),
+            size,
+            &props,
+            &mut thumbs,
+            &mut acts,
+        );
+        c1.textures_delta.clear();
+        let mut c2 = run_queue(
+            &ctx,
+            click_events(clear_btn.center(), false),
+            size,
+            &props,
+            &mut thumbs,
+            &mut acts,
+        );
+        c2.textures_delta.clear();
+        assert!(
+            !acts.iter().any(|a| matches!(a, UiAction::ClearQueue)),
+            "Clear queue must require confirmation"
+        );
+        // Warm pass for centered Area sizing, then inspect dialog fill & Cancel.
+        let mut dlg_out = run_queue(&ctx, Vec::new(), size, &props, &mut thumbs, &mut acts);
+        assert!(
+            text_pos(&dlg_out, "Clear the queue?").is_some(),
+            "clear confirmation dialog title missing"
+        );
+        assert!(
+            dlg_out
+                .shapes
+                .iter()
+                .any(|s| shape_has_fill(&s.shape, super::super::design::shell_popup_bg())),
+            "expected RGBA(8,8,8,240) confirmation dialog background"
+        );
+        let cancel_btn = find_ak_rect(&dlg_out, "Cancel").expect("Cancel button missing");
+        dlg_out.textures_delta.clear();
+
+        let mut x1 = run_queue(
+            &ctx,
+            move_and_press(cancel_btn.center()),
+            size,
+            &props,
+            &mut thumbs,
+            &mut acts,
+        );
+        x1.textures_delta.clear();
+        let mut x2 = run_queue(
+            &ctx,
+            click_events(cancel_btn.center(), false),
+            size,
+            &props,
+            &mut thumbs,
+            &mut acts,
+        );
+        x2.textures_delta.clear();
+        assert!(
+            !acts.iter().any(|a| matches!(a, UiAction::ClearQueue)),
+            "Cancel must close dialog without clearing queue"
+        );
+
+        // Reopen directly and confirm Clear queue.
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                queue_clear_dialog_id(),
+                QueueClearConfirmState { opened_at: 0.0 },
+            );
+        });
+        let mut warm = run_queue(&ctx, Vec::new(), size, &props, &mut thumbs, &mut acts);
+        warm.textures_delta.clear();
+        let mut dlg2 = run_queue(&ctx, Vec::new(), size, &props, &mut thumbs, &mut acts);
+        let confirm_btn = dlg2
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|up| {
+                up.nodes
+                    .iter()
+                    .filter(|(_, n)| n.label() == Some("Clear queue"))
+                    .filter_map(|(_, n)| {
+                        let b = n.bounds()?;
+                        Some(Rect::from_min_max(
+                            Pos2::new(b.x0 as f32, b.y0 as f32),
+                            Pos2::new(b.x1 as f32, b.y1 as f32),
+                        ))
+                    })
+                    .max_by(|a, b| a.top().total_cmp(&b.top()))
+            })
+            .expect("confirm Clear queue button missing");
+        dlg2.textures_delta.clear();
+        let mut ok1 = run_queue(
+            &ctx,
+            move_and_press(confirm_btn.center()),
+            size,
+            &props,
+            &mut thumbs,
+            &mut acts,
+        );
+        ok1.textures_delta.clear();
+        let mut ok2 = run_queue(
+            &ctx,
+            click_events(confirm_btn.center(), false),
+            size,
+            &props,
+            &mut thumbs,
+            &mut acts,
+        );
+        ok2.textures_delta.clear();
+        assert!(
+            acts.iter().any(|a| matches!(a, UiAction::ClearQueue)),
+            "confirming dialog must emit ClearQueue"
+        );
     }
 }
