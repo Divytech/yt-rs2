@@ -23,6 +23,7 @@ pub(super) struct DiscoveryState {
     loaded: bool,
     consumed: HashSet<String>,
     pub(super) in_flight: Option<String>,
+    pub(super) failed_continuation: Option<String>,
     pub(super) deferred_until_snapshot: bool,
     snapshots: Vec<DiscoverySnapshot>,
 }
@@ -68,6 +69,7 @@ impl YtApp {
 
     pub(super) fn open_discovery(&mut self, route: Route, ctx: &egui::Context) {
         self.discovery.in_flight = None;
+        self.discovery.failed_continuation = None;
         if self.discovery.owner.as_ref() == Some(&route) && self.discovery.loaded {
             if let Route::Search(query) = route {
                 self.search_input = query;
@@ -149,6 +151,7 @@ impl YtApp {
 
     pub(super) fn refresh_discovery(&mut self, ctx: &egui::Context) {
         self.discovery.in_flight = None;
+        self.discovery.failed_continuation = None;
         if self.storage.is_some() && !self.lib.snapshot_ready {
             self.discovery.deferred_until_snapshot = true;
             self.error = None;
@@ -207,6 +210,7 @@ impl YtApp {
             self.discovery.page.entries.clear();
             self.discovery.page.continuation = None;
             self.discovery.consumed.clear();
+            self.discovery.failed_continuation = None;
             self.discovery.scroll_y = 0.0;
             self.discovery.pending_scroll_y = Some(0.0);
             self.search_cards.clear();
@@ -231,6 +235,7 @@ impl YtApp {
                 self.discovery.page.continuation = None;
             }
             self.discovery.in_flight = None;
+            self.discovery.failed_continuation = None;
             self.list_gen = self.list_gen.wrapping_add(1);
             self.loading_list = true;
             self.error = None;
@@ -283,16 +288,21 @@ impl YtApp {
         if self.loading_list || self.discovery.owner.as_ref() != Some(self.current_route()) {
             return;
         }
+        let is_search = matches!(self.current_route(), Route::Search(_));
+        if is_search && self.discovery.in_flight.is_some() {
+            return;
+        }
         if let Some(token) = self.discovery.page.continuation.clone() {
+            if is_search
+                && (self.discovery.consumed.contains(&token)
+                    || self.discovery.failed_continuation.as_deref() == Some(token.as_str()))
+            {
+                return;
+            }
             self.loading_list = true;
             self.error = None;
             self.discovery.in_flight = Some(token.clone());
-            self.backend.fetch_next(
-                self.list_gen,
-                matches!(self.current_route(), Route::Search(_)),
-                token,
-                ctx,
-            );
+            self.backend.fetch_next(self.list_gen, is_search, token, ctx);
         }
     }
 
@@ -528,6 +538,7 @@ impl YtApp {
                 .take(remaining),
         );
         let added_entries = entries.len().saturating_sub(prev_len);
+        self.discovery.failed_continuation = None;
         if !append {
             self.discovery.consumed.clear();
             self.discovery.page = page;

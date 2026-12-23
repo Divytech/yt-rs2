@@ -1653,6 +1653,66 @@ fn fp45d6b1_search_mixed_entries_accumulate_and_continuations_append_without_dup
 }
 
 #[test]
+fn fp45d6b2_search_continuation_guards_in_flight_failure_and_filter_reset() {
+    use crate::api::{BrowsePage, DiscoveryLink, RemoteTarget};
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Search("guard query".into()), &ctx);
+    app.backend.send_test(BgMessage::Search {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        query: "guard query".into(),
+        cards: Ok(BrowsePage {
+            entries: vec![SearchEntry::Playlist(DiscoveryLink {
+                title: "PL One".into(),
+                target: RemoteTarget::Playlist("PL00001".into()),
+                owner: "Owner".into(),
+                video_count: "3 videos".into(),
+                thumb_url: String::new(),
+            })],
+            continuation: Some("tok_fail".into()),
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.discovery.page.entries.len(), 1);
+    assert!(!app.loading_list);
+
+    // First load starts in-flight request; second call while in-flight is ignored.
+    app.load_next_browse_page(&ctx);
+    assert!(app.loading_list);
+    assert_eq!(app.discovery.in_flight.as_deref(), Some("tok_fail"));
+    app.load_next_browse_page(&ctx);
+    assert_eq!(app.discovery.in_flight.as_deref(), Some("tok_fail"));
+
+    // Failed append latches failed_continuation so automatic retries stop.
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: true,
+        result: Err(AppError::Network("timeout".into())),
+    });
+    app.drain_messages(&ctx);
+    assert!(!app.loading_list);
+    assert!(app.discovery.in_flight.is_none());
+    assert_eq!(
+        app.discovery.failed_continuation.as_deref(),
+        Some("tok_fail")
+    );
+    app.load_next_browse_page(&ctx);
+    assert!(!app.loading_list);
+    assert!(app.discovery.in_flight.is_none());
+
+    // Changing filter clears failed_continuation and entries.
+    app.apply_actions(
+        vec![UiAction::FilterSearch(crate::api::SearchFilter::Playlists)],
+        &ctx,
+    );
+    assert!(app.discovery.failed_continuation.is_none());
+    assert!(app.discovery.page.entries.is_empty());
+}
+
+#[test]
 fn discovery_preserves_order_on_append_and_rejects_stale_pages() {
     use crate::api::BrowsePage;
     let ctx = egui::Context::default();

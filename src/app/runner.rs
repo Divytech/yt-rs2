@@ -16,6 +16,32 @@ use super::library::CardFilter;
 use super::shortcuts::ShortcutAction;
 use super::state::{Route, YtApp};
 
+fn filter_search_entries<'a>(
+    filter: &CardFilter<'_>,
+    filters_active: bool,
+    src: &'a [crate::api::SearchEntry],
+) -> (Cow<'a, [crate::api::SearchEntry]>, usize) {
+    if !filters_active {
+        return (Cow::Borrowed(src), 0);
+    }
+    let mut hidden = 0usize;
+    let kept: Vec<crate::api::SearchEntry> = src
+        .iter()
+        .filter(|entry| match entry {
+            crate::api::SearchEntry::Video(card) | crate::api::SearchEntry::Live(card) => {
+                let keep = filter.allows(card);
+                if !keep {
+                    hidden += 1;
+                }
+                keep
+            }
+            crate::api::SearchEntry::Playlist(_) | crate::api::SearchEntry::Channel(_) => true,
+        })
+        .cloned()
+        .collect();
+    (Cow::Owned(kept), hidden)
+}
+
 fn filter_cards<'a>(
     filter: &CardFilter<'_>,
     filters_active: bool,
@@ -685,12 +711,32 @@ impl YtApp {
                         );
                     }
                     Route::Search(q) => {
-                        crate::ui::browse_controls(
-                            ui,
-                            &self.discovery.page,
-                            self.loading_list,
-                            &mut acts,
-                        );
+                        if self
+                            .discovery
+                            .page
+                            .topic_chips
+                            .iter()
+                            .any(|chip| chip.search_params.is_none())
+                        {
+                            ui.horizontal_wrapped(|ui| {
+                                for chip in &self.discovery.page.topic_chips {
+                                    if chip.search_params.is_none()
+                                        && ui
+                                            .add_enabled(
+                                                !self.loading_list,
+                                                egui::Button::selectable(
+                                                    chip.selected,
+                                                    &chip.title,
+                                                ),
+                                            )
+                                            .clicked()
+                                        && !chip.selected
+                                    {
+                                        acts.push(UiAction::ApplyChip(chip.clone()));
+                                    }
+                                }
+                            });
+                        }
                         crate::ui::search_filter(
                             ui,
                             self.discovery.filter,
@@ -699,8 +745,11 @@ impl YtApp {
                             &self.discovery.page.topic_chips,
                             &mut acts,
                         );
-                        let (visible_cards, hidden_count) =
-                            filter_cards(&card_filter, filters_active, &self.search_cards);
+                        let (visible_entries, hidden_count) = filter_search_entries(
+                            &card_filter,
+                            filters_active,
+                            &self.discovery.page.entries,
+                        );
                         if hidden_count > 0 {
                             ui.horizontal(|ui| {
                                 ui.label(format!("{hidden_count} hidden by local filters"));
@@ -709,6 +758,9 @@ impl YtApp {
                                 }
                             });
                         }
+                        let pagination_failed = self.discovery.page.continuation.is_some()
+                            && self.discovery.failed_continuation
+                                == self.discovery.page.continuation;
                         search_page(
                             ui,
                             &SearchPageProps {
@@ -720,7 +772,10 @@ impl YtApp {
                                 } else {
                                     &self.lib.search_history
                                 },
-                                cards: &visible_cards,
+                                entries: &visible_entries,
+                                continuation: self.discovery.page.continuation.as_deref(),
+                                in_flight: self.discovery.in_flight.is_some(),
+                                pagination_failed,
                                 card_ctx: &card_ctx,
                             },
                             &mut self.discovery.scroll_y,

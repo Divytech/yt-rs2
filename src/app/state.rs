@@ -2092,7 +2092,10 @@ impl YtApp {
                         match result {
                             Ok(page) => self.apply_discovery_page(page, append),
                             Err(error) => {
-                                self.discovery.in_flight = None;
+                                let failed = self.discovery.in_flight.take();
+                                if append && matches!(self.current_route(), Route::Search(_)) {
+                                    self.discovery.failed_continuation = failed;
+                                }
                                 self.record_error(error);
                             }
                         }

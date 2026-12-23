@@ -5,7 +5,9 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2,
 };
 
-use crate::api::{Chapter, RichToken, VideoCard, parse_rich_tokens};
+use crate::api::{
+    Chapter, DiscoveryLink, RemoteTarget, RichToken, SearchEntry, VideoCard, parse_rich_tokens,
+};
 use crate::storage::{CollectionKind, CollectionSummary};
 use crate::thumbs::ThumbCache;
 
@@ -405,7 +407,11 @@ pub fn draw_card_action_menu(
     let menu_style = {
         let mut mv = (*ctx.style_of(egui::Theme::Dark)).clone();
         mv.visuals.override_text_color = Some(Color32::from_rgb(230, 237, 243));
-        mv.visuals.window_fill = super::design::menu_bg();
+        mv.visuals.window_fill = if source == "search" {
+            super::design::shell_popup_bg()
+        } else {
+            super::design::menu_bg()
+        };
         mv.visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
         mv.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         mv.visuals.widgets.hovered.bg_fill = Color32::from_white_alpha(24);
@@ -1413,16 +1419,175 @@ pub(super) fn home_grid_inline(
     });
 }
 
-fn paint_search_card(
-    ui: &mut Ui,
-    card: &VideoCard,
-    card_ctx: &CardViewCtx<'_>,
-    mut thumbs: Option<&mut ThumbCache>,
-    row_w: f32,
-    acts: &mut Vec<UiAction>,
-) -> Option<UiAction> {
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SearchScrollState {
+    pub content_h: f32,
+    pub offset_y: f32,
+    pub viewport_h: f32,
+}
+
+#[derive(Clone)]
+struct SearchLinkMenuState {
+    target: RemoteTarget,
+    anchor: Rect,
+    pointer_pos: Option<Pos2>,
+    opened_at: f64,
+}
+
+fn search_link_menu_id() -> egui::Id {
+    egui::Id::unique("fp45d6b2-search-link-menu")
+}
+
+fn open_search_link_menu(
+    ctx: &egui::Context,
+    target: &RemoteTarget,
+    anchor: Rect,
+    pointer_pos: Option<Pos2>,
+) {
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            search_link_menu_id(),
+            SearchLinkMenuState {
+                target: target.clone(),
+                anchor,
+                pointer_pos,
+                opened_at: now,
+            },
+        );
+    });
+}
+
+fn search_link_menu_open_for(ctx: &egui::Context, target: &RemoteTarget) -> bool {
+    ctx.data(|d| d.get_temp::<SearchLinkMenuState>(search_link_menu_id()))
+        .is_some_and(|s| s.target == *target)
+}
+
+/// Anchored `•••`/context menu for Playlist and Channel rows inside mixed Search results
+/// (`RGBA(8, 8, 8, 240)` with `150ms` entrance animation).
+pub fn draw_search_link_menu(ctx: &egui::Context, acts: &mut Vec<UiAction>) {
+    let Some(state) = ctx.data(|d| d.get_temp::<SearchLinkMenuState>(search_link_menu_id())) else {
+        return;
+    };
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.remove::<SearchLinkMenuState>(search_link_menu_id()));
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    let reduced = ctx.global_style().animation_time == 0.0;
+    let enter_t = if reduced {
+        1.0
+    } else {
+        let elapsed = (now - state.opened_at).max(0.0);
+        if elapsed < MENU_ENTER_SECS {
+            ctx.request_repaint();
+            super::design::ease_out_cubic((elapsed / MENU_ENTER_SECS) as f32)
+        } else {
+            1.0
+        }
+    };
+    let screen = ctx.content_rect();
+    let menu_w = 216.0_f32.min((screen.width() - 16.0).max(160.0));
+    let raw_x = state
+        .pointer_pos
+        .map_or(state.anchor.right() - menu_w, |p| p.x);
+    let raw_y = state
+        .pointer_pos
+        .map_or(state.anchor.bottom() + 5.0, |p| p.y);
+    let est_h = 88.0_f32.min((screen.height() - 22.0).max(60.0));
+    let pos_x = raw_x
+        .max(screen.left() + 8.0)
+        .min((screen.right() - menu_w - 8.0).max(screen.left() + 8.0));
+    let pos_y = raw_y
+        .max(screen.top() + 8.0)
+        .min((screen.bottom() - est_h - 8.0).max(screen.top() + 8.0))
+        + (1.0 - enter_t) * 5.0;
+    let fade = |c: Color32| {
+        if enter_t >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(enter_t)
+        }
+    };
+    let mut close_now = false;
+    let mut popup_rect = Rect::NOTHING;
+    let menu_style = {
+        let mut mv = (*ctx.style_of(egui::Theme::Dark)).clone();
+        mv.visuals.override_text_color = Some(Color32::from_rgb(230, 237, 243));
+        mv.visuals.window_fill = super::design::shell_popup_bg();
+        mv.visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+        mv.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        mv.visuals.widgets.hovered.bg_fill = Color32::from_white_alpha(24);
+        mv.visuals.widgets.hovered.weak_bg_fill = Color32::from_white_alpha(24);
+        mv.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+        mv.visuals.widgets.active.bg_fill = Color32::from_white_alpha(38);
+        mv.visuals.widgets.active.weak_bg_fill = Color32::from_white_alpha(38);
+        mv.visuals.widgets.active.bg_stroke = Stroke::NONE;
+        mv.visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+        mv.visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+        mv.visuals.window_stroke = Stroke::new(1.0, super::design::MENU_BORDER);
+        mv.spacing.button_padding = vec2(10.0, 6.0);
+        std::sync::Arc::new(mv)
+    };
+    let open_label = match state.target {
+        RemoteTarget::Playlist(_) => "Open playlist",
+        RemoteTarget::Channel(_) => "Open channel",
+    };
+    egui::Area::new(search_link_menu_id().with("area"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(Pos2::new(pos_x, pos_y))
+        .show(ctx, |ui| {
+            ui.set_style(menu_style);
+            if enter_t < 1.0 {
+                ui.multiply_opacity(enter_t);
+            }
+            let inner = egui::Frame::NONE
+                .fill(fade(super::design::shell_popup_bg()))
+                .stroke(Stroke::new(1.0, fade(super::design::MENU_BORDER)))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(6))
+                .show(ui, |ui| {
+                    let row_w = menu_w - 12.0;
+                    ui.set_width(row_w);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    if ui
+                        .add_sized(
+                            vec2(row_w, 30.0),
+                            egui::Button::new(RichText::new(open_label).size(13.0)),
+                        )
+                        .clicked()
+                    {
+                        acts.push(UiAction::OpenRemote(state.target.clone()));
+                        close_now = true;
+                    }
+                    if ui
+                        .add_sized(
+                            vec2(row_w, 30.0),
+                            egui::Button::new(RichText::new("Open in browser").size(13.0)),
+                        )
+                        .clicked()
+                    {
+                        acts.push(UiAction::OpenExternalUrl(state.target.url()));
+                        close_now = true;
+                    }
+                });
+            popup_rect = inner.response.rect;
+        });
+    let clicked_outside = !close_now
+        && ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !popup_rect.contains(p) && !state.anchor.contains(p))
+        });
+    if close_now || clicked_outside {
+        ctx.data_mut(|d| d.remove::<SearchLinkMenuState>(search_link_menu_id()));
+    }
+}
+
+fn search_row_metrics(avail_w: f32) -> (f32, bool, f32, f32, f32, f32, f32) {
+    let row_w = avail_w.clamp(240.0, SEARCH_MAX_WIDTH);
     let narrow = row_w < 530.0;
-    let mid = row_w < 850.0;
     let pad = if narrow { 5.0 } else { 8.0 };
     let gap = if narrow { 9.0 } else { 16.0 };
     let thumb_w = if narrow {
@@ -1432,6 +1597,283 @@ fn paint_search_card(
     };
     let thumb_h = (thumb_w * 9.0 / 16.0).round();
     let row_h = (thumb_h + pad * 2.0).max(if narrow { 90.0 } else { 130.0 });
+    (row_w, narrow, pad, gap, thumb_w, thumb_h, row_h)
+}
+
+fn search_link_meta_line(link: &DiscoveryLink) -> String {
+    let mut parts = Vec::new();
+    if !link.owner.trim().is_empty() {
+        parts.push(link.owner.trim());
+    }
+    if !link.video_count.trim().is_empty() {
+        parts.push(link.video_count.trim());
+    }
+    parts.join(" · ")
+}
+
+fn paint_search_tag(text_ui: &mut Ui, label: &str) {
+    text_ui.add_space(2.0);
+    let tag_gal = text_ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::proportional(11.0),
+        text_ui.visuals().weak_text_color(),
+    );
+    let tag_pad = vec2(6.0, 2.5);
+    let (tr_rect, _) = text_ui.allocate_exact_size(tag_gal.size() + tag_pad * 2.0, Sense::hover());
+    text_ui
+        .painter()
+        .rect_filled(tr_rect, CornerRadius::same(5), text_ui.visuals().faint_bg_color);
+    text_ui.painter().galley(
+        tr_rect.min + tag_pad,
+        tag_gal,
+        text_ui.visuals().weak_text_color(),
+    );
+}
+
+fn paint_playlist_bars_icon(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+    let s = Stroke::new((size * 0.14).max(1.2), color);
+    let half = size * 0.5;
+    for row in 0..3 {
+        let y = center.y - half * 0.6 + row as f32 * (half * 0.6);
+        let right = if row == 2 {
+            center.x + half * 0.3
+        } else {
+            center.x + half
+        };
+        painter.line_segment([Pos2::new(center.x - half, y), Pos2::new(right, y)], s);
+    }
+}
+
+fn paint_search_playlist_thumb(
+    ui: &mut Ui,
+    thumb_rect: Rect,
+    link: &DiscoveryLink,
+    thumbs: Option<&mut ThumbCache>,
+) {
+    if !link.thumb_url.is_empty()
+        && let Some(cache) = thumbs
+    {
+        cache.paint(ui, thumb_rect, &link.thumb_url, HOME_THUMB_RADIUS);
+    } else {
+        ui.painter().rect_filled(
+            thumb_rect,
+            CornerRadius::same(HOME_THUMB_RADIUS as u8),
+            ui.visuals().faint_bg_color,
+        );
+        paint_playlist_bars_icon(
+            ui.painter(),
+            thumb_rect.center(),
+            (thumb_rect.height() * 0.24).clamp(16.0, 28.0),
+            ui.visuals().weak_text_color(),
+        );
+    }
+    let badge_text = if link.video_count.trim().is_empty() {
+        tr!(phase6_playlist)
+    } else {
+        link.video_count.trim()
+    };
+    let fg = Color32::WHITE;
+    let gal = ui
+        .painter()
+        .layout_no_wrap(badge_text.to_owned(), FontId::proportional(11.0), fg);
+    let icon_w = 11.0;
+    let pad = vec2(6.0, 3.0);
+    let pill_sz = vec2(icon_w + 4.0 + gal.size().x + pad.x * 2.0, gal.size().y + pad.y * 2.0);
+    let pill_rect = Rect::from_min_size(
+        Pos2::new(
+            thumb_rect.right() - 7.0 - pill_sz.x,
+            thumb_rect.bottom() - 7.0 - pill_sz.y,
+        ),
+        pill_sz,
+    );
+    ui.painter().rect_filled(
+        pill_rect,
+        CornerRadius::same(5),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 205),
+    );
+    paint_playlist_bars_icon(
+        ui.painter(),
+        Pos2::new(pill_rect.left() + pad.x + icon_w * 0.5, pill_rect.center().y),
+        9.0,
+        fg,
+    );
+    ui.painter().galley(
+        Pos2::new(
+            pill_rect.left() + pad.x + icon_w + 4.0,
+            pill_rect.center().y - gal.size().y * 0.5,
+        ),
+        gal,
+        fg,
+    );
+}
+
+fn paint_search_channel_avatar(
+    ui: &mut Ui,
+    thumb_rect: Rect,
+    link: &DiscoveryLink,
+    thumbs: Option<&mut ThumbCache>,
+) {
+    let avatar_d = (thumb_rect.height() * 0.72).clamp(64.0, 128.0);
+    let av_rect = Rect::from_center_size(thumb_rect.center(), vec2(avatar_d, avatar_d));
+    if !link.thumb_url.is_empty()
+        && let Some(cache) = thumbs
+        && let Some((tex_id, size)) = cache.texture(ui, av_rect, &link.thumb_url)
+    {
+        let uv = super::pages::square_crop_uv(size);
+        egui::Image::new((tex_id, av_rect.size()))
+            .uv(uv)
+            .corner_radius(avatar_d * 0.5)
+            .paint_at(ui, av_rect);
+        return;
+    }
+    super::design::paint_initials_avatar(ui, av_rect, &link.title);
+}
+
+fn paint_search_link_row(
+    ui: &mut Ui,
+    link: &DiscoveryLink,
+    is_playlist: bool,
+    thumbs: Option<&mut ThumbCache>,
+    row_w: f32,
+) -> Option<UiAction> {
+    let (row_w, narrow, pad, gap, thumb_w, thumb_h, row_h) = search_row_metrics(row_w);
+    let mid = row_w < 850.0;
+    let (card_rect, resp) = ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
+    if !ui.is_rect_visible(card_rect) {
+        return None;
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &link.title));
+    let menu_open = search_link_menu_open_for(ui.ctx(), &link.target);
+    let pointer_in = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|p| card_rect.contains(p));
+    let hovered = resp.hovered() || pointer_in || resp.has_focus();
+    let hov_t = super::design::timed_bool(
+        ui,
+        resp.id.with("srch-link-hov"),
+        hovered || menu_open,
+        CARD_HOVER_SECS,
+    );
+    if hov_t > 0.01 {
+        let bg = ui.visuals().window_fill.gamma_multiply(hov_t);
+        let stroke_col = if resp.has_focus() {
+            ui.visuals().selection.stroke.color
+        } else {
+            ui.visuals().window_stroke.color.gamma_multiply(hov_t)
+        };
+        ui.painter().rect(
+            card_rect,
+            CornerRadius::same(HOME_CARD_RADIUS as u8),
+            bg,
+            Stroke::new(if resp.has_focus() { 1.5 } else { 1.0 }, stroke_col),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if resp.has_focus() {
+        super::design::scroll_focused_into_view(ui, &resp);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let thumb_rect = Rect::from_min_size(card_rect.min + vec2(pad, pad), vec2(thumb_w, thumb_h));
+    if is_playlist {
+        paint_search_playlist_thumb(ui, thumb_rect, link, thumbs);
+    } else {
+        paint_search_channel_avatar(ui, thumb_rect, link, thumbs);
+    }
+
+    let dots_sz = if narrow { 25.0 } else { 29.0 };
+    let dots_rect = Rect::from_min_size(
+        Pos2::new(card_rect.right() - pad - dots_sz, card_rect.top() + pad),
+        vec2(dots_sz, dots_sz),
+    );
+    let dr = paint_dots_btn(
+        ui,
+        dots_rect,
+        resp.id.with("srch-link-dots"),
+        &link.title,
+        menu_open,
+    );
+    let dots_clicked = if dr.clicked() {
+        open_search_link_menu(ui.ctx(), &link.target, dr.rect, None);
+        true
+    } else {
+        false
+    };
+
+    let copy_right = dots_rect.left() - 6.0;
+    let text_rect = Rect::from_min_max(
+        Pos2::new(thumb_rect.right() + gap, card_rect.top() + pad + 2.0),
+        Pos2::new(
+            copy_right.max(thumb_rect.right() + 60.0),
+            card_rect.bottom() - pad,
+        ),
+    );
+    let mut text_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+    text_ui.spacing_mut().item_spacing.y = if narrow { 3.0 } else { 6.0 };
+    let (title_sz, title_lh, meta_sz) = if narrow {
+        (13.0, 17.5, 11.0)
+    } else if mid {
+        (15.0, 20.5, 12.5)
+    } else {
+        (SEARCH_TITLE_SIZE, 23.0, 13.0)
+    };
+    paint_clamped_title(
+        &mut text_ui,
+        &link.title,
+        title_sz,
+        title_lh,
+        text_rect.width(),
+        ui.visuals().text_color(),
+    );
+    let meta = search_link_meta_line(link);
+    if !meta.is_empty() {
+        text_ui.add(
+            egui::Label::new(
+                RichText::new(meta)
+                    .size(meta_sz)
+                    .color(ui.visuals().weak_text_color()),
+            )
+            .truncate()
+            .selectable(false),
+        );
+    }
+    paint_search_tag(
+        &mut text_ui,
+        if is_playlist {
+            tr!(phase6_playlist)
+        } else {
+            tr!(phase6_channel)
+        },
+    );
+
+    if resp.secondary_clicked() {
+        let p = ui.input(|i| i.pointer.interact_pos());
+        open_search_link_menu(ui.ctx(), &link.target, card_rect, p);
+        return None;
+    }
+    if !dots_clicked && resp.clicked() {
+        return Some(UiAction::OpenRemote(link.target.clone()));
+    }
+    None
+}
+
+fn paint_search_card(
+    ui: &mut Ui,
+    card: &VideoCard,
+    card_ctx: &CardViewCtx<'_>,
+    mut thumbs: Option<&mut ThumbCache>,
+    row_w: f32,
+    acts: &mut Vec<UiAction>,
+) -> Option<UiAction> {
+    let (row_w, narrow, pad, gap, thumb_w, thumb_h, row_h) = search_row_metrics(row_w);
+    let mid = row_w < 850.0;
     let sense = if card.unavailable {
         Sense::hover()
     } else {
@@ -1635,6 +2077,118 @@ fn paint_search_card(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn search_entries_scrolled(
+    ui: &mut Ui,
+    id_salt: &str,
+    entries: &[SearchEntry],
+    card_ctx: &CardViewCtx<'_>,
+    loading: bool,
+    pagination_failed: bool,
+    scroll_y: &mut f32,
+    pending_scroll_y: Option<f32>,
+    mut thumbs: Option<&mut ThumbCache>,
+    acts: &mut Vec<UiAction>,
+) -> SearchScrollState {
+    let (row_w, _, _, _, _, _, row_h) = search_row_metrics(ui.available_width());
+    let stride = row_h + SEARCH_ROW_GAP;
+    let count = entries.len();
+    let mut scroll = egui::ScrollArea::vertical().id_salt(id_salt);
+    if let Some(y) = pending_scroll_y {
+        scroll = scroll.vertical_scroll_offset(y.max(0.0));
+    }
+    let out = ui
+        .scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            scroll.show_viewport(ui, |ui, viewport| {
+                let first = if count == 0 {
+                    0
+                } else {
+                    ((viewport.min.y / stride).floor().max(0.0) as usize).min(count)
+                };
+                let end = if count == 0 {
+                    0
+                } else {
+                    (((viewport.max.y / stride).ceil() as usize).saturating_add(1)).min(count)
+                };
+                if first > 0 {
+                    let top_h = if first == count {
+                        (count as f32 * stride - SEARCH_ROW_GAP).max(0.0)
+                    } else {
+                        first as f32 * stride
+                    };
+                    ui.allocate_exact_size(vec2(row_w, top_h), Sense::hover());
+                }
+                for (offset, entry) in entries[first..end].iter().enumerate() {
+                    let idx = first + offset;
+                    let act = match entry {
+                        SearchEntry::Video(card) | SearchEntry::Live(card) => paint_search_card(
+                            ui,
+                            card,
+                            card_ctx,
+                            thumbs.as_deref_mut(),
+                            row_w,
+                            acts,
+                        ),
+                        SearchEntry::Playlist(link) => {
+                            paint_search_link_row(ui, link, true, thumbs.as_deref_mut(), row_w)
+                        }
+                        SearchEntry::Channel(link) => {
+                            paint_search_link_row(ui, link, false, thumbs.as_deref_mut(), row_w)
+                        }
+                    };
+                    if let Some(act) = act {
+                        acts.push(act);
+                    }
+                    if idx + 1 < count {
+                        ui.allocate_exact_size(vec2(row_w, SEARCH_ROW_GAP), Sense::hover());
+                    }
+                }
+                if end < count {
+                    let rem_h = (count - end) as f32 * stride - SEARCH_ROW_GAP;
+                    if rem_h > 0.0 {
+                        ui.allocate_exact_size(vec2(row_w, rem_h), Sense::hover());
+                    }
+                }
+                if loading && count > 0 {
+                    ui.allocate_exact_size(vec2(row_w, 8.0), Sense::hover());
+                    let (foot_rect, _) = ui.allocate_exact_size(vec2(row_w, 32.0), Sense::hover());
+                    let mut foot_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(foot_rect)
+                            .layout(egui::Layout::centered_and_justified(
+                                egui::Direction::LeftToRight,
+                            )),
+                    );
+                    foot_ui.spinner();
+                } else if pagination_failed {
+                    ui.allocate_exact_size(vec2(row_w, 8.0), Sense::hover());
+                    let (foot_rect, _) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::hover());
+                    let mut foot_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(foot_rect)
+                            .layout(egui::Layout::centered_and_justified(
+                                egui::Direction::LeftToRight,
+                            )),
+                    );
+                    foot_ui.label(
+                        RichText::new("Couldn't load more results. Refresh to try again.")
+                            .size(12.0)
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                }
+            })
+        })
+        .inner;
+    let offset_y = out.state.clamped_offset().y;
+    *scroll_y = offset_y;
+    SearchScrollState {
+        content_h: out.content_size.y,
+        offset_y,
+        viewport_h: out.inner_rect.height(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn search_results_scrolled(
     ui: &mut Ui,
     id_salt: &str,
@@ -1645,16 +2199,7 @@ pub fn search_results_scrolled(
     mut thumbs: Option<&mut ThumbCache>,
     acts: &mut Vec<UiAction>,
 ) {
-    let row_w = ui.available_width().clamp(240.0, SEARCH_MAX_WIDTH);
-    let narrow = row_w < 530.0;
-    let pad = if narrow { 5.0 } else { 8.0 };
-    let thumb_w = if narrow {
-        (row_w * 0.43).clamp(125.0, 220.0)
-    } else {
-        (row_w * 0.36).clamp(185.0, 340.0)
-    };
-    let thumb_h = (thumb_w * 9.0 / 16.0).round();
-    let row_h = (thumb_h + pad * 2.0).max(if narrow { 90.0 } else { 130.0 });
+    let (row_w, _, _, _, _, _, row_h) = search_row_metrics(ui.available_width());
 
     let mut scroll = egui::ScrollArea::vertical().id_salt(id_salt);
     if let Some(y) = pending_scroll_y {
@@ -2497,5 +3042,341 @@ mod fp45d3_tests {
                 "search={is_search}: channel click must not open Watch: {acts:?}"
             );
         }
+    }
+
+    #[test]
+    fn fp45d6b2_mixed_search_preserves_order_and_routes_links() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let entries = vec![
+            SearchEntry::Video(VideoCard {
+                id: "vid_a_00001".into(),
+                title: "Video A Title".into(),
+                channel: "Channel A".into(),
+                meta: "10K views".into(),
+                duration: "5:00".into(),
+                ..Default::default()
+            }),
+            SearchEntry::Playlist(DiscoveryLink {
+                title: "Playlist B Title".into(),
+                target: RemoteTarget::Playlist("PL123456".into()),
+                owner: "Owner B".into(),
+                video_count: "14 videos".into(),
+                thumb_url: String::new(),
+            }),
+            SearchEntry::Video(VideoCard {
+                id: "vid_c_00002".into(),
+                title: "Video C Title".into(),
+                channel: "Channel C".into(),
+                meta: "2K views".into(),
+                duration: "3:30".into(),
+                ..Default::default()
+            }),
+            SearchEntry::Channel(DiscoveryLink {
+                title: "Channel D Title".into(),
+                target: RemoteTarget::Channel("UC987654".into()),
+                owner: "@chand".into(),
+                video_count: "100K subscribers".into(),
+                thumb_url: String::new(),
+            }),
+        ];
+        let card_ctx = CardViewCtx::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 900.0));
+        let mut scroll_y = 0.0;
+        let mut acts = Vec::new();
+        let mut run = |events, acts: &mut Vec<UiAction>| {
+            let mut o = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    search_entries_scrolled(
+                        ui,
+                        "t-mixed-search",
+                        &entries,
+                        &card_ctx,
+                        false,
+                        false,
+                        &mut scroll_y,
+                        None,
+                        None,
+                        acts,
+                    );
+                    draw_search_link_menu(ui.ctx(), acts);
+                },
+            );
+            o.textures_delta.clear();
+            o
+        };
+        let o0 = run(vec![], &mut acts);
+        let y_of = |needle: &str| {
+            o0.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text.contains(needle) => Some(t.pos.y),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing text {needle}"))
+        };
+        let ya = y_of("Video A Title");
+        let yb = y_of("Playlist B Title");
+        let yc = y_of("Video C Title");
+        let yd = y_of("Channel D Title");
+        assert!(
+            ya < yb && yb < yc && yc < yd,
+            "order broken: A={ya} B={yb} C={yc} D={yd}"
+        );
+        // Verify playlist metadata and no overlap between adjacent rows.
+        assert!(o0.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Text(t) => t.galley.job.text.contains("Owner B · 14 videos"),
+            _ => false,
+        }));
+        let (_, _, _, _, _, _, row_h) = search_row_metrics(screen.width());
+        let stride = row_h + SEARCH_ROW_GAP;
+        assert!(
+            ((yb - ya) - stride).abs() < 1.0 && ((yc - yb) - stride).abs() < 1.0,
+            "uniform stride expected ({stride}): A={ya} B={yb} C={yc}"
+        );
+
+        type Runner<'a> =
+            &'a mut dyn FnMut(Vec<egui::Event>, &mut Vec<UiAction>) -> egui::FullOutput;
+        let click = |pos: Pos2, run: Runner<'_>, acts: &mut Vec<UiAction>| {
+            run(
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                acts,
+            );
+            run(
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                acts,
+            );
+        };
+        let pl_pos = Pos2::new(480.0, yb + 12.0);
+        click(pl_pos, &mut run, &mut acts);
+        assert!(
+            acts.contains(&UiAction::OpenRemote(RemoteTarget::Playlist(
+                "PL123456".into()
+            ))),
+            "playlist click failed: {acts:?}"
+        );
+        acts.clear();
+
+        let ch_pos = Pos2::new(480.0, yd + 12.0);
+        click(ch_pos, &mut run, &mut acts);
+        assert!(
+            acts.contains(&UiAction::OpenRemote(RemoteTarget::Channel(
+                "UC987654".into()
+            ))),
+            "channel click failed: {acts:?}"
+        );
+        acts.clear();
+
+        // Open playlist 3-dot menu and assert RGBA(8,8,8,240) background.
+        let pl_dots = find_ak_rect(&o0, "More actions for Playlist B Title")
+            .expect("playlist 3-dot button missing");
+        click(pl_dots.center(), &mut run, &mut acts);
+        let _ = run(vec![], &mut acts);
+        let o_menu = run(vec![], &mut acts);
+        let want_bg = Color32::from_rgba_unmultiplied(8, 8, 8, 240);
+        assert!(
+            o_menu.shapes.iter().any(|s| shape_has_fill(&s.shape, want_bg)),
+            "search link menu must use RGBA(8,8,8,240): fills={:?}",
+            rect_fills_debug(&o_menu)
+        );
+    }
+
+    #[test]
+    fn fp45d6b2_search_playlist_only_and_auto_pagination_guards() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let entries = vec![SearchEntry::Playlist(DiscoveryLink {
+            title: "Only Playlist".into(),
+            target: RemoteTarget::Playlist("PLonly01".into()),
+            owner: "Curator".into(),
+            video_count: "7 videos".into(),
+            thumb_url: String::new(),
+        })];
+        let card_ctx = CardViewCtx::default();
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let mut scroll_y = 0.0;
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0));
+        let mut run_page = |time: f64,
+                            cont: Option<&str>,
+                            in_flight: bool,
+                            failed: bool,
+                            acts: &mut Vec<UiAction>| {
+            let mut o = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::pages::search_page(
+                        ui,
+                        &super::super::pages::SearchPageProps {
+                            query: "only playlists",
+                            loading: false,
+                            offline_note: None,
+                            recent_searches: &[],
+                            entries: &entries,
+                            continuation: cont,
+                            in_flight,
+                            pagination_failed: failed,
+                            card_ctx: &card_ctx,
+                        },
+                        &mut scroll_y,
+                        None,
+                        &mut thumbs,
+                        acts,
+                    );
+                },
+            );
+            o.textures_delta.clear();
+            o
+        };
+
+        let mut acts = Vec::new();
+        let o0 = run_page(1.0, Some("tok_1"), false, false, &mut acts);
+        assert!(find_ak_rect(&o0, "Load More").is_none());
+        assert!(!o0.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Text(t) => t.galley.job.text.contains("No matching results"),
+            _ => false,
+        }));
+        assert!(
+            acts.contains(&UiAction::LoadMoreBrowse),
+            "expected auto-load on short playlist-only page: {acts:?}"
+        );
+
+        // In-flight guard prevents duplicate fetch.
+        acts.clear();
+        let _ = run_page(1.2, Some("tok_1"), true, false, &mut acts);
+        assert!(acts.is_empty(), "in_flight must suppress LoadMoreBrowse");
+
+        // Cooldown prevents immediate retry within 2.0s for the same token.
+        let _ = run_page(1.5, Some("tok_1"), false, false, &mut acts);
+        assert!(acts.is_empty(), "cooldown must suppress repeat token");
+
+        // Failure stops auto-retry even after cooldown expires.
+        let o_err = run_page(10.0, Some("tok_1"), false, true, &mut acts);
+        assert!(acts.is_empty(), "failed continuation must not auto-retry");
+        assert!(o_err.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Text(t) => t.galley.job.text.contains("Couldn't load more results"),
+            _ => false,
+        }));
+
+        // Terminal page (None) stops cleanly.
+        let _ = run_page(20.0, None, false, false, &mut acts);
+        assert!(acts.is_empty(), "terminal page must not emit LoadMoreBrowse");
+    }
+
+    #[test]
+    fn fp45d6b2_search_auto_pagination_threshold_and_scroll_preserved() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let mut entries: Vec<SearchEntry> = (0..20)
+            .map(|i| {
+                SearchEntry::Video(VideoCard {
+                    id: format!("vid_{i:06}"),
+                    title: format!("Result {i}"),
+                    channel: "Channel".into(),
+                    meta: "1K views".into(),
+                    duration: "2:00".into(),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let card_ctx = CardViewCtx::default();
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let mut scroll_y = 0.0;
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 500.0));
+        let mut run_p = |time: f64,
+                         list: &[SearchEntry],
+                         pending: Option<f32>,
+                         cont: Option<&str>,
+                         acts: &mut Vec<UiAction>| {
+            let mut o = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::pages::search_page(
+                        ui,
+                        &super::super::pages::SearchPageProps {
+                            query: "scroll test",
+                            loading: false,
+                            offline_note: None,
+                            recent_searches: &[],
+                            entries: list,
+                            continuation: cont,
+                            in_flight: false,
+                            pagination_failed: false,
+                            card_ctx: &card_ctx,
+                        },
+                        &mut scroll_y,
+                        pending,
+                        &mut thumbs,
+                        acts,
+                    );
+                },
+            );
+            o.textures_delta.clear();
+            o
+        };
+
+        let mut acts = Vec::new();
+        // Far from bottom: no auto-load triggered.
+        let _ = run_p(1.0, &entries, Some(400.0), Some("tok_a"), &mut acts);
+        assert!(
+            acts.is_empty(),
+            "far from bottom must not trigger LoadMoreBrowse: {acts:?}"
+        );
+        let saved_scroll = scroll_y;
+        assert!(saved_scroll > 300.0, "expected scrolled offset, got {saved_scroll}");
+
+        // Appending more entries preserves scroll position without resetting to 0.
+        for i in 20..25 {
+            entries.push(SearchEntry::Video(VideoCard {
+                id: format!("vid_{i:06}"),
+                title: format!("Result {i}"),
+                channel: "Channel".into(),
+                meta: "1K views".into(),
+                duration: "2:00".into(),
+                ..Default::default()
+            }));
+        }
+        let _ = run_p(2.0, &entries, None, Some("tok_b"), &mut acts);
+        assert!(
+            (scroll_y - saved_scroll).abs() < 1.0,
+            "append reset scroll: before={saved_scroll} after={scroll_y}"
+        );
+
+        // Scrolling near the bottom (within 420px) triggers auto-load.
+        let _ = run_p(3.0, &entries, Some(99999.0), Some("tok_b"), &mut acts);
+        assert!(
+            acts.contains(&UiAction::LoadMoreBrowse),
+            "near bottom must trigger LoadMoreBrowse: {acts:?}"
+        );
     }
 }

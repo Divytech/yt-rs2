@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, RichText, Sense, Stroke, Ui, Vec2, vec2};
 
 use crate::api::{
     AccountActionKind, CaptionCue, Comment, DeArrowInfo, DynamicRange, LiveChatMessage, RydVotes,
-    SkipSegment, VideoCard, WatchLoad, active_caption,
+    SearchEntry, SkipSegment, VideoCard, WatchLoad, active_caption,
 };
 use crate::backend::BrowseTab;
 use crate::mpv::state::PlaybackPhase;
@@ -18,10 +18,10 @@ use crate::streams::quality::{AudioTrackChoice, QualityMode};
 use crate::thumbs::ThumbCache;
 
 use super::components::{
-    CONTENT_FADE_SECS, CardViewCtx, chapters_bar_with_source, draw_card_action_menu,
-    home_grid_scrolled, paint_caption_overlay_styled, paint_rich_text_interactive,
-    related_list_scrolled, search_results_scrolled, skeleton_home, skeleton_search,
-    video_grid_scrolled,
+    CONTENT_FADE_SECS, CardViewCtx, SearchScrollState, chapters_bar_with_source,
+    draw_card_action_menu, draw_search_link_menu, home_grid_scrolled, paint_caption_overlay_styled,
+    paint_rich_text_interactive, related_list_scrolled, search_entries_scrolled, skeleton_home,
+    skeleton_search, video_grid_scrolled,
 };
 use super::controls::{RepliesView, comments_section, watch_overlay_controls};
 use super::helpers::{UiAction, WatchControls, fit_aspect, fmt_time};
@@ -2323,8 +2323,46 @@ pub struct SearchPageProps<'a> {
     pub loading: bool,
     pub offline_note: Option<&'a str>,
     pub recent_searches: &'a [SearchHistoryItem],
-    pub cards: &'a [VideoCard],
+    pub entries: &'a [SearchEntry],
+    pub continuation: Option<&'a str>,
+    pub in_flight: bool,
+    pub pagination_failed: bool,
     pub card_ctx: &'a CardViewCtx<'a>,
+}
+
+/// Auto-fetch the next Search page within `420` logical pixels of the list bottom,
+/// enforcing single in-flight request, per-token cooldown, and no auto-retry after failure.
+#[allow(clippy::too_many_arguments)]
+fn maybe_auto_load_search_more(
+    ui: &egui::Ui,
+    query: &str,
+    continuation: Option<&str>,
+    has_entries: bool,
+    loading: bool,
+    in_flight: bool,
+    pagination_failed: bool,
+    scroll: SearchScrollState,
+    acts: &mut Vec<UiAction>,
+) {
+    let remaining = scroll.content_h - (scroll.offset_y + scroll.viewport_h);
+    let auto_id = ui.make_persistent_id(("search-auto-load", query));
+    if let Some(tok) = continuation {
+        if pagination_failed {
+            return;
+        }
+        let now = ui.input(|i| i.time);
+        let prev = ui.ctx().data(|d| d.get_temp::<(String, f64)>(auto_id));
+        let cooled_down = prev
+            .as_ref()
+            .is_none_or(|(last_tok, at)| last_tok != tok || (now - *at) >= 2.0);
+        if !loading && !in_flight && has_entries && remaining <= 420.0 && cooled_down {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(auto_id, (tok.to_owned(), now)));
+            acts.push(UiAction::LoadMoreBrowse);
+        }
+    } else {
+        ui.ctx().data_mut(|d| d.remove::<(String, f64)>(auto_id));
+    }
 }
 
 pub fn search_page(
@@ -2409,16 +2447,16 @@ pub fn search_page(
         }
     }
     ui.add_space(8.0);
-    if props.loading && props.cards.is_empty() {
+    if props.loading && props.entries.is_empty() {
         skeleton_search(ui);
-    } else if props.cards.is_empty() {
+    } else if props.entries.is_empty() {
         egui::Frame::NONE
             .fill(ui.visuals().faint_bg_color)
             .stroke(ui.visuals().window_stroke)
             .corner_radius(egui::CornerRadius::same(12))
             .inner_margin(egui::Margin::symmetric(20, 18))
             .show(ui, |ui| {
-                ui.label(RichText::new("No matching videos").size(16.0).strong());
+                ui.label(RichText::new("No matching results").size(16.0).strong());
                 ui.add_space(3.0);
                 ui.weak("Try another phrase or clear your filters.");
             });
@@ -2432,17 +2470,31 @@ pub fn search_page(
         if a < 1.0 {
             ui.set_opacity(a);
         }
-        search_results_scrolled(
+        let scroll = search_entries_scrolled(
             ui,
             "search-grid",
-            props.cards,
+            props.entries,
             props.card_ctx,
+            props.loading,
+            props.pagination_failed,
             scroll_y,
             pending_scroll_y,
             Some(thumbs),
             acts,
         );
+        maybe_auto_load_search_more(
+            ui,
+            props.query,
+            props.continuation,
+            !props.entries.is_empty(),
+            props.loading,
+            props.in_flight,
+            props.pagination_failed,
+            scroll,
+            acts,
+        );
         draw_card_action_menu(ui.ctx(), "search", props.card_ctx, acts);
+        draw_search_link_menu(ui.ctx(), acts);
     }
 }
 
