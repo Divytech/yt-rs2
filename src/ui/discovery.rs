@@ -540,6 +540,20 @@ pub fn remote_page(
         );
         return;
     }
+    if let RemoteTarget::Playlist(playlist_id) = target {
+        remote_playlist_page(
+            ui,
+            target,
+            playlist_id,
+            page,
+            loading,
+            scroll_y,
+            pending_scroll_y,
+            thumbs,
+            acts,
+        );
+        return;
+    }
     if let Some(banner) = &page.banner {
         let w = ui.available_width().clamp(240.0, 960.0);
         let (rect, _) =
@@ -784,6 +798,1668 @@ pub fn remote_page(
             Some(thumbs),
             acts,
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FP4.5D.6 Part B — Online playlist detail redesign
+//
+// Scoped exclusively to `RemoteTarget::Playlist` using the approved HTML
+// prototype (`yt-rs-playlists-queue-reference.html`) and existing `design::`
+// playlist tokens. Automatic pagination is deferred to FP4.5D.6B: manual
+// `Load More` (`UiAction::LoadMoreBrowse`) is preserved verbatim.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct RemotePlaylistMenuState {
+    anchor: egui::Rect,
+    opened_at: f64,
+    kind: RemotePlaylistMenuKind,
+}
+
+#[derive(Clone)]
+enum RemotePlaylistMenuKind {
+    Summary,
+    Row(crate::api::VideoCard),
+}
+
+struct RemotePlaylistPalette {
+    text: egui::Color32,
+    muted: egui::Color32,
+    surface_hover: egui::Color32,
+    surface_stroke: egui::Color32,
+    summary_bg: egui::Color32,
+    summary_stroke: egui::Color32,
+    stack_bg: egui::Color32,
+    stack_stroke: egui::Color32,
+    cover_empty_bg: egui::Color32,
+    cover_empty_stroke: egui::Color32,
+    cover_empty_icon: egui::Color32,
+    btn_bg: egui::Color32,
+    btn_hover: egui::Color32,
+    btn_stroke: egui::Color32,
+    btn_hover_stroke: egui::Color32,
+    primary_bg: egui::Color32,
+    primary_hover: egui::Color32,
+    primary_fg: egui::Color32,
+    icon_fg: egui::Color32,
+    icon_hover_bg: egui::Color32,
+    unavailable_fg: egui::Color32,
+    dashed_stroke: egui::Color32,
+}
+
+fn remote_playlist_palette(ui: &egui::Ui) -> RemotePlaylistPalette {
+    if ui.visuals().dark_mode {
+        RemotePlaylistPalette {
+            text: egui::Color32::from_rgb(0xF0, 0xF3, 0xF6),
+            muted: egui::Color32::from_rgb(0xA5, 0xAD, 0xB7),
+            surface_hover: egui::Color32::from_rgb(0x21, 0x27, 0x2E),
+            surface_stroke: egui::Color32::from_rgb(0x34, 0x3F, 0x4B),
+            summary_bg: egui::Color32::from_rgb(0x22, 0x2A, 0x33),
+            summary_stroke: egui::Color32::from_rgb(0x3A, 0x44, 0x4F),
+            stack_bg: egui::Color32::from_rgb(0x41, 0x4B, 0x56),
+            stack_stroke: egui::Color32::from_rgb(0x53, 0x5E, 0x6A),
+            cover_empty_bg: egui::Color32::from_rgb(0x23, 0x2A, 0x32),
+            cover_empty_stroke: egui::Color32::from_rgb(0x3A, 0x44, 0x4D),
+            cover_empty_icon: egui::Color32::from_rgb(0x72, 0x7F, 0x8B),
+            btn_bg: egui::Color32::from_rgb(0x25, 0x2C, 0x34),
+            btn_hover: egui::Color32::from_rgb(0x34, 0x3E, 0x49),
+            btn_stroke: egui::Color32::from_rgb(0x3A, 0x44, 0x4F),
+            btn_hover_stroke: egui::Color32::from_rgb(0x58, 0x64, 0x73),
+            primary_bg: egui::Color32::from_rgb(0xE8, 0xED, 0xF1),
+            primary_hover: egui::Color32::WHITE,
+            primary_fg: egui::Color32::from_rgb(0x1C, 0x22, 0x29),
+            icon_fg: egui::Color32::from_rgb(0xC9, 0xD2, 0xDC),
+            icon_hover_bg: egui::Color32::from_white_alpha(21),
+            unavailable_fg: egui::Color32::from_rgb(0xD7, 0xB3, 0x8E),
+            dashed_stroke: egui::Color32::from_rgb(0x39, 0x46, 0x53),
+        }
+    } else {
+        let v = ui.visuals();
+        RemotePlaylistPalette {
+            text: v.strong_text_color(),
+            muted: v.weak_text_color(),
+            surface_hover: v.widgets.hovered.bg_fill,
+            surface_stroke: v.window_stroke.color,
+            summary_bg: v.extreme_bg_color,
+            summary_stroke: v.window_stroke.color,
+            stack_bg: v.widgets.inactive.bg_fill,
+            stack_stroke: v.window_stroke.color,
+            cover_empty_bg: v.faint_bg_color,
+            cover_empty_stroke: v.window_stroke.color,
+            cover_empty_icon: v.weak_text_color(),
+            btn_bg: v.widgets.inactive.bg_fill,
+            btn_hover: v.widgets.hovered.bg_fill,
+            btn_stroke: v.window_stroke.color,
+            btn_hover_stroke: v.widgets.hovered.bg_stroke.color,
+            primary_bg: v.strong_text_color(),
+            primary_hover: v.strong_text_color().gamma_multiply(0.88),
+            primary_fg: v.panel_fill,
+            icon_fg: v.text_color(),
+            icon_hover_bg: egui::Color32::from_black_alpha(18),
+            unavailable_fg: egui::Color32::from_rgb(0x8A, 0x52, 0x16),
+            dashed_stroke: v.window_stroke.color,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RpGlyph {
+    None,
+    Back,
+    Play,
+    Queue,
+    Shuffle,
+    Save,
+    External,
+    Dots,
+    Folder,
+    Alert,
+}
+
+fn rp_lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    egui::Color32::from_rgba_unmultiplied(
+        (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t).round() as u8,
+        (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t).round() as u8,
+        (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t).round() as u8,
+        (a.a() as f32 + (b.a() as f32 - a.a() as f32) * t).round() as u8,
+    )
+}
+
+fn paint_rp_glyph(p: &egui::Painter, glyph: RpGlyph, c: egui::Pos2, sz: f32, col: egui::Color32) {
+    let s = sz / 18.0;
+    let pt = |x: f32, y: f32| c + egui::vec2((x - 9.0) * s, (y - 9.0) * s);
+    let st = egui::Stroke::new((1.65 * s).max(1.2), col);
+    match glyph {
+        RpGlyph::None => {}
+        RpGlyph::Back => {
+            p.line_segment([pt(11.5, 3.5), pt(6.0, 9.0)], st);
+            p.line_segment([pt(6.0, 9.0), pt(11.5, 14.5)], st);
+        }
+        RpGlyph::Play => {
+            let pts = vec![pt(5.5, 3.5), pt(14.5, 9.0), pt(5.5, 14.5)];
+            p.add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+        }
+        RpGlyph::Queue => {
+            p.line_segment([pt(2.0, 4.0), pt(13.0, 4.0)], st);
+            p.line_segment([pt(2.0, 8.5), pt(10.0, 8.5)], st);
+            p.line_segment([pt(2.0, 13.0), pt(8.0, 13.0)], st);
+            let pts = vec![pt(11.5, 9.0), pt(16.5, 12.0), pt(11.5, 15.0)];
+            p.add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+        }
+        RpGlyph::Shuffle => {
+            p.line_segment([pt(2.5, 5.0), pt(6.5, 5.0)], st);
+            p.line_segment([pt(6.5, 5.0), pt(11.5, 13.0)], st);
+            p.line_segment([pt(11.5, 13.0), pt(15.5, 13.0)], st);
+            p.line_segment([pt(13.2, 10.7), pt(15.5, 13.0)], st);
+            p.line_segment([pt(13.2, 15.3), pt(15.5, 13.0)], st);
+            p.line_segment([pt(2.5, 13.0), pt(6.5, 13.0)], st);
+            p.line_segment([pt(6.5, 13.0), pt(8.3, 10.2)], st);
+            p.line_segment([pt(9.7, 7.8), pt(11.5, 5.0)], st);
+            p.line_segment([pt(11.5, 5.0), pt(15.5, 5.0)], st);
+            p.line_segment([pt(13.2, 2.7), pt(15.5, 5.0)], st);
+            p.line_segment([pt(13.2, 7.3), pt(15.5, 5.0)], st);
+        }
+        RpGlyph::Save => {
+            p.line_segment([pt(9.0, 2.5), pt(9.0, 11.5)], st);
+            p.line_segment([pt(5.2, 7.8), pt(9.0, 11.6)], st);
+            p.line_segment([pt(12.8, 7.8), pt(9.0, 11.6)], st);
+            p.line_segment([pt(3.0, 12.5), pt(3.0, 15.2)], st);
+            p.line_segment([pt(3.0, 15.2), pt(15.0, 15.2)], st);
+            p.line_segment([pt(15.0, 15.2), pt(15.0, 12.5)], st);
+        }
+        RpGlyph::External => {
+            p.line_segment([pt(3.0, 5.5), pt(3.0, 15.0)], st);
+            p.line_segment([pt(3.0, 15.0), pt(12.5, 15.0)], st);
+            p.line_segment([pt(12.5, 15.0), pt(12.5, 11.0)], st);
+            p.line_segment([pt(3.0, 5.5), pt(7.0, 5.5)], st);
+            p.line_segment([pt(8.0, 10.0), pt(15.0, 3.0)], st);
+            p.line_segment([pt(10.5, 3.0), pt(15.0, 3.0)], st);
+            p.line_segment([pt(15.0, 3.0), pt(15.0, 7.5)], st);
+        }
+        RpGlyph::Dots => {
+            for x in [4.0, 9.0, 14.0] {
+                p.circle_filled(pt(x, 9.0), (1.3 * s).max(1.1), col);
+            }
+        }
+        RpGlyph::Folder => {
+            let pts = vec![
+                pt(2.0, 4.5),
+                pt(7.2, 4.5),
+                pt(9.0, 6.4),
+                pt(16.0, 6.4),
+                pt(16.0, 14.0),
+                pt(2.0, 14.0),
+            ];
+            p.add(egui::Shape::closed_line(pts, st));
+        }
+        RpGlyph::Alert => {
+            p.circle_stroke(pt(9.0, 9.0), 6.5 * s, st);
+            p.line_segment([pt(9.0, 5.4), pt(9.0, 9.8)], st);
+            p.circle_filled(pt(9.0, 12.6), (1.0 * s).max(0.95), col);
+        }
+    }
+}
+
+fn remote_playlist_summary_width(avail_w: f32) -> f32 {
+    (avail_w * 0.27).clamp(
+        super::design::PLAYLIST_SUMMARY_MIN_W,
+        super::design::PLAYLIST_SUMMARY_MAX_W,
+    )
+}
+
+fn remote_playlist_menu_id(playlist_id: &str) -> egui::Id {
+    egui::Id::unique(("fp45d6-remote-pl-menu", playlist_id.to_owned()))
+}
+
+fn remote_playlist_video_count_label(loaded: usize, has_more: bool) -> String {
+    if loaded == 0 {
+        return String::new();
+    }
+    let noun = if loaded == 1 { "video" } else { "videos" };
+    if has_more {
+        format!("{loaded}+ {noun}")
+    } else {
+        format!("{loaded} {noun}")
+    }
+}
+
+fn remote_playlist_appear(ui: &egui::Ui, playlist_id: &str) -> f32 {
+    let secs = super::design::PLAYLIST_APPEAR_SECS;
+    if ui.style().animation_time == 0.0 || secs <= 0.0 {
+        return 1.0;
+    }
+    let now = ui.input(|i| i.time);
+    let slot = egui::Id::unique(("fp45d6-remote-pl-appear", playlist_id.to_owned()));
+    let started = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(slot, || now));
+    let t = ((now - started) as f32 / secs).clamp(0.0, 1.0);
+    if t < 1.0 {
+        let remaining = (secs * (1.0 - t)).max(0.001);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(remaining as f64));
+    }
+    super::design::ease_out_cubic(t)
+}
+
+fn rp_popup_enter(ctx: &egui::Context, opened_at: f64, now: f64) -> f32 {
+    let dur = super::design::SHELL_POPUP_ANIM_SECS;
+    if ctx.global_style().animation_time == 0.0 || dur <= 0.0 {
+        return 1.0;
+    }
+    let elapsed = (now - opened_at).max(0.0) as f32;
+    if elapsed < dur {
+        let remaining = (dur - elapsed).max(0.001);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining as f64));
+        super::design::ease_out_cubic(elapsed / dur)
+    } else {
+        1.0
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rp_btn(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    label: &str,
+    glyph: RpGlyph,
+    primary: bool,
+    enabled: bool,
+    fill_width: Option<f32>,
+    pal: &RemotePlaylistPalette,
+) -> egui::Response {
+    let font = egui::FontId::proportional(12.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), pal.text);
+    let has_icon = glyph != RpGlyph::None;
+    let icon_w = if has_icon { 21.0 } else { 0.0 };
+    let w = fill_width.unwrap_or(galley.size().x + icon_w + 24.0);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(w.max(40.0), super::design::PLAYLIST_BUTTON_H),
+        sense,
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let hover_t = super::design::timed_bool(
+        ui,
+        ui.make_persistent_id(("rp-btn-hov", id_salt, label)),
+        enabled && (resp.hovered() || resp.has_focus()),
+        super::design::SHELL_HOVER_SECS,
+    );
+    if ui.is_rect_visible(rect) {
+        let alpha = if enabled { 1.0 } else { 0.38 };
+        let bg = if primary {
+            rp_lerp_color(pal.primary_bg, pal.primary_hover, hover_t)
+        } else {
+            rp_lerp_color(pal.btn_bg, pal.btn_hover, hover_t)
+        }
+        .gamma_multiply(alpha);
+        let fg = if primary { pal.primary_fg } else { pal.text }.gamma_multiply(alpha);
+        let stroke_c = if primary {
+            egui::Color32::TRANSPARENT
+        } else {
+            rp_lerp_color(pal.btn_stroke, pal.btn_hover_stroke, hover_t)
+        }
+        .gamma_multiply(alpha);
+        let p = ui.painter();
+        p.rect_filled(rect, egui::CornerRadius::same(8), bg);
+        if stroke_c != egui::Color32::TRANSPARENT {
+            p.rect_stroke(
+                rect,
+                egui::CornerRadius::same(8),
+                egui::Stroke::new(1.0, stroke_c),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect,
+                egui::CornerRadius::same(8),
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let content_w = galley.size().x + icon_w;
+        let mut x = rect.center().x - content_w * 0.5;
+        if has_icon {
+            paint_rp_glyph(p, glyph, egui::pos2(x + 7.5, rect.center().y), 15.0, fg);
+            x += icon_w;
+        }
+        p.text(
+            egui::pos2(x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            font,
+            fg,
+        );
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rp_icon_btn<S: std::hash::Hash + std::fmt::Debug>(
+    ui: &mut egui::Ui,
+    id_salt: S,
+    glyph: RpGlyph,
+    label: &str,
+    size: f32,
+    active: bool,
+    pal: &RemotePlaylistPalette,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let hover_t = super::design::timed_bool(
+        ui,
+        ui.make_persistent_id(("rp-ic-hov", id_salt)),
+        active || resp.hovered() || resp.has_focus(),
+        super::design::SHELL_HOVER_SECS,
+    );
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if hover_t > 0.01 {
+            p.rect_filled(
+                rect,
+                egui::CornerRadius::same(7),
+                pal.icon_hover_bg.gamma_multiply(hover_t),
+            );
+        }
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect,
+                egui::CornerRadius::same(7),
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let fg = if active || resp.hovered() {
+            pal.text
+        } else {
+            pal.icon_fg
+        };
+        paint_rp_glyph(p, glyph, rect.center(), 16.5, fg);
+    }
+    resp.on_hover_text(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rp_cover(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    url: &str,
+    radius: f32,
+    badge: Option<&str>,
+    unavailable: bool,
+    stack: bool,
+    thumbs: &mut ThumbCache,
+    pal: &RemotePlaylistPalette,
+) {
+    if stack {
+        let inset = rect.width() * 0.06;
+        let cap = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + inset, rect.top() - 6.0),
+            egui::pos2(rect.right() - inset, rect.top() + 18.0),
+        );
+        ui.painter()
+            .rect_filled(cap, egui::CornerRadius::same(11), pal.stack_bg);
+        ui.painter().rect_stroke(
+            cap,
+            egui::CornerRadius::same(11),
+            egui::Stroke::new(1.0, pal.stack_stroke),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let has_img = !unavailable && !url.is_empty();
+    if has_img {
+        thumbs.paint(ui, rect, url, radius);
+        let scrim = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + rect.height() * 0.63),
+            rect.right_bottom(),
+        );
+        ui.painter().rect_filled(
+            scrim,
+            egui::CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: radius as u8,
+                se: radius as u8,
+            },
+            egui::Color32::from_black_alpha(102),
+        );
+    } else {
+        let p = ui.painter();
+        p.rect_filled(
+            rect,
+            egui::CornerRadius::same(radius as u8),
+            pal.cover_empty_bg,
+        );
+        p.rect_stroke(
+            rect,
+            egui::CornerRadius::same(radius as u8),
+            egui::Stroke::new(1.0, pal.cover_empty_stroke),
+            egui::StrokeKind::Inside,
+        );
+        let icon_sz = (rect.height() * 0.38).clamp(18.0, 34.0);
+        paint_rp_glyph(
+            p,
+            if unavailable {
+                RpGlyph::Alert
+            } else {
+                RpGlyph::Folder
+            },
+            rect.center(),
+            icon_sz,
+            pal.cover_empty_icon,
+        );
+    }
+    if let Some(txt) = badge
+        && !txt.is_empty()
+    {
+        let font = egui::FontId::proportional(if rect.width() < 130.0 { 10.0 } else { 11.0 });
+        let galley =
+            ui.painter()
+                .layout_no_wrap(txt.to_owned(), font.clone(), egui::Color32::WHITE);
+        let icon_w = if stack { 16.0 } else { 0.0 };
+        let pad_x = 6.0;
+        let pad_y = 3.5;
+        let bw = galley.size().x + icon_w + pad_x * 2.0;
+        let bh = galley.size().y + pad_y * 2.0;
+        let margin = if rect.width() < 130.0 { 4.0 } else { 6.0 };
+        let b_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.right() - margin - bw, rect.bottom() - margin - bh),
+            egui::vec2(bw, bh),
+        );
+        ui.painter().rect_filled(
+            b_rect,
+            egui::CornerRadius::same(5),
+            egui::Color32::from_rgba_unmultiplied(16, 20, 25, 232),
+        );
+        if stack {
+            paint_rp_glyph(
+                ui.painter(),
+                RpGlyph::Queue,
+                egui::pos2(b_rect.left() + pad_x + 6.0, b_rect.center().y),
+                12.5,
+                egui::Color32::WHITE,
+            );
+        }
+        ui.painter().galley(
+            egui::pos2(
+                b_rect.left() + pad_x + icon_w,
+                b_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            egui::Color32::WHITE,
+        );
+    }
+}
+
+fn draw_rp_dashed_rect(p: &egui::Painter, rect: egui::Rect, stroke: egui::Stroke, dash: f32) {
+    let corners = [
+        (rect.left_top(), rect.right_top()),
+        (rect.right_top(), rect.right_bottom()),
+        (rect.right_bottom(), rect.left_bottom()),
+        (rect.left_bottom(), rect.left_top()),
+    ];
+    for (a, b) in corners {
+        let len = (b - a).length();
+        if len <= 1.0 {
+            continue;
+        }
+        let dir = (b - a) / len;
+        let mut t = 0.0;
+        while t < len {
+            let end = (t + dash).min(len);
+            p.line_segment([a + dir * t, a + dir * end], stroke);
+            t += dash * 1.8;
+        }
+    }
+}
+
+fn draw_rp_menu_item(
+    ui: &mut egui::Ui,
+    width: f32,
+    glyph: RpGlyph,
+    label: &str,
+    enabled: bool,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(width, 34.0),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if enabled && (resp.hovered() || resp.has_focus()) {
+            p.rect_filled(
+                rect,
+                egui::CornerRadius::same(6),
+                egui::Color32::from_white_alpha(21),
+            );
+        }
+        let alpha = if enabled { 1.0 } else { 0.38 };
+        let fg = egui::Color32::from_rgb(0xEC, 0xF0, 0xF4).gamma_multiply(alpha);
+        let ic_col = egui::Color32::from_rgb(0xAA, 0xB9, 0xC8).gamma_multiply(alpha);
+        paint_rp_glyph(
+            p,
+            glyph,
+            egui::pos2(rect.left() + 18.0, rect.center().y),
+            16.0,
+            ic_col,
+        );
+        p.text(
+            egui::pos2(rect.left() + 36.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(12.5),
+            fg,
+        );
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    } else {
+        false
+    }
+}
+
+fn draw_rp_menu_divider(ui: &mut egui::Ui, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 9.0), egui::Sense::hover());
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.left() + 3.0, rect.center().y),
+            egui::pos2(rect.right() - 3.0, rect.center().y),
+        ],
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(0x35, 0x3B, 0x43)),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_remote_playlist_menu(
+    ui: &mut egui::Ui,
+    target: &RemoteTarget,
+    playlist_id: &str,
+    page: &BrowsePage,
+    loading: bool,
+    menu: &RemotePlaylistMenuState,
+    now: f64,
+    acts: &mut Vec<UiAction>,
+) {
+    let ctx = ui.ctx().clone();
+    let menu_id = remote_playlist_menu_id(playlist_id);
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.remove::<RemotePlaylistMenuState>(menu_id));
+        return;
+    }
+    let enter_t = rp_popup_enter(&ctx, menu.opened_at, now);
+    let fade = |c: egui::Color32| {
+        if enter_t >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(enter_t)
+        }
+    };
+    let screen = ctx.content_rect();
+    let pop_w = super::design::PLAYLIST_MENU_W.min((screen.width() - 16.0).max(160.0));
+    let min_x = screen.left() + 8.0;
+    let max_x = (screen.right() - pop_w - 8.0).max(min_x);
+    let pos_x = (menu.anchor.right() - pop_w).clamp(min_x, max_x);
+    let est_h = match menu.kind {
+        RemotePlaylistMenuKind::Summary => 210.0,
+        RemotePlaylistMenuKind::Row(_) => 200.0,
+    };
+    let base_y = if menu.anchor.bottom() + 5.0 + est_h > screen.bottom() - 8.0 {
+        (menu.anchor.top() - est_h - 5.0).max(screen.top() + 8.0)
+    } else {
+        (menu.anchor.bottom() + 5.0).max(screen.top() + 8.0)
+    };
+    let pos_y = base_y - (1.0 - enter_t) * 5.0;
+
+    let has_any = !page.videos.is_empty();
+    let has_playable = page
+        .videos
+        .iter()
+        .any(|v| !v.unavailable && !v.id.is_empty());
+    let mut close_now = false;
+    let mut popup_rect = egui::Rect::NOTHING;
+    egui::Area::new(menu_id.with("area"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(egui::pos2(pos_x, pos_y))
+        .show(&ctx, |ui| {
+            ui.set_width(pop_w);
+            if enter_t < 1.0 {
+                ui.multiply_opacity(enter_t);
+            }
+            let frame = egui::Frame::NONE
+                .fill(fade(super::design::shell_popup_bg()))
+                .stroke(egui::Stroke::new(1.0, fade(super::design::MENU_BORDER)))
+                .corner_radius(egui::CornerRadius::same(
+                    super::design::PLAYLIST_MENU_RADIUS as u8,
+                ))
+                .shadow(egui::Shadow {
+                    offset: [0, 12],
+                    blur: 35,
+                    spread: 0,
+                    color: fade(egui::Color32::from_black_alpha(153)),
+                })
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    let iw = pop_w - 10.0;
+                    ui.set_width(iw);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    match &menu.kind {
+                        RemotePlaylistMenuKind::Summary => {
+                            if draw_rp_menu_item(
+                                ui,
+                                iw,
+                                RpGlyph::Play,
+                                "Play all",
+                                !loading && has_playable,
+                            ) {
+                                acts.push(UiAction::RemotePlaylist(PlaylistAction::Play));
+                                close_now = true;
+                            }
+                            if draw_rp_menu_item(
+                                ui,
+                                iw,
+                                RpGlyph::Queue,
+                                "Add to queue",
+                                !loading && has_playable,
+                            ) {
+                                acts.push(UiAction::RemotePlaylist(PlaylistAction::Enqueue));
+                                close_now = true;
+                            }
+                            if draw_rp_menu_item(
+                                ui,
+                                iw,
+                                RpGlyph::Shuffle,
+                                "Shuffle playlist",
+                                !loading && has_playable,
+                            ) {
+                                acts.push(UiAction::RemotePlaylist(PlaylistAction::Shuffle));
+                                close_now = true;
+                            }
+                            if draw_rp_menu_item(
+                                ui,
+                                iw,
+                                RpGlyph::Save,
+                                "Save locally",
+                                !loading && has_any,
+                            ) {
+                                acts.push(UiAction::RemotePlaylist(PlaylistAction::SaveLocal));
+                                close_now = true;
+                            }
+                            draw_rp_menu_divider(ui, iw);
+                            if draw_rp_menu_item(ui, iw, RpGlyph::External, "Open in browser", true)
+                            {
+                                ctx.open_url(egui::OpenUrl::new_tab(target.url()));
+                                close_now = true;
+                            }
+                        }
+                        RemotePlaylistMenuKind::Row(card) => {
+                            let can_play = !card.unavailable && !card.id.is_empty();
+                            if draw_rp_menu_item(ui, iw, RpGlyph::Play, "Play now", can_play) {
+                                acts.push(UiAction::PlayRemotePlaylistFrom {
+                                    playlist_id: playlist_id.to_owned(),
+                                    start_video_id: card.id.clone(),
+                                });
+                                close_now = true;
+                            }
+                            if draw_rp_menu_item(ui, iw, RpGlyph::Queue, "Add to queue", can_play) {
+                                acts.push(UiAction::EnqueueCard {
+                                    card: card.clone(),
+                                    next: false,
+                                });
+                                close_now = true;
+                            }
+                            if draw_rp_menu_item(ui, iw, RpGlyph::Queue, "Play next", can_play) {
+                                acts.push(UiAction::EnqueueCard {
+                                    card: card.clone(),
+                                    next: true,
+                                });
+                                close_now = true;
+                            }
+                            draw_rp_menu_divider(ui, iw);
+                            if draw_rp_menu_item(ui, iw, RpGlyph::External, "Open video", can_play)
+                            {
+                                acts.push(UiAction::OpenWatch(card.id.clone()));
+                                close_now = true;
+                            }
+                            if draw_rp_menu_item(
+                                ui,
+                                iw,
+                                RpGlyph::External,
+                                "Open in browser",
+                                !card.id.is_empty(),
+                            ) {
+                                ctx.open_url(egui::OpenUrl::new_tab(format!(
+                                    "https://www.youtube.com/watch?v={}",
+                                    card.id
+                                )));
+                                close_now = true;
+                            }
+                        }
+                    }
+                });
+            popup_rect = frame.response.rect;
+        });
+
+    let outside = ctx.input(|i| {
+        i.pointer.primary_clicked()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !popup_rect.contains(p) && !menu.anchor.contains(p))
+    });
+    if close_now || outside {
+        ctx.data_mut(|d| d.remove::<RemotePlaylistMenuState>(menu_id));
+    }
+}
+
+fn toggle_remote_playlist_menu(
+    ctx: &egui::Context,
+    playlist_id: &str,
+    anchor: egui::Rect,
+    now: f64,
+    kind: RemotePlaylistMenuKind,
+) {
+    let id = remote_playlist_menu_id(playlist_id);
+    let same = ctx
+        .data(|d| d.get_temp::<RemotePlaylistMenuState>(id))
+        .is_some_and(|m| m.anchor == anchor);
+    ctx.data_mut(|d| {
+        if same {
+            d.remove::<RemotePlaylistMenuState>(id);
+        } else {
+            d.insert_temp(
+                id,
+                RemotePlaylistMenuState {
+                    anchor,
+                    opened_at: now,
+                    kind,
+                },
+            );
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_remote_playlist_meta_and_actions(
+    ui: &mut egui::Ui,
+    target: &RemoteTarget,
+    playlist_id: &str,
+    page: &BrowsePage,
+    loading: bool,
+    w: f32,
+    pal: &RemotePlaylistPalette,
+    open_menu: Option<&RemotePlaylistMenuState>,
+    now: f64,
+    acts: &mut Vec<UiAction>,
+) {
+    let has_any = !page.videos.is_empty();
+    let has_playable = page
+        .videos
+        .iter()
+        .any(|v| !v.unavailable && !v.id.is_empty());
+
+    if !page.title.is_empty() {
+        ui.label(
+            RichText::new(&page.title)
+                .size(24.0)
+                .strong()
+                .color(pal.text),
+        );
+    }
+
+    let owner_privacy = [page.byline.trim(), page.privacy.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let count_txt =
+        remote_playlist_video_count_label(page.videos.len(), page.continuation.is_some());
+    if !owner_privacy.is_empty() || !count_txt.is_empty() {
+        ui.add_space(5.0);
+        if !owner_privacy.is_empty() {
+            ui.label(
+                RichText::new(owner_privacy)
+                    .size(super::design::PLAYLIST_META_SIZE)
+                    .color(pal.muted),
+            );
+        }
+        if !count_txt.is_empty() {
+            ui.label(
+                RichText::new(count_txt)
+                    .size(super::design::PLAYLIST_META_SIZE)
+                    .color(pal.muted),
+            );
+        }
+    }
+
+    if !page.description.is_empty() {
+        ui.add_space(10.0);
+        egui::ScrollArea::vertical()
+            .id_salt(("fp45d6-rp-desc", playlist_id))
+            .max_height(110.0)
+            .show(ui, |ui| {
+                ui.style_mut().override_font_id = Some(egui::FontId::proportional(12.5));
+                paint_rich_text_interactive(ui, &page.description, acts);
+            });
+    }
+
+    ui.add_space(14.0);
+    let menu_open = open_menu.is_some_and(|m| matches!(m.kind, RemotePlaylistMenuKind::Summary));
+    let play_w = (w - super::design::PLAYLIST_BUTTON_H - 7.0).max(90.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let play_resp = draw_rp_btn(
+            ui,
+            playlist_id,
+            "Play all",
+            RpGlyph::Play,
+            true,
+            !loading && has_playable,
+            Some(play_w),
+            pal,
+        )
+        .on_hover_text(tr!(phase6_play_playlist));
+        if play_resp.clicked() {
+            acts.push(UiAction::RemotePlaylist(PlaylistAction::Play));
+        }
+        let more_resp = draw_rp_icon_btn(
+            ui,
+            ("rp-summary-more", playlist_id),
+            RpGlyph::Dots,
+            "More playlist actions",
+            super::design::PLAYLIST_BUTTON_H,
+            menu_open,
+            pal,
+        );
+        if more_resp.clicked() {
+            toggle_remote_playlist_menu(
+                ui.ctx(),
+                playlist_id,
+                more_resp.rect,
+                now,
+                RemotePlaylistMenuKind::Summary,
+            );
+        }
+    });
+
+    ui.add_space(7.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(7.0, 7.0);
+        if draw_rp_btn(
+            ui,
+            playlist_id,
+            "Add to queue",
+            RpGlyph::Queue,
+            false,
+            !loading && has_playable,
+            None,
+            pal,
+        )
+        .on_hover_text(tr!(library_add_to_queue))
+        .clicked()
+        {
+            acts.push(UiAction::RemotePlaylist(PlaylistAction::Enqueue));
+        }
+        if draw_rp_btn(
+            ui,
+            playlist_id,
+            "Shuffle",
+            RpGlyph::Shuffle,
+            false,
+            !loading && has_playable,
+            None,
+            pal,
+        )
+        .on_hover_text(tr!(phase6_shuffle_playlist))
+        .clicked()
+        {
+            acts.push(UiAction::RemotePlaylist(PlaylistAction::Shuffle));
+        }
+        if draw_rp_btn(
+            ui,
+            playlist_id,
+            "Save locally",
+            RpGlyph::Save,
+            false,
+            !loading && has_any,
+            None,
+            pal,
+        )
+        .on_hover_text(tr!(phase6_save_local))
+        .clicked()
+        {
+            acts.push(UiAction::RemotePlaylist(PlaylistAction::SaveLocal));
+        }
+        if draw_rp_btn(
+            ui,
+            playlist_id,
+            "Open in browser",
+            RpGlyph::External,
+            false,
+            true,
+            None,
+            pal,
+        )
+        .on_hover_text(tr!(phase6_open_browser))
+        .clicked()
+        {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(target.url()));
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_remote_playlist_summary_panel(
+    ui: &mut egui::Ui,
+    target: &RemoteTarget,
+    playlist_id: &str,
+    page: &BrowsePage,
+    loading: bool,
+    width: f32,
+    compact_horizontal: bool,
+    thumbs: &mut ThumbCache,
+    pal: &RemotePlaylistPalette,
+    open_menu: Option<&RemotePlaylistMenuState>,
+    now: f64,
+    acts: &mut Vec<UiAction>,
+) {
+    let cover_url = page
+        .artwork
+        .as_deref()
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            page.videos
+                .iter()
+                .find(|v| !v.unavailable && !v.thumbnail_url.is_empty())
+                .map(|v| v.thumbnail_url.as_str())
+        })
+        .unwrap_or("");
+    let badge = remote_playlist_video_count_label(page.videos.len(), page.continuation.is_some());
+
+    egui::Frame::NONE
+        .fill(pal.summary_bg)
+        .stroke(egui::Stroke::new(1.0, pal.summary_stroke))
+        .corner_radius(egui::CornerRadius::same(
+            super::design::PLAYLIST_SUMMARY_RADIUS as u8,
+        ))
+        .inner_margin(egui::Margin::same(15))
+        .show(ui, |ui| {
+            let inner_w = (width - 30.0).max(160.0);
+            ui.set_width(inner_w);
+            if compact_horizontal {
+                let cov_w = 180.0_f32.min(inner_w * 0.42);
+                let cov_h = (cov_w * 9.0 / 16.0).round();
+                let meta_w = (inner_w - cov_w - 14.0).max(120.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(cov_w, cov_h + 8.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.add_space(8.0);
+                            let (cov_r, _) = ui.allocate_exact_size(
+                                egui::vec2(cov_w, cov_h),
+                                egui::Sense::hover(),
+                            );
+                            draw_rp_cover(
+                                ui,
+                                cov_r,
+                                cover_url,
+                                super::design::PLAYLIST_COVER_RADIUS,
+                                (!badge.is_empty()).then_some(badge.as_str()),
+                                false,
+                                true,
+                                thumbs,
+                                pal,
+                            );
+                        },
+                    );
+                    ui.vertical(|ui| {
+                        ui.set_width(meta_w);
+                        draw_remote_playlist_meta_and_actions(
+                            ui,
+                            target,
+                            playlist_id,
+                            page,
+                            loading,
+                            meta_w,
+                            pal,
+                            open_menu,
+                            now,
+                            acts,
+                        );
+                    });
+                });
+            } else {
+                let cov_w = inner_w.min(280.0);
+                let cov_h = (cov_w * 9.0 / 16.0).round();
+                ui.add_space(8.0);
+                let (cov_r, _) =
+                    ui.allocate_exact_size(egui::vec2(cov_w, cov_h), egui::Sense::hover());
+                draw_rp_cover(
+                    ui,
+                    cov_r,
+                    cover_url,
+                    super::design::PLAYLIST_COVER_RADIUS,
+                    (!badge.is_empty()).then_some(badge.as_str()),
+                    false,
+                    true,
+                    thumbs,
+                    pal,
+                );
+                ui.add_space(14.0);
+                draw_remote_playlist_meta_and_actions(
+                    ui,
+                    target,
+                    playlist_id,
+                    page,
+                    loading,
+                    inner_w,
+                    pal,
+                    open_menu,
+                    now,
+                    acts,
+                );
+            }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_remote_playlist_row(
+    ui: &mut egui::Ui,
+    playlist_id: &str,
+    index: usize,
+    card: &crate::api::VideoCard,
+    thumbs: &mut ThumbCache,
+    pal: &RemotePlaylistPalette,
+    open_menu: Option<&RemotePlaylistMenuState>,
+    now: f64,
+    acts: &mut Vec<UiAction>,
+) {
+    let row_w = ui.available_width().max(200.0);
+    let narrow = row_w < 460.0;
+    let thumb_w = if narrow {
+        80.0
+    } else {
+        super::design::PLAYLIST_ROW_THUMB_W
+    };
+    let thumb_h = if narrow {
+        45.0
+    } else {
+        super::design::PLAYLIST_ROW_THUMB_H
+    };
+    let thumb_r = if narrow {
+        8.0
+    } else {
+        super::design::PLAYLIST_COVER_RADIUS
+    };
+    let row_h = if narrow {
+        64.0
+    } else {
+        super::design::PLAYLIST_ROW_MIN_H
+    };
+    let index_w = if narrow { 21.0 } else { 29.0 };
+    let gap = if narrow { 7.0 } else { 12.0 };
+    let icon_sz = super::design::PLAYLIST_ICON_BTN;
+    let can_play = !card.unavailable && !card.id.is_empty();
+
+    let (row_rect, row_resp) =
+        ui.allocate_exact_size(egui::vec2(row_w, row_h), egui::Sense::hover());
+    let index_rect = egui::Rect::from_min_size(
+        egui::pos2(row_rect.left() + 6.0, row_rect.center().y - 16.0),
+        egui::vec2(index_w, 32.0),
+    );
+    let thumb_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            index_rect.right() + gap,
+            row_rect.center().y - thumb_h * 0.5,
+        ),
+        egui::vec2(thumb_w, thumb_h),
+    );
+    let click_sense = if can_play {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let thumb_resp = ui.interact(
+        thumb_rect,
+        ui.make_persistent_id(("rp-row-thumb", playlist_id, index, &card.id)),
+        click_sense,
+    );
+    let tools_left = (row_rect.right() - 8.0 - icon_sz).max(thumb_rect.right() + gap + 48.0);
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(thumb_rect.right() + gap, row_rect.top() + 8.0),
+        egui::pos2(
+            (tools_left - gap).max(thumb_rect.right() + gap + 20.0),
+            row_rect.bottom() - 8.0,
+        ),
+    );
+    let text_resp = ui.interact(
+        text_rect,
+        ui.make_persistent_id(("rp-row-text", playlist_id, index, &card.id)),
+        click_sense,
+    );
+    let menu_open = open_menu.is_some_and(|m| match &m.kind {
+        RemotePlaylistMenuKind::Row(mc) => {
+            mc.id == card.id && m.anchor.center().y == row_rect.center().y
+        }
+        RemotePlaylistMenuKind::Summary => false,
+    });
+    let hovered = row_resp.hovered()
+        || thumb_resp.hovered()
+        || text_resp.hovered()
+        || menu_open
+        || ui.rect_contains_pointer(row_rect);
+    let hover_t = super::design::timed_bool(
+        ui,
+        ui.make_persistent_id(("rp-row-hov", playlist_id, index, &card.id)),
+        hovered,
+        super::design::SHELL_HOVER_SECS,
+    );
+
+    if ui.is_rect_visible(row_rect) {
+        if hover_t > 0.01 {
+            let p = ui.painter();
+            p.rect_filled(
+                row_rect,
+                egui::CornerRadius::same(super::design::PLAYLIST_ROW_RADIUS as u8),
+                pal.surface_hover.gamma_multiply(hover_t),
+            );
+            p.rect_stroke(
+                row_rect,
+                egui::CornerRadius::same(super::design::PLAYLIST_ROW_RADIUS as u8),
+                egui::Stroke::new(1.0, pal.surface_stroke.gamma_multiply(hover_t)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        ui.painter().text(
+            index_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("{}", index + 1),
+            egui::FontId::proportional(super::design::PLAYLIST_META_SIZE),
+            pal.muted,
+        );
+
+        let badge = if card.unavailable {
+            None
+        } else if card.is_live {
+            Some("LIVE")
+        } else if !card.duration.is_empty() {
+            Some(card.duration.as_str())
+        } else {
+            None
+        };
+        draw_rp_cover(
+            ui,
+            thumb_rect,
+            &card.thumbnail_url,
+            thumb_r,
+            badge,
+            card.unavailable,
+            false,
+            thumbs,
+            pal,
+        );
+
+        let mut text_y = text_rect.top() + 2.0;
+        if card.unavailable {
+            ui.painter().text(
+                egui::pos2(text_rect.left(), text_y),
+                egui::Align2::LEFT_TOP,
+                "Unavailable",
+                egui::FontId::proportional(10.5),
+                pal.unavailable_fg,
+            );
+            text_y += 16.0;
+        }
+        let title_str = if card.title.is_empty() {
+            if card.unavailable {
+                "Unavailable video"
+            } else {
+                card.id.as_str()
+            }
+        } else {
+            card.title.as_str()
+        };
+        let mut title_job = egui::text::LayoutJob::single_section(
+            title_str.to_owned(),
+            egui::TextFormat {
+                font_id: egui::FontId::proportional(if narrow {
+                    12.5
+                } else {
+                    super::design::PLAYLIST_TITLE_SIZE
+                }),
+                color: if card.unavailable {
+                    pal.muted
+                } else {
+                    pal.text
+                },
+                line_height: Some(if narrow { 16.5 } else { 19.0 }),
+                ..Default::default()
+            },
+        );
+        title_job.wrap = egui::text::TextWrapping {
+            max_width: text_rect.width().max(32.0),
+            max_rows: 2,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        let title_g = ui.painter().layout_job(title_job);
+        let title_h = title_g.size().y;
+        ui.painter()
+            .galley(egui::pos2(text_rect.left(), text_y), title_g, pal.text);
+
+        let mut meta_parts = Vec::new();
+        if !card.channel.trim().is_empty() {
+            meta_parts.push(card.channel.trim());
+        }
+        if !card.meta.trim().is_empty() {
+            meta_parts.push(card.meta.trim());
+        } else if !card.duration.trim().is_empty() && !card.unavailable {
+            meta_parts.push(card.duration.trim());
+        }
+        if !meta_parts.is_empty() {
+            let meta_line = meta_parts.join(" · ");
+            let mut meta_job = egui::text::LayoutJob::single_section(
+                meta_line,
+                egui::TextFormat {
+                    font_id: egui::FontId::proportional(if narrow {
+                        11.0
+                    } else {
+                        super::design::PLAYLIST_META_SIZE
+                    }),
+                    color: pal.muted,
+                    ..Default::default()
+                },
+            );
+            meta_job.wrap = egui::text::TextWrapping {
+                max_width: text_rect.width().max(32.0),
+                max_rows: 1,
+                break_anywhere: false,
+                overflow_character: Some('…'),
+            };
+            let meta_g = ui.painter().layout_job(meta_job);
+            ui.painter().galley(
+                egui::pos2(text_rect.left(), text_y + title_h + 4.0),
+                meta_g,
+                pal.muted,
+            );
+        }
+    }
+
+    let more_rect = egui::Rect::from_min_size(
+        egui::pos2(tools_left, row_rect.center().y - icon_sz * 0.5),
+        egui::vec2(icon_sz, icon_sz),
+    );
+    let more_resp = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(more_rect), |ui| {
+            draw_rp_icon_btn(
+                ui,
+                ("rp-row-more", playlist_id, index, &card.id),
+                RpGlyph::Dots,
+                "More actions",
+                icon_sz,
+                menu_open,
+                pal,
+            )
+        })
+        .inner;
+    if more_resp.clicked() {
+        toggle_remote_playlist_menu(
+            ui.ctx(),
+            playlist_id,
+            more_resp.rect,
+            now,
+            RemotePlaylistMenuKind::Row(card.clone()),
+        );
+    }
+
+    if can_play {
+        let play_thumb = thumb_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked();
+        let play_text = text_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(
+                [
+                    card.title.as_str(),
+                    card.channel.as_str(),
+                    card.duration.as_str(),
+                ]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            )
+            .clicked();
+        if play_thumb || play_text {
+            acts.push(UiAction::PlayRemotePlaylistFrom {
+                playlist_id: playlist_id.to_owned(),
+                start_video_id: card.id.clone(),
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_remote_playlist_videos_pane(
+    ui: &mut egui::Ui,
+    playlist_id: &str,
+    page: &BrowsePage,
+    loading: bool,
+    thumbs: &mut ThumbCache,
+    pal: &RemotePlaylistPalette,
+    open_menu: Option<&RemotePlaylistMenuState>,
+    now: f64,
+    acts: &mut Vec<UiAction>,
+) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Videos").size(16.0).strong().color(pal.text));
+        let count_txt =
+            remote_playlist_video_count_label(page.videos.len(), page.continuation.is_some());
+        if !count_txt.is_empty() {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(count_txt)
+                    .size(super::design::PLAYLIST_META_SIZE)
+                    .color(pal.muted),
+            );
+        }
+    });
+    ui.add_space(10.0);
+
+    if loading && page.videos.is_empty() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new("Loading playlist videos...").color(pal.muted));
+        });
+        return;
+    }
+
+    if page.videos.is_empty() {
+        let w = ui.available_width().max(220.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 128.0), egui::Sense::hover());
+        let p = ui.painter();
+        draw_rp_dashed_rect(p, rect, egui::Stroke::new(1.0, pal.dashed_stroke), 6.0);
+        paint_rp_glyph(
+            p,
+            RpGlyph::Folder,
+            egui::pos2(rect.center().x, rect.top() + 40.0),
+            28.0,
+            pal.muted,
+        );
+        p.text(
+            egui::pos2(rect.center().x, rect.top() + 82.0),
+            egui::Align2::CENTER_CENTER,
+            tr!(phase6_empty_page),
+            egui::FontId::proportional(13.0),
+            pal.muted,
+        );
+        return;
+    }
+
+    for (index, card) in page.videos.iter().enumerate() {
+        draw_remote_playlist_row(
+            ui,
+            playlist_id,
+            index,
+            card,
+            thumbs,
+            pal,
+            open_menu,
+            now,
+            acts,
+        );
+        ui.add_space(3.0);
+    }
+
+    if page.continuation.is_some() || loading {
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if page.continuation.is_some()
+                && ui
+                    .add_enabled(!loading, egui::Button::new(tr!(phase6_more)))
+                    .clicked()
+            {
+                acts.push(UiAction::LoadMoreBrowse);
+            }
+            if loading {
+                ui.spinner();
+            }
+        });
+    }
+
+    if !page.links.is_empty() {
+        ui.add_space(10.0);
+        egui::CollapsingHeader::new(tr!(phase6_channels_playlists))
+            .default_open(false)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("fp45d6-rp-links", playlist_id))
+                    .max_height(165.0)
+                    .show(ui, |ui| {
+                        for link in &page.links {
+                            ui.horizontal(|ui| {
+                                let kind = match link.target {
+                                    RemoteTarget::Channel(_) => tr!(phase6_channel),
+                                    RemoteTarget::Playlist(_) => tr!(phase6_playlist),
+                                };
+                                if ui.link(&link.title).clicked() {
+                                    acts.push(UiAction::OpenRemote(link.target.clone()));
+                                }
+                                ui.weak(kind);
+                            });
+                        }
+                    });
+            });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remote_playlist_page(
+    ui: &mut egui::Ui,
+    target: &RemoteTarget,
+    playlist_id: &str,
+    page: &BrowsePage,
+    loading: bool,
+    scroll_y: &mut f32,
+    pending_scroll_y: Option<f32>,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    let ctx = ui.ctx().clone();
+    let pal = remote_playlist_palette(ui);
+    let appear_t = remote_playlist_appear(ui, playlist_id);
+    let now = ctx.input(|i| i.time);
+    let menu_id = remote_playlist_menu_id(playlist_id);
+    let open_menu = ctx.data(|d| d.get_temp::<RemotePlaylistMenuState>(menu_id));
+
+    let avail_w = ui.available_width().max(260.0);
+    let pad_x = if avail_w <= 620.0 {
+        6.0
+    } else if avail_w <= 1100.0 {
+        16.0
+    } else {
+        24.0
+    };
+    let inner_w = (avail_w - pad_x * 2.0).max(240.0);
+    let wide = inner_w >= super::design::PLAYLIST_DETAIL_BREAKPOINT;
+
+    if appear_t < 1.0 {
+        ui.multiply_opacity(appear_t);
+    }
+
+    // Breadcrumb row.
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(pad_x);
+        let back_font = egui::FontId::proportional(12.5);
+        let back_g = ui
+            .painter()
+            .layout_no_wrap("Back".to_owned(), back_font, pal.muted);
+        let (back_r, back_resp) = ui.allocate_exact_size(
+            egui::vec2(back_g.size().x + 22.0, 24.0),
+            egui::Sense::click(),
+        );
+        let back_fg = if back_resp.hovered() {
+            pal.text
+        } else {
+            pal.muted
+        };
+        paint_rp_glyph(
+            ui.painter(),
+            RpGlyph::Back,
+            egui::pos2(back_r.left() + 7.0, back_r.center().y),
+            14.0,
+            back_fg,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                back_r.left() + 18.0,
+                back_r.center().y - back_g.size().y * 0.5,
+            ),
+            back_g,
+            back_fg,
+        );
+        back_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Back"));
+        if back_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            acts.push(UiAction::Back);
+        }
+        if !page.title.is_empty() {
+            ui.label(RichText::new("/").size(12.5).color(pal.muted));
+            ui.add(
+                egui::Label::new(RichText::new(&page.title).size(12.5).color(pal.muted)).truncate(),
+            );
+        }
+    });
+    ui.add_space(12.0);
+
+    if wide {
+        let sum_w = remote_playlist_summary_width(inner_w);
+        let gap = 24.0;
+        let list_w = (inner_w - sum_w - gap).max(240.0);
+        ui.horizontal_top(|ui| {
+            ui.add_space(pad_x);
+            ui.allocate_ui_with_layout(
+                egui::vec2(sum_w, ui.available_height()),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(sum_w);
+                    draw_remote_playlist_summary_panel(
+                        ui,
+                        target,
+                        playlist_id,
+                        page,
+                        loading,
+                        sum_w,
+                        false,
+                        thumbs,
+                        &pal,
+                        open_menu.as_ref(),
+                        now,
+                        acts,
+                    );
+                },
+            );
+            ui.add_space(gap);
+            ui.allocate_ui_with_layout(
+                egui::vec2(list_w, ui.available_height()),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(list_w);
+                    let mut scroll = egui::ScrollArea::vertical()
+                        .id_salt(("fp45d6-rp-rows", playlist_id))
+                        .auto_shrink([false, false]);
+                    if let Some(y) = pending_scroll_y {
+                        scroll = scroll.vertical_scroll_offset(y.max(0.0));
+                    }
+                    let out = scroll.show(ui, |ui| {
+                        draw_remote_playlist_videos_pane(
+                            ui,
+                            playlist_id,
+                            page,
+                            loading,
+                            thumbs,
+                            &pal,
+                            open_menu.as_ref(),
+                            now,
+                            acts,
+                        );
+                        ui.add_space(28.0);
+                    });
+                    *scroll_y = out.state.offset.y;
+                },
+            );
+        });
+    } else {
+        let mut scroll = egui::ScrollArea::vertical()
+            .id_salt(("fp45d6-rp-stack", playlist_id))
+            .auto_shrink([false, false]);
+        if let Some(y) = pending_scroll_y {
+            scroll = scroll.vertical_scroll_offset(y.max(0.0));
+        }
+        let out = scroll.show(ui, |ui| {
+            egui::Frame::NONE
+                .inner_margin(egui::Margin {
+                    left: pad_x as i8,
+                    right: pad_x as i8,
+                    top: 0,
+                    bottom: 28,
+                })
+                .show(ui, |ui| {
+                    let compact_h = inner_w >= 620.0;
+                    draw_remote_playlist_summary_panel(
+                        ui,
+                        target,
+                        playlist_id,
+                        page,
+                        loading,
+                        inner_w,
+                        compact_h,
+                        thumbs,
+                        &pal,
+                        open_menu.as_ref(),
+                        now,
+                        acts,
+                    );
+                    ui.add_space(18.0);
+                    draw_remote_playlist_videos_pane(
+                        ui,
+                        playlist_id,
+                        page,
+                        loading,
+                        thumbs,
+                        &pal,
+                        open_menu.as_ref(),
+                        now,
+                        acts,
+                    );
+                });
+        });
+        *scroll_y = out.state.offset.y;
+    }
+
+    if let Some(menu) = open_menu {
+        draw_remote_playlist_menu(ui, target, playlist_id, page, loading, &menu, now, acts);
     }
 }
 
@@ -4077,18 +5753,36 @@ mod fp45d5_tests {
     }
 
     #[test]
-    fn fp45d5_playlist_page_keeps_legacy_layout() {
+    fn fp45d6b_online_playlist_summary_width_and_actions_match_spec() {
+        assert!((remote_playlist_summary_width(1240.0) - 300.0).abs() < 0.01);
+        assert!((remote_playlist_summary_width(920.0) - 248.4).abs() < 0.01);
+        assert!((remote_playlist_summary_width(600.0) - 238.0).abs() < 0.01);
+        assert_eq!(remote_playlist_video_count_label(0, false), "");
+        assert_eq!(remote_playlist_video_count_label(1, false), "1 video");
+        assert_eq!(remote_playlist_video_count_label(5, true), "5+ videos");
+        assert_eq!(
+            super::super::design::shell_popup_bg(),
+            Color32::from_rgba_unmultiplied(8, 8, 8, 240)
+        );
+        assert!((super::super::design::SHELL_POPUP_ANIM_SECS - 0.15).abs() < 0.001);
+
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
-        let mut page = sample_channel_page();
-        page.title = "Coastal Walks".to_owned();
-        page.videos = vec![sample_video("pl1")];
+        let page = BrowsePage {
+            title: "Coastal Walks".to_owned(),
+            byline: "Northbound".to_owned(),
+            privacy: "Public".to_owned(),
+            description: "Quiet landscapes and coastal paths.".to_owned(),
+            videos: vec![sample_video("pl1"), sample_video("pl2")],
+            continuation: Some("tok-next".to_owned()),
+            ..BrowsePage::default()
+        };
         let card_ctx = CardViewCtx::default();
         let mut query = String::new();
         let mut acts = Vec::new();
         let (_rt, mut thumbs) = test_cache();
-        let out = run_remote(
+        let mut out = run_remote(
             &ctx,
             Vec::new(),
             &RemoteTarget::Playlist("PL123456".to_owned()),
@@ -4099,29 +5793,39 @@ mod fp45d5_tests {
             &mut acts,
         );
 
-        // Legacy playlist layout: clamped banner width (not the channel full-width banner).
-        let banner = rect_shapes(&out)
-            .into_iter()
-            .find(|r| r.width() > 900.0 && (r.height() - 140.0).abs() < 1.5)
-            .expect("legacy playlist banner missing");
+        assert!(find_ak_rect(&out, "Play all").is_some(), "Play all missing");
         assert!(
-            (banner.width() - 960.0).abs() < 1.5,
-            "playlist banner must stay clamped to 960px, got {:?}",
-            banner.width()
+            find_ak_rect(&out, "Add to queue").is_some(),
+            "Add to queue missing"
         );
-
-        // Legacy textual verified badge, playlist actions, and no channel-only UI.
+        assert!(find_ak_rect(&out, "Shuffle").is_some(), "Shuffle missing");
         assert!(
-            text_pos(&out, "[Verified]").is_some(),
-            "legacy verified label missing"
+            find_ak_rect(&out, "Save locally").is_some(),
+            "Save locally missing"
         );
         assert!(
-            find_ak_rect(&out, "Play YouTube Playlist").is_some(),
-            "playlist actions missing"
+            find_ak_rect(&out, "Open in browser").is_some(),
+            "Open in browser missing"
         );
         assert!(
-            find_ak_rect(&out, "More").is_none(),
-            "channel About link must not appear"
+            find_ak_rect(&out, "Load More").is_some(),
+            "manual Load More pagination must remain until D.6B"
+        );
+        assert!(
+            text_pos(&out, "Northbound · Public").is_some(),
+            "owner and privacy line missing"
+        );
+        assert!(
+            text_pos(&out, "2+ videos").is_some(),
+            "honest count with continuation marker missing"
+        );
+        assert!(
+            out.shapes.iter().any(|s| matches!(
+                &s.shape,
+                Shape::Rect(r)
+                    if (r.rect.width() - 112.0).abs() < 0.5 && (r.rect.height() - 63.0).abs() < 0.5
+            )),
+            "expected 112x63 video row thumbnail"
         );
         assert!(
             out.shapes
@@ -4129,5 +5833,77 @@ mod fp45d5_tests {
                 .all(|s| find_accent_rect(&s.shape).is_none()),
             "channel tab underline must not appear on playlists"
         );
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn fp45d6b_online_playlist_omits_missing_metadata_and_handles_unavailable_and_menu() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let mut unavailable = sample_video("bad1");
+        unavailable.title = String::new();
+        unavailable.channel = String::new();
+        unavailable.duration = String::new();
+        unavailable.meta = String::new();
+        unavailable.unavailable = true;
+
+        let page = BrowsePage {
+            title: "Minimal Playlist".to_owned(),
+            videos: vec![unavailable],
+            ..BrowsePage::default()
+        };
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let menu_id = remote_playlist_menu_id("PL_MIN");
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                menu_id,
+                RemotePlaylistMenuState {
+                    anchor: Rect::from_min_size(Pos2::new(260.0, 320.0), vec2(36.0, 36.0)),
+                    opened_at: 0.0,
+                    kind: RemotePlaylistMenuKind::Summary,
+                },
+            );
+        });
+        // Hidden first-frame Area sizing pass before asserting popup fill.
+        let mut warm = run_remote(
+            &ctx,
+            Vec::new(),
+            &RemoteTarget::Playlist("PL_MIN".to_owned()),
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        warm.textures_delta.clear();
+        let mut out = run_remote(
+            &ctx,
+            Vec::new(),
+            &RemoteTarget::Playlist("PL_MIN".to_owned()),
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(
+            text_pos(&out, "Unavailable").is_some(),
+            "unavailable row status missing"
+        );
+        assert!(
+            text_pos(&out, " · ").is_none(),
+            "missing owner/privacy must not leave orphan separator"
+        );
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| shape_has_fill(&s.shape, super::super::design::shell_popup_bg())),
+            "expected RGBA(8,8,8,240) playlist menu background"
+        );
+        out.textures_delta.clear();
     }
 }
