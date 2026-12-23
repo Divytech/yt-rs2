@@ -2190,6 +2190,7 @@ pub fn search_entries_scrolled(
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn search_results_scrolled(
     ui: &mut Ui,
