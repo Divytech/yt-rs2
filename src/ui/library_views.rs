@@ -4437,7 +4437,7 @@ mod playlist_tests {
             backups: &[],
             exports_dir: None,
             storage_notice: None,
-            desktop_caps: PlatformCapabilities::default(),
+            desktop_caps: PlatformCapabilities::detect(),
             shortcuts: &[],
             shortcut_conflicts: &[],
             rebinding_action_id: None,
