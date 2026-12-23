@@ -183,6 +183,17 @@ fn normalize_count_text(raw: String) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn channel_link_meta(renderer: &Value) -> (String, String, String) {
+    let thumb_sources = renderer
+        .pointer("/thumbnail/thumbnails")
+        .or_else(|| renderer.pointer("/avatar/thumbnails"))
+        .and_then(Value::as_array);
+    let thumb_url = pick_link_thumb(thumb_sources);
+    let first = normalize_count_text(text_of(&renderer["subscriberCountText"]));
+    let second = normalize_count_text(text_of(&renderer["videoCountText"]));
+    (first, second, thumb_url)
+}
+
 fn playlist_link_meta(renderer: &Value) -> (String, String, String) {
     let owner = [
         text_of(&renderer["shortBylineText"]),
@@ -442,13 +453,14 @@ fn collect_search_entries(value: &Value, out: &mut Vec<SearchEntry>, seen: &mut 
                 .or_else(|| map.get("gridChannelRenderer"))
             {
                 if let Some(id) = r["channelId"].as_str() {
+                    let (owner, video_count, thumb_url) = channel_link_meta(r);
                     let link = build_link(
                         id,
                         text_of(&r["title"]),
                         true,
-                        String::new(),
-                        String::new(),
-                        String::new(),
+                        owner,
+                        video_count,
+                        thumb_url,
                     );
                     if let Some(link) = link
                         && out.len() < MAX_BROWSE_ITEMS
@@ -502,14 +514,15 @@ fn collect_links(value: &Value, page: &mut BrowsePage) {
                 match key.as_str() {
                     "channelRenderer" | "gridChannelRenderer" => {
                         if let Some(id) = renderer["channelId"].as_str() {
+                            let (owner, video_count, thumb_url) = channel_link_meta(renderer);
                             insert_link(
                                 page,
                                 id,
                                 text_of(&renderer["title"]),
                                 true,
-                                String::new(),
-                                String::new(),
-                                String::new(),
+                                owner,
+                                video_count,
+                                thumb_url,
                             );
                         }
                     }
@@ -1450,6 +1463,34 @@ mod tests {
         assert_eq!(page.links[0].title, "Playlist B");
         assert_eq!(page.links[1].title, "Channel D");
         assert_eq!(page.continuation.as_deref(), Some("page-two"));
+    }
+
+    #[test]
+    fn search_channel_renderer_parses_protocol_relative_avatar_and_metadata() {
+        let page = parse_search_page(&json!({
+            "contents": {"twoColumnSearchResultsRenderer": {"primaryContents": [
+                {"channelRenderer": {
+                    "channelId": "UC0123456789012345678901",
+                    "title": {"simpleText": "Linus Tech Tips"},
+                    "subscriberCountText": {"simpleText": "@LinusTechTips"},
+                    "videoCountText": {"simpleText": "17M subscribers"},
+                    "thumbnail": {"thumbnails": [
+                        {"url": "//yt3.ggpht.com/abc=s88-c-k-c0x00ffffff-no-rj-mo", "width": 88},
+                        {"url": "//yt3.ggpht.com/abc=s176-c-k-c0x00ffffff-no-rj-mo", "width": 176}
+                    ]}
+                }}
+            ]}}
+        }));
+        assert_eq!(page.entries.len(), 1);
+        let SearchEntry::Channel(channel) = &page.entries[0] else {
+            panic!("expected channel entry");
+        };
+        assert_eq!(channel.owner, "@LinusTechTips");
+        assert_eq!(channel.video_count, "17M subscribers");
+        assert_eq!(
+            channel.thumb_url,
+            "https://yt3.ggpht.com/abc=s176-c-k-c0x00ffffff-no-rj-mo"
+        );
     }
 
     #[test]

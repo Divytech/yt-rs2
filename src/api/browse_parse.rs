@@ -169,6 +169,9 @@ pub(super) fn parse_video_renderer(vr: &Value, allow_unavailable: bool) -> Optio
             )
             .or_else(|| vr.pointer("/channelThumbnail/thumbnails"))
             .or_else(|| vr.pointer("/avatar/thumbnails"))
+            .or_else(|| {
+                vr.pointer("/avatar/decoratedAvatarViewModel/avatar/avatarViewModel/image/sources")
+            })
             .and_then(Value::as_array),
         ),
         meta: join_non_empty([views.as_str(), published.as_str()], " · "),

@@ -1111,3 +1111,15 @@ VERDICT: PASS
 - **Pending verification:** Live Windows manual verification remains **PENDING**. Uncommitted/unpushed pending approval.
 
 **VERDICT: PASS** (local Windows `fmt`, locked Clippy, 275/275 tests, release build, `--version` smoke, and staged release EXE passed; manual testing **PENDING**).
+
+### FP4.5D.6B.2 selective fixes — Search channel avatars, video avatar fallback & maximized layout (2026-12-23)
+- **Base HEAD:** `0ff4fde308a38ced680d2b6da5f5dad36f9b1117` (FP4.5D.6B.2 mixed Search UI; `fmt`, Clippy `-D warnings`, and `279/279` tests already passed at preflight). Zero dependency or `Cargo.toml`/`Cargo.lock` changes; uncommitted/unpushed pending approval. Note: no screenshots were attached to the user's message.
+- **Fixes (3 code files, `+154/-89`):**
+  1. **`src/api/discovery.rs` (`+47/-6`):** Added `channel_link_meta(renderer)` and wired it into both `collect_search_entries` and `collect_links` for `channelRenderer`/`gridChannelRenderer` (previously passed three empty strings `String::new()`). Live Search probe confirmed `channelRenderer` supplies `thumbnail.thumbnails` (protocol-relative `//yt3.ggpht.com/...`, normalized to `https://` by `sanitize_image_url`, selecting `176px` over `88px`), `subscriberCountText` (`@handle`), and `videoCountText` (`17M subscribers`), restoring real Search channel avatars and metadata. Added `search_channel_renderer_parses_protocol_relative_avatar_and_metadata`.
+  2. **`src/api/browse_parse.rs` (`+3`):** Added `.or_else(|| vr.pointer("/avatar/decoratedAvatarViewModel/avatar/avatarViewModel/image/sources"))` fallback when parsing `videoRenderer` `channel_avatar`.
+  3. **`src/ui/components.rs` (`+104/-83`):** Raised `SEARCH_MAX_WIDTH` from `1090.0` to `1600.0`, raised desktop `thumb_w` cap from `340.0` to `360.0`, and horizontally centered the Search column inside `search_entries_scrolled` (keeping the scrollbar pinned at the right window edge) and `skeleton_search` on maximized/wide viewports.
+- **Verification gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`3.65s`); `cargo test --locked` **`280 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`2.95s`); `cargo build --release --locked` passed (`5m 45s`); `--version` smoke printed `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (cached `build.rs` metadata).
+- **Staged artifact:** `dist/windows-fp45d6b2-search-fixes/yt-rs.exe` (`17,697,792` B, SHA-256 `52C600E984E58CED2484C480F2BA6CBE45933C551B901DA94832884A1C31D5A5`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-23):** User manually tested `dist/windows-fp45d6b2-search-fixes/yt-rs.exe` on Windows and marked the Search channel-avatar, video avatar fallback, and maximized-layout fixes **PASS**. Uncommitted/unpushed pending approval. Priority bug `WIN-FP4.5D6-001` remains open.
+
+**VERDICT: PASS** (local Windows `fmt`, locked Clippy, 280/280 tests, release build, `--version` smoke, staged release EXE, and user manual verification passed).

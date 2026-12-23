@@ -927,3 +927,15 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **Pending manual verification:** Live Windows runtime testing of the checklist above remains **PENDING**. Uncommitted/unpushed pending approval.
 
 **VERDICT: PASS** (local Windows gates, `--version` smoke, and staged release EXE passed; manual testing **PENDING**).
+
+### FP4.5D.6B.2 selective fixes — Search channel avatars & maximized layout (2026-12-23)
+- **Base HEAD:** `0ff4fde308a38ced680d2b6da5f5dad36f9b1117`. Uncommitted/unpushed pending approval. Note: no screenshots were attached to the user's message.
+- **Changed files (3):**
+  - `src/api/discovery.rs` (`+47/-6`): added `channel_link_meta(renderer)` (parses `thumbnail.thumbnails`/`avatar.thumbnails` normalizing `//` → `https://`, plus `subscriberCountText` and `videoCountText`) for `channelRenderer`/`gridChannelRenderer` in both `collect_search_entries` and `collect_links`; added regression test.
+  - `src/api/browse_parse.rs` (`+3`): added `decoratedAvatarViewModel` fallback for `videoRenderer` `channel_avatar`.
+  - `src/ui/components.rs` (`+104/-83`): raised `SEARCH_MAX_WIDTH` (`1090 -> 1600`), desktop `thumb_w` cap (`340 -> 360`), and horizontally centered Search rows and skeletons on wide/maximized viewports with the scrollbar pinned right.
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`3.65s`); `cargo test --locked` **`280 passed; 0 failed; 0 ignored`** (`2.95s`); `cargo build --release --locked` passed (`5m 45s`); `--version` smoke passed (`EXIT=0`).
+- **Staged EXE:** [dist/windows-fp45d6b2-search-fixes/yt-rs.exe](dist/windows-fp45d6b2-search-fixes/yt-rs.exe) (`17,697,792` B, SHA-256 `52C600E984E58CED2484C480F2BA6CBE45933C551B901DA94832884A1C31D5A5`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-23):** User manually tested [dist/windows-fp45d6b2-search-fixes/yt-rs.exe](dist/windows-fp45d6b2-search-fixes/yt-rs.exe) on Windows and marked the Search channel-avatar, video avatar fallback, and maximized-layout fixes **PASS**. Uncommitted/unpushed pending approval.
+
+**VERDICT: PASS** (local Windows gates, `--version` smoke, staged release EXE, and user manual verification passed).

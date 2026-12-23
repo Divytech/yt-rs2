@@ -47,7 +47,7 @@ pub(super) const CONTENT_FADE_SECS: f32 = 0.18;
 pub(super) const SKELETON_SHIMMER_SECS: f64 = 1.2;
 const HOME_CARD_PAD: f32 = 6.0;
 const HOME_CARD_META: f32 = 96.0;
-const SEARCH_MAX_WIDTH: f32 = 1090.0;
+const SEARCH_MAX_WIDTH: f32 = 1600.0;
 const SEARCH_ROW_GAP: f32 = 12.0;
 
 /// FP4.5D.5: shared with the channel community post attachment thumbnail.
@@ -815,18 +815,10 @@ pub(super) fn skeleton_home_inline(ui: &mut Ui, show_avatar: bool, rows: usize) 
 }
 
 pub fn skeleton_search(ui: &mut Ui) {
-    let avail = ui.available_width().clamp(240.0, SEARCH_MAX_WIDTH);
-    let narrow = avail < 530.0;
-    let pad = if narrow { 5.0 } else { 8.0 };
-    let gap = if narrow { 9.0 } else { 16.0 };
-    let thumb_w = if narrow {
-        (avail * 0.43).clamp(125.0, 220.0)
-    } else {
-        (avail * 0.36).clamp(185.0, 340.0)
-    };
-    let thumb_h = (thumb_w * 9.0 / 16.0).round();
-    let row_h = (thumb_h + pad * 2.0).max(if narrow { 90.0 } else { 130.0 });
-    let top = ui.cursor().min;
+    let full_w = ui.available_width().max(240.0);
+    let (avail, narrow, pad, gap, thumb_w, thumb_h, row_h) = search_row_metrics(full_w);
+    let left_pad = ((full_w - avail) * 0.5).max(0.0);
+    let top = ui.cursor().min + vec2(left_pad, 0.0);
     let base = ui.visuals().faint_bg_color;
     let av_sz = if narrow { 20.0 } else { SEARCH_AVATAR_SIZE };
     for idx in 0..5 {
@@ -1593,7 +1585,7 @@ fn search_row_metrics(avail_w: f32) -> (f32, bool, f32, f32, f32, f32, f32) {
     let thumb_w = if narrow {
         (row_w * 0.43).clamp(125.0, 220.0)
     } else {
-        (row_w * 0.36).clamp(185.0, 340.0)
+        (row_w * 0.36).clamp(185.0, 360.0)
     };
     let thumb_h = (thumb_w * 9.0 / 16.0).round();
     let row_h = (thumb_h + pad * 2.0).max(if narrow { 90.0 } else { 130.0 });
@@ -2097,7 +2089,9 @@ pub fn search_entries_scrolled(
     mut thumbs: Option<&mut ThumbCache>,
     acts: &mut Vec<UiAction>,
 ) -> SearchScrollState {
-    let (row_w, _, _, _, _, _, row_h) = search_row_metrics(ui.available_width());
+    let full_w = ui.available_width().max(240.0);
+    let (row_w, _, _, _, _, _, row_h) = search_row_metrics(full_w);
+    let left_pad = ((full_w - row_w) * 0.5).max(0.0);
     let stride = row_h + SEARCH_ROW_GAP;
     let count = entries.len();
     let mut scroll = egui::ScrollArea::vertical().id_salt(id_salt);
@@ -2108,76 +2102,103 @@ pub fn search_entries_scrolled(
         .scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             scroll.show_viewport(ui, |ui, viewport| {
-                let first = if count == 0 {
-                    0
-                } else {
-                    ((viewport.min.y / stride).floor().max(0.0) as usize).min(count)
-                };
-                let end = if count == 0 {
-                    0
-                } else {
-                    (((viewport.max.y / stride).ceil() as usize).saturating_add(1)).min(count)
-                };
-                if first > 0 {
-                    let top_h = if first == count {
-                        (count as f32 * stride - SEARCH_ROW_GAP).max(0.0)
-                    } else {
-                        first as f32 * stride
-                    };
-                    ui.allocate_exact_size(vec2(row_w, top_h), Sense::hover());
-                }
-                for (offset, entry) in entries[first..end].iter().enumerate() {
-                    let idx = first + offset;
-                    let act = match entry {
-                        SearchEntry::Video(card) | SearchEntry::Live(card) => paint_search_card(
-                            ui,
-                            card,
-                            card_ctx,
-                            thumbs.as_deref_mut(),
-                            row_w,
-                            acts,
-                        ),
-                        SearchEntry::Playlist(link) => {
-                            paint_search_link_row(ui, link, true, thumbs.as_deref_mut(), row_w)
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    if left_pad > 0.0 {
+                        ui.add_space(left_pad);
+                    }
+                    ui.vertical(|ui| {
+                        ui.set_width(row_w);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let first = if count == 0 {
+                            0
+                        } else {
+                            ((viewport.min.y / stride).floor().max(0.0) as usize).min(count)
+                        };
+                        let end = if count == 0 {
+                            0
+                        } else {
+                            (((viewport.max.y / stride).ceil() as usize).saturating_add(1))
+                                .min(count)
+                        };
+                        if first > 0 {
+                            let top_h = if first == count {
+                                (count as f32 * stride - SEARCH_ROW_GAP).max(0.0)
+                            } else {
+                                first as f32 * stride
+                            };
+                            ui.allocate_exact_size(vec2(row_w, top_h), Sense::hover());
                         }
-                        SearchEntry::Channel(link) => {
-                            paint_search_link_row(ui, link, false, thumbs.as_deref_mut(), row_w)
+                        for (offset, entry) in entries[first..end].iter().enumerate() {
+                            let idx = first + offset;
+                            let act = match entry {
+                                SearchEntry::Video(card) | SearchEntry::Live(card) => {
+                                    paint_search_card(
+                                        ui,
+                                        card,
+                                        card_ctx,
+                                        thumbs.as_deref_mut(),
+                                        row_w,
+                                        acts,
+                                    )
+                                }
+                                SearchEntry::Playlist(link) => paint_search_link_row(
+                                    ui,
+                                    link,
+                                    true,
+                                    thumbs.as_deref_mut(),
+                                    row_w,
+                                ),
+                                SearchEntry::Channel(link) => paint_search_link_row(
+                                    ui,
+                                    link,
+                                    false,
+                                    thumbs.as_deref_mut(),
+                                    row_w,
+                                ),
+                            };
+                            if let Some(act) = act {
+                                acts.push(act);
+                            }
+                            if idx + 1 < count {
+                                ui.allocate_exact_size(vec2(row_w, SEARCH_ROW_GAP), Sense::hover());
+                            }
                         }
-                    };
-                    if let Some(act) = act {
-                        acts.push(act);
-                    }
-                    if idx + 1 < count {
-                        ui.allocate_exact_size(vec2(row_w, SEARCH_ROW_GAP), Sense::hover());
-                    }
-                }
-                if end < count {
-                    let rem_h = (count - end) as f32 * stride - SEARCH_ROW_GAP;
-                    if rem_h > 0.0 {
-                        ui.allocate_exact_size(vec2(row_w, rem_h), Sense::hover());
-                    }
-                }
-                if loading && count > 0 {
-                    ui.allocate_exact_size(vec2(row_w, 8.0), Sense::hover());
-                    let (foot_rect, _) = ui.allocate_exact_size(vec2(row_w, 32.0), Sense::hover());
-                    let mut foot_ui =
-                        ui.new_child(egui::UiBuilder::new().max_rect(foot_rect).layout(
-                            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                        ));
-                    foot_ui.spinner();
-                } else if pagination_failed {
-                    ui.allocate_exact_size(vec2(row_w, 8.0), Sense::hover());
-                    let (foot_rect, _) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::hover());
-                    let mut foot_ui =
-                        ui.new_child(egui::UiBuilder::new().max_rect(foot_rect).layout(
-                            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                        ));
-                    foot_ui.label(
-                        RichText::new("Couldn't load more results. Refresh to try again.")
-                            .size(12.0)
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                }
+                        if end < count {
+                            let rem_h = (count - end) as f32 * stride - SEARCH_ROW_GAP;
+                            if rem_h > 0.0 {
+                                ui.allocate_exact_size(vec2(row_w, rem_h), Sense::hover());
+                            }
+                        }
+                        if loading && count > 0 {
+                            ui.allocate_exact_size(vec2(row_w, 8.0), Sense::hover());
+                            let (foot_rect, _) =
+                                ui.allocate_exact_size(vec2(row_w, 32.0), Sense::hover());
+                            let mut foot_ui =
+                                ui.new_child(egui::UiBuilder::new().max_rect(foot_rect).layout(
+                                    egui::Layout::centered_and_justified(
+                                        egui::Direction::LeftToRight,
+                                    ),
+                                ));
+                            foot_ui.spinner();
+                        } else if pagination_failed {
+                            ui.allocate_exact_size(vec2(row_w, 8.0), Sense::hover());
+                            let (foot_rect, _) =
+                                ui.allocate_exact_size(vec2(row_w, 28.0), Sense::hover());
+                            let mut foot_ui =
+                                ui.new_child(egui::UiBuilder::new().max_rect(foot_rect).layout(
+                                    egui::Layout::centered_and_justified(
+                                        egui::Direction::LeftToRight,
+                                    ),
+                                ));
+                            foot_ui.label(
+                                RichText::new("Couldn't load more results. Refresh to try again.")
+                                    .size(12.0)
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                        }
+                    });
+                });
             })
         })
         .inner;
