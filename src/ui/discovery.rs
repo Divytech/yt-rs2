@@ -2050,19 +2050,17 @@ fn draw_remote_playlist_row(
         egui::pos2(tools_left, row_rect.center().y - icon_sz * 0.5),
         egui::vec2(icon_sz, icon_sz),
     );
-    let more_resp = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(more_rect), |ui| {
-            draw_rp_icon_btn(
-                ui,
-                ("rp-row-more", playlist_id, index, &card.id),
-                RpGlyph::Dots,
-                "More actions",
-                icon_sz,
-                menu_open,
-                pal,
-            )
-        })
-        .inner;
+    // Use new_child so the centered 32px button doesn't rewind the parent cursor above row_rect.bottom().
+    let mut more_ui = ui.new_child(egui::UiBuilder::new().max_rect(more_rect));
+    let more_resp = draw_rp_icon_btn(
+        &mut more_ui,
+        ("rp-row-more", playlist_id, index, &card.id),
+        RpGlyph::Dots,
+        "More actions",
+        icon_sz,
+        menu_open,
+        pal,
+    );
     if more_resp.clicked() {
         toggle_remote_playlist_menu(
             ui.ctx(),
@@ -7499,13 +7497,30 @@ mod fp45d5_tests {
         assert_eq!(metrics(899.0), (106.0, 160.0, 90.0));
         assert_eq!(metrics(600.0), (106.0, 160.0, 90.0));
         assert_eq!(metrics(599.0), (80.0, 112.0, 63.0));
-        assert!(
-            out.shapes.iter().any(|s| matches!(
-                &s.shape,
+        let mut thumb_ys: Vec<f32> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
                 Shape::Rect(r)
-                    if (r.rect.width() - 160.0).abs() < 0.5 && (r.rect.height() - 90.0).abs() < 0.5
-            )),
-            "expected 160x90 video row thumbnail at 1240px viewport"
+                    if (r.rect.width() - 160.0).abs() < 0.5
+                        && (r.rect.height() - 90.0).abs() < 0.5 =>
+                {
+                    Some(r.rect.top())
+                }
+                _ => None,
+            })
+            .collect();
+        thumb_ys.sort_by(f32::total_cmp);
+        thumb_ys.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        assert_eq!(
+            thumb_ys.len(),
+            2,
+            "expected two 160x90 video row thumbnails at 1240px viewport"
+        );
+        assert!(
+            (thumb_ys[1] - thumb_ys[0] - 109.0).abs() < 0.5,
+            "expected 106px row height + 3px gap (109px stride), got {}",
+            thumb_ys[1] - thumb_ys[0]
         );
         assert!(
             out.shapes

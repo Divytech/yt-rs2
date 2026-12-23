@@ -2603,79 +2603,79 @@ fn draw_playlist_video_row(
         egui::pos2(tools_left, row_rect.center().y - icon_sz * 0.5),
         vec2(tools_w, icon_sz),
     );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(tools_rect), |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            if !narrow {
-                if draw_playlist_icon_btn(
-                    ui,
-                    ("pl-row-up", summary.id, &item.video_id),
-                    PlGlyph::Up,
-                    "Move up",
-                    icon_sz,
-                    item.position > 0,
-                    false,
-                    pal,
-                )
-                .clicked()
-                {
-                    acts.push(UiAction::MoveCollectionItem {
-                        collection_id: summary.id,
-                        video_id: item.video_id.clone(),
-                        destination: CollectionMove::Up,
-                    });
-                }
-                if draw_playlist_icon_btn(
-                    ui,
-                    ("pl-row-down", summary.id, &item.video_id),
-                    PlGlyph::Down,
-                    "Move down",
-                    icon_sz,
-                    item.position + 1 < summary.item_count as i64,
-                    false,
-                    pal,
-                )
-                .clicked()
-                {
-                    acts.push(UiAction::MoveCollectionItem {
-                        collection_id: summary.id,
-                        video_id: item.video_id.clone(),
-                        destination: CollectionMove::Down,
-                    });
-                }
-            }
-            let more_r = draw_playlist_icon_btn(
+    // Use new_child so the centered 32px tools bar doesn't rewind the parent cursor above row_rect.bottom().
+    let mut tools_ui = ui.new_child(egui::UiBuilder::new().max_rect(tools_rect));
+    tools_ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if !narrow {
+            if draw_playlist_icon_btn(
                 ui,
-                ("pl-row-menu", summary.id, &item.video_id),
-                PlGlyph::Dots,
-                "More actions",
+                ("pl-row-up", summary.id, &item.video_id),
+                PlGlyph::Up,
+                "Move up",
                 icon_sz,
-                true,
-                menu_open,
+                item.position > 0,
+                false,
                 pal,
-            );
-            if more_r.clicked() {
-                if menu_open {
-                    state.open_menu = None;
-                } else {
-                    state.open_menu = Some(PlaylistMenuState {
-                        anchor: more_r.rect,
-                        opened_at: now,
-                        kind: PlaylistMenuKind::Row {
-                            collection_id: summary.id,
-                            video_id: item.video_id.clone(),
-                            title: if item.title.is_empty() {
-                                item.video_id.clone()
-                            } else {
-                                item.title.clone()
-                            },
-                            position: item.position,
-                            item_count: summary.item_count,
-                        },
-                    });
-                }
+            )
+            .clicked()
+            {
+                acts.push(UiAction::MoveCollectionItem {
+                    collection_id: summary.id,
+                    video_id: item.video_id.clone(),
+                    destination: CollectionMove::Up,
+                });
             }
-        });
+            if draw_playlist_icon_btn(
+                ui,
+                ("pl-row-down", summary.id, &item.video_id),
+                PlGlyph::Down,
+                "Move down",
+                icon_sz,
+                item.position + 1 < summary.item_count as i64,
+                false,
+                pal,
+            )
+            .clicked()
+            {
+                acts.push(UiAction::MoveCollectionItem {
+                    collection_id: summary.id,
+                    video_id: item.video_id.clone(),
+                    destination: CollectionMove::Down,
+                });
+            }
+        }
+        let more_r = draw_playlist_icon_btn(
+            ui,
+            ("pl-row-menu", summary.id, &item.video_id),
+            PlGlyph::Dots,
+            "More actions",
+            icon_sz,
+            true,
+            menu_open,
+            pal,
+        );
+        if more_r.clicked() {
+            if menu_open {
+                state.open_menu = None;
+            } else {
+                state.open_menu = Some(PlaylistMenuState {
+                    anchor: more_r.rect,
+                    opened_at: now,
+                    kind: PlaylistMenuKind::Row {
+                        collection_id: summary.id,
+                        video_id: item.video_id.clone(),
+                        title: if item.title.is_empty() {
+                            item.video_id.clone()
+                        } else {
+                            item.title.clone()
+                        },
+                        position: item.position,
+                        item_count: summary.item_count,
+                    },
+                });
+            }
+        }
     });
 }
 
@@ -4609,17 +4609,30 @@ mod playlist_tests {
             updated_at: 0,
             cover_thumb_url: String::new(),
         }];
-        let items = vec![CollectionItem {
-            id: 1,
-            collection_id: 7,
-            video_id: "vid12345678".to_owned(),
-            position: 0,
-            title: "Build a better developer workspace".to_owned(),
-            channel_name: "Studio Byte".to_owned(),
-            duration: "15:46".to_owned(),
-            thumb_url: String::new(),
-            added_at: 0,
-        }];
+        let items = vec![
+            CollectionItem {
+                id: 1,
+                collection_id: 7,
+                video_id: "vid12345678".to_owned(),
+                position: 0,
+                title: "Build a better developer workspace".to_owned(),
+                channel_name: "Studio Byte".to_owned(),
+                duration: "15:46".to_owned(),
+                thumb_url: String::new(),
+                added_at: 0,
+            },
+            CollectionItem {
+                id: 2,
+                collection_id: 7,
+                video_id: "vid87654321".to_owned(),
+                position: 1,
+                title: "Designing fast desktop layouts".to_owned(),
+                channel_name: "Studio Byte".to_owned(),
+                duration: "12:10".to_owned(),
+                thumb_url: String::new(),
+                added_at: 0,
+            },
+        ];
         let cfg = GlobalConfig::default();
         let stats = StorageStats::default();
         let portable = PortableStatus::Standard;
@@ -4658,16 +4671,30 @@ mod playlist_tests {
             library_page(ui, &props, &mut form, &card_ctx, &mut thumbs, &mut acts);
         });
         assert!(!out.shapes.is_empty());
-        let has_192x108_thumb = out.shapes.iter().any(|s| {
-            matches!(
-                &s.shape,
+        let mut thumb_ys: Vec<f32> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
                 egui::Shape::Rect(r)
-                    if (r.rect.width() - 192.0).abs() < 0.5 && (r.rect.height() - 108.0).abs() < 0.5
-            )
-        });
+                    if (r.rect.width() - 192.0).abs() < 0.5
+                        && (r.rect.height() - 108.0).abs() < 0.5 =>
+                {
+                    Some(r.rect.top())
+                }
+                _ => None,
+            })
+            .collect();
+        thumb_ys.sort_by(f32::total_cmp);
+        thumb_ys.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        assert_eq!(
+            thumb_ys.len(),
+            2,
+            "expected two 192x108 thumbnail rects in playlist detail rows at 1280px viewport"
+        );
         assert!(
-            has_192x108_thumb,
-            "expected 192x108 thumbnail rect in playlist detail row at 1280px viewport"
+            (thumb_ys[1] - thumb_ys[0] - 127.0).abs() < 0.5,
+            "expected 124px row height + 3px gap (127px stride), got {}",
+            thumb_ys[1] - thumb_ys[0]
         );
         out.textures_delta.clear();
     }
