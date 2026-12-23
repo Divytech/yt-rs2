@@ -19,3 +19,6 @@ yt-rs-data/
 bench/results/*.png
 bench/results/*.log
 .build-stubs/
+
+# Exclude temporary chat/attachment uploads
+public/assets/
