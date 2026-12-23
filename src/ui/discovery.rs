@@ -1221,20 +1221,6 @@ fn draw_rp_cover(
     let has_img = !unavailable && !url.is_empty();
     if has_img {
         thumbs.paint(ui, rect, url, radius);
-        let scrim = egui::Rect::from_min_max(
-            egui::pos2(rect.left(), rect.top() + rect.height() * 0.63),
-            rect.right_bottom(),
-        );
-        ui.painter().rect_filled(
-            scrim,
-            egui::CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: radius as u8,
-                se: radius as u8,
-            },
-            egui::Color32::from_black_alpha(102),
-        );
     } else {
         let p = ui.painter();
         p.rect_filled(
