@@ -1931,6 +1931,7 @@ fn draw_remote_playlist_row(
         RemotePlaylistMenuKind::Summary => false,
     });
 
+    let mut ch_clicked = false;
     if ui.is_rect_visible(row_rect) {
         ui.painter().text(
             index_rect.center(),
@@ -1992,18 +1993,21 @@ fn draw_remote_playlist_row(
         let title_g = ui.painter().layout_job(title_job);
         let title_h = title_g.size().y;
 
-        let mut meta_parts = Vec::new();
-        if !card.channel.trim().is_empty() {
-            meta_parts.push(card.channel.trim());
-        }
-        if !card.meta.trim().is_empty() {
-            meta_parts.push(card.meta.trim());
+        let channel_name = card.channel.trim();
+        let channel_link_id = (!channel_name.is_empty() && !card.channel_id.trim().is_empty())
+            .then_some(card.channel_id.trim());
+        let rest_meta = if !card.meta.trim().is_empty() {
+            card.meta.trim()
         } else if !card.duration.trim().is_empty() && !card.unavailable {
-            meta_parts.push(card.duration.trim());
-        }
-        let meta_g = (!meta_parts.is_empty()).then(|| {
-            let mut meta_job = egui::text::LayoutJob::single_section(
-                meta_parts.join(" · "),
+            card.duration.trim()
+        } else {
+            ""
+        };
+        let status_h = if card.unavailable { 16.0 } else { 0.0 };
+
+        if let Some(cid) = channel_link_id {
+            let mut ch_job = egui::text::LayoutJob::single_section(
+                channel_name.to_owned(),
                 egui::TextFormat {
                     font_id: egui::FontId::proportional(
                         super::design::PLAYLIST_DETAIL_ROW_META_SIZE,
@@ -2012,37 +2016,139 @@ fn draw_remote_playlist_row(
                     ..Default::default()
                 },
             );
-            meta_job.wrap = egui::text::TextWrapping {
+            ch_job.wrap = egui::text::TextWrapping {
                 max_width: text_rect.width().max(32.0),
                 max_rows: 1,
                 break_anywhere: false,
                 overflow_character: Some('…'),
             };
-            ui.painter().layout_job(meta_job)
-        });
+            let ch_g = ui.painter().layout_job(ch_job);
+            let ch_size = ch_g.size();
+            let block_h = status_h + title_h + 4.0 + ch_size.y;
+            let mut text_y = (row_rect.center().y - block_h * 0.5).max(row_rect.top() + 2.0);
+            if card.unavailable {
+                ui.painter().text(
+                    egui::pos2(text_rect.left(), text_y),
+                    egui::Align2::LEFT_TOP,
+                    "Unavailable",
+                    egui::FontId::proportional(10.5),
+                    pal.unavailable_fg,
+                );
+                text_y += status_h;
+            }
+            ui.painter()
+                .galley(egui::pos2(text_rect.left(), text_y), title_g, pal.text);
+            let meta_y = text_y + title_h + 4.0;
+            let ch_rect = egui::Rect::from_min_size(egui::pos2(text_rect.left(), meta_y), ch_size)
+                .intersect(text_rect);
+            // Registered after `text_resp` so clicking the channel opens it instead of playing.
+            let ch_resp = ui.interact(
+                ch_rect,
+                ui.make_persistent_id(("rp-row-ch", playlist_id, index, &card.id)),
+                egui::Sense::click(),
+            );
+            ch_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Link,
+                    true,
+                    format!("Open channel {channel_name}"),
+                )
+            });
+            let ch_hovered = ch_resp.hovered() || ch_resp.has_focus();
+            ui.painter().galley_with_override_text_color(
+                ch_rect.min,
+                ch_g,
+                if ch_hovered { pal.text } else { pal.muted },
+            );
+            if ch_hovered {
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(ch_rect.left(), ch_rect.bottom() - 0.5),
+                        egui::pos2(ch_rect.right(), ch_rect.bottom() - 0.5),
+                    ],
+                    egui::Stroke::new(1.0, pal.text),
+                );
+            }
+            let rest_avail = (text_rect.right() - ch_rect.right()).max(0.0);
+            if !rest_meta.is_empty() && rest_avail >= 18.0 {
+                let mut rest_job = egui::text::LayoutJob::single_section(
+                    format!(" · {rest_meta}"),
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(
+                            super::design::PLAYLIST_DETAIL_ROW_META_SIZE,
+                        ),
+                        color: pal.muted,
+                        ..Default::default()
+                    },
+                );
+                rest_job.wrap = egui::text::TextWrapping {
+                    max_width: rest_avail,
+                    max_rows: 1,
+                    break_anywhere: false,
+                    overflow_character: Some('…'),
+                };
+                let rest_g = ui.painter().layout_job(rest_job);
+                ui.painter()
+                    .galley(egui::pos2(ch_rect.right(), meta_y), rest_g, pal.muted);
+            }
+            if ch_resp
+                .on_hover_text(format!("Open channel {channel_name}"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                acts.push(UiAction::OpenRemote(RemoteTarget::Channel(cid.to_owned())));
+                ch_clicked = true;
+            }
+        } else {
+            let mut meta_parts = Vec::new();
+            if !channel_name.is_empty() {
+                meta_parts.push(channel_name);
+            }
+            if !rest_meta.is_empty() {
+                meta_parts.push(rest_meta);
+            }
+            let meta_g = (!meta_parts.is_empty()).then(|| {
+                let mut meta_job = egui::text::LayoutJob::single_section(
+                    meta_parts.join(" · "),
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(
+                            super::design::PLAYLIST_DETAIL_ROW_META_SIZE,
+                        ),
+                        color: pal.muted,
+                        ..Default::default()
+                    },
+                );
+                meta_job.wrap = egui::text::TextWrapping {
+                    max_width: text_rect.width().max(32.0),
+                    max_rows: 1,
+                    break_anywhere: false,
+                    overflow_character: Some('…'),
+                };
+                ui.painter().layout_job(meta_job)
+            });
 
-        let status_h = if card.unavailable { 16.0 } else { 0.0 };
-        let meta_block_h = meta_g.as_ref().map_or(0.0, |g| 4.0 + g.size().y);
-        let block_h = status_h + title_h + meta_block_h;
-        let mut text_y = (row_rect.center().y - block_h * 0.5).max(row_rect.top() + 2.0);
-        if card.unavailable {
-            ui.painter().text(
-                egui::pos2(text_rect.left(), text_y),
-                egui::Align2::LEFT_TOP,
-                "Unavailable",
-                egui::FontId::proportional(10.5),
-                pal.unavailable_fg,
-            );
-            text_y += status_h;
-        }
-        ui.painter()
-            .galley(egui::pos2(text_rect.left(), text_y), title_g, pal.text);
-        if let Some(meta_g) = meta_g {
-            ui.painter().galley(
-                egui::pos2(text_rect.left(), text_y + title_h + 4.0),
-                meta_g,
-                pal.muted,
-            );
+            let meta_block_h = meta_g.as_ref().map_or(0.0, |g| 4.0 + g.size().y);
+            let block_h = status_h + title_h + meta_block_h;
+            let mut text_y = (row_rect.center().y - block_h * 0.5).max(row_rect.top() + 2.0);
+            if card.unavailable {
+                ui.painter().text(
+                    egui::pos2(text_rect.left(), text_y),
+                    egui::Align2::LEFT_TOP,
+                    "Unavailable",
+                    egui::FontId::proportional(10.5),
+                    pal.unavailable_fg,
+                );
+                text_y += status_h;
+            }
+            ui.painter()
+                .galley(egui::pos2(text_rect.left(), text_y), title_g, pal.text);
+            if let Some(meta_g) = meta_g {
+                ui.painter().galley(
+                    egui::pos2(text_rect.left(), text_y + title_h + 4.0),
+                    meta_g,
+                    pal.muted,
+                );
+            }
         }
     }
 
@@ -2071,7 +2177,7 @@ fn draw_remote_playlist_row(
         );
     }
 
-    if can_play {
+    if can_play && !ch_clicked {
         let play_thumb = thumb_resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked();
@@ -2174,19 +2280,10 @@ fn draw_remote_playlist_videos_pane(
         }
     });
 
-    if page.continuation.is_some() || loading {
+    if loading {
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if page.continuation.is_some()
-                && ui
-                    .add_enabled(!loading, egui::Button::new(tr!(phase6_more)))
-                    .clicked()
-            {
-                acts.push(UiAction::LoadMoreBrowse);
-            }
-            if loading {
-                ui.spinner();
-            }
+        ui.vertical_centered(|ui| {
+            ui.spinner();
         });
     }
 
@@ -2213,6 +2310,36 @@ fn draw_remote_playlist_videos_pane(
                         }
                     });
             });
+    }
+}
+
+/// Infinite scroll: auto-fetch the next playlist page near the bottom (matching `channel_page`).
+#[allow(clippy::too_many_arguments)]
+fn maybe_auto_load_playlist_more(
+    ui: &egui::Ui,
+    playlist_id: &str,
+    page: &BrowsePage,
+    loading: bool,
+    content_h: f32,
+    offset_y: f32,
+    viewport_h: f32,
+    acts: &mut Vec<UiAction>,
+) {
+    let remaining = content_h - (offset_y + viewport_h);
+    let auto_id = ui.make_persistent_id(("playlist-auto-load", playlist_id));
+    if let Some(tok) = page.continuation.as_deref() {
+        let now = ui.input(|i| i.time);
+        let prev = ui.ctx().data(|d| d.get_temp::<(String, f64)>(auto_id));
+        let cooled_down = prev
+            .as_ref()
+            .is_none_or(|(last_tok, at)| last_tok != tok || (now - *at) >= 2.0);
+        if !loading && !page.videos.is_empty() && remaining <= 420.0 && cooled_down {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(auto_id, (tok.to_owned(), now)));
+            acts.push(UiAction::LoadMoreBrowse);
+        }
+    } else {
+        ui.ctx().data_mut(|d| d.remove::<(String, f64)>(auto_id));
     }
 }
 
@@ -2352,6 +2479,16 @@ fn remote_playlist_page(
                         ui.add_space(28.0);
                     });
                     *scroll_y = out.state.clamped_offset().y;
+                    maybe_auto_load_playlist_more(
+                        ui,
+                        playlist_id,
+                        page,
+                        loading,
+                        out.content_size.y,
+                        out.state.clamped_offset().y,
+                        out.inner_rect.height(),
+                        acts,
+                    );
                 },
             );
         });
@@ -2401,6 +2538,16 @@ fn remote_playlist_page(
                 });
         });
         *scroll_y = out.state.clamped_offset().y;
+        maybe_auto_load_playlist_more(
+            ui,
+            playlist_id,
+            page,
+            loading,
+            out.content_size.y,
+            out.state.clamped_offset().y,
+            out.inner_rect.height(),
+            acts,
+        );
     }
 
     if let Some(menu) = open_menu {
@@ -7480,8 +7627,12 @@ mod fp45d5_tests {
             "Open in browser missing"
         );
         assert!(
-            find_ak_rect(&out, "Load More").is_some(),
-            "manual Load More pagination must remain until D.6B"
+            find_ak_rect(&out, "Load More").is_none(),
+            "playlist page must use scroll-to-load instead of a Load More button"
+        );
+        assert!(
+            acts.iter().any(|a| matches!(a, UiAction::LoadMoreBrowse)),
+            "playlist with continuation near bottom must auto-load more, got {acts:?}"
         );
         assert!(
             text_pos(&out, "Northbound · Public").is_some(),
@@ -7529,6 +7680,143 @@ mod fp45d5_tests {
             "channel tab underline must not appear on playlists"
         );
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn fp45d6b_online_playlist_channel_click_opens_channel_and_scrolls_to_load() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let mut videos: Vec<VideoCard> = (0..12)
+            .map(|i| {
+                let mut v = sample_video(&format!("vid{i:08}"));
+                v.channel = "Studio Alpha".to_owned();
+                v.channel_id = "UC1234567890123456789012".to_owned();
+                v
+            })
+            .collect();
+        videos[0].channel = "Click Me Channel".to_owned();
+        let page = BrowsePage {
+            title: "Scroll Playlist".to_owned(),
+            videos,
+            continuation: Some("tok-page-2".to_owned()),
+            ..BrowsePage::default()
+        };
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let target = RemoteTarget::Playlist("PL_SCROLL".to_owned());
+
+        // At top of a 12-item list (> viewport height), auto-load must NOT fire yet.
+        let mut top_out = run_remote(
+            &ctx,
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        assert!(find_ak_rect(&top_out, "Load More").is_none());
+        assert!(
+            !acts.iter().any(|a| matches!(a, UiAction::LoadMoreBrowse)),
+            "must not auto-load while far from bottom"
+        );
+
+        // Clicking channel name emits OpenRemote(Channel) without starting video playback.
+        let ch_rect = find_ak_rect(&top_out, "Open channel Click Me Channel")
+            .expect("clickable channel link missing");
+        top_out.textures_delta.clear();
+        let click = ch_rect.center();
+        let mut down = run_remote(
+            &ctx,
+            move_and_press(click),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        down.textures_delta.clear();
+        let mut up = run_remote(
+            &ctx,
+            click_events(click, false),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        up.textures_delta.clear();
+        assert!(
+            acts.iter().any(|a| matches!(
+                a,
+                UiAction::OpenRemote(RemoteTarget::Channel(cid))
+                    if cid == "UC1234567890123456789012"
+            )),
+            "expected OpenRemote(Channel), got {acts:?}"
+        );
+        assert!(
+            !acts
+                .iter()
+                .any(|a| matches!(a, UiAction::PlayRemotePlaylistFrom { .. })),
+            "clicking channel name must not start video playback, got {acts:?}"
+        );
+
+        // Scrolling near the bottom triggers LoadMoreBrowse automatically.
+        acts.clear();
+        let mut scrolled_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen()),
+                ..Default::default()
+            },
+            |ui| {
+                remote_page(
+                    ui,
+                    &target,
+                    &page,
+                    false,
+                    &[],
+                    &mut query,
+                    &card_ctx,
+                    &mut 0.0,
+                    Some(2000.0),
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        scrolled_out.textures_delta.clear();
+        let mut settled_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen()),
+                ..Default::default()
+            },
+            |ui| {
+                remote_page(
+                    ui,
+                    &target,
+                    &page,
+                    false,
+                    &[],
+                    &mut query,
+                    &card_ctx,
+                    &mut 0.0,
+                    None,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        settled_out.textures_delta.clear();
+        assert!(
+            acts.iter().any(|a| matches!(a, UiAction::LoadMoreBrowse)),
+            "expected automatic LoadMoreBrowse near bottom of playlist, got {acts:?}"
+        );
     }
 
     #[test]

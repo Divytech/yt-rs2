@@ -365,6 +365,26 @@ fn find_key<'a>(value: &'a Value, target: &str) -> Option<&'a Value> {
     }
 }
 
+/// Returns the container scoped to the playlist's video entries and pagination token,
+/// excluding sibling `sectionListRenderer` recommendation shelves.
+fn find_playlist_items_container(content: &Value) -> Option<&Value> {
+    if let Some(pvlr) = find_key(content, "playlistVideoListRenderer") {
+        return Some(pvlr);
+    }
+    let sections = find_key(content, "sectionListRenderer")?["contents"].as_array()?;
+    sections.iter().find_map(|entry| {
+        let isr = entry.get("itemSectionRenderer")?;
+        let has_video = isr["contents"].as_array()?.iter().any(|item| {
+            item.get("playlistVideoRenderer").is_some()
+                || item.get("lockupViewModel").is_some_and(|lv| {
+                    let kind = lv["contentType"].as_str().unwrap_or_default();
+                    kind.is_empty() || kind == "LOCKUP_CONTENT_TYPE_VIDEO"
+                })
+        });
+        has_video.then_some(isr)
+    })
+}
+
 fn continuation(value: &Value, depth: usize) -> Option<(usize, &str)> {
     if let Some(token) = value
         .pointer("/continuationItemRenderer/continuationEndpoint/continuationCommand/token")
@@ -805,10 +825,11 @@ fn parse_page_with_mode(
         })
         .and_then(Value::as_str)
         .and_then(sanitize_image_url);
-    // When a playlist includes a playlistVideoListRenderer, scope both videos and continuation
-    // to that container so YouTube's trailing recommendation shelves do not leak a bogus Load More token.
+    // Scope playlist videos and pagination token to the playlist items container so sibling
+    // `sectionListRenderer` recommendation shelves (which sit at a shallower JSON depth than
+    // `itemSectionRenderer.contents[100]`) do not hijack `continuation_token` after 100 videos.
     let playlist_scope = allow_unavailable
-        .then(|| find_key(content, "playlistVideoListRenderer"))
+        .then(|| find_playlist_items_container(content))
         .flatten();
     let videos = if allow_unavailable {
         parse_playlist_cards(playlist_scope.unwrap_or(content), MAX_BROWSE_ITEMS)
@@ -1432,6 +1453,70 @@ mod tests {
         let page = parse_page_with_mode(&live_playlist_page(items, "1,769"), None, true);
         assert_eq!(page.videos.len(), 2);
         assert_eq!(page.continuation.as_deref(), Some("live-trailing-token"));
+    }
+
+    #[test]
+    fn live_playlist_ignores_shallower_section_shelf_continuation_after_100_items() {
+        let mut contents: Vec<Value> = (0..100)
+            .map(|i| live_lockup(&format!("vid{i:08}")))
+            .collect();
+        contents.push(json!({
+            "continuationItemViewModel": {
+                "continuationCommand": {
+                    "innertubeCommand": {
+                        "continuationCommand": {"token": "real-page-2-token"}
+                    }
+                }
+            }
+        }));
+        let response = json!({
+            "header": {"pageHeaderRenderer": {"pageTitle": "Big Playlist"}},
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{
+                "tabRenderer": {
+                    "selected": true,
+                    "content": {"sectionListRenderer": {"contents": [
+                        {"itemSectionRenderer": {"contents": contents}},
+                        {"continuationItemViewModel": {
+                            "continuationCommand": {
+                                "innertubeCommand": {
+                                    "continuationCommand": {"token": "shallow-shelf-token"}
+                                }
+                            }
+                        }}
+                    ]}}
+                }
+            }]}}
+        });
+        let page = parse_page_with_mode(&response, None, true);
+        assert_eq!(page.videos.len(), 100);
+        assert_eq!(
+            page.continuation.as_deref(),
+            Some("real-page-2-token"),
+            "must pick itemSectionRenderer continuation instead of shallower shelf token"
+        );
+
+        // If itemSectionRenderer has no continuation, sibling shelf token must not leak.
+        let no_more = json!({
+            "header": {"pageHeaderRenderer": {"pageTitle": "Exactly 100"}},
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{
+                "tabRenderer": {
+                    "selected": true,
+                    "content": {"sectionListRenderer": {"contents": [
+                        {"itemSectionRenderer": {"contents": [live_lockup("vid00000001")]}},
+                        {"continuationItemViewModel": {
+                            "continuationCommand": {
+                                "innertubeCommand": {
+                                    "continuationCommand": {"token": "shallow-shelf-token"}
+                                }
+                            }
+                        }}
+                    ]}}
+                }
+            }]}}
+        });
+        let page2 = parse_page_with_mode(&no_more, None, true);
+        assert_eq!(page2.videos.len(), 1);
+        assert_eq!(page2.continuation, None);
     }
 
     #[test]

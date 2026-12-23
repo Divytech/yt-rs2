@@ -889,3 +889,16 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
   5. **Themes & motion:** verify contrast and transitions across Light/Dark/Black themes and reduced-motion mode.
 
 **VERDICT: PASS** (Windows CI run `51322424229` green, 268/268 tests, artifact uploaded; interactive Windows manual testing **PENDING**).
+
+### Playlist pagination (>100 videos), scroll-to-load, channel links & row-overlap rebuild (2026-12-23)
+- **Base HEAD:** `1acb1f6e928de1dc961eecd11443fadd2addd1f8` (includes `139d702` row-overlap fix). Uncommitted/unpushed pending approval.
+- **Changed files (2):**
+  - `src/api/discovery.rs` (`+88/-3`): added `find_playlist_items_container(content)` so video parsing and `continuation_token()` stay scoped to `playlistVideoListRenderer` or the video `itemSectionRenderer` instead of letting a shallower sibling `sectionListRenderer` shelf continuation hijack paging after 100 videos; added regression test.
+  - `src/ui/discovery.rs` (`+341/-53`): removed manual `Load More` button from `draw_remote_playlist_videos_pane`, added `maybe_auto_load_playlist_more` (`420px` threshold, `2.0s` per-token cooldown) for both wide and stacked scroll areas, made `card.channel` clickable when `card.channel_id` is present (`OpenRemote(RemoteTarget::Channel)` without triggering playback), updated `fp45d6b_online_playlist_summary_width_and_actions_match_spec`, and added `fp45d6b_online_playlist_channel_click_opens_channel_and_scrolls_to_load`.
+- **Thumbnails overlap note:** Verified commit `139d702` (`ui.new_child` replacing `ui.scope_builder`) is included in this fresh EXE with zero remaining `scope_builder` cursor rewinds in either `draw_remote_playlist_row` or `draw_playlist_video_row` (the previously open `dist/windows-fp45d6-local-playlists/yt-rs.exe` predated `139d702`).
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings**; `cargo test --locked` **`270 passed; 0 failed; 0 ignored`** (`3.02s`); `cargo build --release --locked` passed (`7m 12s`); `--version` smoke passed (`EXIT=0`).
+- **Staged EXE:** [dist/windows-fp45d6-playlist-fixes/yt-rs.exe](dist/windows-fp45d6-playlist-fixes/yt-rs.exe) (`17,552,384` B, SHA-256 `C1656144B14F2BB540FFB1A3C601F9C491E513BBD913674959DC4DE3B36F967A`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-23):** User manually tested [dist/windows-fp45d6-playlist-fixes/yt-rs.exe](dist/windows-fp45d6-playlist-fixes/yt-rs.exe) on Windows and marked all 4 playlist fixes **PASS**. Uncommitted/unpushed pending approval.
+- **Still open:** `WIN-FP4.5D6-001` (`Add to playlist` from 3-dot menu) was outside this pass and remains open.
+
+**VERDICT: PASS** (local Windows gates, `--version` smoke, staged release EXE, and user manual verification passed).
