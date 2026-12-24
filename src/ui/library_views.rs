@@ -53,6 +53,9 @@ pub struct LibraryPageProps<'a> {
     pub active_collection_id: Option<i64>,
     pub collection_items: &'a [CollectionItem],
     pub collection_has_next: bool,
+    pub collection_loading: bool,
+    pub collection_load_failed: bool,
+    pub collection_next_offset: usize,
     pub stats: &'a StorageStats,
     pub thumb_hit_stats: (u64, u64, u64, u64),
     pub backups: &'a [BackupSummary],
@@ -90,10 +93,14 @@ pub fn library_page(
         });
         return;
     }
-    if props.section != LibrarySection::Playlists
-        && props.section != LibrarySection::History
-        && props.section != LibrarySection::Subscriptions
-    {
+    if !matches!(
+        props.section,
+        LibrarySection::Playlists
+            | LibrarySection::History
+            | LibrarySection::Subscriptions
+            | LibrarySection::WatchLater
+            | LibrarySection::Favorites
+    ) {
         ui.horizontal_wrapped(|ui| {
             ui.heading(props.section.label());
             if props.private_mode {
@@ -121,7 +128,7 @@ pub fn library_page(
         }
         LibrarySection::Playlists => draw_playlists_section(ui, props, form, thumbs, acts),
         LibrarySection::WatchLater | LibrarySection::Favorites => {
-            draw_collections_section(ui, props, form, acts);
+            super::collections::draw_local_collection_section(ui, props, form, thumbs, acts);
         }
         LibrarySection::Storage => draw_storage_section(ui, props, form, acts),
         LibrarySection::Desktop => draw_desktop_section(ui, props, &mut form.settings_search, acts),
@@ -169,292 +176,9 @@ fn draw_subscriptions_section(
     super::subscriptions::draw_local_subscriptions_section(ui, props, form, card_ctx, thumbs, acts);
 }
 
-struct CollectionDrag {
-    collection_id: i64,
-    video_id: String,
-}
-
-fn draw_collections_section(
-    ui: &mut Ui,
-    props: &LibraryPageProps<'_>,
-    form: &mut LibraryFormState,
-    acts: &mut Vec<UiAction>,
-) {
-    ui.label(
-        RichText::new(tr!(
-            library_local_collections_playlists_local_favorites_watch_later
-        ))
-        .size(12.0)
-        .color(ui.visuals().weak_text_color()),
-    );
-    if props.section == LibrarySection::Playlists {
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut form.new_playlist_name)
-                    .desired_width(180.0)
-                    .hint_text(tr!(library_new_playlist_name)),
-            );
-            if ui.button(tr!(library_create_playlist)).clicked()
-                && !form.new_playlist_name.trim().is_empty()
-            {
-                acts.push(UiAction::CreatePlaylist(
-                    form.new_playlist_name.trim().to_owned(),
-                ));
-                form.new_playlist_name.clear();
-            }
-        });
-    }
-    ui.separator();
-
-    ui.horizontal_wrapped(|ui| {
-        for c in props
-            .collections
-            .iter()
-            .filter(|c| Some(c.kind) == props.section.collection_kind())
-        {
-            let selected = props.active_collection_id == Some(c.id);
-            let tag = match c.kind {
-                CollectionKind::WatchLater => format!(tr!(library_watch_later), c.item_count),
-                CollectionKind::Favorites => format!(tr!(library_favorites), c.item_count),
-                CollectionKind::Playlist => format!(tr!(library_text_3), c.name, c.item_count),
-            };
-            if ui.selectable_label(selected, tag).clicked() {
-                acts.push(UiAction::SelectCollection(c.id));
-            }
-        }
-    });
-    ui.separator();
-
-    let Some(active_id) = props.active_collection_id else {
-        ui.label(tr!(library_select_or_create_a_playlist));
-        return;
-    };
-    let active_summary = props.collections.iter().find(|c| c.id == active_id);
-
-    ui.horizontal_wrapped(|ui| {
-        let search = ui.add(
-            egui::TextEdit::singleline(&mut form.collection_search)
-                .desired_width(180.0)
-                .hint_text(tr!(library_search_items_in_collection)),
-        );
-        if search.changed() {
-            acts.push(UiAction::QueryCollectionItems {
-                collection_id: active_id,
-                query: form.collection_search.clone(),
-                offset: 0,
-            });
-        }
-        for (label, enabled, offset) in [
-            (
-                tr!(library_previous),
-                form.collection_offset > 0,
-                form.collection_offset.saturating_sub(COLLECTION_PAGE_SIZE),
-            ),
-            (
-                tr!(library_next_2),
-                props.collection_has_next,
-                form.collection_offset + COLLECTION_PAGE_SIZE,
-            ),
-        ] {
-            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                acts.push(UiAction::QueryCollectionItems {
-                    collection_id: active_id,
-                    query: form.collection_search.clone(),
-                    offset,
-                });
-            }
-        }
-        if ui
-            .add_enabled(
-                active_summary.is_some_and(|c| c.item_count > 0),
-                egui::Button::new(tr!(library_play_playlist)),
-            )
-            .clicked()
-        {
-            acts.push(UiAction::PlayCollection {
-                collection_id: active_id,
-                start_video_id: None,
-            });
-        }
-        if ui
-            .add_enabled(
-                active_summary.is_some_and(|c| c.item_count > 0),
-                egui::Button::new(tr!(library_add_to_queue)),
-            )
-            .clicked()
-        {
-            acts.push(UiAction::QueueCollection(active_id));
-        }
-        if ui.button(tr!(library_export_csv)).clicked() {
-            acts.push(UiAction::ExportPlaylistCsv(active_id));
-        }
-        if active_summary.is_some_and(|c| c.kind == CollectionKind::Playlist) {
-            ui.add(
-                egui::TextEdit::singleline(&mut form.rename_playlist_name)
-                    .desired_width(140.0)
-                    .hint_text(tr!(library_rename_playlist)),
-            );
-            if ui.button(tr!(library_rename)).clicked()
-                && !form.rename_playlist_name.trim().is_empty()
-            {
-                acts.push(UiAction::RenamePlaylist {
-                    id: active_id,
-                    name: form.rename_playlist_name.trim().to_owned(),
-                });
-                form.rename_playlist_name.clear();
-            }
-            if confirmed(ui, tr!(library_delete_playlist)) {
-                acts.push(UiAction::DeletePlaylist(active_id));
-            }
-        }
-    });
-    ui.add_space(4.0);
-
-    let len = props.collection_items.len();
-    let targets: Vec<(i64, &str)> = props
-        .collections
-        .iter()
-        .filter(|c| c.id != active_id)
-        .map(|c| (c.id, c.name.as_str()))
-        .collect();
-    ScrollArea::vertical()
-        .id_salt((
-            "lib-collection-items",
-            active_id,
-            form.collection_offset,
-            &form.collection_search,
-        ))
-        .show_rows(ui, 38.0, len, |ui, range| {
-            for item in &props.collection_items[range] {
-                let row = ui
-                    .horizontal(|ui| {
-                        let handle = ui.add(
-                            egui::Label::new(
-                                RichText::new(format!(tr!(library_text_4), item.position + 1))
-                                    .color(ui.visuals().weak_text_color()),
-                            )
-                            .sense(egui::Sense::drag()),
-                        );
-                        if handle.drag_started() {
-                            handle.dnd_set_drag_payload(CollectionDrag {
-                                collection_id: active_id,
-                                video_id: item.video_id.clone(),
-                            });
-                        }
-                        handle
-                            .on_hover_cursor(egui::CursorIcon::Grab)
-                            .on_hover_text("Drag to reorder");
-                        let label = if item.title.is_empty() {
-                            &item.video_id
-                        } else {
-                            &item.title
-                        };
-                        let width = (ui.available_width() - 272.0).max(60.0);
-                        let title = ui.add_sized(
-                            [width, 30.0],
-                            egui::Button::new(RichText::new(label).strong())
-                                .frame(false)
-                                .truncate(),
-                        );
-                        if title
-                            .on_hover_text(format!(
-                                "{label}\n{}  {}",
-                                item.channel_name, item.duration
-                            ))
-                            .clicked()
-                        {
-                            acts.push(UiAction::PlayCollection {
-                                collection_id: active_id,
-                                start_video_id: Some(item.video_id.clone()),
-                            });
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button(tr!(library_remove)).clicked() {
-                                acts.push(UiAction::RemoveCollectionItem {
-                                    collection_id: active_id,
-                                    video_id: item.video_id.clone(),
-                                });
-                            }
-                            if ui
-                                .add_enabled(
-                                    active_summary
-                                        .is_some_and(|c| item.position + 1 < c.item_count as i64),
-                                    egui::Button::new(tr!(library_down)).small(),
-                                )
-                                .clicked()
-                            {
-                                acts.push(UiAction::MoveCollectionItem {
-                                    collection_id: active_id,
-                                    video_id: item.video_id.clone(),
-                                    destination: CollectionMove::Down,
-                                });
-                            }
-                            if ui
-                                .add_enabled(
-                                    item.position > 0,
-                                    egui::Button::new(tr!(library_up)).small(),
-                                )
-                                .clicked()
-                            {
-                                acts.push(UiAction::MoveCollectionItem {
-                                    collection_id: active_id,
-                                    video_id: item.video_id.clone(),
-                                    destination: CollectionMove::Up,
-                                });
-                            }
-                            if !targets.is_empty() {
-                                ui.menu_button(tr!(library_copy_move), |ui| {
-                                    for (tid, tname) in &targets {
-                                        if ui.button(format!("Copy -> {tname}")).clicked() {
-                                            acts.push(UiAction::TransferCollectionItem {
-                                                from_collection_id: active_id,
-                                                to_collection_id: *tid,
-                                                video_id: item.video_id.clone(),
-                                                move_item: false,
-                                            });
-                                            ui.close();
-                                        }
-                                        if ui.button(format!("Move -> {tname}")).clicked() {
-                                            acts.push(UiAction::TransferCollectionItem {
-                                                from_collection_id: active_id,
-                                                to_collection_id: *tid,
-                                                video_id: item.video_id.clone(),
-                                                move_item: true,
-                                            });
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                            }
-                        });
-                    })
-                    .response;
-                if row
-                    .dnd_hover_payload::<CollectionDrag>()
-                    .is_some_and(|src| {
-                        src.collection_id == active_id && src.video_id != item.video_id
-                    })
-                {
-                    ui.painter().rect_stroke(
-                        row.rect,
-                        5,
-                        ui.visuals().selection.stroke,
-                        egui::StrokeKind::Inside,
-                    );
-                }
-                if let Some(src) = row.dnd_release_payload::<CollectionDrag>()
-                    && src.collection_id == active_id
-                    && src.video_id != item.video_id
-                {
-                    acts.push(UiAction::MoveCollectionItem {
-                        collection_id: active_id,
-                        video_id: src.video_id.clone(),
-                        destination: CollectionMove::Onto(item.video_id.clone()),
-                    });
-                }
-                ui.separator();
-            }
-        });
+pub(super) struct CollectionDrag {
+    pub(super) collection_id: i64,
+    pub(super) video_id: String,
 }
 
 // ---------- FP4.5D.6 Local Playlists Redesign (Part A only) ----------
@@ -4045,6 +3769,9 @@ mod playlist_tests {
             active_collection_id: collections.first().map(|c| c.id),
             collection_items: items,
             collection_has_next: false,
+            collection_loading: false,
+            collection_load_failed: false,
+            collection_next_offset: 0,
             stats,
             thumb_hit_stats: (0, 0, 0, 0),
             backups: &[],

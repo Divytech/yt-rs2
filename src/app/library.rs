@@ -29,6 +29,14 @@ pub(super) struct LibraryState {
     pub active_collection_id: Option<i64>,
     pub collection_items: Vec<CollectionItem>,
     pub collection_has_next: bool,
+    pub collection_loading: bool,
+    pub collection_load_failed: bool,
+    pub collection_next_offset: usize,
+    pub collection_pending_offset: usize,
+    pub collection_pending_append: bool,
+    pub collection_reconciling: bool,
+    pub collection_reconcile_target: usize,
+    pub collection_reconcile_buf: Vec<CollectionItem>,
 
     pub history_items: Vec<HistoryEntry>,
     pub history_has_next: bool,
@@ -133,6 +141,14 @@ impl LibraryState {
             active_collection_id: None,
             collection_items: Vec::new(),
             collection_has_next: false,
+            collection_loading: false,
+            collection_load_failed: false,
+            collection_next_offset: 0,
+            collection_pending_offset: 0,
+            collection_pending_append: false,
+            collection_reconciling: false,
+            collection_reconcile_target: 0,
+            collection_reconcile_buf: Vec::new(),
             history_items: Vec::new(),
             history_has_next: false,
             history_loading: false,
@@ -726,6 +742,14 @@ impl YtApp {
         self.lib.history_pending_offset = 0;
         self.lib.history_pending_append = false;
         self.lib.collection_has_next = false;
+        self.lib.collection_loading = false;
+        self.lib.collection_load_failed = false;
+        self.lib.collection_next_offset = 0;
+        self.lib.collection_pending_offset = 0;
+        self.lib.collection_pending_append = false;
+        self.lib.collection_reconciling = false;
+        self.lib.collection_reconcile_target = 0;
+        self.lib.collection_reconcile_buf.clear();
         self.lib.history_request = self.lib.history_request.wrapping_add(1);
         self.lib.subs_request = self.lib.subs_request.wrapping_add(1);
         self.lib.collection_request = self.lib.collection_request.wrapping_add(1);
@@ -1487,13 +1511,86 @@ impl YtApp {
                     offset,
                     mut items,
                 } => {
+                    let infinite = self.is_infinite_collection_section();
+                    let expected_offset = if infinite {
+                        self.lib.collection_pending_offset
+                    } else {
+                        self.lib.form.collection_offset
+                    };
                     if epoch == self.lib.profile_epoch
                         && request == self.lib.collection_request
                         && self.lib.active_collection_id == Some(collection_id)
                         && self.lib.form.collection_search == query
-                        && self.lib.form.collection_offset == offset
+                        && expected_offset == offset
                     {
-                        if items.is_empty() && offset > 0 {
+                        if infinite {
+                            let has_more = items.len() > COLLECTION_PAGE_SIZE;
+                            items.truncate(COLLECTION_PAGE_SIZE);
+                            let raw_len = items.len();
+                            if self.lib.collection_reconciling {
+                                let mut seen: HashSet<String> = self
+                                    .lib
+                                    .collection_reconcile_buf
+                                    .iter()
+                                    .map(|i| i.video_id.clone())
+                                    .collect();
+                                for item in items {
+                                    if seen.insert(item.video_id.clone()) {
+                                        self.lib.collection_reconcile_buf.push(item);
+                                    }
+                                }
+                                let next_offset = offset + raw_len;
+                                if has_more
+                                    && raw_len > 0
+                                    && next_offset < self.lib.collection_reconcile_target
+                                {
+                                    self.send_collection_query(
+                                        collection_id,
+                                        query,
+                                        next_offset,
+                                        false,
+                                        true,
+                                    );
+                                } else {
+                                    self.lib.collection_items =
+                                        std::mem::take(&mut self.lib.collection_reconcile_buf);
+                                    self.lib.collection_next_offset = next_offset;
+                                    self.lib.collection_has_next = has_more && raw_len > 0;
+                                    self.lib.collection_reconciling = false;
+                                    self.lib.collection_reconcile_target = 0;
+                                    self.lib.collection_loading = false;
+                                    self.lib.collection_load_failed = false;
+                                    self.lib.collection_pending_append = false;
+                                    self.lib.form.collection_offset = 0;
+                                }
+                            } else if self.lib.collection_pending_append {
+                                let mut seen: HashSet<String> = self
+                                    .lib
+                                    .collection_items
+                                    .iter()
+                                    .map(|i| i.video_id.clone())
+                                    .collect();
+                                for item in items {
+                                    if seen.insert(item.video_id.clone()) {
+                                        self.lib.collection_items.push(item);
+                                    }
+                                }
+                                self.lib.collection_next_offset = offset + raw_len;
+                                self.lib.collection_has_next = has_more && raw_len > 0;
+                                self.lib.collection_loading = false;
+                                self.lib.collection_load_failed = false;
+                                self.lib.collection_pending_append = false;
+                            } else {
+                                let mut seen = HashSet::with_capacity(items.len());
+                                items.retain(|item| seen.insert(item.video_id.clone()));
+                                self.lib.collection_items = items;
+                                self.lib.collection_next_offset = raw_len;
+                                self.lib.collection_has_next = has_more && raw_len > 0;
+                                self.lib.form.collection_offset = 0;
+                                self.lib.collection_loading = false;
+                                self.lib.collection_load_failed = false;
+                            }
+                        } else if items.is_empty() && offset > 0 {
                             self.lib.form.collection_offset =
                                 offset.saturating_sub(COLLECTION_PAGE_SIZE);
                             self.refresh_collection_items();
@@ -1501,6 +1598,10 @@ impl YtApp {
                             self.lib.collection_has_next = items.len() > COLLECTION_PAGE_SIZE;
                             items.truncate(COLLECTION_PAGE_SIZE);
                             self.lib.collection_items = items;
+                            self.lib.collection_loading = false;
+                            self.lib.collection_load_failed = false;
+                            self.lib.collection_pending_append = false;
+                            self.lib.collection_reconciling = false;
                         }
                     }
                 }
@@ -1508,9 +1609,20 @@ impl YtApp {
                     if epoch == self.lib.profile_epoch {
                         self.lib.collections = collections;
                         if let Route::Library(section) = *self.current_route()
-                            && section.collection_kind().is_some()
+                            && let Some(target_kind) = section.collection_kind()
                         {
-                            self.on_enter_library_section(section);
+                            let still_matches = self.is_infinite_collection_section()
+                                && self.lib.active_collection_id.is_some_and(|cid| {
+                                    self.lib
+                                        .collections
+                                        .iter()
+                                        .any(|c| c.id == cid && c.kind == target_kind)
+                                });
+                            if still_matches {
+                                self.reconcile_collection_items();
+                            } else {
+                                self.on_enter_library_section(section);
+                            }
                         }
                     }
                 }
@@ -1579,6 +1691,13 @@ impl YtApp {
                     if self.lib.history_loading {
                         self.lib.history_loading = false;
                         self.lib.history_load_failed = true;
+                    }
+                    if self.lib.collection_loading {
+                        self.lib.collection_loading = false;
+                        self.lib.collection_reconciling = false;
+                        self.lib.collection_reconcile_buf.clear();
+                        self.lib.collection_reconcile_target = 0;
+                        self.lib.collection_load_failed = true;
                     }
                     self.record_error(e);
                 }
@@ -1745,30 +1864,88 @@ impl YtApp {
         }
     }
 
-    fn refresh_collection_items(&mut self) {
-        if let Some(st) = &self.storage
-            && let Some(collection_id) = self.lib.active_collection_id
-        {
+    fn is_infinite_collection_section(&self) -> bool {
+        matches!(
+            self.current_route(),
+            Route::Library(LibrarySection::WatchLater | LibrarySection::Favorites)
+        )
+    }
+
+    fn send_collection_query(
+        &mut self,
+        collection_id: i64,
+        query: String,
+        offset: usize,
+        append: bool,
+        reconcile: bool,
+    ) {
+        if let Some(st) = &self.storage {
             self.lib.collection_request = self.lib.collection_request.wrapping_add(1);
+            self.lib.collection_loading = true;
+            self.lib.collection_load_failed = false;
+            self.lib.collection_pending_offset = offset;
+            self.lib.collection_pending_append = append;
+            self.lib.collection_reconciling = reconcile;
             st.send(StorageCmd::QueryCollectionItems {
                 epoch: self.lib.profile_epoch,
                 request: self.lib.collection_request,
                 collection_id,
-                query: self.lib.form.collection_search.clone(),
-                offset: self.lib.form.collection_offset,
+                query,
+                offset,
             });
         }
     }
 
+    fn reconcile_collection_items(&mut self) {
+        if let Some(collection_id) = self.lib.active_collection_id {
+            // ponytail: cap reconciliation refetch at 1000 loaded rows; upgrade when virtual paging spans larger collections.
+            self.lib.collection_reconcile_target = self
+                .lib
+                .collection_items
+                .len()
+                .max(COLLECTION_PAGE_SIZE)
+                .min(1000);
+            self.lib.collection_reconcile_buf.clear();
+            let query = self.lib.form.collection_search.clone();
+            self.send_collection_query(collection_id, query, 0, false, true);
+        }
+    }
+
+    fn refresh_collection_items(&mut self) {
+        if let Some(collection_id) = self.lib.active_collection_id {
+            let query = self.lib.form.collection_search.clone();
+            let offset = self.lib.form.collection_offset;
+            self.send_collection_query(collection_id, query, offset, false, false);
+        }
+    }
+
     fn select_collection(&mut self, collection_id: Option<i64>) {
-        if self.lib.active_collection_id != collection_id {
+        let changed = self.lib.active_collection_id != collection_id;
+        if changed {
             self.lib.active_collection_id = collection_id;
             self.lib.collection_items.clear();
             self.lib.collection_has_next = false;
+            self.lib.collection_loading = false;
+            self.lib.collection_load_failed = false;
+            self.lib.collection_next_offset = 0;
+            self.lib.collection_pending_offset = 0;
+            self.lib.collection_pending_append = false;
+            self.lib.collection_reconciling = false;
+            self.lib.collection_reconcile_target = 0;
+            self.lib.collection_reconcile_buf.clear();
             self.lib.form.collection_search.clear();
             self.lib.form.collection_offset = 0;
         }
-        self.refresh_collection_items();
+        if self.is_infinite_collection_section() {
+            if !changed && !self.lib.collection_items.is_empty() {
+                self.reconcile_collection_items();
+            } else if let Some(cid) = collection_id {
+                let query = self.lib.form.collection_search.clone();
+                self.send_collection_query(cid, query, 0, false, false);
+            }
+        } else {
+            self.refresh_collection_items();
+        }
     }
 
     pub(super) fn on_enter_library_section(&mut self, sec: LibrarySection) {
@@ -2096,11 +2273,30 @@ impl YtApp {
                 offset,
             } => {
                 if self.lib.active_collection_id == Some(collection_id) {
-                    self.lib.form.collection_search = query;
-                    self.lib.form.collection_offset = offset;
-                    self.lib.collection_items.clear();
-                    self.lib.collection_has_next = false;
-                    self.refresh_collection_items();
+                    if self.is_infinite_collection_section() {
+                        if offset == 0 || query != self.lib.form.collection_search {
+                            self.lib.form.collection_search = query.clone();
+                            self.lib.form.collection_offset = 0;
+                            self.lib.collection_items.clear();
+                            self.lib.collection_has_next = false;
+                            self.lib.collection_next_offset = 0;
+                            self.lib.collection_reconcile_buf.clear();
+                            self.lib.collection_reconcile_target = 0;
+                            self.send_collection_query(collection_id, query, 0, false, false);
+                        } else if !self.lib.collection_loading
+                            && !self.lib.collection_reconciling
+                            && self.lib.collection_has_next
+                            && !self.lib.collection_load_failed
+                        {
+                            self.send_collection_query(collection_id, query, offset, true, false);
+                        }
+                    } else {
+                        self.lib.form.collection_search = query;
+                        self.lib.form.collection_offset = offset;
+                        self.lib.collection_items.clear();
+                        self.lib.collection_has_next = false;
+                        self.refresh_collection_items();
+                    }
                 }
             }
             UiAction::CreateProfile(name) => {
