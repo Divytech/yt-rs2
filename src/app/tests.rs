@@ -6342,7 +6342,9 @@ fn fp45d7c_play_and_queue_collection_use_complete_collection_when_filtered() {
         &ctx,
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    while app.lib.queue_idx != Some(0) && std::time::Instant::now() < deadline {
+    while *app.current_route() != Route::Watch("favvid00001".into())
+        && std::time::Instant::now() < deadline
+    {
         app.drain_storage_for_test();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
