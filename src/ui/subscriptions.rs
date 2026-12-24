@@ -415,6 +415,7 @@ fn draw_notice_banner(ui: &mut Ui, text: &str, pal: &SubsPalette) {
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_empty_state(
     ui: &mut Ui,
     glyph: SGlyph,
@@ -2577,6 +2578,7 @@ mod tests {
         last.unwrap()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn base_props<'a>(
         global_cfg: &'a GlobalConfig,
         stats: &'a StorageStats,
