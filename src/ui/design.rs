@@ -263,9 +263,7 @@ pub fn subs_grid_metrics(avail_w: f32) -> SubsGridMetrics {
         SUBS_TITLE_SIZE
     };
     let gap = SUBS_GRID_GAP_X;
-    let cols = ((safe_w + gap) / (min_card + gap))
-        .floor()
-        .clamp(1.0, 9.0) as usize;
+    let cols = ((safe_w + gap) / (min_card + gap)).floor().clamp(1.0, 9.0) as usize;
     let card_w = ((safe_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(140.0);
     let thumb_w = (card_w - SUBS_CARD_PAD * 2.0).max(80.0);
     let thumb_h = (thumb_w * 9.0 / 16.0).round();

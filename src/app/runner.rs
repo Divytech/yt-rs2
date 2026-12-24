@@ -9,9 +9,8 @@ use crate::diagnostics;
 use crate::ui::{
     CardViewCtx, LibraryPageProps, NavBarProps, QueuePageProps, SearchPageProps, UiAction,
     WatchPageProps, account_history_page, account_subscriptions_page, audio_mini_player_window,
-    feed_page,
-    fullscreen_watch_page, library_page, mini_player_bar, mini_player_window, nav_bar, search_page,
-    watch_page,
+    feed_page, fullscreen_watch_page, library_page, mini_player_bar, mini_player_window, nav_bar,
+    search_page, watch_page,
 };
 
 use super::library::CardFilter;

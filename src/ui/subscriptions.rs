@@ -329,7 +329,13 @@ fn draw_subs_button(
             paint_glyph(p, glyph, pos2(x + 7.5, rect.center().y), 15.0, fg);
             x += icon_gap;
         }
-        p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, label, font, fg);
+        p.text(
+            pos2(x, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            fg,
+        );
     }
     if enabled && resp.hovered() {
         resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -357,9 +363,7 @@ fn draw_subs_chip(
         Sense::hover()
     };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, design::SUBS_CHIP_H), sense);
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label)
-    });
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label));
     if ui.is_rect_visible(rect) {
         let hov_t = design::timed_bool(
             ui,
@@ -461,13 +465,7 @@ fn draw_empty_state(
     clicked
 }
 
-fn draw_channel_avatar(
-    ui: &Ui,
-    rect: Rect,
-    avatar_url: &str,
-    name: &str,
-    thumbs: &mut ThumbCache,
-) {
+fn draw_channel_avatar(ui: &Ui, rect: Rect, avatar_url: &str, name: &str, thumbs: &mut ThumbCache) {
     if !avatar_url.is_empty()
         && let Some((tex_id, size)) = thumbs.texture(ui, rect, avatar_url)
     {
@@ -681,7 +679,8 @@ fn draw_skeleton_grid(ui: &mut Ui, avail_w: f32, count: usize, pal: &SubsPalette
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = design::SUBS_GRID_GAP_X;
                 for _ in start..end {
-                    let (rect, _) = ui.allocate_exact_size(vec2(m.card_w, m.card_h), Sense::hover());
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(m.card_w, m.card_h), Sense::hover());
                     if !ui.is_rect_visible(rect) {
                         continue;
                     }
@@ -1139,7 +1138,10 @@ pub(super) fn draw_local_subscriptions_section(
 
             let title_rect = Rect::from_min_max(
                 hdr_rect.min,
-                pos2((hdr_rect.right() - 328.0).max(hdr_rect.left() + 120.0), hdr_rect.bottom()),
+                pos2(
+                    (hdr_rect.right() - 328.0).max(hdr_rect.left() + 120.0),
+                    hdr_rect.bottom(),
+                ),
             );
             let mut left_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -1416,7 +1418,12 @@ fn draw_channel_panel(
             ui.set_width(inner_w);
             // Head: Channels + count.
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Channels").size(16.0).strong().color(pal.text));
+                ui.label(
+                    RichText::new("Channels")
+                        .size(16.0)
+                        .strong()
+                        .color(pal.text),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let count_lbl = if filtered_subs.len() == 1 {
                         "1 channel".to_owned()
@@ -1429,10 +1436,8 @@ fn draw_channel_panel(
             ui.add_space(10.0);
 
             // Rounded channel search field (38px high, 19px radius).
-            let (pill, _) = ui.allocate_exact_size(
-                vec2(inner_w, design::SUBS_SEARCH_H),
-                Sense::hover(),
-            );
+            let (pill, _) =
+                ui.allocate_exact_size(vec2(inner_w, design::SUBS_SEARCH_H), Sense::hover());
             let edit_id = ui.make_persistent_id("fp45d7b-sub-channel-search");
             let focused = ui.ctx().memory(|m| m.has_focus(edit_id));
             let p = ui.painter();
@@ -1586,8 +1591,7 @@ fn draw_channel_panel(
 
             // All channels button.
             let all_selected = form.sub_channel_filter.is_none();
-            let (all_rect, all_resp) =
-                ui.allocate_exact_size(vec2(inner_w, 38.0), Sense::click());
+            let (all_rect, all_resp) = ui.allocate_exact_size(vec2(inner_w, 38.0), Sense::click());
             all_resp.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Button, true, all_selected, "All channels")
             });
@@ -1617,14 +1621,22 @@ fn draw_channel_panel(
                 SGlyph::GridAll,
                 pos2(all_rect.left() + 18.0, all_rect.center().y),
                 15.0,
-                if all_selected { pal.chip_sel_fg } else { pal.icon_fg },
+                if all_selected {
+                    pal.chip_sel_fg
+                } else {
+                    pal.icon_fg
+                },
             );
             ui.painter().text(
                 pos2(all_rect.left() + 34.0, all_rect.center().y),
                 Align2::LEFT_CENTER,
                 "All channels",
                 FontId::proportional(13.0),
-                if all_selected { pal.chip_sel_fg } else { pal.text },
+                if all_selected {
+                    pal.chip_sel_fg
+                } else {
+                    pal.text
+                },
             );
             if all_resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1636,8 +1648,8 @@ fn draw_channel_panel(
 
             // Channel list.
             let chrome_reserve = 260.0;
-            let list_cap = list_max_h
-                .unwrap_or_else(|| (max_frame_h - chrome_reserve).clamp(160.0, 570.0));
+            let list_cap =
+                list_max_h.unwrap_or_else(|| (max_frame_h - chrome_reserve).clamp(160.0, 570.0));
             if filtered_subs.is_empty() {
                 let (er, _) = ui.allocate_exact_size(vec2(inner_w, 86.0), Sense::hover());
                 let title = "No channels";
@@ -1671,8 +1683,8 @@ fn draw_channel_panel(
                         |ui, range| {
                             ui.spacing_mut().item_spacing.y = 4.0;
                             for sub in &filtered_subs[range] {
-                                let selected =
-                                    form.sub_channel_filter.as_deref() == Some(sub.channel_id.as_str());
+                                let selected = form.sub_channel_filter.as_deref()
+                                    == Some(sub.channel_id.as_str());
                                 let menu_open = state
                                     .open_menu
                                     .as_ref()
@@ -1728,7 +1740,8 @@ fn draw_channel_panel(
                                 } else {
                                     pal.row_hover.gamma_multiply(row_hov)
                                 };
-                                ui.painter().rect_filled(row_rect, CornerRadius::same(9), bg);
+                                ui.painter()
+                                    .rect_filled(row_rect, CornerRadius::same(9), bg);
                                 if selected {
                                     ui.painter().rect_stroke(
                                         row_rect,
@@ -1742,10 +1755,7 @@ fn draw_channel_panel(
                                         row_rect.left() + 6.0 + design::SUBS_CHANNEL_AVATAR * 0.5,
                                         row_rect.center().y,
                                     ),
-                                    vec2(
-                                        design::SUBS_CHANNEL_AVATAR,
-                                        design::SUBS_CHANNEL_AVATAR,
-                                    ),
+                                    vec2(design::SUBS_CHANNEL_AVATAR, design::SUBS_CHANNEL_AVATAR),
                                 );
                                 draw_channel_avatar(
                                     ui,
@@ -1850,7 +1860,8 @@ fn draw_channel_panel(
             // Footer divider + Export CSV button.
             ui.add_space(10.0);
             let (div, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
-            ui.painter().rect_filled(div, CornerRadius::ZERO, pal.divider);
+            ui.painter()
+                .rect_filled(div, CornerRadius::ZERO, pal.divider);
             ui.add_space(10.0);
             if draw_subs_button(
                 ui,
@@ -1889,8 +1900,8 @@ fn draw_uploads_column(
     pal: &SubsPalette,
     acts: &mut Vec<UiAction>,
 ) {
-    let heading = selected_channel_name
-        .map_or_else(|| "Uploads".to_owned(), |n| format!("{n} uploads"));
+    let heading =
+        selected_channel_name.map_or_else(|| "Uploads".to_owned(), |n| format!("{n} uploads"));
     let count_lbl = if feed_items.len() == 1 {
         "1 video".to_owned()
     } else {
@@ -2023,16 +2034,7 @@ fn draw_uploads_column(
                 ui.spacing_mut().item_spacing.x = design::SUBS_GRID_GAP_X;
                 for item in &feed_items[start_i..end_i] {
                     let card = build_card(item);
-                    draw_subs_video_card(
-                        ui,
-                        &card,
-                        LOCAL_MENU_SRC,
-                        m,
-                        card_ctx,
-                        thumbs,
-                        pal,
-                        acts,
-                    );
+                    draw_subs_video_card(ui, &card, LOCAL_MENU_SRC, m, card_ctx, thumbs, pal, acts);
                 }
             });
             ui.allocate_exact_size(vec2(grid_w, design::SUBS_GRID_GAP_Y), Sense::hover());
@@ -2183,7 +2185,13 @@ fn draw_menu_item(
             Color32::from_white_alpha((24.0 * hov).round() as u8),
         );
     }
-    paint_glyph(ui.painter(), glyph, pos2(rect.left() + 18.0, rect.center().y), 16.0, fg);
+    paint_glyph(
+        ui.painter(),
+        glyph,
+        pos2(rect.left() + 18.0, rect.center().y),
+        16.0,
+        fg,
+    );
     ui.painter().text(
         pos2(rect.left() + 36.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -2889,7 +2897,10 @@ mod tests {
         );
         out.textures_delta.clear();
         let texts = collect_texts(&out);
-        assert!(texts.iter().any(|t| t == "Uploads"), "expected 'Uploads' heading");
+        assert!(
+            texts.iter().any(|t| t == "Uploads"),
+            "expected 'Uploads' heading"
+        );
         assert!(
             !texts.iter().any(|t| t.contains("Cached uploads")),
             "must rename 'Cached uploads' to 'Uploads'"
@@ -2911,7 +2922,9 @@ mod tests {
             );
         });
         assert!(
-            !acts.iter().any(|a| matches!(a, UiAction::RefreshSubscriptions)),
+            !acts
+                .iter()
+                .any(|a| matches!(a, UiAction::RefreshSubscriptions)),
             "refresh must stay disabled in private mode"
         );
 

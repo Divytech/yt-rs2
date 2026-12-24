@@ -5840,7 +5840,12 @@ fn fp45d7b_local_subs_add_query_and_unsubscribe_clears_selected_filter() {
             .iter()
             .all(|s| s.channel_id != ch_alpha)
     );
-    assert!(app.lib.subscriptions.iter().any(|s| s.channel_id == ch_beta));
+    assert!(
+        app.lib
+            .subscriptions
+            .iter()
+            .any(|s| s.channel_id == ch_beta)
+    );
     app.flush_and_shutdown_storage();
 }
 
@@ -5857,17 +5862,19 @@ fn fp45d7b_refresh_subscriptions_respects_private_empty_and_in_flight_gates() {
     assert!(!app.lib.sub_refreshing);
 
     // Private mode blocks refresh even with subscriptions present.
-    app.lib.subscriptions.push(crate::storage::LocalSubscription {
-        channel_id: "UC0123456789012345678901".into(),
-        channel_name: "Test Channel".into(),
-        avatar_url: String::new(),
-        handle: String::new(),
-        group_name: String::new(),
-        subscribed_at: 1_766_577_600,
-        last_checked_at: 0,
-        latest_video_id: None,
-        latest_title: None,
-    });
+    app.lib
+        .subscriptions
+        .push(crate::storage::LocalSubscription {
+            channel_id: "UC0123456789012345678901".into(),
+            channel_name: "Test Channel".into(),
+            avatar_url: String::new(),
+            handle: String::new(),
+            group_name: String::new(),
+            subscribed_at: 1_766_577_600,
+            last_checked_at: 0,
+            latest_video_id: None,
+            latest_title: None,
+        });
     app.lib.private_mode = true;
     app.apply_actions(vec![UiAction::RefreshSubscriptions], &ctx);
     assert!(!app.lib.sub_refreshing);

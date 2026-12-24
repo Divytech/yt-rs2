@@ -1117,7 +1117,12 @@ pub(super) fn card_open_morph_action(
     }
 }
 
-pub(super) fn paint_card_avatar(ui: &mut Ui, rect: Rect, card: &VideoCard, thumbs: Option<&mut ThumbCache>) {
+pub(super) fn paint_card_avatar(
+    ui: &mut Ui,
+    rect: Rect,
+    card: &VideoCard,
+    thumbs: Option<&mut ThumbCache>,
+) {
     if !card.channel_avatar.is_empty()
         && let Some(cache) = thumbs
         && let Some((tex_id, size)) = cache.texture(ui, rect, &card.channel_avatar)
