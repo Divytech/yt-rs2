@@ -2369,6 +2369,7 @@ mod tests {
     #[test]
     fn local_history_ui_has_no_pagination_buttons_and_triggers_auto_load_near_bottom() {
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         design::install(&ctx, crate::storage::global::Scheme::Black, true);
         let cfg = GlobalConfig::default();
         let stats = StorageStats::default();
@@ -2455,7 +2456,7 @@ mod tests {
             .unwrap();
         let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
         let mut acts = Vec::new();
-        let out = ctx.run_ui(
+        let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 2200.0))),
                 ..Default::default()
@@ -2465,6 +2466,7 @@ mod tests {
                 drain_pending_local_history_action(ui.ctx(), &mut acts);
             },
         );
+        out.textures_delta.clear();
         let mut labels = Vec::new();
         if let Some(u) = &out.platform_output.accesskit_update {
             for (_, n) in &u.nodes {
@@ -2490,6 +2492,7 @@ mod tests {
     #[test]
     fn account_history_keeps_signed_out_gate_and_omits_local_controls() {
         let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         design::install(&ctx, crate::storage::global::Scheme::Dark, true);
         let watched = HashSet::new();
         let card_ctx = CardViewCtx {
@@ -2505,7 +2508,7 @@ mod tests {
             .unwrap();
         let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
         let mut acts = Vec::new();
-        let out = ctx.run_ui(
+        let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))),
                 ..Default::default()
@@ -2530,6 +2533,7 @@ mod tests {
                 );
             },
         );
+        out.textures_delta.clear();
         let has_signin = out
             .platform_output
             .accesskit_update
@@ -2570,7 +2574,7 @@ mod tests {
             signed_in: true,
             remote_playlist_id: None,
         };
-        let out2 = ctx.run_ui(
+        let mut out2 = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))),
                 ..Default::default()
@@ -2595,6 +2599,7 @@ mod tests {
                 );
             },
         );
+        out2.textures_delta.clear();
         let has_video = out2
             .platform_output
             .accesskit_update
