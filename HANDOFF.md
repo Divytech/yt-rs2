@@ -1034,3 +1034,23 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 **VERDICT: PASS** (local Windows gates, `--version` smoke, staged release EXE, and user manual Windows verification passed).
 
 
+
+## FP4.5D.7C handoff — Favorites and Watch Later Redesign (2026-12-24)
+- **Base HEAD (`Divytech/yt-rs2`, `main`):** `5253ce047ce4e9edcfcb5721a89d2b47ab393371` (CI run `51595878186` `success`, `316` baseline tests).
+- **Final verified code commit:** `1046c6d0972bf43937acbb7f58fa7e81f09ce218` (zero dependency or schema changes).
+- **Changed files (14):** `src/ui/design.rs`, `src/ui/components.rs`, `src/ui/collections.rs` (new), `src/ui/mod.rs`, `src/ui/pages.rs`, `src/ui/library_views.rs`, `src/ui/helpers.rs`, `src/ui/history.rs` (test fixture), `src/ui/subscriptions.rs` (test fixture), `src/app/library.rs`, `src/app/discovery.rs`, `src/app/state.rs`, `src/app/runner.rs`, `src/app/tests.rs`.
+- **What changed:**
+  - Redesigned **Favorites** (`LibrarySection::Favorites`) and **Local Watch Later** (`LibrarySection::WatchLater`) with responsive thumbnails & duration badges, rounded search field, `Play all` / `Add to queue` / `Export CSV`, drag-and-drop handle **without visible row numbers** (internal positions preserved), `RGBA(8,8,8,240)` r11 `•••` / right-click menus, radio-list copy/move dialog, and infinite scrolling with in-place reconciliation (Playlists `Previous`/`Next` untouched).
+  - Redesigned **Google account Watch Later** (`BrowseTab::WatchLater`) with signed-out gate, backend-supplied chips/links, responsive rows without local controls/row numbers/drag handles, `account-watch-later` `RGBA(8,8,8,240)` r11 menu, and guarded infinite scroll (`420px` threshold, single in-flight, `failed_continuation` latch).
+- **Windows GitHub CI (`51604964057`, `https://github.com/Divytech/yt-rs2/actions/runs/51604964057`):** **PASS**
+  - `Dependency & License Policy Audit` (`159502721779`): `success`
+  - `Build, Lint & Test (Windows x64)` (`159502722261`): `success` (`fmt`, locked `check`, locked `clippy -D warnings`, **`322 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** in `19.00s`, release build `4m 35s`, smoke `yt-rs 0.1.0 (alpha, commit 1046c6d0972b, release, x86_64-pc-windows-msvc)`, artifact `yt-rs-windows-x64-ci-unsigned.zip` ID `17775124681`, `7,575,461` bytes, SHA-256 `c7dea74c91a9738989dea77ee5a63a3fdb8e9c039148e85a2da69e550cd0cc1a`)
+- **Manual Windows verification checklist (PENDING):**
+  - Open **Favorites** & **Local watch later**: verify no visible row numbers (drag handle only), no `Previous`/`Next`/`Load More`, responsive sizing at wide/mid/narrow widths, rounded search + clear.
+  - Verify `Play all`, `Add to queue` (complete collection even when filtered), clicking a row (plays from clicked video onward), and `Export CSV`.
+  - Verify drag-and-drop reorder persists, `•••`/right-click `Move up`/`Move down`/`Copy to collection…`/`Move to collection…`/`Remove` reconcile cleanly without blank flicker.
+  - Open **Watch Later** (account): verify signed-out gate when signed out, real rows + `420px` infinite scroll when signed in, no local controls/drag handles/row numbers, and complete separation from Local watch later.
+  - Confirm **Playlists** still retains its existing `Previous`/`Next` pagination.
+- **Unresolved / left open:** `WIN-FP4.5D6-001` (Add to playlist), signed-in watch history synchronization, and missing Google account subscription-status indicator. Stopped after FP4.5D.7C.
+
+**VERDICT: PASS** (Windows CI run `51604964057` green with `322/322` tests and release artifact; manual Windows verification **PENDING**).
