@@ -15,7 +15,7 @@ use crate::storage::{
 use crate::thumbs::ThumbCache;
 
 use super::components::{CardViewCtx, video_context_menu};
-use super::helpers::{LibraryFormState, LibrarySection, UiAction, fmt_time};
+use super::helpers::{LibraryFormState, LibrarySection, UiAction};
 
 pub struct LibraryPageProps<'a> {
     pub section: LibrarySection,

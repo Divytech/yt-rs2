@@ -858,7 +858,11 @@ pub(super) fn draw_local_history_section(
                 } else {
                     360.0_f32.min((col_w - 170.0).max(180.0))
                 };
-                let draw_search = |ui: &mut Ui, w: f32, acts: &mut Vec<UiAction>| {
+                let draw_search = |ui: &mut Ui,
+                                   w: f32,
+                                   form: &mut LibraryFormState,
+                                   state: &mut LocalHistoryUiState,
+                                   acts: &mut Vec<UiAction>| {
                     let (pill, _) = ui
                         .allocate_exact_size(vec2(w, design::SEARCH_INPUT_HEIGHT), Sense::hover());
                     let edit_id = ui.make_persistent_id("fp45d7a-history-search");
@@ -970,12 +974,12 @@ pub(super) fn draw_local_history_section(
                 };
 
                 if compact_bar {
-                    draw_search(ui, search_w, acts);
+                    draw_search(ui, search_w, form, &mut state, acts);
                     ui.add_space(8.0);
                     draw_manage(ui, &mut state);
                 } else {
                     ui.horizontal(|ui| {
-                        draw_search(ui, search_w, acts);
+                        draw_search(ui, search_w, form, &mut state, acts);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             draw_manage(ui, &mut state);
                         });
@@ -2567,6 +2571,7 @@ mod tests {
             duration: "10:35".into(),
             ..Default::default()
         };
+        let cards = vec![card];
         let card_ctx_in = CardViewCtx {
             playlists: &[],
             watched_ids: &watched,
@@ -2585,7 +2590,7 @@ mod tests {
                     false,
                     None,
                     false,
-                    &[card],
+                    &cards,
                     &[],
                     None,
                     false,
