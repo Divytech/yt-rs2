@@ -835,6 +835,9 @@ impl YtApp {
                 self.loading_list = false;
                 self.lib.offline_notice = None;
                 self.on_enter_library_section(sec);
+                if sec == crate::ui::LibrarySection::Subscriptions {
+                    self.trigger_local_subs_auto_refresh(ctx);
+                }
             }
         }
     }
@@ -2719,11 +2722,16 @@ impl YtApp {
                     epoch,
                     profile_epoch,
                     channel_id,
+                    avatar_url,
                     items,
                 } => {
                     if epoch == self.account_epoch && profile_epoch == self.lib.profile_epoch {
                         match items {
-                            Ok(cards) => self.save_sub_channel_feed(&channel_id, &cards),
+                            Ok(cards) => self.save_sub_channel_feed(
+                                &channel_id,
+                                avatar_url.as_deref(),
+                                &cards,
+                            ),
                             Err(_) => self.mark_sub_channel_checked(&channel_id),
                         }
                     }

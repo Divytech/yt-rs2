@@ -1240,7 +1240,7 @@ impl YtApp {
         }
     }
 
-    pub(super) fn toggle_subscribe_current(&mut self) {
+    pub(super) fn toggle_subscribe_current(&mut self, ctx: &egui::Context) {
         let Some(w) = &self.watch else {
             return;
         };
@@ -1263,7 +1263,7 @@ impl YtApp {
                     epoch,
                     profile_id,
                     sub: LocalSubscription {
-                        channel_id: cid,
+                        channel_id: cid.clone(),
                         channel_name: w.details.channel.clone(),
                         avatar_url: w.details.channel_avatar.clone(),
                         handle: String::new(),
@@ -1275,6 +1275,9 @@ impl YtApp {
                     },
                 });
                 self.lib.current_flags.subscribed_channel = true;
+                if !self.lib.private_mode {
+                    self.backend.fetch_local_subscription_channel(epoch, cid, ctx);
+                }
             }
         }
     }
@@ -1338,6 +1341,9 @@ impl YtApp {
                             }
                             if let Route::Library(section) = *self.current_route() {
                                 self.on_enter_library_section(section);
+                                if section == LibrarySection::Subscriptions {
+                                    self.trigger_local_subs_auto_refresh(ctx);
+                                }
                             } else if matches!(
                                 self.current_route(),
                                 Route::Feed(_) | Route::Search(_) | Route::Remote(_, _)
@@ -1579,15 +1585,38 @@ impl YtApp {
         }
     }
 
+    pub(super) fn trigger_local_subs_auto_refresh(&mut self, ctx: &egui::Context) {
+        if self.lib.private_mode
+            || !self.lib.snapshot_ready
+            || self.lib.subscriptions.is_empty()
+            || self.lib.sub_refreshing
+        {
+            return;
+        }
+        let mut channels: Vec<_> = self.lib.subscriptions.iter().collect();
+        channels.sort_unstable_by_key(|s| (s.last_checked_at, &s.channel_id));
+        let ids = channels
+            .into_iter()
+            .take(50)
+            .map(|s| s.channel_id.clone())
+            .collect();
+        self.lib.sub_refreshing = true;
+        self.backend
+            .refresh_local_subscriptions(self.lib.profile_epoch, ids, ctx);
+    }
+
     pub(super) fn save_sub_channel_feed(
         &mut self,
         channel_id: &str,
+        avatar_url: Option<&str>,
         cards: &[crate::api::VideoCard],
     ) {
         if self.lib.private_mode {
             return;
         }
         let now = crate::storage::schema::now_unix().max(1);
+        let clean_av = avatar_url.map(str::trim).filter(|u| !u.is_empty());
+        let mut known_name = String::new();
         if let Some(sub) = self
             .lib
             .subscriptions
@@ -1595,19 +1624,38 @@ impl YtApp {
             .find(|s| s.channel_id == channel_id)
         {
             sub.last_checked_at = now;
+            if let Some(av) = clean_av {
+                sub.avatar_url = av.to_owned();
+            }
+            known_name = sub.channel_name.clone();
         }
         let items: Vec<SubFeedItem> = cards
             .iter()
             .take(15)
-            .map(|c| SubFeedItem {
-                video_id: c.id.clone(),
-                channel_id: channel_id.to_owned(),
-                title: c.title.clone(),
-                channel_name: c.channel.clone(),
-                meta: c.meta.clone(),
-                duration: c.duration.clone(),
-                thumb_url: c.thumbnail_url.clone(),
-                discovered_at: now,
+            .map(|c| {
+                // On a channel Videos tab, lockupViewModel omits ownerText so row_text(0)
+                // (views · age) lands in `c.channel` with `c.meta` empty.
+                let (channel_name, meta) = if !known_name.is_empty() {
+                    let meta =
+                        if c.meta.is_empty() && !c.channel.is_empty() && c.channel != known_name {
+                            c.channel.clone()
+                        } else {
+                            c.meta.clone()
+                        };
+                    (known_name.clone(), meta)
+                } else {
+                    (c.channel.clone(), c.meta.clone())
+                };
+                SubFeedItem {
+                    video_id: c.id.clone(),
+                    channel_id: channel_id.to_owned(),
+                    title: c.title.clone(),
+                    channel_name,
+                    meta,
+                    duration: c.duration.clone(),
+                    thumb_url: c.thumbnail_url.clone(),
+                    discovered_at: now,
+                }
             })
             .collect();
         if let Some(st) = &self.storage {
@@ -1615,6 +1663,7 @@ impl YtApp {
                 epoch: self.lib.profile_epoch,
                 profile_id: self.lib.active_profile_id,
                 channel_id: channel_id.to_owned(),
+                avatar_url: clean_av.map(str::to_owned),
                 items,
                 quiet: self.lib.sub_refreshing,
             });
@@ -1790,7 +1839,7 @@ impl YtApp {
                 });
             }
             UiAction::SwitchProfile(target) => self.switch_profile(target),
-            UiAction::ToggleSubscribeCurrent => self.toggle_subscribe_current(),
+            UiAction::ToggleSubscribeCurrent => self.toggle_subscribe_current(ctx),
             UiAction::ToggleWatchLaterCurrent => {
                 if let Some(w) = self.watch.clone() {
                     let thumb = format!(
@@ -1922,7 +1971,7 @@ impl YtApp {
                         epoch: ep,
                         profile_id: pid,
                         sub: LocalSubscription {
-                            channel_id,
+                            channel_id: channel_id.clone(),
                             channel_name,
                             avatar_url: String::new(),
                             handle: String::new(),
@@ -1933,6 +1982,10 @@ impl YtApp {
                             latest_title: None,
                         },
                     });
+                    if !self.lib.private_mode {
+                        self.backend
+                            .fetch_local_subscription_channel(ep, channel_id, ctx);
+                    }
                 }
             }
             UiAction::UnsubscribeChannel(channel_id) => {
@@ -1952,22 +2005,7 @@ impl YtApp {
                 self.lib.form.sub_sort = sort;
                 self.refresh_subscriptions();
             }
-            UiAction::RefreshSubscriptions => {
-                if !self.lib.private_mode
-                    && !self.lib.subscriptions.is_empty()
-                    && !self.lib.sub_refreshing
-                {
-                    let mut channels: Vec<_> = self.lib.subscriptions.iter().collect();
-                    channels.sort_unstable_by_key(|s| (s.last_checked_at, &s.channel_id));
-                    let ids = channels
-                        .into_iter()
-                        .take(50)
-                        .map(|s| s.channel_id.clone())
-                        .collect();
-                    self.lib.sub_refreshing = true;
-                    self.backend.refresh_local_subscriptions(ep, ids, ctx);
-                }
-            }
+            UiAction::RefreshSubscriptions => self.trigger_local_subs_auto_refresh(ctx),
             UiAction::SelectCollection(cid) => self.select_collection(Some(cid)),
             UiAction::CreatePlaylist(name) => {
                 if let Some(st) = &self.storage {

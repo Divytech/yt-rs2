@@ -136,6 +136,7 @@ pub enum BgMessage {
         epoch: u64,
         profile_epoch: u64,
         channel_id: String,
+        avatar_url: Option<String>,
         items: Result<Vec<VideoCard>, AppError>,
     },
     SubscriptionRefreshFinished(u64),
@@ -897,18 +898,23 @@ impl Backend {
                 let api_c = Arc::clone(&api);
                 set.spawn(async move {
                     let _permit = sem_c.acquire_owned().await.ok()?;
-                    let items = api_c.fetch_channel_videos(&cid).await;
-                    Some((cid, items))
+                    let res = api_c.fetch_channel_feed(&cid).await;
+                    Some((cid, res))
                 });
             }
             while let Some(joined) = set.join_next().await {
-                if let Ok(Some((channel_id, items))) = joined
+                if let Ok(Some((channel_id, res))) = joined
                     && api.epoch() == epoch
                 {
+                    let (avatar_url, items) = match res {
+                        Ok((cards, av)) => (av, Ok(cards)),
+                        Err(e) => (None, Err(e)),
+                    };
                     let _ = tx.send(BgMessage::SubChannelRefreshed {
                         epoch,
                         profile_epoch,
                         channel_id,
+                        avatar_url,
                         items,
                     });
                     ctx.request_repaint();
@@ -919,6 +925,37 @@ impl Backend {
         });
         let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         replace_slot(&mut slots.subs, h);
+    }
+
+    /// Immediately fetches a single newly subscribed channel's feed and avatar
+    /// without interrupting an active bulk refresh.
+    pub fn fetch_local_subscription_channel(
+        &self,
+        profile_epoch: u64,
+        channel_id: String,
+        ctx: &egui::Context,
+    ) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let _ = self.rt.spawn(async move {
+            let res = api.fetch_channel_feed(&channel_id).await;
+            if api.epoch() == epoch {
+                let (avatar_url, items) = match res {
+                    Ok((cards, av)) => (av, Ok(cards)),
+                    Err(e) => (None, Err(e)),
+                };
+                let _ = tx.send(BgMessage::SubChannelRefreshed {
+                    epoch,
+                    profile_epoch,
+                    channel_id,
+                    avatar_url,
+                    items,
+                });
+                ctx.request_repaint();
+            }
+        });
     }
 
     pub fn recover_streams(&self, gen_id: u64, video_id: String, ctx: &egui::Context) {

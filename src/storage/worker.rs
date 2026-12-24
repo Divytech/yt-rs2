@@ -122,6 +122,7 @@ pub enum StorageCmd {
         epoch: u64,
         profile_id: i64,
         channel_id: String,
+        avatar_url: Option<String>,
         items: Vec<SubFeedItem>,
         quiet: bool,
     },
@@ -914,11 +915,17 @@ fn run_loop(
                 epoch,
                 profile_id,
                 channel_id,
+                avatar_url,
                 items,
                 quiet,
             } => {
-                let res =
-                    repo_library::upsert_subscription_feed(lib, profile_id, &channel_id, &items);
+                let res = repo_library::upsert_subscription_feed(
+                    lib,
+                    profile_id,
+                    &channel_id,
+                    avatar_url.as_deref(),
+                    &items,
+                );
                 if let Err(e) = res {
                     let _ = tx.send(StorageEvent::Error(e));
                     wake();

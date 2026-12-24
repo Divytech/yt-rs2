@@ -2850,6 +2850,7 @@ fn sub_refresh_marks_failed_channels_and_rotates_past_50_with_request_guards() {
             epoch: acct_ep,
             profile_epoch: ep,
             channel_id: format!("UC{:022}", i),
+            avatar_url: None,
             items: Err(crate::error::AppError::Network("404 channel".into())),
         });
     }
@@ -5885,6 +5886,120 @@ fn fp45d7b_refresh_subscriptions_respects_private_empty_and_in_flight_gates() {
     app.lib.sub_refreshing = true;
     app.apply_actions(vec![UiAction::RefreshSubscriptions], &ctx);
     assert!(app.lib.sub_refreshing);
+}
+
+#[test]
+fn local_subs_save_feed_persists_avatar_and_repairs_channel_name() {
+    let dir = TestStorageDir::new("local-subs-avatar-repair");
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+
+    let cid = "UCcccccccccccccccccccccc".to_string();
+    let sub = crate::storage::LocalSubscription {
+        channel_id: cid.clone(),
+        channel_name: "Test Channel".into(),
+        avatar_url: String::new(),
+        handle: String::new(),
+        group_name: String::new(),
+        subscribed_at: 1_766_577_600,
+        last_checked_at: 0,
+        latest_video_id: None,
+        latest_title: None,
+    };
+    app.storage
+        .as_ref()
+        .expect("storage")
+        .send(crate::storage::StorageCmd::Subscribe {
+            epoch: app.lib.profile_epoch,
+            profile_id: app.lib.active_profile_id,
+            sub,
+        });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while app.lib.subscriptions.iter().all(|s| s.channel_id != cid)
+        && std::time::Instant::now() < deadline
+    {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.lib.subscriptions.iter().any(|s| s.channel_id == cid));
+
+    // When not batch-refreshing, saving a single channel's feed must persist avatar_url,
+    // repair missing ownerText into (channel_name, meta), and refresh sub_feed immediately.
+    let avatar = "https://yt3.googleusercontent.com/ch.jpg";
+    let card = VideoCard {
+        id: "vid00000001".into(),
+        title: "Ep 1".into(),
+        channel: "10K views · 59 minutes ago".into(),
+        meta: String::new(),
+        duration: "38:29".into(),
+        ..Default::default()
+    };
+    app.lib.sub_refreshing = false;
+    app.save_sub_channel_feed(&cid, Some(avatar), &[card]);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while app.lib.sub_feed.iter().all(|i| i.video_id != "vid00000001")
+        && std::time::Instant::now() < deadline
+    {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let stored_sub = app
+        .lib
+        .subscriptions
+        .iter()
+        .find(|s| s.channel_id == cid)
+        .expect("stored sub");
+    assert_eq!(stored_sub.avatar_url, avatar);
+
+    let stored_item = app
+        .lib
+        .sub_feed
+        .iter()
+        .find(|i| i.video_id == "vid00000001")
+        .expect("stored feed item");
+    assert_eq!(stored_item.channel_name, "Test Channel");
+    assert_eq!(stored_item.meta, "10K views · 59 minutes ago");
+
+    // A follow-up feed save with no avatar URL must preserve the stored avatar in SQLite.
+    let card2 = VideoCard {
+        id: "vid00000002".into(),
+        title: "Ep 2".into(),
+        channel: "Test Channel".into(),
+        meta: "5K views · 1 hour ago".into(),
+        duration: "12:34".into(),
+        ..Default::default()
+    };
+    app.save_sub_channel_feed(&cid, None, &[card2]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while app.lib.sub_feed.iter().all(|i| i.video_id != "vid00000002")
+        && std::time::Instant::now() < deadline
+    {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let sub_after = app
+        .lib
+        .subscriptions
+        .iter()
+        .find(|s| s.channel_id == cid)
+        .expect("sub after empty avatar update");
+    assert_eq!(sub_after.avatar_url, avatar);
+
+    // Auto-refresh respects private mode and snapshot-ready guards.
+    app.lib.sub_refreshing = false;
+    app.lib.private_mode = true;
+    app.trigger_local_subs_auto_refresh(&ctx);
+    assert!(!app.lib.sub_refreshing);
+
+    app.lib.private_mode = false;
+    app.lib.snapshot_ready = false;
+    app.trigger_local_subs_auto_refresh(&ctx);
+    assert!(!app.lib.sub_refreshing);
+
+    app.flush_and_shutdown_storage();
 }
 
 #[cfg(test)]

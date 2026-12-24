@@ -148,7 +148,6 @@ enum SGlyph {
     Close,
     Dots,
     Plus,
-    Refresh,
     Download,
     GridAll,
     User,
@@ -178,17 +177,6 @@ fn paint_glyph(p: &egui::Painter, glyph: SGlyph, c: Pos2, sz: f32, col: Color32)
         SGlyph::Plus => {
             p.line_segment([pt(9.0, 3.0), pt(9.0, 15.0)], st);
             p.line_segment([pt(3.0, 9.0), pt(15.0, 9.0)], st);
-        }
-        SGlyph::Refresh => {
-            let pts: Vec<Pos2> = (0..=14)
-                .map(|i| {
-                    let a = -0.35 + (i as f32 / 14.0) * (std::f32::consts::TAU * 0.78);
-                    pt(9.0 + a.cos() * 5.6, 9.0 + a.sin() * 5.6)
-                })
-                .collect();
-            p.add(egui::Shape::line(pts, st));
-            p.line_segment([pt(14.8, 2.8), pt(14.8, 7.0)], st);
-            p.line_segment([pt(10.6, 7.0), pt(14.8, 7.0)], st);
         }
         SGlyph::Download => {
             p.line_segment([pt(9.0, 2.5), pt(9.0, 11.4)], st);
@@ -1067,7 +1055,7 @@ pub(super) fn draw_local_subscriptions_section(
         let ui = &mut col_ui;
         ui.set_width(col_w);
 
-        // Header row: title/subtitle + Refresh feeds & Add channel buttons.
+        // Header row: title/subtitle + Add channel button.
         let compact_header = col_w < 640.0;
         if compact_header {
             ui.label(
@@ -1091,7 +1079,7 @@ pub(super) fn draw_local_subscriptions_section(
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                draw_header_actions(ui, props, now, &mut state, &pal, acts);
+                draw_header_actions(ui, now, &mut state, &pal);
             });
         } else {
             let hdr_h = 54.0;
@@ -1099,13 +1087,12 @@ pub(super) fn draw_local_subscriptions_section(
             let mut right_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(Rect::from_min_max(
-                        pos2(hdr_rect.right() - 320.0, hdr_rect.top()),
+                        pos2(hdr_rect.right() - 180.0, hdr_rect.top()),
                         hdr_rect.max,
                     ))
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
-            right_ui.spacing_mut().item_spacing.x = 8.0;
-            let add_clicked = draw_subs_button(
+            if draw_subs_button(
                 &mut right_ui,
                 "local-subs-add-ch",
                 "Add channel",
@@ -1116,37 +1103,15 @@ pub(super) fn draw_local_subscriptions_section(
                 None,
                 &pal,
             )
-            .clicked();
-            let refresh_enabled =
-                !props.private_mode && !props.sub_refreshing && !props.subscriptions.is_empty();
-            let refresh_label = if props.sub_refreshing {
-                "Refreshing…"
-            } else {
-                "Refresh feeds"
-            };
-            let refresh_clicked = draw_subs_button(
-                &mut right_ui,
-                "local-subs-refresh",
-                refresh_label,
-                SGlyph::Refresh,
-                false,
-                false,
-                refresh_enabled,
-                None,
-                &pal,
-            )
-            .clicked();
-            if add_clicked {
+            .clicked()
+            {
                 open_add_channel_dialog(&mut state, form, now);
-            }
-            if refresh_clicked {
-                acts.push(UiAction::RefreshSubscriptions);
             }
 
             let title_rect = Rect::from_min_max(
                 hdr_rect.min,
                 pos2(
-                    (hdr_rect.right() - 328.0).max(hdr_rect.left() + 120.0),
+                    (hdr_rect.right() - 188.0).max(hdr_rect.left() + 120.0),
                     hdr_rect.bottom(),
                 ),
             );
@@ -1193,11 +1158,15 @@ pub(super) fn draw_local_subscriptions_section(
             .iter()
             .filter(|s| form.sub_group_filter.is_empty() || s.group_name == form.sub_group_filter)
             .collect();
-        let avatar_by_channel: HashMap<&str, &str> = props
+        let sub_by_channel: HashMap<&str, (&str, &str)> = props
             .subscriptions
             .iter()
-            .filter(|s| !s.avatar_url.is_empty())
-            .map(|s| (s.channel_id.as_str(), s.avatar_url.as_str()))
+            .map(|s| {
+                (
+                    s.channel_id.as_str(),
+                    (s.channel_name.as_str(), s.avatar_url.as_str()),
+                )
+            })
             .collect();
         let selected_channel_name = form.sub_channel_filter.as_deref().and_then(|cid| {
             props
@@ -1258,8 +1227,9 @@ pub(super) fn draw_local_subscriptions_section(
                         w,
                         selected_channel_name,
                         props.subscriptions.is_empty(),
+                        props.sub_refreshing,
                         &feed_items,
-                        &avatar_by_channel,
+                        &sub_by_channel,
                         form,
                         card_ctx,
                         thumbs,
@@ -1306,8 +1276,9 @@ pub(super) fn draw_local_subscriptions_section(
                 right_rect.width().max(180.0),
                 selected_channel_name,
                 props.subscriptions.is_empty(),
+                props.sub_refreshing,
                 &feed_items,
-                &avatar_by_channel,
+                &sub_by_channel,
                 form,
                 card_ctx,
                 thumbs,
@@ -1326,34 +1297,10 @@ pub(super) fn draw_local_subscriptions_section(
 
 fn draw_header_actions(
     ui: &mut Ui,
-    props: &LibraryPageProps<'_>,
     now: f64,
     state: &mut LocalSubsUiState,
     pal: &SubsPalette,
-    acts: &mut Vec<UiAction>,
 ) {
-    let refresh_enabled =
-        !props.private_mode && !props.sub_refreshing && !props.subscriptions.is_empty();
-    let refresh_label = if props.sub_refreshing {
-        "Refreshing…"
-    } else {
-        "Refresh feeds"
-    };
-    if draw_subs_button(
-        ui,
-        "local-subs-refresh-compact",
-        refresh_label,
-        SGlyph::Refresh,
-        false,
-        false,
-        refresh_enabled,
-        None,
-        pal,
-    )
-    .clicked()
-    {
-        acts.push(UiAction::RefreshSubscriptions);
-    }
     if draw_subs_button(
         ui,
         "local-subs-add-ch-compact",
@@ -1898,8 +1845,9 @@ fn draw_uploads_column(
     col_w: f32,
     selected_channel_name: Option<&str>,
     no_channels: bool,
+    refreshing: bool,
     feed_items: &[&SubFeedItem],
-    avatar_by_channel: &HashMap<&str, &str>,
+    sub_by_channel: &HashMap<&str, (&str, &str)>,
     form: &LibraryFormState,
     card_ctx: &CardViewCtx<'_>,
     thumbs: &mut ThumbCache,
@@ -1923,6 +1871,9 @@ fn draw_uploads_column(
                 .color(pal.text),
         );
         ui.label(RichText::new(count_lbl).size(12.0).color(pal.muted));
+        if refreshing {
+            ui.spinner();
+        }
         ui.add_space(4.0);
         if draw_subs_chip(
             ui,
@@ -1955,7 +1906,7 @@ fn draw_uploads_column(
         let body = if no_channels {
             "Add channels to start your local subscription feed."
         } else {
-            "Try another filter or refresh your local feeds."
+            "Try another filter or wait for uploads to finish loading."
         };
         draw_empty_state(
             ui,
@@ -1975,21 +1926,37 @@ fn draw_uploads_column(
     let total_rows = feed_items.len().div_ceil(m.cols);
     let stride = m.card_h + design::SUBS_GRID_GAP_Y;
 
-    let build_card = |item: &SubFeedItem| VideoCard {
-        id: item.video_id.clone(),
-        title: item.title.clone(),
-        channel: item.channel_name.clone(),
-        channel_id: item.channel_id.clone(),
-        channel_avatar: avatar_by_channel
+    let build_card = |item: &SubFeedItem| {
+        let (sub_name, sub_avatar) = sub_by_channel
             .get(item.channel_id.as_str())
             .copied()
-            .unwrap_or_default()
-            .to_owned(),
-        meta: item.meta.clone(),
-        duration: item.duration.clone(),
-        thumbnail_url: item.thumb_url.clone(),
-        is_short: is_short_feed_item(item),
-        ..Default::default()
+            .unwrap_or(("", ""));
+        let channel = if !sub_name.is_empty() {
+            sub_name.to_owned()
+        } else {
+            item.channel_name.clone()
+        };
+        let meta = if item.meta.is_empty()
+            && !sub_name.is_empty()
+            && !item.channel_name.is_empty()
+            && item.channel_name != sub_name
+        {
+            item.channel_name.clone()
+        } else {
+            item.meta.clone()
+        };
+        VideoCard {
+            id: item.video_id.clone(),
+            title: item.title.clone(),
+            channel,
+            channel_id: item.channel_id.clone(),
+            channel_avatar: sub_avatar.to_owned(),
+            meta,
+            duration: item.duration.clone(),
+            thumbnail_url: item.thumb_url.clone(),
+            is_short: is_short_feed_item(item),
+            ..Default::default()
+        }
     };
 
     if own_scroll {
@@ -2920,23 +2887,14 @@ mod tests {
         assert!(!texts.iter().any(|t| t == "Watched Upload"));
         assert!(!texts.iter().any(|t| t == "Quick Tip #shorts"));
 
-        // Refresh feeds disabled in private mode -> clicking emits nothing.
-        let refresh_pos = find_label_center(&out, "Refresh feeds").expect("refresh button");
-        click_at(&ctx, size, refresh_pos, |ui| {
-            draw_local_subscriptions_section(
-                ui,
-                &props,
-                &mut form,
-                &card_ctx,
-                &mut thumbs,
-                &mut acts,
-            );
-        });
+        // Manual Refresh feeds button is completely removed.
         assert!(
-            !acts
-                .iter()
-                .any(|a| matches!(a, UiAction::RefreshSubscriptions)),
-            "refresh must stay disabled in private mode"
+            find_label_center(&out, "Refresh feeds").is_none(),
+            "Refresh feeds button must be removed"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "Refresh feeds"),
+            "Refresh feeds text must not appear"
         );
 
         // Channel filter click in left panel dispatches FilterSubChannel.
@@ -2993,6 +2951,70 @@ mod tests {
             acts.iter()
                 .any(|a| matches!(a, UiAction::ExportSubscriptionsCsv)),
             "expected ExportSubscriptionsCsv, got {acts:?}"
+        );
+    }
+
+    #[test]
+    fn local_subs_card_repairs_legacy_view_count_channel_name() {
+        let (_rt, mut thumbs) = make_thumbs();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let watched = HashSet::new();
+        let subs = vec![LocalSubscription {
+            channel_id: "UC0000000000000000000001".into(),
+            channel_name: "Taarak Channel".into(),
+            avatar_url: String::new(),
+            handle: String::new(),
+            group_name: String::new(),
+            subscribed_at: 100,
+            last_checked_at: 100,
+            latest_video_id: None,
+            latest_title: None,
+        }];
+        let feed = vec![SubFeedItem {
+            video_id: "v1".into(),
+            channel_id: "UC0000000000000000000001".into(),
+            title: "Episode 1".into(),
+            channel_name: "10K views · 59 minutes ago".into(),
+            meta: String::new(),
+            duration: "38:29".into(),
+            thumb_url: String::new(),
+            discovered_at: 100,
+        }];
+        let props = base_props(&cfg, &stats, &portable, &watched, &subs, &feed, false, false);
+        let mut form = LibraryFormState::default();
+        let card_ctx = CardViewCtx {
+            watched_ids: &watched,
+            ..Default::default()
+        };
+        let mut acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))),
+                ..Default::default()
+            },
+            |ui| {
+                draw_local_subscriptions_section(
+                    ui,
+                    &props,
+                    &mut form,
+                    &card_ctx,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let texts = collect_texts(&out);
+        assert!(texts.iter().any(|t| t == "Taarak Channel"));
+        assert!(texts.iter().any(|t| t == "10K views · 59 minutes ago"));
+        assert!(
+            !texts.iter().any(|t| t == "1"),
+            "avatar fallback must use channel initial, not '1': {texts:?}"
         );
     }
 }

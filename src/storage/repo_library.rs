@@ -711,22 +711,31 @@ pub fn upsert_subscription_feed(
     conn: &mut Connection,
     profile_id: i64,
     channel_id: &str,
+    avatar_url: Option<&str>,
     items: &[SubFeedItem],
 ) -> Result<(), AppError> {
     let ts = now_unix();
+    let av = avatar_url.unwrap_or_default().trim();
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| map_err("begin upsert_sub_feed", e))?;
     if let Some(first) = items.first() {
         let _ = tx.execute(
-            "UPDATE subscriptions SET last_checked_at = ?1, latest_video_id = ?2, latest_title = ?3
-             WHERE profile_id = ?4 AND channel_id = ?5",
-            params![ts, first.video_id, first.title, profile_id, channel_id],
+            "UPDATE subscriptions
+             SET last_checked_at = ?1,
+                 latest_video_id = ?2,
+                 latest_title = ?3,
+                 avatar_url = CASE WHEN ?4 != '' THEN ?4 ELSE avatar_url END
+             WHERE profile_id = ?5 AND channel_id = ?6",
+            params![ts, first.video_id, first.title, av, profile_id, channel_id],
         );
     } else {
         let _ = tx.execute(
-            "UPDATE subscriptions SET last_checked_at = ?1 WHERE profile_id = ?2 AND channel_id = ?3",
-            params![ts, profile_id, channel_id],
+            "UPDATE subscriptions
+             SET last_checked_at = ?1,
+                 avatar_url = CASE WHEN ?2 != '' THEN ?2 ELSE avatar_url END
+             WHERE profile_id = ?3 AND channel_id = ?4",
+            params![ts, av, profile_id, channel_id],
         );
     }
     for it in items {
@@ -736,6 +745,7 @@ pub fn upsert_subscription_feed(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(profile_id, video_id) DO UPDATE SET
                 title = excluded.title,
+                channel_name = excluded.channel_name,
                 meta = excluded.meta,
                 duration = excluded.duration,
                 thumb_url = excluded.thumb_url",

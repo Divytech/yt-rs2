@@ -406,7 +406,10 @@ impl InnerTubeSession {
         Ok(parse_cards(&json, 48))
     }
 
-    pub async fn fetch_channel_videos(&self, channel_id: &str) -> Result<Vec<VideoCard>, AppError> {
+    pub async fn fetch_channel_feed(
+        &self,
+        channel_id: &str,
+    ) -> Result<(Vec<VideoCard>, Option<String>), AppError> {
         let trimmed = channel_id.trim();
         let valid = !trimmed.is_empty()
             && trimmed.len() <= 64
@@ -417,13 +420,24 @@ impl InnerTubeSession {
         if !valid {
             return Err(AppError::Parse("invalid channel id".into()));
         }
-        let cards = self
-            .fetch_browse(trimmed, Some("EgZ2aWRlb3PyBgQKAjoA"))
-            .await?;
+        let body = json!({
+            "browseId": trimmed,
+            "params": "EgZ2aWRlb3PyBgQKAjoA",
+        });
+        let resp = self.post_web("browse", body).await?;
+        let avatar = extract_channel_avatar(&resp);
+        let cards = parse_cards(&resp, 48);
         if !cards.is_empty() {
-            return Ok(cards);
+            return Ok((cards, avatar));
         }
-        self.fetch_browse(trimmed, None).await
+        let fallback = self.post_web("browse", json!({"browseId": trimmed})).await?;
+        let fallback_avatar = avatar.or_else(|| extract_channel_avatar(&fallback));
+        Ok((parse_cards(&fallback, 48), fallback_avatar))
+    }
+
+    #[allow(dead_code)]
+    pub async fn fetch_channel_videos(&self, channel_id: &str) -> Result<Vec<VideoCard>, AppError> {
+        self.fetch_channel_feed(channel_id).await.map(|(v, _)| v)
     }
 
     pub async fn fetch_suggestions(&self, query: &str) -> Result<Vec<String>, AppError> {
@@ -503,6 +517,18 @@ impl InnerTubeSession {
         let json = read_bounded_json(resp, "caption", MAX_CAPTION_JSON).await?;
         Ok(parse_json3_cues(&json))
     }
+}
+
+fn extract_channel_avatar(resp: &Value) -> Option<String> {
+    resp.pointer("/metadata/channelMetadataRenderer/avatar/thumbnails/0/url")
+        .or_else(|| resp.pointer("/header/c4TabbedHeaderRenderer/avatar/thumbnails/0/url"))
+        .or_else(|| {
+            resp.pointer(
+                "/header/pageHeaderRenderer/content/pageHeaderViewModel/image/decoratedAvatarViewModel/avatar/avatarViewModel/image/sources/0/url",
+            )
+        })
+        .and_then(Value::as_str)
+        .and_then(super::links::sanitize_image_url)
 }
 
 #[cfg(test)]
@@ -673,5 +699,58 @@ mod tests {
         assert_eq!(target_hits.load(Ordering::Relaxed), 0);
         trap_srv.abort();
         redir_srv.abort();
+    }
+
+    #[test]
+    fn extract_channel_avatar_supports_metadata_legacy_and_page_header_shapes() {
+        let meta = json!({
+            "metadata": {
+                "channelMetadataRenderer": {
+                    "avatar": { "thumbnails": [{ "url": "https://yt3.googleusercontent.com/meta.jpg" }] }
+                }
+            }
+        });
+        assert_eq!(
+            extract_channel_avatar(&meta).as_deref(),
+            Some("https://yt3.googleusercontent.com/meta.jpg")
+        );
+
+        let legacy = json!({
+            "header": {
+                "c4TabbedHeaderRenderer": {
+                    "avatar": { "thumbnails": [{ "url": "//yt3.googleusercontent.com/legacy.jpg" }] }
+                }
+            }
+        });
+        assert_eq!(
+            extract_channel_avatar(&legacy).as_deref(),
+            Some("https://yt3.googleusercontent.com/legacy.jpg")
+        );
+
+        let page_vm = json!({
+            "header": {
+                "pageHeaderRenderer": {
+                    "content": {
+                        "pageHeaderViewModel": {
+                            "image": {
+                                "decoratedAvatarViewModel": {
+                                    "avatar": {
+                                        "avatarViewModel": {
+                                            "image": { "sources": [{ "url": "https://yt3.googleusercontent.com/vm.jpg" }] }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            extract_channel_avatar(&page_vm).as_deref(),
+            Some("https://yt3.googleusercontent.com/vm.jpg")
+        );
+
+        assert_eq!(extract_channel_avatar(&json!({})), None);
     }
 }
