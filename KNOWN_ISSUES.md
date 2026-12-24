@@ -391,7 +391,7 @@ Earlier open items are unchanged: `WIN-FP4.5D6-001` (priority), `WIN-FP4.2-002` 
 
 | Item | Severity | Status and evidence |
 | --- | --- | --- |
-| FP4.5D.7B manual Windows verification | Medium | **PENDING user manual testing on Windows CI run `51582284658` artifact (`yt-rs-windows-x64-ci-unsigned.zip`, ID `17767486488`, `7,542,178` bytes, SHA-256 `fd134581f19b0da2f660fb62bfee8c16591c2e070614f03483a95ccf98167d10`, commit `d99c6348f4862e75562d01b8a335bdb6124e6b10`).** Automated CI passed (audit, `fmt`, locked `check`, locked `clippy -D warnings`, `309/309` tests, release build `3m 56s`, `--version` smoke). Checklist in [HANDOFF.md](HANDOFF.md). |
+| FP4.5D.7B manual Windows verification | Medium | **Local Subscriptions CLOSED — user manually verified PASS (2026-12-24) on `dist/windows-local-subs-sort-latest/yt-rs.exe` (SHA-256 `F210920766E3998EDD15780BFDF2FAEE2A7A7CFB235CECBD1DF1462F5B2EBCD7`), covering FP4.5D.7B Local Subscriptions (`d99c6348f486`), the avatars/card-initials/auto-refresh selective fix (`1ae6f2382954`, CI `51588775098`), and the `All channels` mixed latest-upload sort fix (`316/316` tests).** Account Subscriptions (`BrowseTab::Subscriptions`) was not separately called out in the manual pass note; automated CI `51582284658` passed (`309/309` tests). |
 | Signed-in watch history synchronization | **Medium** | **Open (left untouched by scope).** Videos watched inside `yt-rs` while signed in appear only in Local history. |
 | `WIN-FP4.5D6-001` (Add to playlist) | Priority | **Open (left untouched by scope).** |
 

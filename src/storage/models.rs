@@ -545,6 +545,82 @@ pub struct SubFeedItem {
     pub discovered_at: i64,
 }
 
+/// Parses a relative upload age (e.g. `"34 minutes ago"`, `"1h ago"`,
+/// `"Streamed live 2 hours ago"`, `"14K views · 2 days ago"`, `"just now"`)
+/// into elapsed seconds.
+pub fn parse_relative_age_secs(text: &str) -> Option<i64> {
+    let unit_secs = |unit: &str| match unit {
+        "second" | "seconds" | "sec" | "secs" | "s" => Some(1_i64),
+        "minute" | "minutes" | "min" | "mins" | "m" => Some(60),
+        "hour" | "hours" | "hr" | "hrs" | "h" => Some(3_600),
+        "day" | "days" | "d" => Some(86_400),
+        "week" | "weeks" | "wk" | "wks" | "w" => Some(7 * 86_400),
+        "month" | "months" | "mo" | "mos" => Some(30 * 86_400),
+        "year" | "years" | "yr" | "yrs" | "y" => Some(365 * 86_400),
+        _ => None,
+    };
+    for raw_seg in text.split(['·', '•', '|']) {
+        let seg = raw_seg.trim().to_ascii_lowercase();
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == "just now" || seg == "moments ago" || seg == "less than a minute ago" {
+            return Some(0);
+        }
+        let tokens: Vec<&str> = seg.split_whitespace().collect();
+        for (i, tok) in tokens.iter().enumerate() {
+            if *tok == "ago" {
+                if i >= 2
+                    && let Ok(n) = tokens[i - 2].parse::<i64>()
+                    && n >= 0
+                    && let Some(mult) = unit_secs(tokens[i - 1])
+                {
+                    return Some(n.saturating_mul(mult));
+                }
+                if i >= 1 {
+                    let prev = tokens[i - 1];
+                    let split = prev.find(|c: char| !c.is_ascii_digit()).unwrap_or(0);
+                    if split > 0
+                        && let Ok(n) = prev[..split].parse::<i64>()
+                        && let Some(mult) = unit_secs(&prev[split..])
+                    {
+                        return Some(n.saturating_mul(mult));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Sort key placing active live streams first, then videos ordered by newest
+/// estimated upload time (`discovered_at - age_secs`), then items with no
+/// parseable upload age (falling back to `discovered_at` descending).
+pub fn sub_feed_sort_key(item: &SubFeedItem) -> (u8, std::cmp::Reverse<i64>) {
+    let text = if item.meta.is_empty() {
+        item.channel_name.as_str()
+    } else {
+        item.meta.as_str()
+    };
+    let is_live = item.duration.eq_ignore_ascii_case("LIVE")
+        || text.split(['·', '•', '|']).any(|s| {
+            let t = s.trim();
+            t.eq_ignore_ascii_case("live") || t.to_ascii_lowercase().contains("watching")
+        });
+    if is_live {
+        return (0, std::cmp::Reverse(item.discovered_at));
+    }
+    if let Some(age) = parse_relative_age_secs(text) {
+        return (1, std::cmp::Reverse(item.discovered_at.saturating_sub(age)));
+    }
+    (2, std::cmp::Reverse(item.discovered_at))
+}
+
+/// Stably sorts local subscription feed items across all channels newest-first.
+pub fn sort_sub_feed_latest(items: &mut [SubFeedItem]) {
+    items.sort_by_key(sub_feed_sort_key);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CollectionKind {
@@ -677,4 +753,81 @@ pub fn valid_resume_position(
         }
     }
     Some(saved_pos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SubFeedItem, parse_relative_age_secs, sort_sub_feed_latest};
+
+    fn item(id: &str, ch: &str, meta: &str, dur: &str, discovered_at: i64) -> SubFeedItem {
+        SubFeedItem {
+            video_id: id.into(),
+            channel_id: ch.into(),
+            title: id.into(),
+            channel_name: ch.into(),
+            meta: meta.into(),
+            duration: dur.into(),
+            thumb_url: String::new(),
+            discovered_at,
+        }
+    }
+
+    #[test]
+    fn parses_relative_ages_across_youtube_formats() {
+        assert_eq!(parse_relative_age_secs("just now"), Some(0));
+        assert_eq!(
+            parse_relative_age_secs("14K views · 34 minutes ago"),
+            Some(2_040)
+        );
+        assert_eq!(parse_relative_age_secs("1h ago"), Some(3_600));
+        assert_eq!(
+            parse_relative_age_secs("Streamed live 2 hours ago"),
+            Some(7_200)
+        );
+        assert_eq!(
+            parse_relative_age_secs("Premiered 3 days ago"),
+            Some(3 * 86_400)
+        );
+        assert_eq!(parse_relative_age_secs("2 weeks ago"), Some(14 * 86_400));
+        assert_eq!(parse_relative_age_secs("1 month ago"), Some(30 * 86_400));
+        assert_eq!(parse_relative_age_secs("2 years ago"), Some(730 * 86_400));
+        assert_eq!(parse_relative_age_secs("10K views"), None);
+        assert_eq!(parse_relative_age_secs("Taarak Channel"), None);
+    }
+
+    #[test]
+    fn sub_feed_sort_mixes_channels_by_latest_upload() {
+        let mut items = vec![
+            item("b_old", "UCb", "50K views · 2 days ago", "10:00", 2_000),
+            item("b_new", "UCb", "1K views · 10 minutes ago", "05:00", 2_000),
+            item("a_mid", "UCa", "Streamed live 2 hours ago", "55:00", 1_000),
+            item("a_yr", "UCa", "9M views · 1 year ago", "12:00", 1_000),
+            item("c_live", "UCc", "2.1K watching", "LIVE", 900),
+            item("d_unknown", "UCd", "4K views", "04:00", 5_000),
+            SubFeedItem {
+                video_id: "e_legacy".into(),
+                channel_id: "UCe".into(),
+                title: "e_legacy".into(),
+                channel_name: "8K views · 30 minutes ago".into(),
+                meta: String::new(),
+                duration: "08:00".into(),
+                thumb_url: String::new(),
+                discovered_at: 1_500,
+            },
+        ];
+        sort_sub_feed_latest(&mut items);
+        let ids: Vec<&str> = items.iter().map(|i| i.video_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "c_live",
+                "b_new",
+                "e_legacy",
+                "a_mid",
+                "b_old",
+                "a_yr",
+                "d_unknown"
+            ]
+        );
+    }
 }

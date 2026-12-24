@@ -1175,7 +1175,7 @@ pub(super) fn draw_local_subscriptions_section(
                 .find(|s| s.channel_id == cid)
                 .map(|s| s.channel_name.as_str())
         });
-        let feed_items: Vec<&SubFeedItem> = props
+        let mut feed_items: Vec<&SubFeedItem> = props
             .sub_feed
             .iter()
             .filter(|item| {
@@ -1193,6 +1193,7 @@ pub(super) fn draw_local_subscriptions_section(
                 true
             })
             .collect();
+        feed_items.sort_by_key(|item| crate::storage::models::sub_feed_sort_key(item));
 
         let body_rect = ui.available_rect_before_wrap();
         ui.allocate_space(body_rect.size());
@@ -3012,6 +3013,129 @@ mod tests {
         assert!(
             !texts.iter().any(|t| t == "1"),
             "avatar fallback must use channel initial, not '1': {texts:?}"
+        );
+    }
+
+    #[test]
+    fn local_subs_all_channels_sorts_mixed_uploads_newest_first() {
+        let (_rt, mut thumbs) = make_thumbs();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let watched = HashSet::new();
+        let subs = vec![
+            LocalSubscription {
+                channel_id: "UC0000000000000000000001".into(),
+                channel_name: "Alpha".into(),
+                avatar_url: String::new(),
+                handle: "@alpha".into(),
+                group_name: String::new(),
+                subscribed_at: 100,
+                last_checked_at: 100,
+                latest_video_id: None,
+                latest_title: None,
+            },
+            LocalSubscription {
+                channel_id: "UC0000000000000000000002".into(),
+                channel_name: "Beta".into(),
+                avatar_url: String::new(),
+                handle: "@beta".into(),
+                group_name: String::new(),
+                subscribed_at: 90,
+                last_checked_at: 200,
+                latest_video_id: None,
+                latest_title: None,
+            },
+        ];
+        // Beta was fetched later (discovered_at = 200) than Alpha (100), so an unsorted
+        // feed groups both Beta items ahead of Alpha's newer "1 hour ago" upload.
+        let feed = vec![
+            SubFeedItem {
+                video_id: "b_old".into(),
+                channel_id: "UC0000000000000000000002".into(),
+                title: "Beta Old".into(),
+                channel_name: "Beta".into(),
+                meta: "50K views · 2 days ago".into(),
+                duration: "10:00".into(),
+                thumb_url: String::new(),
+                discovered_at: 200,
+            },
+            SubFeedItem {
+                video_id: "b_new".into(),
+                channel_id: "UC0000000000000000000002".into(),
+                title: "Beta New".into(),
+                channel_name: "Beta".into(),
+                meta: "1K views · 10 minutes ago".into(),
+                duration: "06:00".into(),
+                thumb_url: String::new(),
+                discovered_at: 200,
+            },
+            SubFeedItem {
+                video_id: "a_mid".into(),
+                channel_id: "UC0000000000000000000001".into(),
+                title: "Alpha Mid".into(),
+                channel_name: "Alpha".into(),
+                meta: "5K views · 1 hour ago".into(),
+                duration: "12:00".into(),
+                thumb_url: String::new(),
+                discovered_at: 100,
+            },
+            SubFeedItem {
+                video_id: "a_yr".into(),
+                channel_id: "UC0000000000000000000001".into(),
+                title: "Alpha Old".into(),
+                channel_name: "Alpha".into(),
+                meta: "900K views · 3 weeks ago".into(),
+                duration: "20:00".into(),
+                thumb_url: String::new(),
+                discovered_at: 100,
+            },
+        ];
+        let props = base_props(
+            &cfg, &stats, &portable, &watched, &subs, &feed, false, false,
+        );
+        let mut form = LibraryFormState::default();
+        let card_ctx = CardViewCtx {
+            watched_ids: &watched,
+            ..Default::default()
+        };
+        let mut acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 820.0))),
+                ..Default::default()
+            },
+            |ui| {
+                draw_local_subscriptions_section(
+                    ui,
+                    &props,
+                    &mut form,
+                    &card_ctx,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let pos = |title: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == title => {
+                        Some((t.pos.y.round() as i32, t.pos.x.round() as i32))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing rendered title {title}"))
+        };
+        let mut ordered = vec!["Beta New", "Alpha Mid", "Beta Old", "Alpha Old"];
+        ordered.sort_by_key(|t| pos(t));
+        assert_eq!(
+            ordered,
+            vec!["Beta New", "Alpha Mid", "Beta Old", "Alpha Old"]
         );
     }
 }

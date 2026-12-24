@@ -1224,9 +1224,9 @@ VERDICT: PASS
   - Exact test result: **`test result: ok. 309 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.64s`** (+7 new FP4.5D.7B tests over 302 baseline).
   - Smoke output: `yt-rs 0.1.0 (alpha, commit d99c6348f486, release, x86_64-pc-windows-msvc)`.
   - Artifact: `yt-rs-windows-x64-ci-unsigned.zip`, ID `17767486488`, size `7,542,178` bytes, SHA-256 `fd134581f19b0da2f660fb62bfee8c16591c2e070614f03483a95ccf98167d10`.
-- **Open items (left untouched by scope):** `WIN-FP4.5D6-001` (Add to playlist) and newly reported **signed-in watch history synchronization** (Google account history loads, but videos watched inside `yt-rs` while signed in appear only in Local history). **Manual Windows verification for FP4.5D.7B is PENDING.** Stopped after FP4.5D.7B.
+- **Open items (left untouched by scope):** `WIN-FP4.5D6-001` (Add to playlist) and newly reported **signed-in watch history synchronization** (Google account history loads, but videos watched inside `yt-rs` while signed in appear only in Local history). **Local Subscriptions manually verified PASS (2026-12-24) on `dist/windows-local-subs-sort-latest/yt-rs.exe` (SHA-256 `F210920766E3998EDD15780BFDF2FAEE2A7A7CFB235CECBD1DF1462F5B2EBCD7`);** Account Subscriptions was not separately called out. Stopped after FP4.5D.7B.
 
-**VERDICT: PASS** (Windows CI run `51582284658` green — audit, `fmt`, locked check, locked Clippy `-D warnings`, `309/309` tests, release build, `--version` smoke, artifact upload; manual Windows verification **PENDING**).
+**VERDICT: PASS** (Windows CI run `51582284658` green — audit, `fmt`, locked check, locked Clippy `-D warnings`, `309/309` tests, release build, `--version` smoke, artifact upload; Local Subscriptions manual Windows verification **PASS**).
 
 ### FP4.5D.7B Selective Fix — Local Subscriptions Avatars, Card Initials & Auto-Refresh (2026-12-24)
 - **Base HEAD (`Divytech/yt-rs2`, `main`):** `8df9cdd005ef03ebeec5de82f98eccc3c4548ff7` (D.7B docs commit; 309 baseline tests). Zero `Cargo.toml`/`Cargo.lock` changes; Account Subscriptions, Home, Search, Channel, History, Playlist, Queue, Watch, `WIN-FP4.5D6-001`, and signed-in watch history sync untouched.
@@ -1242,8 +1242,21 @@ VERDICT: PASS
   - Exact test result: **`test result: ok. 312 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.19s`** (+3 new regression tests over 309 baseline).
   - Smoke output: `yt-rs 0.1.0 (alpha, commit 1ae6f2382954, release, x86_64-pc-windows-msvc)`.
   - Artifact: `yt-rs-windows-x64-ci-unsigned.zip`, ID `17769264197`, size `7,551,685` bytes, SHA-256 `af441b7f499e2a9ad7bdc4ec3dd2bd37ce146315e63f0d335dbd7aaae3b39871`.
-- **Manual Windows verification:** **PENDING** for this selective follow-up fix.
+- **Manual Windows verification:** **PASS (user manually verified 2026-12-24 on `dist/windows-local-subs-sort-latest/yt-rs.exe`, SHA-256 `F210920766E3998EDD15780BFDF2FAEE2A7A7CFB235CECBD1DF1462F5B2EBCD7`).**
 
-**VERDICT: PASS** (Windows CI run `51588775098` green — audit, `fmt`, locked check, locked Clippy `-D warnings`, `312/312` tests, release build, `--version` smoke, artifact upload; manual Windows verification **PENDING**).
+**VERDICT: PASS** (Windows CI run `51588775098` green — audit, `fmt`, locked check, locked Clippy `-D warnings`, `312/312` tests, release build, `--version` smoke, artifact upload; user manual Windows verification **PASS**).
+
+### Selective fix — Local subscriptions "All channels" mixed latest-upload sort (2026-12-24)
+- **Base HEAD:** `6fecb77` (FP4.5D.7B selective fix docs; zero `Cargo.toml`/`Cargo.lock` or SQLite schema migrations).
+- **Root cause:** `save_sub_channel_feed` assigns the same fetch-time `discovered_at` to all 15 videos of a channel, and `list_subscription_feed` queried `ORDER BY discovered_at DESC LIMIT ?2` (`limit = 100` in `worker.rs`), grouping uploads by channel refresh order rather than mixing channels by latest upload (and dropping earlier-refreshed channels once >100 rows existed). Additionally, `upsert_subscription_feed` updated `meta` on conflict without updating `discovered_at`, allowing re-fetched video ages to drift backwards, and `draw_local_subscriptions_section` did not sort `feed_items`.
+- **Minimal fix (3 code files, `+403/-18`, incl. tests):**
+  - `src/storage/models.rs` (`+153`): Added `parse_relative_age_secs` (handles `just now`, `seconds/minutes/hours/days/weeks/months/years ago`, compact `1h ago` / `3d ago`, `Streamed live ... ago`, `Premiered ... ago`, `·`/`•`/`|`-delimited metadata), `sub_feed_sort_key` (active `LIVE`/watching first, then `discovered_at - age_secs` descending, then unparseable fallback by `discovered_at` descending; falls back to `item.channel_name` when `item.meta` is empty for legacy rows), and stable `sort_sub_feed_latest`; added 2 unit tests.
+  - `src/storage/repo_library.rs` (`+142/-18`): Updated `upsert_subscription_feed` `ON CONFLICT` clause to keep `discovered_at` aligned with refreshed `meta`; updated `list_subscription_feed` to fetch up to `1000` rows (`ORDER BY discovered_at DESC, rowid ASC`, `// ponytail:` ceiling before adding a `published_at` column), run `sort_sub_feed_latest`, and truncate to `limit.min(300)`; added SQLite test `sub_feed_ranks_beyond_sql_limit_and_refreshes_discovered_at`.
+  - `src/ui/subscriptions.rs` (`+126/-1`): Sorted `feed_items` in `draw_local_subscriptions_section` via `sub_feed_sort_key`; added UI render-order test `local_subs_all_channels_sorts_mixed_uploads_newest_first`.
+- **Windows verification gates:** `cargo fmt --check` clean (after `cargo fmt` wrapped 3 test lines); `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`32.65s`); `cargo test --locked` **`316 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`2.90s`, +4 new tests over `312` baseline); `cargo build --release --locked` passed (`3m 31s`); `--version` smoke printed `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (`exit=0`, cached `build.rs` metadata); `git diff --check` clean.
+- **Staged artifact:** `dist/windows-local-subs-sort-latest/yt-rs.exe` (`18,095,616` B, SHA-256 `F210920766E3998EDD15780BFDF2FAEE2A7A7CFB235CECBD1DF1462F5B2EBCD7`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-24):** User manually tested `dist/windows-local-subs-sort-latest/yt-rs.exe` (SHA-256 `F210920766E3998EDD15780BFDF2FAEE2A7A7CFB235CECBD1DF1462F5B2EBCD7`) on Windows and marked the entire Local Subscriptions tab development (FP4.5D.7B redesign, avatars/card-initials/auto-refresh selective fix, and `All channels` mixed latest-upload sort) **PASS**. Uncommitted/unpushed pending approval.
+
+**VERDICT: PASS** (`fmt`, locked Clippy, `316/316` tests, release build, `--version` smoke, staged release EXE, and user manual Windows verification passed).
 
 

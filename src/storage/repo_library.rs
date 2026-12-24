@@ -9,6 +9,7 @@ use super::models::{
     HistoryEntry, LocalSubscription, PowerModeSetting, ProfileSettings, ProfileSummary,
     QualityModeSetting, QueueEntry, RepeatMode, ResumeEntry, SearchHistoryItem, SubFeedItem,
     SubscriptionSort, ToneMappingSetting, VideoLibraryFlags, WatchRecordInput, compute_progress,
+    sort_sub_feed_latest,
 };
 use super::schema::now_unix;
 
@@ -748,7 +749,8 @@ pub fn upsert_subscription_feed(
                 channel_name = excluded.channel_name,
                 meta = excluded.meta,
                 duration = excluded.duration,
-                thumb_url = excluded.thumb_url",
+                thumb_url = excluded.thumb_url,
+                discovered_at = excluded.discovered_at",
             params![
                 profile_id,
                 it.video_id,
@@ -784,29 +786,35 @@ pub fn list_subscription_feed(
     profile_id: i64,
     limit: usize,
 ) -> Result<Vec<SubFeedItem>, AppError> {
-    let lim = i64::try_from(limit.min(300)).unwrap_or(100);
+    let lim = limit.min(300);
+    // ponytail: sorts up to 1000 cached rows in Rust without schema migration; add a published_at column if feeds grow past 1000 rows.
+    let fetch_lim = i64::try_from(lim.max(1000)).unwrap_or(1000);
     let mut stmt = conn
         .prepare(
             "SELECT video_id, channel_id, title, channel_name, meta, duration, thumb_url, discovered_at
              FROM subscription_feed WHERE profile_id = ?1
-             ORDER BY discovered_at DESC LIMIT ?2",
+             ORDER BY discovered_at DESC, rowid ASC LIMIT ?2",
         )
         .map_err(|e| map_err("prepare list_sub_feed", e))?;
-    stmt.query_map(params![profile_id, lim], |r| {
-        Ok(SubFeedItem {
-            video_id: r.get(0)?,
-            channel_id: r.get(1)?,
-            title: r.get(2)?,
-            channel_name: r.get(3)?,
-            meta: r.get(4)?,
-            duration: r.get(5)?,
-            thumb_url: r.get(6)?,
-            discovered_at: r.get(7)?,
+    let mut items = stmt
+        .query_map(params![profile_id, fetch_lim], |r| {
+            Ok(SubFeedItem {
+                video_id: r.get(0)?,
+                channel_id: r.get(1)?,
+                title: r.get(2)?,
+                channel_name: r.get(3)?,
+                meta: r.get(4)?,
+                duration: r.get(5)?,
+                thumb_url: r.get(6)?,
+                discovered_at: r.get(7)?,
+            })
         })
-    })
-    .map_err(|e| map_err("query list_sub_feed", e))?
-    .collect::<Result<Vec<_>, _>>()
-    .map_err(|e| map_err("collect list_sub_feed", e))
+        .map_err(|e| map_err("query list_sub_feed", e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| map_err("collect list_sub_feed", e))?;
+    sort_sub_feed_latest(&mut items);
+    items.truncate(lim);
+    Ok(items)
 }
 
 pub fn list_collections(
@@ -1643,4 +1651,104 @@ pub fn library_counts(conn: &Connection, profile_id: i64) -> Result<(u64, u64, u
         u64::try_from(subs.max(0)).unwrap_or(0),
         u64::try_from(playlists.max(0)).unwrap_or(0),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{list_subscription_feed, upsert_subscription, upsert_subscription_feed};
+    use crate::storage::models::{LocalSubscription, SubFeedItem};
+    use crate::storage::schema::open_library_db;
+
+    #[test]
+    fn sub_feed_ranks_beyond_sql_limit_and_refreshes_discovered_at() {
+        let dir = std::env::temp_dir().join(format!("yt-rs-subfeed-sort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("library.db");
+        let mut conn = open_library_db(&db_path, None).unwrap();
+
+        let profile_id = 1_i64;
+        for (cid, name) in [("UC_EARLY", "Early"), ("UC_LATE", "Late")] {
+            upsert_subscription(
+                &conn,
+                profile_id,
+                &LocalSubscription {
+                    channel_id: cid.into(),
+                    channel_name: name.into(),
+                    avatar_url: String::new(),
+                    handle: String::new(),
+                    group_name: String::new(),
+                    subscribed_at: 100,
+                    last_checked_at: 100,
+                    latest_video_id: None,
+                    latest_title: None,
+                },
+            )
+            .unwrap();
+        }
+
+        // Earlier-refreshed channel has a brand-new upload (10 minutes ago).
+        upsert_subscription_feed(
+            &mut conn,
+            profile_id,
+            "UC_EARLY",
+            None,
+            &[SubFeedItem {
+                video_id: "early_new".into(),
+                channel_id: "UC_EARLY".into(),
+                title: "Early New".into(),
+                channel_name: "Early".into(),
+                meta: "10K views · 10 minutes ago".into(),
+                duration: "10:00".into(),
+                thumb_url: String::new(),
+                discovered_at: 10_000,
+            }],
+        )
+        .unwrap();
+
+        // Later-refreshed channel has 105 older uploads (2 years ago), exceeding limit=100.
+        let late_items: Vec<SubFeedItem> = (0..105)
+            .map(|i| SubFeedItem {
+                video_id: format!("late_{i}"),
+                channel_id: "UC_LATE".into(),
+                title: format!("Late {i}"),
+                channel_name: "Late".into(),
+                meta: "50K views · 2 years ago".into(),
+                duration: "08:00".into(),
+                thumb_url: String::new(),
+                discovered_at: 20_000,
+            })
+            .collect();
+        upsert_subscription_feed(&mut conn, profile_id, "UC_LATE", None, &late_items).unwrap();
+
+        let feed = list_subscription_feed(&conn, profile_id, 100).unwrap();
+        assert_eq!(feed.len(), 100);
+        assert_eq!(feed[0].video_id, "early_new");
+
+        // Re-fetching `early_new` updates `discovered_at` alongside `meta` so age stays aligned.
+        upsert_subscription_feed(
+            &mut conn,
+            profile_id,
+            "UC_EARLY",
+            None,
+            &[SubFeedItem {
+                video_id: "early_new".into(),
+                channel_id: "UC_EARLY".into(),
+                title: "Early New".into(),
+                channel_name: "Early".into(),
+                meta: "12K views · 1 day ago".into(),
+                duration: "10:00".into(),
+                thumb_url: String::new(),
+                discovered_at: 96_400,
+            }],
+        )
+        .unwrap();
+        let feed2 = list_subscription_feed(&conn, profile_id, 10).unwrap();
+        assert_eq!(feed2[0].video_id, "early_new");
+        assert_eq!(feed2[0].discovered_at, 96_400);
+        assert_eq!(feed2[0].meta, "12K views · 1 day ago");
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

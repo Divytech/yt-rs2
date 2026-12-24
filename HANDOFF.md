@@ -1001,15 +1001,10 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **Windows GitHub CI (`51582284658`, `https://github.com/Divytech/yt-rs2/actions/runs/51582284658`):** **PASS**
   - `Dependency & License Policy Audit` (`159427051044`): `success`
   - `Build, Lint & Test (Windows x64)` (`159427051497`): `success` (`fmt`, locked `check`, locked `clippy -D warnings`, **`309 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** in `10.64s`, release build `3m 56s`, smoke `yt-rs 0.1.0 (alpha, commit d99c6348f486, release, x86_64-pc-windows-msvc)`, artifact `yt-rs-windows-x64-ci-unsigned.zip` ID `17767486488`, `7,542,178` bytes, SHA-256 `fd134581f19b0da2f660fb62bfee8c16591c2e070614f03483a95ccf98167d10`)
-- **Manual Windows verification checklist (PENDING):**
-  1. Account Subscriptions responsive grid, Home-style cards (`16:9` r10, `36px` avatar/initials, `15px`/`14px` title, `16`/`24` gaps), topic chips, channel/playlist links, context menus (`RGBA(8,8,8,240)`, r11), and sign-in gate.
-  2. Account Subscriptions infinite scrolling within `420px` of bottom with no Load More button, spinner, `"End of subscriptions"`, preserved scroll, and no retry loop on error.
-  3. Local Subscriptions two-column layout (`256–296px`, compact `216–250px`, stacked `<700px`), `"Uploads"` heading (or `"{channel} uploads"`), rounded channel search, Recent/A–Z sort, group filter, `All channels`, `40px`/`62px` channel rows, CSV export.
-  4. Header `Refresh feeds` (disabled in private mode, while refreshing, or with no channels) and `Add channel` dialog validation & dispatch; channel `•••` menu (`Open channel`, `Unsubscribe locally` confirmation).
-  5. `Unwatched only` and `Hide Shorts` chips, accurate watched badges, video context menus, Light/Dark/Black themes, reduced motion.
+- **Manual Windows verification:** Local Subscriptions **PASS (user manually verified 2026-12-24 on [dist/windows-local-subs-sort-latest/yt-rs.exe](dist/windows-local-subs-sort-latest/yt-rs.exe), SHA-256 `F210920766E3998EDD15780BFDF2FAEE2A7A7CFB235CECBD1DF1462F5B2EBCD7`)**. Account Subscriptions was not separately called out.
 - **Unresolved / left open:** `WIN-FP4.5D6-001` (Add to playlist) and **signed-in watch history synchronization** (Google account history loads, but videos watched inside `yt-rs` while signed in appear only in Local history) remain open by scope. Stopped after FP4.5D.7B.
 
-**VERDICT: PASS** (Windows CI run `51582284658` green with `309/309` tests and release artifact; manual Windows verification **PENDING**).
+**VERDICT: PASS** (Windows CI run `51582284658` green with `309/309` tests and release artifact; Local Subscriptions manual Windows verification **PASS**).
 
 ### FP4.5D.7B selective fix — Local Subscriptions avatars, card initials & auto-refresh (2026-12-24)
 
@@ -1021,13 +1016,21 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **Windows GitHub CI (`51588775098`, `https://github.com/Divytech/yt-rs2/actions/runs/51588775098`):** **PASS**
   - `Dependency & License Policy Audit` (`159448650525`): `success`
   - `Build, Lint & Test (Windows x64)` (`159448651089`): `success` (`fmt`, locked `check`, locked `clippy -D warnings`, **`312 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** in `10.19s`, release build `3m 55s`, smoke `yt-rs 0.1.0 (alpha, commit 1ae6f2382954, release, x86_64-pc-windows-msvc)`, artifact `yt-rs-windows-x64-ci-unsigned.zip` ID `17769264197`, `7,551,685` bytes, SHA-256 `af441b7f499e2a9ad7bdc4ec3dd2bd37ce146315e63f0d335dbd7aaae3b39871`)
-- **Manual Windows verification (PENDING):**
-  1. Left-panel channel list shows real channel avatar (not generic initial) after subscribing or visiting Local Subscriptions.
-  2. Video cards show the real channel name, real channel avatar, and views/age in the meta line (no numeric initial circles, including previously cached rows).
-  3. Subscribing locally immediately populates the channel's uploads without clicking anything.
-  4. Opening Local Subscriptions auto-refreshes feeds with a subtle spinner beside the video count, and no `Refresh feeds` button appears anywhere in the header.
+- **Manual Windows verification:** **PASS (user manually verified 2026-12-24 on [dist/windows-local-subs-sort-latest/yt-rs.exe](dist/windows-local-subs-sort-latest/yt-rs.exe), SHA-256 `F210920766E3998EDD15780BFDF2FAEE2A7A7CFB235CECBD1DF1462F5B2EBCD7`).**
 - **Left untouched by scope:** Account Subscriptions, Home, Search, Channel, History, Playlist, Queue, Watch, `WIN-FP4.5D6-001`, and signed-in watch history sync.
 
-**VERDICT: PASS** (Windows CI run `51588775098` green with `312/312` tests and release artifact; manual Windows verification **PENDING**).
+**VERDICT: PASS** (Windows CI run `51588775098` green with `312/312` tests and release artifact; user manual Windows verification **PASS**).
+
+### Selective fix — Local subscriptions "All channels" mixed latest-upload sort (2026-12-24)
+- **Base HEAD:** `6fecb77` (uncommitted/unpushed pending approval; zero `Cargo.toml`/`Cargo.lock` or SQLite schema migrations).
+- **Changed files (3):**
+  - `src/storage/models.rs`: added `parse_relative_age_secs`, `sub_feed_sort_key` (active `LIVE`/watching first, then `discovered_at - age_secs` descending, then unparseable fallback; legacy empty-`meta` fallback), `sort_sub_feed_latest`, and 2 unit tests.
+  - `src/storage/repo_library.rs`: kept `discovered_at` synchronized with `meta` on `upsert_subscription_feed` conflict; ranked up to `1000` cached rows via `sort_sub_feed_latest` before truncating in `list_subscription_feed`; added SQLite regression test.
+  - `src/ui/subscriptions.rs`: sorted `feed_items` via `sub_feed_sort_key` in `draw_local_subscriptions_section`; added UI render-order regression test.
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`32.65s`); `cargo test --locked` **`316 passed; 0 failed; 0 ignored`** (`2.90s`); `cargo build --release --locked` passed (`3m 31s`); `--version` smoke passed (`EXIT=0`, cached `build.rs` commit `d633aefe9427`); `git diff --check` clean.
+- **Staged EXE:** [dist/windows-local-subs-sort-latest/yt-rs.exe](dist/windows-local-subs-sort-latest/yt-rs.exe) (`18,095,616` B, SHA-256 `F210920766E3998EDD15780BFDF2FAEE2A7A7CFB235CECBD1DF1462F5B2EBCD7`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-24):** User manually tested [dist/windows-local-subs-sort-latest/yt-rs.exe](dist/windows-local-subs-sort-latest/yt-rs.exe) (SHA-256 `F210920766E3998EDD15780BFDF2FAEE2A7A7CFB235CECBD1DF1462F5B2EBCD7`) on Windows and marked the entire Local Subscriptions tab development (FP4.5D.7B redesign, avatars/card-initials/auto-refresh selective fix, and `All channels` mixed latest-upload sort) **PASS**. Uncommitted/unpushed pending approval.
+
+**VERDICT: PASS** (local Windows gates, `--version` smoke, staged release EXE, and user manual Windows verification passed).
 
 
