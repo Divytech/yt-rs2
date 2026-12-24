@@ -2816,6 +2816,7 @@ mod tests {
         let (_rt, mut thumbs) = make_thumbs();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
         let cfg = GlobalConfig::default();
         let stats = StorageStats::default();
         let portable = PortableStatus::Standard;
@@ -2909,7 +2910,7 @@ mod tests {
         let texts = collect_texts(&out);
         assert!(
             texts.iter().any(|t| t == "Uploads"),
-            "expected 'Uploads' heading"
+            "expected 'Uploads' heading, got {texts:?}"
         );
         assert!(
             !texts.iter().any(|t| t.contains("Cached uploads")),
