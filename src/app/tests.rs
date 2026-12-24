@@ -5643,9 +5643,10 @@ fn fp45d7b_account_and_local_subscriptions_stay_isolated() {
         channel_name: "Local Creator".into(),
         video_id: "locsub00001".into(),
         title: "Local Upload".into(),
-        published_at: 1_766_577_600,
+        meta: "10K views".into(),
         duration: "08:00".into(),
         thumb_url: String::new(),
+        discovered_at: 1_766_577_600,
     }];
 
     app.apply_actions(

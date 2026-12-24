@@ -1,5 +1,5 @@
 //! FP4.5D.7B — Account and Local Subscriptions UI redesign.
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Shadow,
@@ -251,7 +251,7 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 #[allow(clippy::too_many_arguments)]
 fn draw_subs_button(
     ui: &mut Ui,
-    id_salt: impl std::hash::Hash,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
     label: &str,
     glyph: SGlyph,
     primary: bool,
@@ -346,7 +346,7 @@ fn draw_subs_button(
 
 fn draw_subs_chip(
     ui: &mut Ui,
-    id_salt: impl std::hash::Hash,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
     label: &str,
     selected: bool,
     enabled: bool,
@@ -465,7 +465,13 @@ fn draw_empty_state(
     clicked
 }
 
-fn draw_channel_avatar(ui: &Ui, rect: Rect, avatar_url: &str, name: &str, thumbs: &mut ThumbCache) {
+fn draw_channel_avatar(
+    ui: &mut Ui,
+    rect: Rect,
+    avatar_url: &str,
+    name: &str,
+    thumbs: &mut ThumbCache,
+) {
     if !avatar_url.is_empty()
         && let Some((tex_id, size)) = thumbs.texture(ui, rect, avatar_url)
     {
@@ -1479,7 +1485,7 @@ fn draw_channel_panel(
                 edit_rect,
                 egui::TextEdit::singleline(&mut form.sub_filter)
                     .id(edit_id)
-                    .frame(false)
+                    .frame(egui::Frame::NONE)
                     .font(FontId::proportional(13.0))
                     .text_color(pal.text)
                     .hint_text(RichText::new("Filter channels").size(13.0).color(pal.muted)),
@@ -2301,7 +2307,7 @@ fn draw_local_subs_dialog(
                                 .color(pal.muted),
                             );
                             ui.add_space(16.0);
-                            let mut draw_field = |ui: &mut Ui,
+                            let draw_field = |ui: &mut Ui,
                                                   label: &str,
                                                   id_str: &str,
                                                   hint: &str,
@@ -2480,6 +2486,8 @@ fn draw_local_subs_dialog(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
     use crate::mpv::AudioDeviceEntry;
     use crate::platform::PortableStatus;
@@ -2622,7 +2630,7 @@ mod tests {
             backups: &[],
             exports_dir: None,
             storage_notice: None,
-            desktop_caps: PlatformCapabilities::default(),
+            desktop_caps: PlatformCapabilities::detect(),
             shortcuts: &[],
             shortcut_conflicts: &[],
             rebinding_action_id: None,
