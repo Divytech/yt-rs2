@@ -1133,6 +1133,18 @@ pub(super) fn draw_local_history_section(
                     // Automatic infinite scroll when within 420 logical px of the bottom.
                     let remaining = out.content_size.y
                         - (out.state.clamped_offset().y + out.inner_rect.height());
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::unique("fp45d7a-test-scroll-metrics"),
+                            (
+                                out.content_size.y,
+                                out.inner_rect.height(),
+                                out.state.clamped_offset().y,
+                                remaining,
+                            ),
+                        );
+                    });
                     let auto_key = (form.history_query.clone(), props.history_next_offset);
                     if remaining <= design::HISTORY_AUTO_LOAD_PX
                         && props.history_has_next
@@ -2467,14 +2479,28 @@ mod tests {
             },
         );
         out.textures_delta.clear();
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 2200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                draw_local_history_section(ui, &props, &mut form, &mut thumbs, &mut acts);
+                drain_pending_local_history_action(ui.ctx(), &mut acts);
+            },
+        );
+        out2.textures_delta.clear();
         let mut labels = Vec::new();
-        if let Some(u) = &out.platform_output.accesskit_update {
+        if let Some(u) = &out2.platform_output.accesskit_update {
             for (_, n) in &u.nodes {
                 if let Some(l) = n.label() {
                     labels.push(l.to_owned());
                 }
             }
         }
+        let metrics = ctx.data(|d| {
+            d.get_temp::<(f32, f32, f32, f32)>(egui::Id::unique("fp45d7a-test-scroll-metrics"))
+        });
         assert!(
             labels
                 .iter()
@@ -2485,7 +2511,7 @@ mod tests {
                 a,
                 UiAction::QueryHistory { query, offset: 12 } if query.is_empty()
             )),
-            "expected auto-load near bottom, got {acts:?}"
+            "expected auto-load near bottom, got {acts:?}, metrics={metrics:?}"
         );
     }
 
