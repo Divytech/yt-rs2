@@ -1275,7 +1275,7 @@ VERDICT: PASS
   - Exact test result: **`test result: ok. 322 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.00s`** (+6 new tests over `316` baseline).
   - Smoke output: `yt-rs 0.1.0 (alpha, commit 1046c6d0972b, release, x86_64-pc-windows-msvc)`.
   - Artifact: `yt-rs-windows-x64-ci-unsigned.zip`, ID `17775124681`, size `7,575,461` bytes, SHA-256 `c7dea74c91a9738989dea77ee5a63a3fdb8e9c039148e85a2da69e550cd0cc1a`.
-- **Manual Windows verification:** **PENDING.**
+- **Manual Windows verification:** **PASS (user manually verified 2026-12-24).**
 - **Open issues (untouched by scope):** `WIN-FP4.5D6-001` (Add to playlist), signed-in watch history synchronization, and missing Google account subscription-status indicator (recorded in `KNOWN_ISSUES.md`). Stopped after FP4.5D.7C.
 
-**VERDICT: PASS** (Windows CI run `51604964057` green — audit, `fmt`, locked check, locked Clippy `-D warnings`, `322/322` tests, release build, `--version` smoke, artifact upload; manual Windows verification **PENDING**).
+**VERDICT: PASS** (Windows CI run `51604964057` green — audit, `fmt`, locked check, locked Clippy `-D warnings`, `322/322` tests, release build, `--version` smoke, artifact upload; user manual Windows verification **PASS**).

@@ -1045,7 +1045,7 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **Windows GitHub CI (`51604964057`, `https://github.com/Divytech/yt-rs2/actions/runs/51604964057`):** **PASS**
   - `Dependency & License Policy Audit` (`159502721779`): `success`
   - `Build, Lint & Test (Windows x64)` (`159502722261`): `success` (`fmt`, locked `check`, locked `clippy -D warnings`, **`322 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** in `19.00s`, release build `4m 35s`, smoke `yt-rs 0.1.0 (alpha, commit 1046c6d0972b, release, x86_64-pc-windows-msvc)`, artifact `yt-rs-windows-x64-ci-unsigned.zip` ID `17775124681`, `7,575,461` bytes, SHA-256 `c7dea74c91a9738989dea77ee5a63a3fdb8e9c039148e85a2da69e550cd0cc1a`)
-- **Manual Windows verification checklist (PENDING):**
+- **Manual Windows verification checklist (PASS — user manually verified 2026-12-24):**
   - Open **Favorites** & **Local watch later**: verify no visible row numbers (drag handle only), no `Previous`/`Next`/`Load More`, responsive sizing at wide/mid/narrow widths, rounded search + clear.
   - Verify `Play all`, `Add to queue` (complete collection even when filtered), clicking a row (plays from clicked video onward), and `Export CSV`.
   - Verify drag-and-drop reorder persists, `•••`/right-click `Move up`/`Move down`/`Copy to collection…`/`Move to collection…`/`Remove` reconcile cleanly without blank flicker.
@@ -1053,4 +1053,4 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
   - Confirm **Playlists** still retains its existing `Previous`/`Next` pagination.
 - **Unresolved / left open:** `WIN-FP4.5D6-001` (Add to playlist), signed-in watch history synchronization, and missing Google account subscription-status indicator. Stopped after FP4.5D.7C.
 
-**VERDICT: PASS** (Windows CI run `51604964057` green with `322/322` tests and release artifact; manual Windows verification **PENDING**).
+**VERDICT: PASS** (Windows CI run `51604964057` green with `322/322` tests and release artifact; user manual Windows verification **PASS**).

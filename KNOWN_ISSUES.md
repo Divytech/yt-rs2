@@ -400,7 +400,7 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 ### FP4.5D.7C Favorites and Watch Later Redesign status (2026-12-24)
 | Item | Severity | Status and evidence |
 | --- | --- | --- |
-| FP4.5D.7C manual Windows verification | Medium | **PENDING.** Windows CI run `51604964057` (commit `1046c6d0972bf43937acbb7f58fa7e81f09ce218`, artifact `17775124681`, `7,575,461` bytes, SHA-256 `c7dea74c91a9738989dea77ee5a63a3fdb8e9c039148e85a2da69e550cd0cc1a`) passed audit, `fmt`, locked `check`, locked `clippy -D warnings`, `322/322` tests, release build `4m 35s`, and `--version` smoke. |
+| FP4.5D.7C manual Windows verification | Medium | **CLOSED — user manually verified PASS (2026-12-24).** Windows CI run `51604964057` (commit `1046c6d0972bf43937acbb7f58fa7e81f09ce218`, artifact `17775124681`, `7,575,461` bytes, SHA-256 `c7dea74c91a9738989dea77ee5a63a3fdb8e9c039148e85a2da69e550cd0cc1a`) passed audit, `fmt`, locked `check`, locked `clippy -D warnings`, `322/322` tests, release build `4m 35s`, and `--version` smoke. |
 | Missing Google account subscription-status indicator | **Low–Medium** | **Open — recorded during FP4.5D.7C handoff (2026-12-24).** Account subscribe/unsubscribe actions work during user verification, but the UI lacks a Google account subscription-status indicator. Left untouched by scope. |
 | Signed-in watch history synchronization | **Medium** | **Open (left untouched by scope).** Videos watched inside `yt-rs` while signed in appear only in Local history. |
 | `WIN-FP4.5D6-001` (Add to playlist) | Priority | **Open (left untouched by scope).** |
