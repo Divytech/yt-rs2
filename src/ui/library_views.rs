@@ -93,6 +93,7 @@ pub fn library_page(
     if props.section != LibrarySection::Playlists
         && props.section != LibrarySection::History
         && props.section != LibrarySection::Subscriptions
+        && props.section != LibrarySection::Desktop
     {
         ui.horizontal_wrapped(|ui| {
             ui.heading(props.section.label());
@@ -3429,30 +3430,1387 @@ fn draw_storage_section(
         });
 }
 
-fn appearance(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+// ---------- FP4.5D.8A Settings navigation, Appearance, Window, Audio and power ----------
+
+const SETTINGS_HEADING_SIZE: f32 = 28.0;
+const SETTINGS_CATEGORY_SIZE: f32 = 24.0;
+const SETTINGS_GROUP_SIZE: f32 = 16.0;
+const SETTINGS_ROW_TITLE_SIZE: f32 = 14.0;
+const SETTINGS_SUPPORTING_SIZE: f32 = 12.5;
+const SETTINGS_NAV_W: f32 = 220.0;
+const SETTINGS_NAV_COMPACT_W: f32 = 190.0;
+const SETTINGS_NAV_ROW_H: f32 = 44.0;
+const SETTINGS_NAV_ROW_RADIUS: u8 = 9;
+const SETTINGS_ROW_MIN_H: f32 = 72.0;
+const SETTINGS_CARD_RADIUS: u8 = 12;
+const SETTINGS_CARD_PAD: f32 = 16.0;
+const SETTINGS_TOGGLE_W: f32 = 42.0;
+const SETTINGS_TOGGLE_H: f32 = 24.0;
+const SETTINGS_TOGGLE_THUMB: f32 = 18.0;
+const SETTINGS_BUTTON_H: f32 = 36.0;
+const SETTINGS_DROPDOWN_H: f32 = 38.0;
+const SETTINGS_SEARCH_H: f32 = 38.0;
+const SETTINGS_SEARCH_RADIUS: u8 = 19;
+const SETTINGS_MENU_RADIUS: u8 = 11;
+const SETTINGS_TOGGLE_SECS: f32 = 0.16;
+const SETTINGS_APPEAR_SECS: f32 = 0.18;
+
+fn settings_menu_bg() -> Color32 {
+    design::shell_popup_bg()
+}
+
+fn settings_lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t).round() as u8,
+        (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t).round() as u8,
+        (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t).round() as u8,
+        (a.a() as f32 + (b.a() as f32 - a.a() as f32) * t).round() as u8,
+    )
+}
+
+struct SettingsPalette {
+    text: Color32,
+    muted: Color32,
+    surface: Color32,
+    hover: Color32,
+    border: Color32,
+    control: Color32,
+    selected: Color32,
+    selected_border: Color32,
+    accent: Color32,
+}
+
+fn settings_palette(ui: &Ui) -> SettingsPalette {
+    let v = ui.visuals();
+    let accent = if v.dark_mode {
+        Color32::from_rgb(0xBF, 0x50, 0x6C)
+    } else {
+        Color32::from_rgb(0xAE, 0x3B, 0x56)
+    };
+    SettingsPalette {
+        text: v.text_color(),
+        muted: v.weak_text_color(),
+        surface: v.window_fill,
+        hover: v.widgets.hovered.bg_fill,
+        border: v.window_stroke.color,
+        control: v.widgets.inactive.bg_fill,
+        selected: v.selection.bg_fill,
+        selected_border: settings_lerp_color(v.selection.bg_fill, accent, 0.6),
+        accent,
+    }
+}
+
+/// `(nav_width, stacked_above_content, gap)` for a given content width.
+fn settings_layout_metrics(avail_w: f32) -> (f32, bool, f32) {
+    if avail_w < 760.0 {
+        (0.0, true, 16.0)
+    } else if avail_w <= 1100.0 {
+        (SETTINGS_NAV_COMPACT_W, false, 20.0)
+    } else {
+        (SETTINGS_NAV_W, false, 26.0)
+    }
+}
+
+fn settings_visible_indices(query: &str) -> Vec<usize> {
+    (0..SETTINGS.len())
+        .filter(|&i| settings_match(i, query))
+        .collect()
+}
+
+fn settings_resolve_section(current: usize, query: &str) -> Option<usize> {
+    if current < SETTINGS.len() && settings_match(current, query) {
+        Some(current)
+    } else {
+        settings_visible_indices(query).into_iter().next()
+    }
+}
+
+fn close_behavior_enabled(behavior: CloseBehavior, tray_enabled: bool, tray_cap: bool) -> bool {
+    behavior != CloseBehavior::MinimizeToTray || (tray_enabled && tray_cap)
+}
+
+fn settings_audio_device_label(devices: &[AudioDeviceEntry], selected: &str) -> String {
+    if selected == "auto" {
+        "Autoselect (OS Default)".to_owned()
+    } else {
+        devices
+            .iter()
+            .find(|dev| dev.name == selected)
+            .map_or_else(|| selected.to_owned(), |dev| dev.description.clone())
+    }
+}
+
+fn settings_audio_device_at(devices: &[AudioDeviceEntry], item_index: usize) -> String {
+    if item_index == 0 {
+        "auto".to_owned()
+    } else {
+        devices
+            .get(item_index - 1)
+            .map_or_else(|| "auto".to_owned(), |dev| dev.name.clone())
+    }
+}
+
+/// Reset target for appearance: default scheme, plus whether motion must be turned back on.
+fn appearance_reset_target(reduced_motion: bool) -> (crate::storage::global::Scheme, bool) {
+    (Default::default(), reduced_motion)
+}
+
+fn settings_section_id() -> egui::Id {
+    egui::Id::unique("fp45d8a-settings-section")
+}
+
+fn paint_settings_category_glyph(p: &egui::Painter, index: usize, c: Pos2, sz: f32, col: Color32) {
+    let s = sz / 18.0;
+    let pt = |x: f32, y: f32| c + vec2((x - 9.0) * s, (y - 9.0) * s);
+    let st = Stroke::new((1.6 * s).max(1.2), col);
+    match index {
+        0 => {
+            p.circle_stroke(pt(9.0, 9.0), 6.2 * s, st);
+            for (x, y) in [(6.8, 6.8), (11.2, 6.8), (6.8, 11.2)] {
+                p.circle_filled(pt(x, y), (1.15 * s).max(0.9), col);
+            }
+        }
+        1 => {
+            let r = Rect::from_min_max(pt(3.0, 4.5), pt(15.0, 13.5));
+            p.rect_stroke(r, CornerRadius::same(2), st, egui::StrokeKind::Inside);
+            p.line_segment([pt(3.0, 8.0), pt(15.0, 8.0)], st);
+            p.circle_filled(pt(5.6, 6.2), (0.9 * s).max(0.8), col);
+            p.circle_filled(pt(8.4, 6.2), (0.9 * s).max(0.8), col);
+        }
+        2 => {
+            let cone = vec![pt(3.0, 9.0), pt(7.0, 9.0), pt(12.0, 5.0), pt(12.0, 13.0)];
+            p.add(egui::Shape::convex_polygon(cone, col, Stroke::NONE));
+            p.add(egui::Shape::closed_line(
+                vec![pt(14.0, 7.0), pt(15.2, 9.0), pt(14.0, 11.0)],
+                st,
+            ));
+            p.add(egui::Shape::closed_line(
+                vec![pt(15.6, 5.2), pt(17.0, 9.0), pt(15.6, 12.8)],
+                st,
+            ));
+        }
+        3 => {
+            p.line_segment([pt(9.0, 3.0), pt(9.0, 4.8)], st);
+            p.add(egui::Shape::closed_line(
+                vec![
+                    pt(5.5, 10.0),
+                    pt(6.0, 6.5),
+                    pt(9.0, 5.0),
+                    pt(12.0, 6.5),
+                    pt(12.5, 10.0),
+                    pt(13.0, 13.5),
+                ],
+                st,
+            ));
+            p.line_segment([pt(5.0, 13.5), pt(13.0, 13.5)], st);
+            p.circle_filled(pt(9.0, 15.8), (1.1 * s).max(0.9), col);
+        }
+        4 => {
+            p.line_segment([pt(7.0, 3.0), pt(7.0, 6.5)], st);
+            p.line_segment([pt(11.0, 3.0), pt(11.0, 6.5)], st);
+            let r = Rect::from_min_max(pt(5.5, 6.5), pt(12.5, 11.0));
+            p.rect_stroke(r, CornerRadius::same(2), st, egui::StrokeKind::Inside);
+            p.line_segment([pt(9.0, 11.0), pt(9.0, 15.0)], st);
+        }
+        5 => {
+            let r = Rect::from_min_max(pt(2.5, 6.0), pt(15.5, 12.5));
+            p.rect_stroke(r, CornerRadius::same(2), st, egui::StrokeKind::Inside);
+            for x in [5.5, 9.0, 12.5] {
+                p.circle_filled(pt(x, 8.4), (0.8 * s).max(0.7), col);
+            }
+            p.line_segment([pt(6.5, 10.8), pt(11.5, 10.8)], st);
+        }
+        6 => {
+            p.circle_stroke(pt(9.0, 9.0), 6.8 * s, st);
+            p.circle_filled(pt(9.0, 6.6), (1.1 * s).max(0.9), col);
+            p.line_segment([pt(9.0, 9.2), pt(9.0, 12.8)], st);
+        }
+        _ => {}
+    }
+}
+
+fn settings_nav_row(
+    ui: &mut Ui,
+    index: usize,
+    label: &str,
+    selected: bool,
+    pal: &SettingsPalette,
+    width: Option<f32>,
+) -> bool {
+    let font = FontId::proportional(13.0);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), pal.text)
+        .size()
+        .x;
+    let w = width
+        .unwrap_or(text_w + 74.0)
+        .min(ui.available_width().max(90.0));
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, SETTINGS_NAV_ROW_H), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hover_t = design::timed_bool(
+            ui,
+            resp.id.with("hov"),
+            resp.hovered() || resp.has_focus(),
+            design::SHELL_HOVER_SECS,
+        );
+        if selected {
+            p.rect_filled(
+                rect,
+                CornerRadius::same(SETTINGS_NAV_ROW_RADIUS),
+                pal.selected,
+            );
+            p.rect_stroke(
+                rect,
+                CornerRadius::same(SETTINGS_NAV_ROW_RADIUS),
+                Stroke::new(1.0, pal.selected_border),
+                egui::StrokeKind::Inside,
+            );
+        } else if hover_t > 0.01 {
+            p.rect_filled(
+                rect,
+                CornerRadius::same(SETTINGS_NAV_ROW_RADIUS),
+                pal.hover.gamma_multiply(hover_t),
+            );
+        }
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect.expand(1.0),
+                CornerRadius::same(SETTINGS_NAV_ROW_RADIUS),
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let fg = if selected {
+            pal.text
+        } else {
+            settings_lerp_color(pal.muted, pal.text, hover_t)
+        };
+        let center = rect.center();
+        paint_settings_category_glyph(
+            p,
+            index,
+            Pos2::new(rect.left() + 11.0 + 9.5, center.y),
+            19.0,
+            fg,
+        );
+        p.text(
+            Pos2::new(rect.left() + 11.0 + 19.0 + 11.0, center.y),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            fg,
+        );
+        let chev_x = rect.right() - 11.0 - 9.0;
+        let chev_col = if selected {
+            fg
+        } else {
+            fg.gamma_multiply(0.55)
+        };
+        let cst = Stroke::new(1.5, chev_col);
+        p.line_segment(
+            [
+                Pos2::new(chev_x, center.y - 4.0),
+                Pos2::new(chev_x + 5.0, center.y),
+            ],
+            cst,
+        );
+        p.line_segment(
+            [
+                Pos2::new(chev_x + 5.0, center.y),
+                Pos2::new(chev_x, center.y + 4.0),
+            ],
+            cst,
+        );
+    }
+    if resp.hovered() {
+        resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+fn draw_settings_search(ui: &mut Ui, search: &mut String, pal: &SettingsPalette, width: f32) {
+    let w = width.min(ui.available_width().max(120.0));
+    let (rect, _) = ui.allocate_exact_size(vec2(w, SETTINGS_SEARCH_H), Sense::hover());
+    let focus_id = egui::Id::unique("fp45d8a-settings-search-focus");
+    let prev_focused = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(focus_id))
+        .unwrap_or(false);
+    let focus_t = design::timed_bool(
+        ui,
+        focus_id.with("anim"),
+        prev_focused,
+        design::SHELL_HOVER_SECS,
+    );
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let radius = CornerRadius::same(SETTINGS_SEARCH_RADIUS);
+        p.rect_filled(
+            rect,
+            radius,
+            settings_lerp_color(pal.control, pal.hover, focus_t),
+        );
+        p.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, settings_lerp_color(pal.border, pal.muted, focus_t)),
+            egui::StrokeKind::Inside,
+        );
+        super::icons::Icon::Search.paint_at(
+            p,
+            Pos2::new(rect.left() + 21.0, rect.center().y),
+            pal.muted,
+        );
+    }
+    let clear_reserve = if search.is_empty() { 12.0 } else { 40.0 };
+    let edit_left = rect.left() + 40.0;
+    let edit_right = (rect.right() - clear_reserve).max(edit_left + 40.0);
+    let edit_rect = Rect::from_min_max(
+        Pos2::new(edit_left, rect.center().y - 10.0),
+        Pos2::new(edit_right, rect.center().y + 10.0),
+    );
+    let mut edit_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(edit_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    edit_ui.visuals_mut().override_text_color = Some(pal.text);
+    edit_ui.visuals_mut().widgets.inactive.fg_stroke = Stroke::new(1.0, pal.muted);
+    let edit = edit_ui.add(
+        egui::TextEdit::singleline(search)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .desired_width(edit_rect.width())
+            .hint_text("Find a settings category")
+            .id_salt("settings-category-search"),
+    );
+    let focused = edit.has_focus();
+    ui.ctx().data_mut(|d| d.insert_temp(focus_id, focused));
+    if !search.is_empty() {
+        let clear_rect = Rect::from_center_size(
+            Pos2::new(rect.right() - 21.0, rect.center().y),
+            vec2(28.0, 28.0),
+        );
+        let clear = ui.interact(clear_rect, edit.id.with("clear"), Sense::click());
+        clear.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear settings search")
+        });
+        super::icons::Icon::Close.paint_at(ui.painter(), clear_rect.center(), pal.muted);
+        if clear.hovered() {
+            clear
+                .clone()
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        if clear.clicked() {
+            search.clear();
+        }
+    }
+}
+
+fn settings_panel_header(ui: &mut Ui, title: &str, desc: &str, pal: &SettingsPalette) {
+    ui.label(
+        RichText::new(title)
+            .size(SETTINGS_CATEGORY_SIZE)
+            .strong()
+            .color(pal.text),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(desc)
+            .size(SETTINGS_SUPPORTING_SIZE)
+            .color(pal.muted),
+    );
+    ui.add_space(22.0);
+}
+
+fn settings_group(
+    ui: &mut Ui,
+    title: &str,
+    pal: &SettingsPalette,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    ui.label(
+        RichText::new(title)
+            .size(SETTINGS_GROUP_SIZE)
+            .strong()
+            .color(pal.text),
+    );
+    ui.add_space(9.0);
+    egui::Frame::NONE
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(SETTINGS_CARD_RADIUS))
+        .show(ui, |ui| {
+            add_contents(ui);
+        });
+    ui.add_space(22.0);
+}
+
+fn settings_notice(ui: &mut Ui, text: &str, pal: &SettingsPalette) {
+    egui::Frame::NONE
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(egui::Margin {
+            left: 13,
+            right: 13,
+            top: 11,
+            bottom: 11,
+        })
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .size(12.0)
+                    .color(ui.visuals().warn_fg_color),
+            );
+        });
+    ui.add_space(16.0);
+}
+
+struct SettingsRowLayout {
+    control: Rect,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settings_row_layout(
+    ui: &mut Ui,
+    first: bool,
+    title: &str,
+    meta: Option<&str>,
+    enabled: bool,
+    pal: &SettingsPalette,
+    control_w: f32,
+    control_h: f32,
+    stack_control: bool,
+) -> SettingsRowLayout {
+    let avail_w = ui.available_width().max(120.0);
+    let text_w = if stack_control {
+        avail_w - SETTINGS_CARD_PAD * 2.0
+    } else {
+        (avail_w - SETTINGS_CARD_PAD * 2.0 - control_w - 18.0).max(120.0)
+    };
+    let alpha = if enabled { 1.0 } else { 0.55 };
+    let make_galley = |text: &str, size: f32, color: Color32| {
+        let mut job = egui::text::LayoutJob::single_section(
+            text.to_owned(),
+            egui::TextFormat {
+                font_id: FontId::proportional(size),
+                color,
+                ..Default::default()
+            },
+        );
+        job.wrap = egui::text::TextWrapping {
+            max_width: text_w,
+            max_rows: usize::MAX,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        job
+    };
+    let p = ui.painter();
+    let title_galley = p.layout_job(make_galley(
+        title,
+        SETTINGS_ROW_TITLE_SIZE,
+        pal.text.gamma_multiply(alpha),
+    ));
+    let meta_galley = meta.map(|m| {
+        p.layout_job(make_galley(
+            m,
+            SETTINGS_SUPPORTING_SIZE,
+            pal.muted.gamma_multiply(alpha),
+        ))
+    });
+    let text_block_h =
+        title_galley.size().y + meta_galley.as_ref().map_or(0.0, |g| 4.0 + g.size().y);
+    let row_h = if stack_control {
+        13.0 + text_block_h + 10.0 + control_h + 13.0
+    } else {
+        (26.0 + text_block_h.max(0.0))
+            .max(SETTINGS_ROW_MIN_H)
+            .max(control_h + 26.0)
+    };
+    let (rect, _) = ui.allocate_exact_size(vec2(avail_w, row_h), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if !first {
+            p.line_segment(
+                [
+                    Pos2::new(rect.left(), rect.top()),
+                    Pos2::new(rect.right(), rect.top()),
+                ],
+                Stroke::new(1.0, pal.border),
+            );
+        }
+        let text_top = if stack_control {
+            rect.top() + 13.0
+        } else {
+            rect.center().y - text_block_h * 0.5
+        };
+        let text_x = rect.left() + SETTINGS_CARD_PAD;
+        let title_h = title_galley.size().y;
+        p.galley(
+            Pos2::new(text_x, text_top),
+            title_galley,
+            pal.text.gamma_multiply(alpha),
+        );
+        if let Some(g) = meta_galley {
+            p.galley(
+                Pos2::new(text_x, text_top + title_h + 4.0),
+                g,
+                pal.muted.gamma_multiply(alpha),
+            );
+        }
+    }
+    let control = if stack_control {
+        Rect::from_min_size(
+            Pos2::new(
+                rect.left() + SETTINGS_CARD_PAD,
+                rect.top() + 13.0 + text_block_h + 10.0,
+            ),
+            vec2(control_w, control_h),
+        )
+    } else {
+        Rect::from_min_size(
+            Pos2::new(
+                rect.right() - SETTINGS_CARD_PAD - control_w,
+                rect.center().y - control_h * 0.5,
+            ),
+            vec2(control_w, control_h),
+        )
+    };
+    SettingsRowLayout { control }
+}
+
+fn settings_toggle_row(
+    ui: &mut Ui,
+    title: &str,
+    meta: &str,
+    value: bool,
+    enabled: bool,
+    first: bool,
+    pal: &SettingsPalette,
+) -> bool {
+    let layout = settings_row_layout(
+        ui,
+        first,
+        title,
+        Some(meta),
+        enabled,
+        pal,
+        SETTINGS_TOGGLE_W,
+        SETTINGS_TOGGLE_H,
+        false,
+    );
+    let rect = layout.control;
+    let resp = ui.interact(
+        rect,
+        ui.make_persistent_id(("settings-toggle", title)),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, value, title));
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let t = design::timed_bool(ui, resp.id.with("anim"), value, SETTINGS_TOGGLE_SECS);
+        let alpha = if enabled { 1.0 } else { 0.52 };
+        let bg = settings_lerp_color(Color32::from_rgb(0x3A, 0x3B, 0x43), pal.accent, t)
+            .gamma_multiply(alpha);
+        let border = settings_lerp_color(Color32::from_rgb(0x66, 0x68, 0x75), pal.accent, t)
+            .gamma_multiply(alpha);
+        let radius = CornerRadius::same((SETTINGS_TOGGLE_H * 0.5) as u8);
+        p.rect_filled(rect, radius, bg);
+        p.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        let thumb_off = rect.left() + 2.0 + SETTINGS_TOGGLE_THUMB * 0.5;
+        let travel = SETTINGS_TOGGLE_W - 4.0 - SETTINGS_TOGGLE_THUMB;
+        let thumb = settings_lerp_color(Color32::from_rgb(0xD8, 0xDA, 0xE0), Color32::WHITE, t)
+            .gamma_multiply(alpha);
+        p.circle_filled(
+            Pos2::new(thumb_off + travel * t, rect.center().y),
+            SETTINGS_TOGGLE_THUMB * 0.5,
+            thumb,
+        );
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect.expand(2.0),
+                CornerRadius::same((SETTINGS_TOGGLE_H * 0.5 + 2.0) as u8),
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    if enabled && resp.hovered() {
+        resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    enabled && resp.clicked()
+}
+
+fn settings_button_row(
+    ui: &mut Ui,
+    title: &str,
+    meta: &str,
+    button_label: &str,
+    enabled: bool,
+    first: bool,
+    pal: &SettingsPalette,
+) -> bool {
+    let label_w = ui
+        .painter()
+        .layout_no_wrap(
+            button_label.to_owned(),
+            FontId::proportional(13.0),
+            pal.text,
+        )
+        .size()
+        .x;
+    let control_w = (label_w + 26.0).max(90.0);
+    let stack = ui.available_width() < 520.0;
+    let layout = settings_row_layout(
+        ui,
+        first,
+        title,
+        Some(meta),
+        enabled,
+        pal,
+        control_w,
+        SETTINGS_BUTTON_H,
+        stack,
+    );
+    let rect = layout.control;
+    let resp = ui.interact(
+        rect,
+        ui.make_persistent_id(("settings-btn", title)),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, button_label));
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hover_t = design::timed_bool(
+            ui,
+            resp.id.with("hov"),
+            enabled && (resp.hovered() || resp.has_focus()),
+            design::SHELL_HOVER_SECS,
+        );
+        let alpha = if enabled { 1.0 } else { 0.55 };
+        let bg = settings_lerp_color(pal.control, pal.hover, hover_t).gamma_multiply(alpha);
+        let border = settings_lerp_color(pal.border, pal.muted, hover_t).gamma_multiply(alpha);
+        p.rect_filled(rect, CornerRadius::same(8), bg);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect.expand(1.0),
+                CornerRadius::same(9),
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            button_label,
+            FontId::proportional(13.0),
+            pal.text.gamma_multiply(alpha),
+        );
+    }
+    if enabled && resp.hovered() {
+        resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    enabled && resp.clicked()
+}
+
+struct SettingsSelectItem {
+    label: String,
+    selected: bool,
+    enabled: bool,
+}
+
+#[derive(Clone)]
+struct SettingsDropdownState {
+    id: String,
+    anchor: Rect,
+    opened_at: f64,
+}
+
+fn settings_dropdown_id() -> egui::Id {
+    egui::Id::unique("fp45d8a-settings-dropdown")
+}
+
+fn settings_menu_item(ui: &mut Ui, width: f32, item: &SettingsSelectItem) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(width, 34.0),
+        if item.enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, item.enabled, item.label.clone())
+    });
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if item.enabled && (resp.hovered() || resp.has_focus()) {
+            p.rect_filled(rect, CornerRadius::same(6), Color32::from_white_alpha(21));
+        }
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect,
+                CornerRadius::same(6),
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let alpha = if item.enabled { 1.0 } else { 0.38 };
+        let fg = Color32::from_rgb(0xEC, 0xED, 0xF0).gamma_multiply(alpha);
+        let mut job = egui::text::LayoutJob::single_section(
+            item.label.clone(),
+            egui::TextFormat {
+                font_id: FontId::proportional(13.0),
+                color: fg,
+                ..Default::default()
+            },
+        );
+        job.wrap = egui::text::TextWrapping {
+            max_width: (width - 36.0).max(40.0),
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        let galley = p.layout_job(job);
+        let gh = galley.size().y;
+        p.galley(
+            Pos2::new(rect.left() + 10.0, rect.center().y - gh * 0.5),
+            galley,
+            fg,
+        );
+        if item.selected {
+            let cx = rect.right() - 18.0;
+            let cy = rect.center().y;
+            let cst = Stroke::new(
+                1.6,
+                Color32::from_rgb(0xE8, 0x7A, 0x94).gamma_multiply(alpha),
+            );
+            p.line_segment(
+                [Pos2::new(cx - 4.0, cy), Pos2::new(cx - 1.0, cy + 3.0)],
+                cst,
+            );
+            p.line_segment(
+                [Pos2::new(cx - 1.0, cy + 3.0), Pos2::new(cx + 4.5, cy - 4.0)],
+                cst,
+            );
+        }
+    }
+    if item.enabled {
+        resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    item.enabled && resp.clicked()
+}
+
+fn draw_settings_menu(
+    ctx: &egui::Context,
+    state: &SettingsDropdownState,
+    items: &[SettingsSelectItem],
+) -> (Option<usize>, bool) {
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return (None, true);
+    }
+    let now = ctx.input(|i| i.time);
+    let enter_t = popup_enter_progress(ctx, state.opened_at, now);
+    let fade = |c: Color32| {
+        if enter_t >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(enter_t)
+        }
+    };
+    let screen = ctx.content_rect();
+    let pop_w = state
+        .anchor
+        .width()
+        .max(240.0)
+        .min((screen.width() - 16.0).max(160.0));
+    let content_h = items.len() as f32 * 34.0 + 10.0;
+    let max_h = (screen.height() - 16.0).max(60.0);
+    let est_h = content_h.min(max_h);
+    let min_x = screen.left() + 8.0;
+    let max_x = (screen.right() - pop_w - 8.0).max(min_x);
+    let pos_x = state.anchor.left().clamp(min_x, max_x);
+    let base_y = if state.anchor.bottom() + 5.0 + est_h > screen.bottom() - 8.0 {
+        (state.anchor.top() - est_h - 5.0).max(screen.top() + 8.0)
+    } else {
+        (state.anchor.bottom() + 5.0).max(screen.top() + 8.0)
+    };
+    let pos_y = base_y - (1.0 - enter_t) * 5.0;
+
+    let mut picked: Option<usize> = None;
+    let mut popup_rect = Rect::NOTHING;
+    let _ = egui::Area::new(egui::Id::unique((
+        "fp45d8a-settings-menu",
+        state.id.clone(),
+    )))
+    .order(egui::Order::Tooltip)
+    .fixed_pos(Pos2::new(pos_x, pos_y))
+    .show(ctx, |ui| {
+        ui.set_width(pop_w);
+        if enter_t < 1.0 {
+            ui.multiply_opacity(enter_t);
+        }
+        let frame = egui::Frame::NONE
+            .fill(fade(settings_menu_bg()))
+            .stroke(Stroke::new(1.0, fade(design::MENU_BORDER)))
+            .corner_radius(CornerRadius::same(SETTINGS_MENU_RADIUS))
+            .shadow(Shadow {
+                offset: [0, 12],
+                blur: 35,
+                spread: 0,
+                color: fade(Color32::from_black_alpha(153)),
+            })
+            .inner_margin(egui::Margin::same(5))
+            .show(ui, |ui| {
+                let iw = pop_w - 10.0;
+                ui.set_width(iw);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ScrollArea::vertical()
+                    .max_height((max_h - 10.0).max(34.0))
+                    .show(ui, |ui| {
+                        ui.set_width(iw);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for (i, item) in items.iter().enumerate() {
+                            if settings_menu_item(ui, iw, item) {
+                                picked = Some(i);
+                            }
+                        }
+                    });
+            });
+        popup_rect = frame.response.rect;
+    });
+    let outside = ctx.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .press_origin()
+                .is_some_and(|p| !popup_rect.contains(p) && !state.anchor.contains(p))
+    });
+    (picked, outside || picked.is_some())
+}
+
+fn settings_select_row(
+    ui: &mut Ui,
+    title: &str,
+    meta: Option<&str>,
+    items: &[SettingsSelectItem],
+    enabled: bool,
+    first: bool,
+    pal: &SettingsPalette,
+) -> Option<usize> {
+    let avail_w = ui.available_width();
+    let stack = avail_w < 520.0;
+    let control_w = if stack {
+        (avail_w - SETTINGS_CARD_PAD * 2.0).clamp(140.0, 300.0)
+    } else {
+        (avail_w * 0.32).clamp(185.0, 260.0)
+    };
+    let layout = settings_row_layout(
+        ui,
+        first,
+        title,
+        meta,
+        enabled,
+        pal,
+        control_w,
+        SETTINGS_DROPDOWN_H,
+        stack,
+    );
+    let rect = layout.control;
+    let current_label = items
+        .iter()
+        .find(|i| i.selected)
+        .map_or_else(String::new, |i| i.label.clone());
+    let resp = ui.interact(
+        rect,
+        ui.make_persistent_id(("settings-select", title)),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            enabled,
+            format!("{title}: {current_label}"),
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hover_t = design::timed_bool(
+            ui,
+            resp.id.with("hov"),
+            enabled && (resp.hovered() || resp.has_focus()),
+            design::SHELL_HOVER_SECS,
+        );
+        let alpha = if enabled { 1.0 } else { 0.55 };
+        let bg = settings_lerp_color(pal.control, pal.hover, hover_t).gamma_multiply(alpha);
+        let border = settings_lerp_color(pal.border, pal.muted, hover_t).gamma_multiply(alpha);
+        p.rect_filled(rect, CornerRadius::same(8), bg);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect.expand(1.0),
+                CornerRadius::same(9),
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let mut job = egui::text::LayoutJob::single_section(
+            current_label.clone(),
+            egui::TextFormat {
+                font_id: FontId::proportional(13.0),
+                color: pal.text.gamma_multiply(alpha),
+                ..Default::default()
+            },
+        );
+        job.wrap = egui::text::TextWrapping {
+            max_width: (rect.width() - 36.0).max(40.0),
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        let galley = p.layout_job(job);
+        let gh = galley.size().y;
+        p.galley(
+            Pos2::new(rect.left() + 10.0, rect.center().y - gh * 0.5),
+            galley,
+            pal.text.gamma_multiply(alpha),
+        );
+        let cx = rect.right() - 18.0;
+        let cy = rect.center().y;
+        let cst = Stroke::new(1.5, pal.muted.gamma_multiply(alpha));
+        p.line_segment(
+            [Pos2::new(cx, cy - 2.5), Pos2::new(cx + 4.0, cy + 1.5)],
+            cst,
+        );
+        p.line_segment(
+            [Pos2::new(cx + 4.0, cy + 1.5), Pos2::new(cx + 8.0, cy - 2.5)],
+            cst,
+        );
+    }
+    if enabled && resp.hovered() {
+        resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+
+    let ctx = ui.ctx().clone();
+    let now = ctx.input(|i| i.time);
+    let mut stored: Option<SettingsDropdownState> = ctx
+        .data(|d| d.get_temp::<Option<SettingsDropdownState>>(settings_dropdown_id()))
+        .unwrap_or_default();
+    if enabled && resp.clicked() {
+        if stored.as_ref().is_some_and(|s| s.id == title) {
+            stored = None;
+        } else {
+            stored = Some(SettingsDropdownState {
+                id: title.to_owned(),
+                anchor: rect,
+                opened_at: now,
+            });
+        }
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(settings_dropdown_id(), stored.clone());
+    });
+    if let Some(st) = stored.as_ref().filter(|s| s.id == title) {
+        let st = st.clone();
+        let (picked, close) = draw_settings_menu(&ctx, &st, items);
+        if close {
+            ctx.data_mut(|d| {
+                d.insert_temp(settings_dropdown_id(), None::<SettingsDropdownState>);
+            });
+        }
+        if let Some(i) = picked {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn paint_theme_preview(p: &egui::Painter, rect: Rect, scheme: crate::storage::global::Scheme) {
     use crate::storage::global::Scheme;
+    let radius = CornerRadius::same(6);
+    let (bg, rail, edge, muted, card, card_alt, rail_right) = match scheme {
+        Scheme::Light => (
+            Color32::from_rgb(0xF9, 0xF9, 0xFB),
+            Color32::from_rgb(0xE6, 0xE8, 0xEE),
+            Color32::from_rgb(0xC5, 0xC8, 0xD0),
+            Color32::from_rgb(0x7B, 0x81, 0x8C),
+            Color32::from_rgb(0xB0, 0xBC, 0xCA),
+            Color32::from_rgb(0xB0, 0xBC, 0xCA),
+            Color32::from_rgb(0xE6, 0xE8, 0xEE),
+        ),
+        Scheme::Dark => (
+            Color32::from_rgb(0x17, 0x18, 0x1C),
+            Color32::from_rgb(0x24, 0x26, 0x2C),
+            Color32::from_rgb(0x46, 0x49, 0x50),
+            Color32::from_rgb(0x8C, 0x92, 0xA1),
+            Color32::from_rgb(0x55, 0x5D, 0x6C),
+            Color32::from_rgb(0x55, 0x5D, 0x6C),
+            Color32::from_rgb(0x24, 0x26, 0x2C),
+        ),
+        Scheme::Black => (
+            Color32::from_rgb(0x00, 0x00, 0x00),
+            Color32::from_rgb(0x11, 0x12, 0x16),
+            Color32::from_rgb(0x37, 0x39, 0x3F),
+            Color32::from_rgb(0x77, 0x7C, 0x88),
+            Color32::from_rgb(0x30, 0x36, 0x41),
+            Color32::from_rgb(0x30, 0x36, 0x41),
+            Color32::from_rgb(0x11, 0x12, 0x16),
+        ),
+        Scheme::System => (
+            Color32::from_rgb(0xF5, 0xF6, 0xFA),
+            Color32::from_rgb(0xE6, 0xE8, 0xEE),
+            Color32::from_rgb(0x55, 0x58, 0x62),
+            Color32::from_rgb(0x8C, 0x92, 0xA1),
+            Color32::from_rgb(0xA3, 0xAF, 0xBE),
+            Color32::from_rgb(0x5D, 0x65, 0x72),
+            Color32::from_rgb(0x27, 0x29, 0x2D),
+        ),
+    };
+    let is_system = scheme == Scheme::System;
+    let mid_x = rect.left() + rect.width() * 0.5;
+    if is_system {
+        let left = Rect::from_min_max(rect.min, Pos2::new(mid_x, rect.bottom()));
+        let right = Rect::from_min_max(Pos2::new(mid_x, rect.top()), rect.max);
+        p.rect_filled(
+            left,
+            CornerRadius {
+                nw: 6,
+                ne: 0,
+                sw: 6,
+                se: 0,
+            },
+            bg,
+        );
+        p.rect_filled(
+            right,
+            CornerRadius {
+                nw: 0,
+                ne: 6,
+                sw: 0,
+                se: 6,
+            },
+            Color32::from_rgb(0x18, 0x19, 0x1D),
+        );
+    } else {
+        p.rect_filled(rect, radius, bg);
+    }
+    let top_h = (rect.height() * 0.19).max(8.0);
+    let rail_w = rect.width() * 0.23;
+    let top_rect = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + top_h));
+    if is_system {
+        let tl = Rect::from_min_max(rect.min, Pos2::new(mid_x, rect.top() + top_h));
+        let tr = Rect::from_min_max(
+            Pos2::new(mid_x, rect.top()),
+            Pos2::new(rect.right(), rect.top() + top_h),
+        );
+        p.rect_filled(
+            tl,
+            CornerRadius {
+                nw: 6,
+                ne: 0,
+                sw: 0,
+                se: 0,
+            },
+            rail,
+        );
+        p.rect_filled(
+            tr,
+            CornerRadius {
+                nw: 0,
+                ne: 6,
+                sw: 0,
+                se: 0,
+            },
+            rail_right,
+        );
+    } else {
+        p.rect_filled(
+            top_rect,
+            CornerRadius {
+                nw: 6,
+                ne: 6,
+                sw: 0,
+                se: 0,
+            },
+            rail,
+        );
+    }
+    let rail_rect = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.top() + top_h),
+        Pos2::new(rect.left() + rail_w, rect.bottom()),
+    );
+    p.rect_filled(
+        rail_rect,
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 6,
+            se: 0,
+        },
+        rail,
+    );
+    // Top strip details: accent dash + muted bar.
+    let dash = Rect::from_min_size(
+        Pos2::new(rect.left() + 5.0, rect.center().y - top_h * 0.5 - 2.0),
+        vec2(10.0, 4.0),
+    );
+    p.rect_filled(
+        dash,
+        CornerRadius::same(2),
+        Color32::from_rgb(0xAC, 0x55, 0x70),
+    );
+    let bar = Rect::from_min_size(
+        Pos2::new(rect.left() + 19.0, rect.center().y - top_h * 0.5 - 2.0),
+        vec2((rect.width() - 24.0).max(0.0), 4.0),
+    );
+    p.rect_filled(bar, CornerRadius::same(2), muted.gamma_multiply(0.45));
+    // Rail lines.
+    let line_x = rect.left() + 4.0;
+    let line_w = (rail_w - 8.0).max(4.0);
+    for i in 0..3 {
+        let y = rect.top() + top_h + 7.0 + i as f32 * 8.0;
+        if y + 3.0 < rect.bottom() - 3.0 {
+            p.rect_filled(
+                Rect::from_min_size(Pos2::new(line_x, y), vec2(line_w, 3.0)),
+                CornerRadius::same(1),
+                muted.gamma_multiply(0.5),
+            );
+        }
+    }
+    // Body cards 2x2.
+    let body_x0 = rect.left() + rail_w + 6.0;
+    let body_y0 = rect.top() + top_h + 6.0;
+    let body_w = (rect.right() - 6.0 - body_x0).max(20.0);
+    let body_h = (rect.bottom() - 6.0 - body_y0).max(14.0);
+    let cw = (body_w - 5.0) * 0.5;
+    let ch = (body_h - 5.0) * 0.5;
+    for i in 0..4 {
+        let col = i % 2;
+        let row = i / 2;
+        let cx = body_x0 + col as f32 * (cw + 5.0);
+        let cy = body_y0 + row as f32 * (ch + 5.0);
+        let colr = if is_system {
+            if i % 2 == 0 { card } else { card_alt }
+        } else {
+            card
+        };
+        p.rect_filled(
+            Rect::from_min_size(Pos2::new(cx, cy), vec2(cw, ch)),
+            CornerRadius::same(3),
+            colr,
+        );
+        // Soft shadow strip under each card (matches the reference preview).
+        let sy = cy + ch;
+        if sy + 3.0 <= rect.bottom() - 1.0 {
+            p.rect_filled(
+                Rect::from_min_size(Pos2::new(cx + 2.0, sy), vec2(cw - 4.0, 3.0)),
+                CornerRadius::same(1),
+                muted.gamma_multiply(0.35),
+            );
+        }
+    }
+    p.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, edge),
+        egui::StrokeKind::Inside,
+    );
+    p.line_segment(
+        [
+            Pos2::new(rect.left(), rect.top() + top_h),
+            Pos2::new(rect.right(), rect.top() + top_h),
+        ],
+        Stroke::new(1.0, edge),
+    );
+    p.line_segment(
+        [
+            Pos2::new(rect.left() + rail_w, rect.top() + top_h),
+            Pos2::new(rect.left() + rail_w, rect.bottom()),
+        ],
+        Stroke::new(1.0, edge),
+    );
+}
+
+const THEME_OPTIONS: [(crate::storage::global::Scheme, &str); 4] = [
+    (crate::storage::global::Scheme::System, "Follow system"),
+    (crate::storage::global::Scheme::Light, "Light"),
+    (crate::storage::global::Scheme::Dark, "Dark"),
+    (crate::storage::global::Scheme::Black, "Black"),
+];
+
+fn settings_theme_card(
+    ui: &mut Ui,
+    scheme: crate::storage::global::Scheme,
+    label: &str,
+    current: crate::storage::global::Scheme,
+    card_w: f32,
+    pal: &SettingsPalette,
+) -> bool {
+    let preview_h = ((card_w - 18.0) / 1.6).max(46.0);
+    let card_h = 9.0 + preview_h + 8.0 + 18.0 + 9.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
+    let selected = current == scheme;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label));
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hover_t = design::timed_bool(
+            ui,
+            resp.id.with("hov"),
+            resp.hovered() || resp.has_focus(),
+            design::SHELL_HOVER_SECS,
+        );
+        let bg = if selected {
+            pal.selected
+        } else {
+            settings_lerp_color(pal.control, pal.hover, hover_t)
+        };
+        let stroke_col = if selected {
+            pal.accent
+        } else {
+            settings_lerp_color(pal.border, pal.muted, hover_t)
+        };
+        p.rect_filled(rect, CornerRadius::same(10), bg);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(if selected { 1.5 } else { 1.0 }, stroke_col),
+            egui::StrokeKind::Inside,
+        );
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect.expand(1.0),
+                CornerRadius::same(11),
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let preview_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + 9.0, rect.top() + 9.0),
+            vec2(card_w - 18.0, preview_h),
+        );
+        paint_theme_preview(p, preview_rect, scheme);
+        let label_y = rect.bottom() - 9.0 - 9.0;
+        p.text(
+            Pos2::new(rect.left() + 9.0, label_y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(13.0),
+            pal.text,
+        );
+        let radio_c = Pos2::new(rect.right() - 16.0, label_y);
+        let ring = if selected { pal.accent } else { pal.muted };
+        p.circle_stroke(radio_c, 7.0, Stroke::new(1.2, ring));
+        if selected {
+            p.circle_filled(radio_c, 3.5, pal.accent);
+        }
+    }
+    if resp.hovered() {
+        resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+fn appearance(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    let pal = settings_palette(ui);
+    settings_panel_header(ui, "Appearance", "Choose how yt-rs looks and moves.", &pal);
     let mut prefs = props.global_cfg.appearance;
-    ui.heading("Theme");
-    ui.horizontal_wrapped(|ui| {
-        for (value, label) in [
-            (Scheme::System, "Follow system"),
-            (Scheme::Light, "Light"),
-            (Scheme::Dark, "Dark"),
-            (Scheme::Black, "Black"),
-        ] {
-            ui.selectable_value(&mut prefs, value, label);
+    let mut reduced = props.global_cfg.desktop.reduced_motion;
+
+    settings_group(ui, "Theme", &pal, |ui| {
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::same(SETTINGS_CARD_PAD as i8))
+            .show(ui, |ui| {
+                let avail = ui.available_width();
+                let cols: usize = if avail >= 620.0 {
+                    4
+                } else if avail >= 300.0 {
+                    2
+                } else {
+                    1
+                };
+                let gap = 11.0;
+                let card_w =
+                    ((avail - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(100.0);
+                for row in THEME_OPTIONS.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for (scheme, label) in row {
+                            if settings_theme_card(ui, *scheme, label, prefs, card_w, &pal) {
+                                prefs = *scheme;
+                            }
+                        }
+                    });
+                    ui.add_space(gap);
+                }
+            });
+    });
+
+    settings_group(ui, "Motion", &pal, |ui| {
+        if settings_toggle_row(
+            ui,
+            "Reduce motion",
+            "Reduce or remove interface animations.",
+            reduced,
+            true,
+            true,
+            &pal,
+        ) {
+            reduced = !reduced;
+            acts.push(UiAction::SetReducedMotion(reduced));
         }
     });
-    let mut reduced = props.global_cfg.desktop.reduced_motion;
-    if ui.checkbox(&mut reduced, "Reduce motion").changed() {
-        acts.push(UiAction::SetReducedMotion(reduced));
-    }
-    if ui.button("Reset appearance").clicked() {
-        if reduced {
-            acts.push(UiAction::SetReducedMotion(false));
+
+    settings_group(ui, "Reset", &pal, |ui| {
+        if settings_button_row(
+            ui,
+            "Reset appearance",
+            "Restore the default theme and motion settings.",
+            "Reset appearance",
+            true,
+            true,
+            &pal,
+        ) {
+            let (target, push_motion_off) = appearance_reset_target(reduced);
+            if push_motion_off {
+                acts.push(UiAction::SetReducedMotion(false));
+                reduced = false;
+            }
+            prefs = target;
         }
-        prefs = Default::default();
-    }
+    });
+
     if prefs != props.global_cfg.appearance {
         acts.push(UiAction::Appearance(prefs));
     }
@@ -3469,7 +4827,7 @@ const SETTINGS: [(&str, &str); 7] = [
     ),
     (
         "Audio and power",
-        "device output background minimize hidden lock display awake",
+        "device output background minimize hidden lock display awake audio only",
     ),
     (
         "Notifications",
@@ -3487,11 +4845,14 @@ const SETTINGS: [(&str, &str); 7] = [
 ];
 
 fn settings_match(index: usize, query: &str) -> bool {
+    if index >= SETTINGS.len() {
+        return false;
+    }
     let (label, keywords) = SETTINGS[index];
-    let label = label.to_ascii_lowercase();
-    query
-        .split_whitespace()
-        .all(|term| label.contains(term) || keywords.contains(term))
+    let label_lc = label.to_ascii_lowercase();
+    let q = query.trim().to_ascii_lowercase();
+    q.split_whitespace()
+        .all(|term| label_lc.contains(term) || keywords.contains(term))
 }
 
 fn draw_desktop_section(
@@ -3500,216 +4861,381 @@ fn draw_desktop_section(
     search: &mut String,
     acts: &mut Vec<UiAction>,
 ) {
-    let id = ui.scope_id().with("settings-section");
+    let pal = settings_palette(ui);
+    let id = settings_section_id();
     let mut section = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or_default();
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(search)
-                .hint_text("Find a settings category")
-                .desired_width(245.0),
+    let avail_w = ui.available_width().max(200.0);
+
+    if avail_w < 560.0 {
+        ui.label(
+            RichText::new("Settings")
+                .size(SETTINGS_HEADING_SIZE)
+                .strong()
+                .color(pal.text),
         );
-        if !search.is_empty() && ui.button("Clear").clicked() {
-            search.clear();
+        if props.private_mode {
+            ui.label(
+                RichText::new(tr!(library_private_session_active))
+                    .size(12.0)
+                    .color(ui.visuals().warn_fg_color),
+            );
         }
-    });
-    let query = search.trim().to_ascii_lowercase();
-    if !settings_match(section, &query) {
-        let Some(first) = (0..SETTINGS.len()).find(|&i| settings_match(i, &query)) else {
-            ui.weak("No matching category. Try another word or clear the search.");
-            return;
-        };
-        section = first;
-    }
-    ui.horizontal_wrapped(|ui| {
-        for (i, (label, _)) in SETTINGS.iter().enumerate() {
-            if query.is_empty() || settings_match(i, &query) {
-                ui.selectable_value(&mut section, i, *label);
+        ui.add_space(10.0);
+        draw_settings_search(ui, search, &pal, avail_w);
+    } else {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Settings")
+                    .size(SETTINGS_HEADING_SIZE)
+                    .strong()
+                    .color(pal.text),
+            );
+            if props.private_mode {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(tr!(library_private_session_active))
+                        .size(12.0)
+                        .color(ui.visuals().warn_fg_color),
+                );
             }
-        }
-    });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                draw_settings_search(ui, search, &pal, 350.0);
+            });
+        });
+    }
+    if let Some(msg) = props.storage_notice {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(msg)
+                .size(12.0)
+                .color(ui.visuals().hyperlink_color),
+        );
+    }
+    ui.add_space(18.0);
+
+    let query_owned = search.trim().to_ascii_lowercase();
+    let Some(resolved) = settings_resolve_section(section, &query_owned) else {
+        egui::Frame::NONE
+            .fill(pal.surface)
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(CornerRadius::same(SETTINGS_CARD_RADIUS))
+            .inner_margin(egui::Margin::same(24))
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new("No matching settings")
+                            .size(16.0)
+                            .strong()
+                            .color(pal.text),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Try another search term or clear the search.")
+                            .size(SETTINGS_SUPPORTING_SIZE)
+                            .color(pal.muted),
+                    );
+                    ui.add_space(14.0);
+                    if ui
+                        .add_sized(
+                            vec2(150.0, SETTINGS_BUTTON_H),
+                            egui::Button::new("Clear search"),
+                        )
+                        .clicked()
+                    {
+                        search.clear();
+                    }
+                    ui.add_space(12.0);
+                });
+            });
+        return;
+    };
+    section = resolved;
     ui.data_mut(|d| d.insert_temp(id, section));
-    ui.add_space(8.0);
+
+    let visible = settings_visible_indices(&query_owned);
+    let (nav_w, stacked, gap) = settings_layout_metrics(avail_w);
+
+    if stacked {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for &i in &visible {
+                if settings_nav_row(ui, i, SETTINGS[i].0, section == i, &pal, None) {
+                    section = i;
+                }
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, section));
+        ui.add_space(16.0);
+        settings_scroll_content(ui, props, section, acts);
+    } else {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.vertical(|ui| {
+                ui.set_width(nav_w);
+                ui.spacing_mut().item_spacing.y = 5.0;
+                for &i in &visible {
+                    if settings_nav_row(ui, i, SETTINGS[i].0, section == i, &pal, Some(nav_w)) {
+                        section = i;
+                    }
+                }
+            });
+            ui.vertical(|ui| {
+                settings_scroll_content(ui, props, section, acts);
+            });
+        });
+        ui.data_mut(|d| d.insert_temp(id, section));
+    }
+}
+
+fn settings_scroll_content(
+    ui: &mut Ui,
+    props: &LibraryPageProps<'_>,
+    section: usize,
+    acts: &mut Vec<UiAction>,
+) {
     ScrollArea::vertical()
         .id_salt(("lib-desktop-scroll", section))
-        .show(ui, |ui| match section {
-            0 => appearance(ui, props, acts),
-            1 => window_options(ui, props, acts),
-            2 => power_options(ui, props, acts),
-            3 => notifications(ui, props, acts),
-            4 => integrations(ui, props, acts),
-            5 => shortcuts(ui, props, acts),
-            _ => about(ui, props, acts),
+        .show(ui, |ui| {
+            let max_w = ui.available_width().min(900.0);
+            ui.set_max_width(max_w);
+            match section {
+                0..=2 => {
+                    let t = design::timed_appear(
+                        ui,
+                        egui::Id::unique(("fp45d8a-settings-appear", section)),
+                        SETTINGS_APPEAR_SECS,
+                    );
+                    ui.scope(|ui| {
+                        if t < 1.0 {
+                            ui.multiply_opacity(t);
+                        }
+                        match section {
+                            0 => appearance(ui, props, acts),
+                            1 => window_options(ui, props, acts),
+                            _ => power_options(ui, props, acts),
+                        }
+                    });
+                }
+                3 => notifications(ui, props, acts),
+                4 => integrations(ui, props, acts),
+                5 => shortcuts(ui, props, acts),
+                _ => about(ui, props, acts),
+            }
         });
 }
 
 fn window_options(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    let pal = settings_palette(ui);
     let d = &props.global_cfg.desktop;
     let caps = props.desktop_caps;
-    ui.heading("Desktop integrations");
+    settings_panel_header(
+        ui,
+        "Window",
+        "Control the window and its desktop integrations.",
+        &pal,
+    );
     if !caps.windows_shell {
-        ui.weak("Some desktop integrations require Windows.");
+        settings_notice(ui, "Some desktop integrations require Windows.", &pal);
     }
-    ui.horizontal_wrapped(|ui| {
-                let mut smtc = d.smtc_enabled;
-                if ui
-                    .add_enabled(
-                        caps.smtc,
-                        egui::Checkbox::new(&mut smtc, "OS Media Controls (Windows SMTC)"),
-                    )
-                    .on_hover_text(
-                        "Expose title/channel/play-pause/next/prev to Windows media flyout & headset keys; suppressed in Private Session",
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetSmtcEnabled(smtc));
-                }
 
-                let mut tb = d.taskbar_progress;
-                if ui
-                    .add_enabled(
-                        caps.taskbar,
-                        egui::Checkbox::new(&mut tb, "Taskbar Playback Progress"),
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetTaskbarProgress(tb));
-                }
+    settings_group(ui, "System integration", &pal, |ui| {
+        if settings_toggle_row(
+            ui,
+            "Windows OS media controls (SMTC)",
+            "Control playback through the Windows media flyout and headset keys. Suppressed in private sessions.",
+            d.smtc_enabled,
+            caps.smtc,
+            true,
+            &pal,
+        ) {
+            acts.push(UiAction::SetSmtcEnabled(!d.smtc_enabled));
+        }
+        if settings_toggle_row(
+            ui,
+            "Taskbar playback progress",
+            "Display playback progress on the Windows taskbar.",
+            d.taskbar_progress,
+            caps.taskbar,
+            false,
+            &pal,
+        ) {
+            acts.push(UiAction::SetTaskbarProgress(!d.taskbar_progress));
+        }
+        if settings_toggle_row(
+            ui,
+            "System tray icon",
+            "Show the application in the system tray.",
+            d.tray_enabled,
+            caps.tray,
+            false,
+            &pal,
+        ) {
+            acts.push(UiAction::SetTrayEnabled(!d.tray_enabled));
+        }
+        let tray_ok = d.tray_enabled && caps.tray;
+        let close_meta = if tray_ok {
+            "Choose what happens when you close the main window."
+        } else {
+            "Minimize to system tray requires an enabled, supported tray icon."
+        };
+        let items: Vec<SettingsSelectItem> = CloseBehavior::ALL
+            .iter()
+            .map(|b| SettingsSelectItem {
+                label: b.label().to_owned(),
+                selected: d.close_behavior == *b,
+                enabled: close_behavior_enabled(*b, d.tray_enabled, caps.tray),
+            })
+            .collect();
+        if let Some(idx) = settings_select_row(
+            ui,
+            "When closing the window",
+            Some(close_meta),
+            &items,
+            true,
+            false,
+            &pal,
+        ) {
+            acts.push(UiAction::SetCloseBehavior(CloseBehavior::ALL[idx]));
+        }
+    });
 
-                let mut tray = d.tray_enabled;
-                if ui
-                    .add_enabled(
-                        caps.tray,
-                        egui::Checkbox::new(&mut tray, "System Tray Icon"),
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetTrayEnabled(tray));
-                }
-            });
-
-    egui::ComboBox::from_label("When closing the window")
-        .selected_text(d.close_behavior.label())
-        .show_ui(ui, |ui| {
-            for behavior in CloseBehavior::ALL {
-                let enabled =
-                    behavior != CloseBehavior::MinimizeToTray || (d.tray_enabled && caps.tray);
-                if ui
-                    .add_enabled(
-                        enabled,
-                        egui::Button::selectable(d.close_behavior == behavior, behavior.label()),
-                    )
-                    .clicked()
-                {
-                    acts.push(UiAction::SetCloseBehavior(behavior));
-                }
-            }
-        });
-
-    ui.horizontal_wrapped(|ui| {
-        let mut on_top = props.always_on_top;
-        if ui
-            .checkbox(&mut on_top, "Main Window Always on Top")
-            .changed()
-        {
+    settings_group(ui, "Window and playback interaction", &pal, |ui| {
+        if settings_toggle_row(
+            ui,
+            "Main window always on top",
+            "Keep the application above other windows.",
+            props.always_on_top,
+            true,
+            true,
+            &pal,
+        ) {
             acts.push(UiAction::ToggleAlwaysOnTop);
         }
-        let mut pip_top = d.pip_always_on_top;
-        if ui
-            .checkbox(&mut pip_top, "Picture-in-Picture Always on Top")
-            .changed()
-        {
-            acts.push(UiAction::SetPipAlwaysOnTop(pip_top));
+        if settings_toggle_row(
+            ui,
+            "Picture-in-Picture always on top",
+            "Keep the separate PiP window above other windows.",
+            d.pip_always_on_top,
+            true,
+            false,
+            &pal,
+        ) {
+            acts.push(UiAction::SetPipAlwaysOnTop(!d.pip_always_on_top));
         }
-        let mut wheel = d.scroll_wheel_volume;
-        if ui
-            .checkbox(&mut wheel, "Mouse Wheel Adjusts Volume Over Video")
-            .changed()
-        {
-            acts.push(UiAction::SetScrollWheelVolume(wheel));
+        if settings_toggle_row(
+            ui,
+            "Mouse wheel adjusts volume over video",
+            "Adjust volume when scrolling over the video.",
+            d.scroll_wheel_volume,
+            true,
+            false,
+            &pal,
+        ) {
+            acts.push(UiAction::SetScrollWheelVolume(!d.scroll_wheel_volume));
         }
     });
 }
 
 fn power_options(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    let pal = settings_palette(ui);
     let d = &props.global_cfg.desktop;
     let caps = props.desktop_caps;
-    ui.heading("Audio and power");
-    ui.horizontal_wrapped(|ui| {
-        let mut audio_only = props.audio_only;
-        if ui
-            .checkbox(
-                &mut audio_only,
-                "Audio-Only Mode (downloads audio stream only; vid=no)",
-            )
-            .changed()
-        {
+    settings_panel_header(
+        ui,
+        "Audio and power",
+        "Choose playback mode, audio output and power behavior.",
+        &pal,
+    );
+
+    settings_group(ui, "Audio playback", &pal, |ui| {
+        if settings_toggle_row(
+            ui,
+            "Audio-only mode",
+            "Download and play the audio stream only, without displaying video.",
+            props.audio_only,
+            true,
+            true,
+            &pal,
+        ) {
             acts.push(UiAction::ToggleAudioOnly);
         }
-        let mut bg = props.background_playback;
-        if ui
-            .checkbox(&mut bg, "Continue Audio When Minimized / Hidden")
-            .changed()
-        {
-            acts.push(UiAction::SetBackgroundPlayback(bg));
+        if settings_toggle_row(
+            ui,
+            "Continue audio when minimized or hidden",
+            "Continue playback audio while the main window is minimized or hidden.",
+            props.background_playback,
+            true,
+            false,
+            &pal,
+        ) {
+            acts.push(UiAction::SetBackgroundPlayback(!props.background_playback));
         }
     });
 
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Preferred Audio Output Device:");
-        ui.menu_button(
-            props
-                .audio_devices
-                .iter()
-                .find(|dev| dev.name == props.selected_audio_device)
-                .map_or(props.selected_audio_device, |dev| dev.description.as_str()),
-            |ui| {
-                if ui
-                    .selectable_label(
-                        props.selected_audio_device == "auto",
-                        "Autoselect (OS Default)",
-                    )
-                    .clicked()
-                {
-                    acts.push(UiAction::SelectAudioDevice("auto".into()));
-                    ui.close();
-                }
-                for dev in props.audio_devices {
-                    if ui
-                        .selectable_label(props.selected_audio_device == dev.name, &dev.description)
-                        .clicked()
-                    {
-                        acts.push(UiAction::SelectAudioDevice(dev.name.clone()));
-                        ui.close();
-                    }
-                }
-            },
-        );
-        if ui.button("Refresh Audio Devices").clicked() {
+    settings_group(ui, "Audio output", &pal, |ui| {
+        let mut items: Vec<SettingsSelectItem> = Vec::with_capacity(props.audio_devices.len() + 1);
+        items.push(SettingsSelectItem {
+            label: settings_audio_device_label(props.audio_devices, "auto"),
+            selected: props.selected_audio_device == "auto",
+            enabled: true,
+        });
+        for dev in props.audio_devices {
+            items.push(SettingsSelectItem {
+                label: dev.description.clone(),
+                selected: props.selected_audio_device == dev.name,
+                enabled: true,
+            });
+        }
+        if let Some(idx) = settings_select_row(
+            ui,
+            "Preferred audio output device",
+            Some("Choose from the audio devices detected by the player."),
+            &items,
+            true,
+            true,
+            &pal,
+        ) {
+            acts.push(UiAction::SelectAudioDevice(settings_audio_device_at(
+                props.audio_devices,
+                idx,
+            )));
+        }
+        if settings_button_row(
+            ui,
+            "Refresh audio devices",
+            "Detect available output devices again.",
+            "Refresh devices",
+            true,
+            false,
+            &pal,
+        ) {
             acts.push(UiAction::RefreshAudioDevices);
         }
     });
 
-    ui.horizontal_wrapped(|ui| {
-        let mut awake = d.keep_display_awake;
-        if ui
-            .add_enabled(
-                caps.keep_awake,
-                egui::Checkbox::new(&mut awake, "Keep Display Awake During Video Playback"),
-            )
-            .on_hover_text("Automatically released when paused, stopped, or in audio-only mode")
-            .changed()
-        {
-            acts.push(UiAction::SetKeepDisplayAwake(awake));
+    settings_group(ui, "Power", &pal, |ui| {
+        if settings_toggle_row(
+            ui,
+            "Keep display awake during video playback",
+            "Automatically released when playback is paused, stopped or audio-only.",
+            d.keep_display_awake,
+            caps.keep_awake,
+            true,
+            &pal,
+        ) {
+            acts.push(UiAction::SetKeepDisplayAwake(!d.keep_display_awake));
         }
-        let mut lock_pause = d.pause_on_screen_lock;
-        if ui
-            .add_enabled(
-                caps.windows_shell,
-                egui::Checkbox::new(&mut lock_pause, "Pause Video on Screen Lock"),
-            )
-            .changed()
-        {
-            acts.push(UiAction::SetPauseOnScreenLock(lock_pause));
+        if settings_toggle_row(
+            ui,
+            "Pause video on screen lock",
+            "Pause playback when Windows locks the screen.",
+            d.pause_on_screen_lock,
+            caps.windows_shell,
+            false,
+            &pal,
+        ) {
+            acts.push(UiAction::SetPauseOnScreenLock(!d.pause_on_screen_lock));
         }
     });
 }
@@ -3985,6 +5511,631 @@ fn settings_search_matches_category_and_option_together() {
     assert!(settings_match(4, "discord"));
     assert!(!settings_match(2, "audio discord"));
     assert!((0..SETTINGS.len()).all(|i| settings_match(i, "")));
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+    use crate::platform::PortableStatus;
+    use crate::storage::global::Scheme;
+
+    fn full_caps() -> PlatformCapabilities {
+        PlatformCapabilities {
+            windows_shell: true,
+            smtc: true,
+            tray: true,
+            taskbar: true,
+            keep_awake: true,
+            global_hotkeys: true,
+            notifications: true,
+            startup: true,
+            protocol: true,
+            discord_ipc: true,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn settings_props<'a>(
+        global_cfg: &'a GlobalConfig,
+        stats: &'a StorageStats,
+        portable: &'a PortableStatus,
+        audio_devices: &'a [AudioDeviceEntry],
+        selected_device: &'a str,
+        caps: PlatformCapabilities,
+    ) -> LibraryPageProps<'a> {
+        static WATCHED: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+        LibraryPageProps {
+            section: LibrarySection::Desktop,
+            active_profile_id: 1,
+            profiles: &[],
+            private_mode: false,
+            record_watch_history: true,
+            record_search_history: true,
+            auto_resume: true,
+            ready: true,
+            storage_failed: false,
+            history_retention_days: None,
+            search_history_limit: 50,
+            background_playback: true,
+            ryd_enabled: false,
+            dearrow_enabled: false,
+            persist_queue: true,
+            autoplay_policy: AutoplayPolicy::QueueOrPlaylist,
+            hide_shorts: false,
+            hide_watched: false,
+            hide_upcoming: false,
+            blocked_channels: &[],
+            blocked_keywords: &[],
+            watched_ids: WATCHED.get_or_init(HashSet::new),
+            global_cfg,
+            history_items: &[],
+            history_has_next: false,
+            history_loading: false,
+            history_load_failed: false,
+            history_next_offset: 0,
+            search_history: &[],
+            subscriptions: &[],
+            sub_feed: &[],
+            sub_refreshing: false,
+            collections: &[],
+            active_collection_id: None,
+            collection_items: &[],
+            collection_has_next: false,
+            stats,
+            thumb_hit_stats: (0, 0, 0, 0),
+            backups: &[],
+            exports_dir: None,
+            storage_notice: None,
+            desktop_caps: caps,
+            shortcuts: &[],
+            shortcut_conflicts: &[],
+            rebinding_action_id: None,
+            audio_devices,
+            selected_audio_device: selected_device,
+            always_on_top: false,
+            audio_only: false,
+            startup_os_enabled: false,
+            protocol_os_registered: false,
+            safe_mode: false,
+            portable_status: portable,
+            update_status: None,
+            checking_updates: false,
+        }
+    }
+
+    fn find_label_center(out: &egui::FullOutput, label: &str) -> Option<Pos2> {
+        out.platform_output.accesskit_update.as_ref().and_then(|u| {
+            u.nodes.iter().find_map(|(_, n)| {
+                (n.label() == Some(label)).then_some(n.bounds()?).map(|b| {
+                    Pos2::new(
+                        (b.x0 as f32 + b.x1 as f32) * 0.5,
+                        (b.y0 as f32 + b.y1 as f32) * 0.5,
+                    )
+                })
+            })
+        })
+    }
+
+    fn find_label_prefix_center(out: &egui::FullOutput, prefix: &str) -> Option<Pos2> {
+        out.platform_output.accesskit_update.as_ref().and_then(|u| {
+            u.nodes.iter().find_map(|(_, n)| {
+                n.label()
+                    .is_some_and(|l| l.starts_with(prefix))
+                    .then_some(n.bounds()?)
+                    .map(|b| {
+                        Pos2::new(
+                            (b.x0 as f32 + b.x1 as f32) * 0.5,
+                            (b.y0 as f32 + b.y1 as f32) * 0.5,
+                        )
+                    })
+            })
+        })
+    }
+
+    fn collect_texts(out: &egui::FullOutput) -> Vec<String> {
+        fn walk(shape: &egui::Shape, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => texts.push(t.galley.job.text.clone()),
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, texts);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for s in &out.shapes {
+            walk(&s.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn run_frame(
+        ctx: &egui::Context,
+        props: &LibraryPageProps<'_>,
+        form: &mut LibraryFormState,
+        thumbs: &mut ThumbCache,
+        acts: &mut Vec<UiAction>,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let watched: &HashSet<String> = props.watched_ids;
+        let card_ctx = CardViewCtx {
+            playlists: &[],
+            watched_ids: watched,
+            signed_in: false,
+            remote_playlist_id: None,
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                vec2(1280.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            library_page(ui, props, form, &card_ctx, thumbs, acts);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    fn click_at(
+        ctx: &egui::Context,
+        props: &LibraryPageProps<'_>,
+        form: &mut LibraryFormState,
+        thumbs: &mut ThumbCache,
+        acts: &mut Vec<UiAction>,
+        pos: Pos2,
+    ) -> egui::FullOutput {
+        let press = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = run_frame(ctx, props, form, thumbs, acts, press);
+        let release = vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        run_frame(ctx, props, form, thumbs, acts, release)
+    }
+
+    fn setup_ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, Scheme::Dark, true);
+        ctx
+    }
+
+    fn make_thumbs() -> (tokio::runtime::Runtime, ThumbCache) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        (rt, thumbs)
+    }
+
+    #[test]
+    fn settings_tokens_and_layout_match_spec() {
+        assert_eq!(SETTINGS_HEADING_SIZE, 28.0);
+        assert_eq!(SETTINGS_CATEGORY_SIZE, 24.0);
+        assert_eq!(SETTINGS_GROUP_SIZE, 16.0);
+        assert_eq!(SETTINGS_ROW_TITLE_SIZE, 14.0);
+        assert_eq!(SETTINGS_SUPPORTING_SIZE, 12.5);
+        assert_eq!(SETTINGS_NAV_W, 220.0);
+        assert_eq!(SETTINGS_NAV_COMPACT_W, 190.0);
+        assert_eq!(SETTINGS_NAV_ROW_H, 44.0);
+        assert_eq!(SETTINGS_NAV_ROW_RADIUS, 9);
+        assert_eq!(SETTINGS_ROW_MIN_H, 72.0);
+        assert_eq!(SETTINGS_CARD_RADIUS, 12);
+        assert_eq!(SETTINGS_CARD_PAD, 16.0);
+        assert_eq!(SETTINGS_TOGGLE_W, 42.0);
+        assert_eq!(SETTINGS_TOGGLE_H, 24.0);
+        assert_eq!(SETTINGS_TOGGLE_THUMB, 18.0);
+        assert_eq!(SETTINGS_BUTTON_H, 36.0);
+        assert_eq!(SETTINGS_DROPDOWN_H, 38.0);
+        assert_eq!(SETTINGS_SEARCH_H, 38.0);
+        assert_eq!(SETTINGS_SEARCH_RADIUS, 19);
+        assert_eq!(SETTINGS_MENU_RADIUS, 11);
+        assert_eq!(SETTINGS_TOGGLE_SECS, 0.16);
+        assert_eq!(SETTINGS_APPEAR_SECS, 0.18);
+        assert_eq!(design::SHELL_HOVER_SECS, 0.14);
+        assert_eq!(design::SHELL_POPUP_ANIM_SECS, 0.15);
+        assert_eq!(
+            settings_menu_bg(),
+            Color32::from_rgba_unmultiplied(8, 8, 8, 240)
+        );
+        assert_eq!(settings_layout_metrics(1400.0), (220.0, false, 26.0));
+        assert_eq!(settings_layout_metrics(1101.0), (220.0, false, 26.0));
+        assert_eq!(settings_layout_metrics(1100.0), (190.0, false, 20.0));
+        assert_eq!(settings_layout_metrics(760.0), (190.0, false, 20.0));
+        assert_eq!(settings_layout_metrics(759.0), (0.0, true, 16.0));
+        assert_eq!(settings_layout_metrics(480.0), (0.0, true, 16.0));
+    }
+
+    #[test]
+    fn settings_search_and_resolve_preserve_existing_behavior() {
+        let labels: Vec<&str> = SETTINGS.iter().map(|(l, _)| *l).collect();
+        assert_eq!(
+            labels,
+            [
+                "Appearance",
+                "Window",
+                "Audio and power",
+                "Notifications",
+                "Integrations",
+                "Shortcuts",
+                "About and updates"
+            ]
+        );
+        assert_eq!(settings_visible_indices(""), (0..7).collect::<Vec<_>>());
+        assert_eq!(settings_visible_indices("audio only"), vec![2]);
+        assert_eq!(settings_visible_indices("discord"), vec![4]);
+        assert!(settings_visible_indices("zzznomatch").is_empty());
+        assert_eq!(settings_resolve_section(2, "audio"), Some(2));
+        assert_eq!(settings_resolve_section(0, "discord"), Some(4));
+        assert_eq!(settings_resolve_section(0, "tray"), Some(1));
+        assert_eq!(settings_resolve_section(0, "zzznomatch"), None);
+        assert!(settings_match(0, "appearance motion"));
+        assert!(!settings_match(2, "audio discord"));
+    }
+
+    #[test]
+    fn theme_reset_target_and_close_behavior_gating() {
+        assert_eq!(appearance_reset_target(true), (Scheme::System, true));
+        assert_eq!(appearance_reset_target(false), (Scheme::System, false));
+        assert_eq!(Scheme::default(), Scheme::System);
+        assert!(!close_behavior_enabled(
+            CloseBehavior::MinimizeToTray,
+            false,
+            true
+        ));
+        assert!(!close_behavior_enabled(
+            CloseBehavior::MinimizeToTray,
+            true,
+            false
+        ));
+        assert!(!close_behavior_enabled(
+            CloseBehavior::MinimizeToTray,
+            false,
+            false
+        ));
+        assert!(close_behavior_enabled(
+            CloseBehavior::MinimizeToTray,
+            true,
+            true
+        ));
+        assert!(close_behavior_enabled(CloseBehavior::Exit, false, false));
+        assert!(close_behavior_enabled(CloseBehavior::Ask, false, false));
+    }
+
+    #[test]
+    fn audio_device_label_and_selection_mapping() {
+        let devices = vec![
+            AudioDeviceEntry {
+                name: "speakers-id".to_owned(),
+                description: "Speakers".to_owned(),
+            },
+            AudioDeviceEntry {
+                name: "headphones-id".to_owned(),
+                description: "Headphones".to_owned(),
+            },
+        ];
+        assert_eq!(
+            settings_audio_device_label(&devices, "auto"),
+            "Autoselect (OS Default)"
+        );
+        assert_eq!(
+            settings_audio_device_label(&devices, "headphones-id"),
+            "Headphones"
+        );
+        assert_eq!(settings_audio_device_label(&devices, "gone"), "gone");
+        assert_eq!(settings_audio_device_at(&devices, 0), "auto");
+        assert_eq!(settings_audio_device_at(&devices, 1), "speakers-id");
+        assert_eq!(settings_audio_device_at(&devices, 2), "headphones-id");
+        assert_eq!(settings_audio_device_at(&devices, 9), "auto");
+    }
+
+    #[test]
+    fn settings_all_categories_render_existing_content() {
+        let ctx = setup_ctx();
+        let (_rt, mut thumbs) = make_thumbs();
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
+        let mut form = LibraryFormState::default();
+        let markers = [
+            "Follow system",
+            "Windows OS media controls (SMTC)",
+            "Preferred audio output device",
+            "All notifications are suppressed automatically during Private Session.",
+            "Optional integrations",
+            "Keyboard Shortcuts",
+            "About, Diagnostics & Updates",
+        ];
+        for (section, marker) in markers.iter().enumerate() {
+            ctx.data_mut(|d| d.insert_temp(settings_section_id(), section));
+            let mut acts = Vec::new();
+            let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+            let texts = collect_texts(&out);
+            assert!(
+                texts.iter().any(|t| t.contains(marker)),
+                "section {section} missing marker {:?}; got first texts: {:?}",
+                marker,
+                &texts[..texts.len().min(12)]
+            );
+            for (label, _) in SETTINGS {
+                assert!(
+                    find_label_center(&out, label).is_some(),
+                    "nav label {label} missing on section {section}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settings_theme_card_and_reset_dispatch() {
+        let ctx = setup_ctx();
+        let (_rt, mut thumbs) = make_thumbs();
+        let cfg = GlobalConfig {
+            appearance: Scheme::Dark,
+            desktop: crate::storage::global::DesktopConfig {
+                reduced_motion: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
+        let mut form = LibraryFormState::default();
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 0usize));
+
+        let mut acts = Vec::new();
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let light = find_label_center(&out, "Light").expect("Light theme card");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, light);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::Appearance(Scheme::Light))),
+            "expected Appearance(Light), got {acts:?}"
+        );
+
+        acts.clear();
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let reset = find_label_center(&out, "Reset appearance").expect("reset button");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, reset);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::Appearance(Scheme::System))),
+            "reset must restore default appearance, got {acts:?}"
+        );
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetReducedMotion(false))),
+            "reset must clear reduced motion, got {acts:?}"
+        );
+    }
+
+    #[test]
+    fn settings_theme_preview_bar_stays_inside_tile() {
+        fn widest_short_rect(shape: &egui::Shape, best: &mut f32) {
+            match shape {
+                egui::Shape::Rect(r) => {
+                    if (r.rect.height() - 4.0).abs() < 0.5 {
+                        *best = best.max(r.rect.width());
+                    }
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        widest_short_rect(s, best);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = setup_ctx();
+        let (_rt, mut thumbs) = make_thumbs();
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
+        let mut form = LibraryFormState::default();
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 0usize));
+        let mut acts = Vec::new();
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let mut widest = 0.0f32;
+        for s in &out.shapes {
+            widest_short_rect(&s.shape, &mut widest);
+        }
+        assert!(
+            widest > 0.0 && widest < 250.0,
+            "theme preview top bar must stay inside its tile (widest 4px-high rect = {widest}px)"
+        );
+    }
+
+    #[test]
+    fn settings_toggle_dispatch_and_capability_gate() {
+        let ctx = setup_ctx();
+        let (_rt, mut thumbs) = make_thumbs();
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let mut form = LibraryFormState::default();
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 1usize));
+
+        // Enabled: clicking the SMTC switch dispatches the flipped value.
+        let props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
+        let mut acts = Vec::new();
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let smtc =
+            find_label_center(&out, "Windows OS media controls (SMTC)").expect("SMTC switch");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, smtc);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetSmtcEnabled(false))),
+            "expected SetSmtcEnabled(false) (default true flipped), got {acts:?}"
+        );
+
+        // Capability off: the same click must dispatch nothing.
+        let mut no_caps = full_caps();
+        no_caps.smtc = false;
+        no_caps.tray = false;
+        no_caps.taskbar = false;
+        let props = settings_props(&cfg, &stats, &portable, &[], "auto", no_caps);
+        acts.clear();
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let smtc = find_label_center(&out, "Windows OS media controls (SMTC)")
+            .expect("disabled SMTC switch");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, smtc);
+        assert!(
+            acts.is_empty(),
+            "disabled SMTC switch must not dispatch, got {acts:?}"
+        );
+    }
+
+    #[test]
+    fn settings_close_dropdown_blocks_minimize_to_tray_without_tray() {
+        let ctx = setup_ctx();
+        let (_rt, mut thumbs) = make_thumbs();
+        let cfg = GlobalConfig {
+            desktop: crate::storage::global::DesktopConfig {
+                tray_enabled: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
+        let mut form = LibraryFormState::default();
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 1usize));
+        let mut acts = Vec::new();
+
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let anchor = find_label_prefix_center(&out, "When closing the window:")
+            .expect("close behavior select");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, anchor);
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+
+        let minimize = find_label_center(&out, "Minimize to system tray").expect("minimize item");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, minimize);
+        assert!(
+            !acts
+                .iter()
+                .any(|a| matches!(a, UiAction::SetCloseBehavior(CloseBehavior::MinimizeToTray))),
+            "tray disabled must block MinimizeToTray, got {acts:?}"
+        );
+
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let ask = find_label_center(&out, "Ask every time").expect("ask item");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, ask);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetCloseBehavior(CloseBehavior::Ask))),
+            "expected SetCloseBehavior(Ask), got {acts:?}"
+        );
+    }
+
+    #[test]
+    fn settings_audio_dropdown_selects_device_and_refresh_dispatches() {
+        let ctx = setup_ctx();
+        let (_rt, mut thumbs) = make_thumbs();
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let devices = vec![
+            AudioDeviceEntry {
+                name: "speakers-id".to_owned(),
+                description: "Speakers".to_owned(),
+            },
+            AudioDeviceEntry {
+                name: "headphones-id".to_owned(),
+                description: "Headphones".to_owned(),
+            },
+        ];
+        let props = settings_props(&cfg, &stats, &portable, &devices, "auto", full_caps());
+        let mut form = LibraryFormState::default();
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 2usize));
+        let mut acts = Vec::new();
+
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let refresh = find_label_center(&out, "Refresh devices").expect("refresh button");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, refresh);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::RefreshAudioDevices)),
+            "expected RefreshAudioDevices, got {acts:?}"
+        );
+
+        acts.clear();
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let anchor = find_label_prefix_center(&out, "Preferred audio output device:")
+            .expect("audio device select");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, anchor);
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let headphones = find_label_center(&out, "Headphones").expect("headphones item");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, headphones);
+        assert!(
+            acts.iter().any(|a| matches!(
+                a,
+                UiAction::SelectAudioDevice(name) if name == "headphones-id"
+            )),
+            "expected SelectAudioDevice(headphones-id), got {acts:?}"
+        );
+    }
+
+    #[test]
+    fn settings_nav_click_and_search_switch_sections() {
+        let ctx = setup_ctx();
+        let (_rt, mut thumbs) = make_thumbs();
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
+        let mut form = LibraryFormState::default();
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 0usize));
+        let mut acts = Vec::new();
+
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let nav = find_label_center(&out, "Audio and power").expect("audio nav row");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, nav);
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let texts = collect_texts(&out);
+        assert!(
+            texts.iter().any(|t| t.contains("Audio-only mode")),
+            "nav click must show Audio and power, first texts: {:?}",
+            &texts[..texts.len().min(12)]
+        );
+
+        // Search auto-switches to the first matching category (existing behavior).
+        form.settings_search = "discord".to_owned();
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let texts = collect_texts(&out);
+        assert!(
+            texts.iter().any(|t| t.contains("Optional integrations")),
+            "search 'discord' must resolve to Integrations, first texts: {:?}",
+            &texts[..texts.len().min(12)]
+        );
+        assert!(
+            find_label_center(&out, "Integrations").is_some(),
+            "matching category must stay visible in nav"
+        );
+        assert!(
+            find_label_center(&out, "Shortcuts").is_none(),
+            "non-matching categories must be filtered from nav"
+        );
+    }
 }
 
 #[cfg(test)]

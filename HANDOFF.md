@@ -1033,4 +1033,23 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 
 **VERDICT: PASS** (local Windows gates, `--version` smoke, staged release EXE, and user manual Windows verification passed).
 
+## FP4.5D.8A — Settings navigation, Appearance, Window, Audio and Power (2026-12-24)
+
+- **Implemented (1 file, `src/ui/library_views.rs`):** searchable vertical settings navigation (220 px / 190 px compact / stacked below 760 px) replacing the horizontal tabs; four clickable theme-preview cards for the existing schemes; Reduce motion as a 42×24 px toggle; Window settings regrouped (System integration; Window and playback interaction); Audio and power regrouped (Audio playback; Audio output; Power) with the existing custom RGBA(8,8,8,240) r11 dropdown menus for close behavior and audio devices. All existing actions, capability gates, tray-dependent close options, device identifiers, and the other four categories' content are unchanged. No commit/push — local only, pending user approval. D.8B not started.
+- **Gates (final code):** `cargo fmt --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings` (0 warnings), `cargo test --locked` (**326 passed; 0 failed; 0 ignored**, +10 new settings tests), `cargo build --release --locked`, `git diff --check` — all passed.
+- **Executable:** [dist/windows-fp45d8a-settings/yt-rs.exe](dist/windows-fp45d8a-settings/yt-rs.exe) (`18,122,752` B, SHA-256 `61586939382129839D8C7E656B6D8744BDC30FBB4788B9F3CF8A162A991F10C6`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`). `--version` smoke passed; launch smoke passed (settings route alive after 6 s).
+- **Manual verification: PASS — user manually tested FP4.5D.8A (2026-12-24)** on the final staged EXE (SHA-256 `61586939382129839D8C7E656B6D8744BDC30FBB4788B9F3CF8A162A991F10C6`, theme-preview long-line fix included). All previously reported bugs remain open.
+
+### Windows manual verification checklist (FP4.5D.8A)
+
+1. Open **Settings**: 28 px heading, vertical category panel on the left, search field top-right. Click each of the seven categories — all open.
+2. **Appearance:** click Light / Dark / Black / Follow system cards — the whole app theme changes and the selected card stays highlighted. Toggle **Reduce motion** — switches animate (or are instant when on). Click **Reset appearance** — theme returns to Follow system and Reduce motion turns off, other settings unchanged.
+3. **Window:** toggle SMTC / Taskbar progress / Tray icon. Turn the tray icon **off**, open "When closing the window" — *Minimize to system tray* is disabled; turn tray back on — it becomes selectable. Toggle always-on-top (main + PiP) and mouse-wheel volume.
+4. **Audio and power:** toggle Audio-only and Continue-audio; open the device dropdown (Autoselect + your real devices), pick one, click **Refresh devices**; toggle Keep-display-awake and Pause-on-lock.
+5. **Search:** type `discord` (lands on Integrations), `audio only` (Audio and power), then nonsense (empty state + **Clear search** restores all categories).
+6. **Other categories still work:** Notifications toggle, Integrations (Start minimized stays disabled until Launch-at-login is on), Shortcuts (Rebind / Reset), About (Export diagnostics / Check for updates).
+7. **Responsive + keyboard:** shrink the window below ~760 px — categories stack above the content with no clipped toggles/buttons. Tab through a toggle/dropdown and activate with Space/Enter; focus ring visible. Repeat step 2 in Light mode for readability.
+
+**VERDICT: PASS** (automated gates + staging + launch smoke passed; **user manual Windows verification PASS**).
+
 

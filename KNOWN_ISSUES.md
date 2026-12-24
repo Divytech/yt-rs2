@@ -396,3 +396,12 @@ Earlier open items are unchanged: `WIN-FP4.5D6-001` (priority), `WIN-FP4.2-002` 
 | `WIN-FP4.5D6-001` (Add to playlist) | Priority | **Open (left untouched by scope).** |
 
 Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/003`, `WIN-FP4.4-001/002/003`, and section 8 release blockers.
+
+### FP4.5D.8A Settings redesign status (2026-12-24)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| FP4.5D.8A manual Windows verification | Medium | **CLOSED — user manually verified PASS (2026-12-24); user tested the final fixed build and marked FP4.5D.8A passed/tested** on `dist/windows-fp45d8a-settings/yt-rs.exe` (SHA-256 `61586939382129839D8C7E656B6D8744BDC30FBB4788B9F3CF8A162A991F10C6`). Automated gates passed (`326/326` tests incl. 10 new settings tests, Clippy 0 warnings, release build, `--version`/launch smoke). Checklist in [HANDOFF.md](HANDOFF.md). A resized-window screenshot during verification exposed a settings content-width overflow (toggles pushed off-window); fixed by clamping the scroll content width to the available panel width before final staging. |
+| `WIN-FP4.5D6-001` (Add to playlist), signed-in watch history sync | Priority / Medium | **Open (left untouched by scope).** No settings values, defaults, or persistence changed in FP4.5D.8A. |
+
+Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/003`, `WIN-FP4.4-001/002/003`, `WIN-FP4.4.1` items, and section 8 release blockers.
