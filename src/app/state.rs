@@ -2230,7 +2230,13 @@ impl YtApp {
                             Ok(page) => self.apply_discovery_page(page, append),
                             Err(error) => {
                                 let failed = self.discovery.in_flight.take();
-                                if append && matches!(self.current_route(), Route::Search(_)) {
+                                if append
+                                    && matches!(
+                                        self.current_route(),
+                                        Route::Search(_)
+                                            | Route::Feed(crate::backend::BrowseTab::Subscriptions)
+                                    )
+                                {
                                     self.discovery.failed_continuation = failed;
                                 }
                                 self.record_error(error);

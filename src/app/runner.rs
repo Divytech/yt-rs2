@@ -8,7 +8,8 @@ use crate::api::VideoCard;
 use crate::diagnostics;
 use crate::ui::{
     CardViewCtx, LibraryPageProps, NavBarProps, QueuePageProps, SearchPageProps, UiAction,
-    WatchPageProps, account_history_page, audio_mini_player_window, feed_page,
+    WatchPageProps, account_history_page, account_subscriptions_page, audio_mini_player_window,
+    feed_page,
     fullscreen_watch_page, library_page, mini_player_bar, mini_player_window, nav_bar, search_page,
     watch_page,
 };
@@ -631,8 +632,11 @@ impl YtApp {
                 match &route {
                     Route::Feed(tab) => {
                         let tab = *tab;
-                        if tab != crate::backend::BrowseTab::History
-                            && (!tab.requires_auth() || signed_in)
+                        if !matches!(
+                            tab,
+                            crate::backend::BrowseTab::History
+                                | crate::backend::BrowseTab::Subscriptions
+                        ) && (!tab.requires_auth() || signed_in)
                         {
                             crate::ui::browse_controls(
                                 ui,
@@ -710,6 +714,31 @@ impl YtApp {
                                 self.loading_list,
                                 &visible_cards,
                                 &self.discovery.page.topic_chips,
+                                self.discovery.page.continuation.as_deref(),
+                                self.discovery.in_flight.is_some(),
+                                pagination_failed,
+                                &card_ctx,
+                                &mut self.discovery.scroll_y,
+                                self.discovery.pending_scroll_y.take(),
+                                &mut self.thumbs,
+                                &mut acts,
+                            );
+                        } else if tab == crate::backend::BrowseTab::Subscriptions {
+                            let pagination_failed = self.discovery.page.continuation.is_some()
+                                && self.discovery.failed_continuation
+                                    == self.discovery.page.continuation;
+                            account_subscriptions_page(
+                                ui,
+                                signed_in,
+                                self.signing_in,
+                                self.lib
+                                    .offline_notice
+                                    .as_deref()
+                                    .or(self.feed_note.as_deref()),
+                                self.loading_list,
+                                &visible_cards,
+                                &self.discovery.page.topic_chips,
+                                &self.discovery.page.links,
                                 self.discovery.page.continuation.as_deref(),
                                 self.discovery.in_flight.is_some(),
                                 pagination_failed,

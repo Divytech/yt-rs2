@@ -292,7 +292,9 @@ impl YtApp {
         let auto_page = is_search
             || matches!(
                 self.current_route(),
-                Route::Feed(crate::backend::BrowseTab::History)
+                Route::Feed(
+                    crate::backend::BrowseTab::History | crate::backend::BrowseTab::Subscriptions
+                )
             );
         if auto_page && self.discovery.in_flight.is_some() {
             return;

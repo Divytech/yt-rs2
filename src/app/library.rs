@@ -1936,6 +1936,9 @@ impl YtApp {
                 }
             }
             UiAction::UnsubscribeChannel(channel_id) => {
+                if self.lib.form.sub_channel_filter.as_deref() == Some(channel_id.as_str()) {
+                    self.lib.form.sub_channel_filter = None;
+                }
                 if let Some(st) = &self.storage {
                     st.send(StorageCmd::Unsubscribe {
                         epoch: ep,

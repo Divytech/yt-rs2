@@ -200,6 +200,98 @@ pub fn history_row_metrics(avail_w: f32) -> HistoryRowMetrics {
     }
 }
 
+/// FP4.5D.7B account and local subscriptions layout tokens (logical pixels / seconds).
+pub const SUBS_PAGE_TITLE_SIZE: f32 = 28.0;
+pub const SUBS_SECTION_TITLE_SIZE: f32 = 18.0;
+pub const SUBS_MAX_WIDTH: f32 = 1700.0;
+pub const SUBS_PANEL_MIN_W: f32 = 256.0;
+pub const SUBS_PANEL_MAX_W: f32 = 296.0;
+pub const SUBS_PANEL_COMPACT_MIN_W: f32 = 216.0;
+pub const SUBS_PANEL_COMPACT_MAX_W: f32 = 250.0;
+pub const SUBS_PANEL_COMPACT_BP: f32 = 1000.0;
+pub const SUBS_PANEL_STACK_BP: f32 = 700.0;
+pub const SUBS_CHANNEL_AVATAR: f32 = 40.0;
+pub const SUBS_CHANNEL_ROW_H: f32 = 62.0;
+pub const SUBS_CARD_AVATAR: f32 = 36.0;
+pub const SUBS_CARD_MIN_W: f32 = 234.0;
+pub const SUBS_CARD_COMPACT_MIN_W: f32 = 212.0;
+pub const SUBS_CARD_COMPACT_BP: f32 = 550.0;
+pub const SUBS_THUMB_RADIUS: f32 = 10.0;
+pub const SUBS_CARD_RADIUS: f32 = 12.0;
+pub const SUBS_CARD_PAD: f32 = 4.0;
+pub const SUBS_CARD_META: f32 = 96.0;
+pub const SUBS_TITLE_SIZE: f32 = 15.0;
+pub const SUBS_TITLE_COMPACT_SIZE: f32 = 14.0;
+pub const SUBS_META_SIZE: f32 = 12.5;
+pub const SUBS_META_SMALL_SIZE: f32 = 12.0;
+pub const SUBS_GRID_GAP_X: f32 = 16.0;
+pub const SUBS_GRID_GAP_Y: f32 = 24.0;
+pub const SUBS_BTN_H: f32 = 36.0;
+pub const SUBS_CHIP_H: f32 = 32.0;
+pub const SUBS_SEARCH_H: f32 = 38.0;
+pub const SUBS_SEARCH_RADIUS: f32 = 19.0;
+pub const SUBS_MENU_W: f32 = 240.0;
+pub const SUBS_MENU_RADIUS: f32 = 11.0;
+pub const SUBS_DIALOG_W: f32 = 430.0;
+pub const SUBS_DIALOG_RADIUS: f32 = 14.0;
+pub const SUBS_APPEAR_SECS: f32 = 0.18;
+pub const SUBS_AUTO_LOAD_PX: f32 = 420.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SubsGridMetrics {
+    pub cols: usize,
+    pub card_w: f32,
+    pub thumb_w: f32,
+    pub thumb_h: f32,
+    pub card_h: f32,
+    pub title_size: f32,
+    pub compact: bool,
+}
+
+/// Responsive card grid geometry for account and local subscriptions.
+pub fn subs_grid_metrics(avail_w: f32) -> SubsGridMetrics {
+    let safe_w = avail_w.max(180.0);
+    let compact = safe_w <= SUBS_CARD_COMPACT_BP;
+    let min_card = if compact {
+        SUBS_CARD_COMPACT_MIN_W
+    } else {
+        SUBS_CARD_MIN_W
+    };
+    let title_size = if compact {
+        SUBS_TITLE_COMPACT_SIZE
+    } else {
+        SUBS_TITLE_SIZE
+    };
+    let gap = SUBS_GRID_GAP_X;
+    let cols = ((safe_w + gap) / (min_card + gap))
+        .floor()
+        .clamp(1.0, 9.0) as usize;
+    let card_w = ((safe_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(140.0);
+    let thumb_w = (card_w - SUBS_CARD_PAD * 2.0).max(80.0);
+    let thumb_h = (thumb_w * 9.0 / 16.0).round();
+    let card_h = thumb_h + SUBS_CARD_META + SUBS_CARD_PAD * 2.0;
+    SubsGridMetrics {
+        cols,
+        card_w,
+        thumb_w,
+        thumb_h,
+        card_h,
+        title_size,
+        compact,
+    }
+}
+
+/// Responsive left channel-panel width and inter-column gap for local subscriptions.
+pub fn subs_channel_panel_metrics(avail_w: f32) -> (f32, f32) {
+    if avail_w <= SUBS_PANEL_COMPACT_BP {
+        let w = (avail_w * 0.28).clamp(SUBS_PANEL_COMPACT_MIN_W, SUBS_PANEL_COMPACT_MAX_W);
+        (w, 16.0)
+    } else {
+        let w = (avail_w * 0.23).clamp(SUBS_PANEL_MIN_W, SUBS_PANEL_MAX_W);
+        (w, 23.0)
+    }
+}
+
 pub fn install(ctx: &egui::Context, scheme: Scheme, reduced_motion: bool) {
     ctx.set_theme(match scheme {
         Scheme::System => egui::ThemePreference::System,

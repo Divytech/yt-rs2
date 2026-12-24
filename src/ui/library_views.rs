@@ -1,20 +1,19 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use eframe::egui::{self, RichText, ScrollArea, Ui};
 
-use crate::api::{VideoCard, is_channel_id};
 use crate::mpv::AudioDeviceEntry;
 use crate::platform::events::PlatformCapabilities;
 use crate::storage::models::CollectionMove;
 use crate::storage::{
     AutoplayPolicy, BackupSummary, COLLECTION_PAGE_SIZE, CloseBehavior, CollectionItem,
     CollectionKind, CollectionSummary, GlobalConfig, HistoryEntry, LocalSubscription,
-    ProfileSummary, SearchHistoryItem, StorageStats, SubFeedItem, SubscriptionSort,
+    ProfileSummary, SearchHistoryItem, StorageStats, SubFeedItem,
 };
 use crate::thumbs::ThumbCache;
 
-use super::components::{CardViewCtx, video_context_menu};
+use super::components::CardViewCtx;
 use super::helpers::{LibraryFormState, LibrarySection, UiAction};
 
 pub struct LibraryPageProps<'a> {
@@ -91,7 +90,10 @@ pub fn library_page(
         });
         return;
     }
-    if props.section != LibrarySection::Playlists && props.section != LibrarySection::History {
+    if props.section != LibrarySection::Playlists
+        && props.section != LibrarySection::History
+        && props.section != LibrarySection::Subscriptions
+    {
         ui.horizontal_wrapped(|ui| {
             ui.heading(props.section.label());
             if props.private_mode {
@@ -164,254 +166,7 @@ fn draw_subscriptions_section(
     thumbs: &mut ThumbCache,
     acts: &mut Vec<UiAction>,
 ) {
-    ui.label(
-        RichText::new(tr!(
-            library_local_subscriptions_stored_locally_on_this_device_does_n
-        ))
-        .size(12.0)
-        .color(ui.visuals().weak_text_color()),
-    );
-    ui.horizontal_wrapped(|ui| {
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut form.sub_filter)
-                .desired_width(180.0)
-                .hint_text(tr!(library_filter_channels)),
-        );
-        if edit.changed() {
-            acts.push(UiAction::QuerySubscriptions {
-                query: form.sub_filter.clone(),
-                sort: form.sub_sort,
-            });
-        }
-        if ui
-            .selectable_label(
-                form.sub_sort == SubscriptionSort::Recent,
-                tr!(library_recent),
-            )
-            .clicked()
-        {
-            form.sub_sort = SubscriptionSort::Recent;
-            acts.push(UiAction::QuerySubscriptions {
-                query: form.sub_filter.clone(),
-                sort: form.sub_sort,
-            });
-        }
-        if ui
-            .selectable_label(form.sub_sort == SubscriptionSort::Name, tr!(library_a_z))
-            .clicked()
-        {
-            form.sub_sort = SubscriptionSort::Name;
-            acts.push(UiAction::QuerySubscriptions {
-                query: form.sub_filter.clone(),
-                sort: form.sub_sort,
-            });
-        }
-        let mut groups = BTreeSet::new();
-        for s in props.subscriptions {
-            if !s.group_name.trim().is_empty() {
-                groups.insert(s.group_name.as_str());
-            }
-        }
-        egui::ComboBox::from_id_salt("sub-group-filter")
-            .selected_text(if form.sub_group_filter.is_empty() {
-                tr!(library_all_groups)
-            } else {
-                &form.sub_group_filter
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut form.sub_group_filter,
-                    String::new(),
-                    tr!(library_all_groups),
-                );
-                for g in groups {
-                    ui.selectable_value(&mut form.sub_group_filter, g.to_owned(), g);
-                }
-            });
-        if ui
-            .add_enabled(
-                !props.private_mode && !props.sub_refreshing,
-                egui::Button::new(tr!(library_refresh_feeds)),
-            )
-            .clicked()
-        {
-            acts.push(UiAction::RefreshSubscriptions);
-        }
-        if ui.button(tr!(library_export_csv)).clicked() {
-            acts.push(UiAction::ExportSubscriptionsCsv);
-        }
-    });
-
-    ui.horizontal_wrapped(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut form.manual_sub_id)
-                .desired_width(170.0)
-                .hint_text(tr!(library_channel_id_uc)),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut form.manual_sub_name)
-                .desired_width(140.0)
-                .hint_text(tr!(library_channel_name)),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut form.sub_group_input)
-                .desired_width(100.0)
-                .hint_text(tr!(library_group_optional)),
-        );
-        if ui.button(tr!(library_subscribe_locally)).clicked()
-            && !form.manual_sub_id.trim().is_empty()
-            && !form.manual_sub_name.trim().is_empty()
-        {
-            acts.push(UiAction::AddManualSubscription {
-                channel_id: form.manual_sub_id.trim().to_owned(),
-                channel_name: form.manual_sub_name.trim().to_owned(),
-                group_name: form.sub_group_input.trim().to_owned(),
-            });
-            form.manual_sub_id.clear();
-            form.manual_sub_name.clear();
-        }
-    });
-    ui.separator();
-
-    let filtered_subs: Vec<&LocalSubscription> = props
-        .subscriptions
-        .iter()
-        .filter(|s| form.sub_group_filter.is_empty() || s.group_name == form.sub_group_filter)
-        .collect();
-
-    ui.columns(2, |cols| {
-        cols[0].horizontal(|ui| {
-            ui.label(RichText::new(format!(tr!(library_channels), filtered_subs.len())).strong());
-            if form.sub_channel_filter.is_some() && ui.small_button("Show All").clicked() {
-                acts.push(UiAction::FilterSubChannel(None));
-            }
-        });
-        ScrollArea::vertical()
-            .id_salt("lib-subs-channels")
-            .show_rows(&mut cols[0], 34.0, filtered_subs.len(), |ui, range| {
-                for s in &filtered_subs[range] {
-                    ui.horizontal(|ui| {
-                        let ch_sel =
-                            form.sub_channel_filter.as_deref() == Some(s.channel_id.as_str());
-                        if ui
-                            .selectable_label(ch_sel, RichText::new(&s.channel_name).strong())
-                            .on_hover_text("Filter uploads to this channel")
-                            .clicked()
-                        {
-                            acts.push(UiAction::FilterSubChannel(if ch_sel {
-                                None
-                            } else {
-                                Some(s.channel_id.clone())
-                            }));
-                        }
-                        if !s.group_name.is_empty() {
-                            ui.label(
-                                RichText::new(format!(tr!(library_text), s.group_name))
-                                    .size(11.0)
-                                    .color(ui.visuals().weak_text_color()),
-                            );
-                        }
-                        if is_channel_id(&s.channel_id) && ui.small_button("Open").clicked() {
-                            acts.push(UiAction::OpenRemote(crate::api::RemoteTarget::Channel(
-                                s.channel_id.clone(),
-                            )));
-                        }
-                        if ui.small_button(tr!(library_unsubscribe)).clicked() {
-                            acts.push(UiAction::UnsubscribeChannel(s.channel_id.clone()));
-                        }
-                    });
-                }
-            });
-
-        let feed_items: Vec<&SubFeedItem> = props
-            .sub_feed
-            .iter()
-            .filter(|item| {
-                if let Some(cid) = &form.sub_channel_filter
-                    && &item.channel_id != cid
-                {
-                    return false;
-                }
-                if form.sub_unwatched_only && props.watched_ids.contains(&item.video_id) {
-                    return false;
-                }
-                if form.sub_hide_shorts
-                    && (item.duration.eq_ignore_ascii_case("SHORTS")
-                        || item.title.to_ascii_lowercase().contains("#shorts"))
-                {
-                    return false;
-                }
-                true
-            })
-            .collect();
-        cols[1].horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!(tr!(library_cached_uploads), feed_items.len())).strong(),
-            );
-            if ui
-                .selectable_label(form.sub_unwatched_only, "Unwatched only")
-                .clicked()
-            {
-                acts.push(UiAction::ToggleSubUnwatchedOnly);
-            }
-            if ui
-                .selectable_label(form.sub_hide_shorts, "Hide Shorts")
-                .clicked()
-            {
-                acts.push(UiAction::ToggleSubHideShorts);
-            }
-        });
-        ScrollArea::vertical().id_salt("lib-subs-feed").show_rows(
-            &mut cols[1],
-            56.0,
-            feed_items.len(),
-            |ui, range| {
-                for item in &feed_items[range] {
-                    let watched = props.watched_ids.contains(&item.video_id);
-                    ui.horizontal(|ui| {
-                        let (r, _) =
-                            ui.allocate_exact_size(egui::vec2(84.0, 47.0), egui::Sense::hover());
-                        thumbs.paint(ui, r, &item.thumb_url, 4.0);
-                        ui.vertical(|ui| {
-                            let link = ui.link(RichText::new(&item.title).strong());
-                            if link.clicked() {
-                                acts.push(UiAction::OpenWatch(item.video_id.clone()));
-                            }
-                            let card = VideoCard {
-                                id: item.video_id.clone(),
-                                title: item.title.clone(),
-                                channel: item.channel_name.clone(),
-                                channel_id: item.channel_id.clone(),
-                                meta: item.meta.clone(),
-                                duration: item.duration.clone(),
-                                thumbnail_url: item.thumb_url.clone(),
-                                ..Default::default()
-                            };
-                            video_context_menu(&link, &card, card_ctx, acts);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        tr!(library_text_2),
-                                        item.channel_name, item.duration
-                                    ))
-                                    .size(11.5)
-                                    .color(ui.visuals().weak_text_color()),
-                                );
-                                if watched {
-                                    ui.label(
-                                        RichText::new("[Watched]")
-                                            .size(11.0)
-                                            .color(ui.visuals().hyperlink_color),
-                                    );
-                                }
-                            });
-                        });
-                    });
-                    ui.separator();
-                }
-            },
-        );
-    });
+    super::subscriptions::draw_local_subscriptions_section(ui, props, form, card_ctx, thumbs, acts);
 }
 
 struct CollectionDrag {

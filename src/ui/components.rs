@@ -407,7 +407,10 @@ pub fn draw_card_action_menu(
     let menu_style = {
         let mut mv = (*ctx.style_of(egui::Theme::Dark)).clone();
         mv.visuals.override_text_color = Some(Color32::from_rgb(230, 237, 243));
-        mv.visuals.window_fill = if source == "search" || source == "account-history" {
+        mv.visuals.window_fill = if matches!(
+            source,
+            "search" | "account-history" | "account-subs" | "local-subs"
+        ) {
             super::design::shell_popup_bg()
         } else {
             super::design::menu_bg()
@@ -437,13 +440,18 @@ pub fn draw_card_action_menu(
             if enter_t < 1.0 {
                 ui.multiply_opacity(enter_t);
             }
-            let menu_fill = if source == "search" || source == "account-history" {
+            let menu_fill = if matches!(
+                source,
+                "search" | "account-history" | "account-subs" | "local-subs"
+            ) {
                 super::design::shell_popup_bg()
             } else {
                 super::design::menu_bg()
             };
             let menu_radius = if source == "account-history" {
                 super::design::HISTORY_MENU_RADIUS as u8
+            } else if source == "account-subs" || source == "local-subs" {
+                super::design::SUBS_MENU_RADIUS as u8
             } else {
                 10
             };
@@ -924,7 +932,7 @@ fn paint_quick_action_btn(
     interactive && resp.on_hover_text(tooltip).clicked()
 }
 
-fn paint_hover_quick_actions(
+pub(super) fn paint_hover_quick_actions(
     ui: &mut Ui,
     thumb_rect: Rect,
     card: &VideoCard,
@@ -986,7 +994,7 @@ fn paint_hover_quick_actions(
     hit
 }
 
-fn paint_dots_btn(
+pub(super) fn paint_dots_btn(
     ui: &mut Ui,
     rect: Rect,
     id: egui::Id,
@@ -1024,7 +1032,7 @@ fn paint_dots_btn(
     resp.on_hover_text("More actions")
 }
 
-fn paint_card_thumb(
+pub(super) fn paint_card_thumb(
     ui: &mut Ui,
     thumb_rect: Rect,
     card: &VideoCard,
@@ -1068,7 +1076,7 @@ fn paint_card_thumb(
     );
 }
 
-fn paint_clamped_title(
+pub(super) fn paint_clamped_title(
     ui: &mut Ui,
     text: &str,
     size: f32,
@@ -1094,7 +1102,7 @@ fn paint_clamped_title(
     ui.add(egui::Label::new(job).selectable(false));
 }
 
-fn card_open_morph_action(
+pub(super) fn card_open_morph_action(
     card: &VideoCard,
     card_ctx: &CardViewCtx<'_>,
     thumb_rect: Rect,
@@ -1109,7 +1117,7 @@ fn card_open_morph_action(
     }
 }
 
-fn paint_card_avatar(ui: &mut Ui, rect: Rect, card: &VideoCard, thumbs: Option<&mut ThumbCache>) {
+pub(super) fn paint_card_avatar(ui: &mut Ui, rect: Rect, card: &VideoCard, thumbs: Option<&mut ThumbCache>) {
     if !card.channel_avatar.is_empty()
         && let Some(cache) = thumbs
         && let Some((tex_id, size)) = cache.texture(ui, rect, &card.channel_avatar)

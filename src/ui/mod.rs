@@ -14,6 +14,7 @@ mod helpers;
 mod history;
 mod library_views;
 mod pages;
+mod subscriptions;
 
 pub use components::CardViewCtx;
 pub use controls::RepliesView;
@@ -21,9 +22,10 @@ pub use discovery::{QueuePageProps, browse_controls, queue_page, remote_page, se
 pub use helpers::{LibraryFormState, LibrarySection, UiAction, fit_aspect, fmt_time};
 pub use library_views::{LibraryPageProps, library_page};
 pub use pages::{
-    SearchPageProps, ViewportFx, WatchPageProps, account_history_page, audio_mini_card_rect,
-    audio_mini_player_window, feed_page, fullscreen_watch_page, mini_player_bar,
-    mini_player_window, search_page, square_crop_uv, video_mini_card_rect, watch_page,
+    SearchPageProps, ViewportFx, WatchPageProps, account_history_page, account_subscriptions_page,
+    audio_mini_card_rect, audio_mini_player_window, feed_page, fullscreen_watch_page,
+    mini_player_bar, mini_player_window, search_page, square_crop_uv, video_mini_card_rect,
+    watch_page,
 };
 // FP4.4.1: re-exported for the regression tests only (the display gate itself is
 // exercised through `paint_telemetry_line`; the bin target never imports it directly).

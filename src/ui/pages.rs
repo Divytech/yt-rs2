@@ -2355,6 +2355,45 @@ pub fn account_history_page(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn account_subscriptions_page(
+    ui: &mut Ui,
+    signed_in: bool,
+    signing_in: bool,
+    feed_note: Option<&str>,
+    loading: bool,
+    cards: &[VideoCard],
+    topic_chips: &[crate::api::ChipOption],
+    links: &[crate::api::DiscoveryLink],
+    continuation: Option<&str>,
+    in_flight: bool,
+    pagination_failed: bool,
+    card_ctx: &CardViewCtx<'_>,
+    scroll_y: &mut f32,
+    pending_scroll_y: Option<f32>,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    super::subscriptions::draw_account_subscriptions_page(
+        ui,
+        signed_in,
+        signing_in,
+        feed_note,
+        loading,
+        cards,
+        topic_chips,
+        links,
+        continuation,
+        in_flight,
+        pagination_failed,
+        card_ctx,
+        scroll_y,
+        pending_scroll_y,
+        thumbs,
+        acts,
+    );
+}
+
 pub struct SearchPageProps<'a> {
     pub query: &'a str,
     pub loading: bool,

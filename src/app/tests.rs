@@ -5615,6 +5615,270 @@ fn fp45d7a_account_history_route_guards_single_in_flight_and_failed_token() {
     assert!(!app.loading_list);
 }
 
+#[test]
+fn fp45d7b_account_and_local_subscriptions_stay_isolated() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let route = Route::Feed(crate::backend::BrowseTab::Subscriptions);
+    app.navigate(route, &ctx);
+    app.feed_cards = vec![VideoCard {
+        id: "acctsub0001".into(),
+        title: "Account Sub Video".into(),
+        channel: "Account Creator".into(),
+        ..Default::default()
+    }];
+    app.lib.subscriptions = vec![crate::storage::LocalSubscription {
+        channel_id: "UC0123456789012345678901".into(),
+        channel_name: "Local Creator".into(),
+        avatar_url: String::new(),
+        handle: "@local".into(),
+        group_name: "Tech".into(),
+        subscribed_at: 1_766_577_600,
+        last_checked_at: 0,
+        latest_video_id: None,
+        latest_title: None,
+    }];
+    app.lib.sub_feed = vec![crate::storage::SubFeedItem {
+        channel_id: "UC0123456789012345678901".into(),
+        channel_name: "Local Creator".into(),
+        video_id: "locsub00001".into(),
+        title: "Local Upload".into(),
+        published_at: 1_766_577_600,
+        duration: "08:00".into(),
+        thumb_url: String::new(),
+    }];
+
+    app.apply_actions(
+        vec![
+            UiAction::QuerySubscriptions {
+                query: "Local".into(),
+                sort: crate::storage::SubscriptionSort::Name,
+            },
+            UiAction::UnsubscribeChannel("UC0123456789012345678901".into()),
+        ],
+        &ctx,
+    );
+    assert_eq!(app.feed_cards.len(), 1);
+    assert_eq!(app.feed_cards[0].id, "acctsub0001");
+    assert_eq!(app.lib.sub_feed.len(), 1);
+    assert_eq!(app.lib.sub_feed[0].video_id, "locsub00001");
+}
+
+#[test]
+fn fp45d7b_account_subs_continuation_guards_in_flight_dedups_and_stops_on_error() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let route = Route::Feed(crate::backend::BrowseTab::Subscriptions);
+    app.navigate(route, &ctx);
+
+    let initial = crate::api::BrowsePage {
+        videos: vec![
+            VideoCard {
+                id: "subvid00001".into(),
+                title: "First".into(),
+                channel: "Creator A".into(),
+                ..Default::default()
+            },
+            VideoCard {
+                id: "subvid00002".into(),
+                title: "Second".into(),
+                channel: "Creator B".into(),
+                ..Default::default()
+            },
+        ],
+        continuation: Some("tok-subs-1".into()),
+        ..Default::default()
+    };
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: false,
+        result: Ok(initial),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.feed_cards.len(), 2);
+    assert!(!app.loading_list);
+
+    // First auto-page starts in-flight; duplicate call while in-flight is ignored.
+    app.load_next_browse_page(&ctx);
+    assert!(app.loading_list);
+    assert_eq!(app.discovery.in_flight.as_deref(), Some("tok-subs-1"));
+    app.load_next_browse_page(&ctx);
+    assert_eq!(app.discovery.in_flight.as_deref(), Some("tok-subs-1"));
+
+    // Append deduplicates existing video IDs, preserves upstream order, and records consumed token.
+    let next_page = crate::api::BrowsePage {
+        videos: vec![
+            VideoCard {
+                id: "subvid00001".into(),
+                title: "Duplicate First".into(),
+                channel: "Creator A".into(),
+                ..Default::default()
+            },
+            VideoCard {
+                id: "subvid00003".into(),
+                title: "Third".into(),
+                channel: "Creator C".into(),
+                ..Default::default()
+            },
+        ],
+        continuation: Some("tok-subs-2".into()),
+        ..Default::default()
+    };
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: true,
+        result: Ok(next_page),
+    });
+    app.drain_messages(&ctx);
+    let ids: Vec<&str> = app.feed_cards.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, vec!["subvid00001", "subvid00002", "subvid00003"]);
+    assert!(!app.loading_list);
+    assert!(app.discovery.in_flight.is_none());
+
+    // Re-offering an already-consumed token must not re-fetch.
+    let saved_tok = app.discovery.page.continuation.clone();
+    app.discovery.page.continuation = Some("tok-subs-1".into());
+    app.load_next_browse_page(&ctx);
+    assert!(!app.loading_list);
+    assert!(app.discovery.in_flight.is_none());
+    app.discovery.page.continuation = saved_tok;
+
+    // Failed append latches failed_continuation so automatic retries stop.
+    app.load_next_browse_page(&ctx);
+    assert!(app.loading_list);
+    assert_eq!(app.discovery.in_flight.as_deref(), Some("tok-subs-2"));
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: true,
+        result: Err(AppError::Network("timeout".into())),
+    });
+    app.drain_messages(&ctx);
+    assert!(!app.loading_list);
+    assert!(app.discovery.in_flight.is_none());
+    assert_eq!(
+        app.discovery.failed_continuation.as_deref(),
+        Some("tok-subs-2")
+    );
+    app.load_next_browse_page(&ctx);
+    assert!(!app.loading_list);
+    assert!(app.discovery.in_flight.is_none());
+}
+
+#[test]
+fn fp45d7b_local_subs_add_query_and_unsubscribe_clears_selected_filter() {
+    let dir = TestStorageDir::new("fp45d7b-local-subs");
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+
+    let ch_alpha = "UCaaaaaaaaaaaaaaaaaaaaaa".to_string();
+    let ch_beta = "UCbbbbbbbbbbbbbbbbbbbbbb".to_string();
+    app.apply_actions(
+        vec![
+            UiAction::AddManualSubscription {
+                channel_id: ch_alpha.clone(),
+                channel_name: "Alpha Channel".into(),
+                group_name: "Tech".into(),
+            },
+            UiAction::AddManualSubscription {
+                channel_id: ch_beta.clone(),
+                channel_name: "Beta Channel".into(),
+                group_name: "Music".into(),
+            },
+        ],
+        &ctx,
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while app.lib.subscriptions.len() < 2 && std::time::Instant::now() < deadline {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(app.lib.subscriptions.len(), 2);
+
+    // QuerySubscriptions updates filter text and sort order.
+    app.apply_actions(
+        vec![UiAction::QuerySubscriptions {
+            query: "Beta".into(),
+            sort: crate::storage::SubscriptionSort::Name,
+        }],
+        &ctx,
+    );
+    assert_eq!(app.lib.form.sub_filter, "Beta");
+    assert_eq!(
+        app.lib.form.sub_sort,
+        crate::storage::SubscriptionSort::Name
+    );
+    app.apply_actions(
+        vec![UiAction::QuerySubscriptions {
+            query: String::new(),
+            sort: crate::storage::SubscriptionSort::Recent,
+        }],
+        &ctx,
+    );
+
+    // Unsubscribing the currently selected channel clears sub_channel_filter and removes it from storage.
+    app.lib.form.sub_channel_filter = Some(ch_alpha.clone());
+    app.apply_actions(vec![UiAction::UnsubscribeChannel(ch_alpha.clone())], &ctx);
+    assert!(app.lib.form.sub_channel_filter.is_none());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while app
+        .lib
+        .subscriptions
+        .iter()
+        .any(|s| s.channel_id == ch_alpha)
+        && std::time::Instant::now() < deadline
+    {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        app.lib
+            .subscriptions
+            .iter()
+            .all(|s| s.channel_id != ch_alpha)
+    );
+    assert!(app.lib.subscriptions.iter().any(|s| s.channel_id == ch_beta));
+    app.flush_and_shutdown_storage();
+}
+
+#[test]
+fn fp45d7b_refresh_subscriptions_respects_private_empty_and_in_flight_gates() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+
+    // Empty subscription list blocks refresh.
+    app.lib.private_mode = false;
+    app.lib.sub_refreshing = false;
+    app.lib.subscriptions.clear();
+    app.apply_actions(vec![UiAction::RefreshSubscriptions], &ctx);
+    assert!(!app.lib.sub_refreshing);
+
+    // Private mode blocks refresh even with subscriptions present.
+    app.lib.subscriptions.push(crate::storage::LocalSubscription {
+        channel_id: "UC0123456789012345678901".into(),
+        channel_name: "Test Channel".into(),
+        avatar_url: String::new(),
+        handle: String::new(),
+        group_name: String::new(),
+        subscribed_at: 1_766_577_600,
+        last_checked_at: 0,
+        latest_video_id: None,
+        latest_title: None,
+    });
+    app.lib.private_mode = true;
+    app.apply_actions(vec![UiAction::RefreshSubscriptions], &ctx);
+    assert!(!app.lib.sub_refreshing);
+
+    // Already refreshing stays in single in-flight state.
+    app.lib.private_mode = false;
+    app.lib.sub_refreshing = true;
+    app.apply_actions(vec![UiAction::RefreshSubscriptions], &ctx);
+    assert!(app.lib.sub_refreshing);
+}
+
 #[cfg(test)]
 mod win_fp4_live_tests {
     use eframe::egui::{self, Pos2, RawInput, Rect, Vec2};
