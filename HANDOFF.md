@@ -976,3 +976,25 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **User manual verification (2026-12-24):** User manually tested [dist/windows-watch-overlay-flicker-fix/yt-rs.exe](dist/windows-watch-overlay-flicker-fix/yt-rs.exe) on Windows and marked both the Watch overlay controls/bottom scrim hover flicker fix and `WIN-FP4-LIVE-001` **PASS**. Uncommitted/unpushed pending approval.
 
 **VERDICT: PASS** (local Windows gates, `--version` smoke, staged release EXE, and user manual verification passed).
+
+## FP4.5D.7A handoff — Account and Local History Redesign (2026-12-24)
+
+- **Base HEAD:** `7bb79b9ced5f55c27d151d4ed937687081374a08` (CI run `51541760285`, 294 baseline tests).
+- **Final verified code commit (`Divytech/yt-rs2`, `main`):** `5cba57ffe1bbbb6cc31092a64374961734bc628d` (zero `Cargo.toml`/`Cargo.lock` or unrelated module changes).
+- **Modified/created code files (10):** `src/ui/design.rs`, `src/ui/history.rs` (new), `src/ui/components.rs`, `src/ui/mod.rs`, `src/ui/library_views.rs`, `src/ui/pages.rs`, `src/app/library.rs`, `src/app/discovery.rs`, `src/app/runner.rs`, `src/app/tests.rs`.
+- **What changed:** Redesigned Local Watch History (responsive thumbnails/row sizes, `3px` `#FF0033` progress bar, completed checkmarks, rounded search field, chronological `Today`/`Yesterday`/calendar date grouping, compact Manage history menu, individual delete, Delete recent history `1..=3650` days & Clear all confirmations), replaced visible Local Watch History pagination with `420px` bottom auto-load infinite scrolling (append + dedup by `video_id`, cross-batch date group merging, single in-flight guard, stale-response drop, error stops auto-retry, prefix reconcile capped at `499` rows), redesigned Account Watch History (`BrowseTab::History`) with the same visual style and `420px` continuation auto-load (preserving sign-in gate, feed ordering, context menus, account/local separation, no fabricated dates/progress/management controls), and added the collapsible Local Search History panel (chips, individual remove, Clear searches confirmation, profile/private isolation). Fixed `egui 0.37` `ui.horizontal` clamping `ScrollArea` height to `64.0px` by positioning the column with `available_rect_before_wrap` + `allocate_space` + `new_child`.
+- **Windows GitHub CI (`51556220216`, `https://github.com/Divytech/yt-rs2/actions/runs/51556220216`):** **PASS**
+  - `Dependency & License Policy Audit` (`159339989006`): `success`
+  - `Build, Lint & Test (Windows x64)` (`159339989705`): `success` (`fmt`, locked `check`, locked `clippy -D warnings`, **`302 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** in `10.28s`, release build `4m 03s`, smoke `yt-rs 0.1.0 (alpha, commit 5cba57ffe1bb, release, x86_64-pc-windows-msvc)`, artifact `7,479,865` bytes)
+- **Windows build status:** CI release build succeeded and artifact uploaded on run `51556220216`.
+- **Manual Windows verification checklist (PENDING):**
+  1. Local history renders responsive row sizes at ≥900px, 600–899px, <600px, and <296px across Light/Dark/Black themes with 10px corners, 3px `#FF0033` progress bars, completed checkmarks, and no row overlap.
+  2. Chronological headings group entries under `Today`, `Yesterday`, and full calendar dates for older valid timestamps (merging across batch boundaries with no fabricated dates).
+  3. Scrolling within 420px of bottom auto-loads next batch without Previous/Next/Load More buttons, preserves scroll position, shows spinner while fetching, stops at `"End of history"`, and handles errors without retry loops.
+  4. Rounded history search filters and resets cleanly; deleting single entries, Delete recent history (`1..=3650` days), and Clear all work via confirmation dialogs and reconcile the loaded list.
+  5. Local search history panel expands/collapses, clicking chips triggers search, individual remove & Clear searches with confirmation work, and private mode suppresses recording.
+  6. Account Watch History keeps sign-in gate when signed out, preserves account order/context menus/auto-pagination when signed in, omits local progress/dates/management controls, and stays isolated from Local history.
+- **Unresolved / left open:** `WIN-FP4.5D6-001` (Add to playlist) remains open by scope; prefix reconciliation caps at `499` rows; non-Windows date grouping uses UTC fallback. Stopped after FP4.5D.7A.
+
+**VERDICT: PASS** (Windows CI run `51556220216` green with `302/302` tests and release artifact; manual Windows verification **PENDING**).
+

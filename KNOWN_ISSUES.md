@@ -376,3 +376,14 @@ Earlier open items are unchanged: `WIN-FP4.5D6-001` (priority), `WIN-FP4.2-002` 
 
 Earlier open items are unchanged: `WIN-FP4.5D6-001` (priority), `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/003`,
 `WIN-FP4.4-001/002/003`, and the section 8 release blockers.
+
+### FP4.5D.7A Account and Local History Redesign status (2026-12-24)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| FP4.5D.7A manual Windows verification | Medium | **PENDING user manual testing on Windows CI run `51556220216` artifact (commit `5cba57ffe1bbbb6cc31092a64374961734bc628d`, `7,479,865` bytes).** Automated CI passed (`audit`, `fmt`, locked `check`, locked `clippy -D warnings`, `302/302` tests, release build `4m 03s`, `--version` smoke). Checklist in [HANDOFF.md](HANDOFF.md). |
+| Local history prefix reconciliation cap (`src/app/library.rs`) | Low | **Honest ceiling (`// ponytail:`).** `repo_library::query_history` caps `limit.min(500)` and `StorageCmd::QueryHistory` queries `limit + 1`, so reconciling loaded rows after deletion/`HistoryChanged` caps at `499` rows. |
+| Non-Windows date grouping fallback (`src/ui/history.rs`) | Low | **Honest ceiling (`// ponytail:`).** Windows uses Win32 `FileTimeToSystemTime` + `SystemTimeToTzSpecificLocalTime`; non-Windows targets fall back to UTC calendar dates. |
+| `WIN-FP4.5D6-001` (Add to playlist) | Priority | **Open (left untouched by scope).** |
+
+Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/003`, `WIN-FP4.4-001/002/003`, and section 8 release blockers.
