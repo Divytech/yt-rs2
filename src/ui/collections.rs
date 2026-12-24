@@ -2476,7 +2476,7 @@ mod tests {
         ctx.global_style_mut(|s| s.animation_time = 0.0);
         let cfg = GlobalConfig::default();
         let stats = StorageStats::default();
-        let portable = PortableStatus::default();
+        let portable = PortableStatus::Standard;
         let watched = HashSet::new();
         let cols = vec![CollectionSummary {
             id: 10,
