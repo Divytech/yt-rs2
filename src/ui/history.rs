@@ -243,7 +243,6 @@ struct HistoryPalette {
     danger_bg: Color32,
     danger_hover: Color32,
     danger_stroke: Color32,
-    danger_text: Color32,
     icon_fg: Color32,
     icon_hover_bg: Color32,
     input_bg: Color32,
@@ -279,7 +278,6 @@ fn history_palette(ui: &Ui) -> HistoryPalette {
             danger_bg: Color32::from_rgb(0x8B, 0x29, 0x3D),
             danger_hover: Color32::from_rgb(0xA4, 0x33, 0x4B),
             danger_stroke: Color32::from_rgb(0xA7, 0x3B, 0x53),
-            danger_text: Color32::from_rgb(0xFF, 0x8B, 0x9D),
             icon_fg: Color32::from_rgb(0xC7, 0xCA, 0xD1),
             icon_hover_bg: Color32::from_white_alpha(24),
             input_bg: Color32::from_rgb(0x14, 0x14, 0x19),
@@ -312,7 +310,6 @@ fn history_palette(ui: &Ui) -> HistoryPalette {
             danger_bg: Color32::from_rgb(0xB0, 0x2A, 0x43),
             danger_hover: Color32::from_rgb(0x96, 0x20, 0x36),
             danger_stroke: Color32::from_rgb(0xC4, 0x3A, 0x54),
-            danger_text: Color32::from_rgb(0xB0, 0x2A, 0x43),
             icon_fg: Color32::from_rgb(0x41, 0x47, 0x52),
             icon_hover_bg: Color32::from_black_alpha(18),
             input_bg: Color32::WHITE,
@@ -336,7 +333,6 @@ enum HGlyph {
     Trash,
     Clock,
     Close,
-    ChevronDown,
     Dots,
     Check,
     Image,
@@ -371,10 +367,6 @@ fn paint_glyph(p: &egui::Painter, glyph: HGlyph, c: Pos2, sz: f32, col: Color32)
         HGlyph::Close => {
             p.line_segment([pt(4.5, 4.5), pt(13.5, 13.5)], st);
             p.line_segment([pt(13.5, 4.5), pt(4.5, 13.5)], st);
-        }
-        HGlyph::ChevronDown => {
-            p.line_segment([pt(4.5, 6.8), pt(9.0, 11.5)], st);
-            p.line_segment([pt(9.0, 11.5), pt(13.5, 6.8)], st);
         }
         HGlyph::Dots => {
             let r = (1.3 * s).max(1.1);

@@ -5598,8 +5598,7 @@ fn fp45d7a_account_history_route_guards_single_in_flight_and_failed_token() {
     let ctx = egui::Context::default();
     let mut app = YtApp::new_headless();
     let route = Route::Feed(crate::backend::BrowseTab::History);
-    app.navigate(route.clone(), &ctx);
-    app.discovery.owner = Some(route);
+    app.navigate(route, &ctx);
     app.discovery.page.continuation = Some("tok-hist-1".into());
     app.discovery.failed_continuation = Some("tok-hist-1".into());
     app.loading_list = false;
