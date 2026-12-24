@@ -289,11 +289,13 @@ impl YtApp {
             return;
         }
         let is_search = matches!(self.current_route(), Route::Search(_));
-        if is_search && self.discovery.in_flight.is_some() {
+        let auto_page =
+            is_search || matches!(self.current_route(), Route::Feed(crate::backend::BrowseTab::History));
+        if auto_page && self.discovery.in_flight.is_some() {
             return;
         }
         if let Some(token) = self.discovery.page.continuation.clone() {
-            if is_search
+            if auto_page
                 && (self.discovery.consumed.contains(&token)
                     || self.discovery.failed_continuation.as_deref() == Some(token.as_str()))
             {

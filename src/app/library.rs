@@ -32,6 +32,12 @@ pub(super) struct LibraryState {
 
     pub history_items: Vec<HistoryEntry>,
     pub history_has_next: bool,
+    pub history_loading: bool,
+    pub history_load_failed: bool,
+    pub history_next_offset: usize,
+    pub history_pending_limit: usize,
+    pub history_pending_offset: usize,
+    pub history_pending_append: bool,
     pub history_request: u64,
     pub watched_ids: HashSet<String>,
 
@@ -129,6 +135,12 @@ impl LibraryState {
             collection_has_next: false,
             history_items: Vec::new(),
             history_has_next: false,
+            history_loading: false,
+            history_load_failed: false,
+            history_next_offset: 0,
+            history_pending_limit: LibraryFormState::default().history_limit,
+            history_pending_offset: 0,
+            history_pending_append: false,
             history_request: 0,
             watched_ids: HashSet::new(),
             subscriptions: Vec::new(),
@@ -707,6 +719,12 @@ impl YtApp {
         // Clear previous profile's private UI slices synchronously on switch.
         self.lib.form = LibraryFormState::default();
         self.lib.history_has_next = false;
+        self.lib.history_loading = false;
+        self.lib.history_load_failed = false;
+        self.lib.history_next_offset = 0;
+        self.lib.history_pending_limit = self.lib.form.history_limit;
+        self.lib.history_pending_offset = 0;
+        self.lib.history_pending_append = false;
         self.lib.collection_has_next = false;
         self.lib.history_request = self.lib.history_request.wrapping_add(1);
         self.lib.subs_request = self.lib.subs_request.wrapping_add(1);
@@ -1289,6 +1307,10 @@ impl YtApp {
                             self.lib.profiles = snap.profiles;
                             self.lib.collections = snap.collections;
                             self.lib.history_items = snap.history;
+                            self.lib.history_loading = false;
+                            self.lib.history_load_failed = false;
+                            self.lib.history_has_next = false;
+                            self.lib.history_next_offset = self.lib.history_items.len();
                             self.lib.watched_ids = snap.watched_ids;
                             self.lib.subscriptions = snap.subscriptions;
                             self.lib.sub_feed = snap.sub_feed;
@@ -1363,21 +1385,45 @@ impl YtApp {
                     if epoch == self.lib.profile_epoch
                         && request == self.lib.history_request
                         && self.lib.form.history_query == query
-                        && self.lib.form.history_offset == offset
+                        && self.lib.history_pending_offset == offset
                     {
-                        let limit = self.lib.form.history_limit;
-                        if items.is_empty() && offset > 0 {
-                            self.lib.form.history_offset = offset.saturating_sub(limit);
-                            self.refresh_history();
+                        self.lib.history_loading = false;
+                        self.lib.history_load_failed = false;
+                        let pending_limit = self.lib.history_pending_limit.max(1);
+                        let raw_len = items.len().min(pending_limit);
+                        let has_more = items.len() > pending_limit;
+                        items.truncate(pending_limit);
+                        if self.lib.history_pending_append {
+                            let mut seen: HashSet<String> = self
+                                .lib
+                                .history_items
+                                .iter()
+                                .map(|e| e.video_id.clone())
+                                .collect();
+                            for entry in items {
+                                if seen.insert(entry.video_id.clone()) {
+                                    self.lib.history_items.push(entry);
+                                }
+                            }
+                            self.lib.history_next_offset = offset + raw_len;
+                            self.lib.history_has_next = has_more && raw_len > 0;
                         } else {
-                            self.lib.history_has_next = items.len() > limit;
-                            items.truncate(limit);
-                            self.lib.history_items = items;
+                            let mut seen = HashSet::new();
+                            let mut deduped = Vec::with_capacity(items.len());
+                            for entry in items {
+                                if seen.insert(entry.video_id.clone()) {
+                                    deduped.push(entry);
+                                }
+                            }
+                            self.lib.history_items = deduped;
+                            self.lib.history_next_offset = raw_len;
+                            self.lib.history_has_next = has_more;
+                            self.lib.form.history_offset = 0;
                         }
                     }
                 }
                 StorageEvent::HistoryChanged(epoch) if epoch == self.lib.profile_epoch => {
-                    self.refresh_history()
+                    self.reconcile_history()
                 }
                 StorageEvent::HistoryChanged(_) => {}
                 StorageEvent::ProfilesListed(profiles) => self.lib.profiles = profiles,
@@ -1523,6 +1569,10 @@ impl YtApp {
                     }
                 }
                 StorageEvent::Error(e) => {
+                    if self.lib.history_loading {
+                        self.lib.history_loading = false;
+                        self.lib.history_load_failed = true;
+                    }
                     self.record_error(e);
                 }
             }
@@ -1594,18 +1644,42 @@ impl YtApp {
         }
     }
 
-    fn refresh_history(&mut self) {
+    fn send_history_query(&mut self, query: String, limit: usize, offset: usize, append: bool) {
+        self.lib.history_request = self.lib.history_request.wrapping_add(1);
+        self.lib.history_pending_limit = limit;
+        self.lib.history_pending_offset = offset;
+        self.lib.history_pending_append = append;
+        self.lib.history_load_failed = false;
         if let Some(st) = &self.storage {
-            self.lib.history_request = self.lib.history_request.wrapping_add(1);
+            self.lib.history_loading = true;
             st.send(StorageCmd::QueryHistory {
                 epoch: self.lib.profile_epoch,
                 request: self.lib.history_request,
                 profile_id: self.lib.active_profile_id,
-                query: self.lib.form.history_query.clone(),
-                limit: self.lib.form.history_limit,
-                offset: self.lib.form.history_offset,
+                query,
+                limit,
+                offset,
             });
         }
+    }
+
+    fn refresh_history(&mut self) {
+        let query = self.lib.form.history_query.clone();
+        let limit = self.lib.form.history_limit;
+        self.lib.form.history_offset = 0;
+        self.send_history_query(query, limit, 0, false);
+    }
+
+    fn reconcile_history(&mut self) {
+        // ponytail: single-query prefix reconcile caps at 499 rows (repo limit 500); upgrade to chained batch reconcile if users delete past row 499.
+        let query = self.lib.form.history_query.clone();
+        let limit = self
+            .lib
+            .history_items
+            .len()
+            .clamp(self.lib.form.history_limit, 499);
+        self.lib.form.history_offset = 0;
+        self.send_history_query(query, limit, 0, false);
     }
 
     pub(super) fn refresh_subscriptions(&mut self) {
@@ -1770,11 +1844,22 @@ impl YtApp {
             }
             UiAction::RestartVideo => self.restart_current_video(),
             UiAction::QueryHistory { query, offset } => {
-                self.lib.form.history_query = query;
-                self.lib.form.history_offset = offset;
-                self.lib.history_items.clear();
-                self.lib.history_has_next = false;
-                self.refresh_history();
+                if offset == 0 || query != self.lib.form.history_query {
+                    self.lib.form.history_query = query.clone();
+                    self.lib.form.history_offset = 0;
+                    self.lib.history_items.clear();
+                    self.lib.history_has_next = false;
+                    self.lib.history_next_offset = 0;
+                    let limit = self.lib.form.history_limit;
+                    self.send_history_query(query, limit, 0, false);
+                } else if !self.lib.history_loading
+                    && self.lib.history_has_next
+                    && !self.lib.history_load_failed
+                {
+                    self.lib.form.history_offset = offset;
+                    let limit = self.lib.form.history_limit;
+                    self.send_history_query(query, limit, offset, true);
+                }
             }
             UiAction::DeleteHistoryEntry(video_id) => {
                 if let Some(st) = &self.storage {
@@ -1799,6 +1884,10 @@ impl YtApp {
             }
             UiAction::ClearAllHistory => {
                 self.lib.form.history_offset = 0;
+                self.lib.history_items.clear();
+                self.lib.history_has_next = false;
+                self.lib.history_next_offset = 0;
+                self.lib.history_load_failed = false;
                 if let Some(st) = &self.storage {
                     st.send(StorageCmd::ClearHistory {
                         epoch: ep,

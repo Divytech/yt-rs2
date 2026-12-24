@@ -8,8 +8,9 @@ use crate::api::VideoCard;
 use crate::diagnostics;
 use crate::ui::{
     CardViewCtx, LibraryPageProps, NavBarProps, QueuePageProps, SearchPageProps, UiAction,
-    WatchPageProps, audio_mini_player_window, feed_page, fullscreen_watch_page, library_page,
-    mini_player_bar, mini_player_window, nav_bar, search_page, watch_page,
+    WatchPageProps, account_history_page, audio_mini_player_window, feed_page,
+    fullscreen_watch_page, library_page, mini_player_bar, mini_player_window, nav_bar, search_page,
+    watch_page,
 };
 
 use super::library::CardFilter;
@@ -630,7 +631,9 @@ impl YtApp {
                 match &route {
                     Route::Feed(tab) => {
                         let tab = *tab;
-                        if !tab.requires_auth() || signed_in {
+                        if tab != crate::backend::BrowseTab::History
+                            && (!tab.requires_auth() || signed_in)
+                        {
                             crate::ui::browse_controls(
                                 ui,
                                 &self.discovery.page,
@@ -692,23 +695,49 @@ impl YtApp {
                                 }
                             });
                         }
-                        feed_page(
-                            ui,
-                            tab,
-                            signed_in,
-                            self.signing_in,
-                            self.lib
-                                .offline_notice
-                                .as_deref()
-                                .or(self.feed_note.as_deref()),
-                            self.loading_list,
-                            &visible_cards,
-                            &card_ctx,
-                            &mut self.discovery.scroll_y,
-                            self.discovery.pending_scroll_y.take(),
-                            &mut self.thumbs,
-                            &mut acts,
-                        );
+                        if tab == crate::backend::BrowseTab::History {
+                            let pagination_failed = self.discovery.page.continuation.is_some()
+                                && self.discovery.failed_continuation
+                                    == self.discovery.page.continuation;
+                            account_history_page(
+                                ui,
+                                signed_in,
+                                self.signing_in,
+                                self.lib
+                                    .offline_notice
+                                    .as_deref()
+                                    .or(self.feed_note.as_deref()),
+                                self.loading_list,
+                                &visible_cards,
+                                &self.discovery.page.topic_chips,
+                                self.discovery.page.continuation.as_deref(),
+                                self.discovery.in_flight.is_some(),
+                                pagination_failed,
+                                &card_ctx,
+                                &mut self.discovery.scroll_y,
+                                self.discovery.pending_scroll_y.take(),
+                                &mut self.thumbs,
+                                &mut acts,
+                            );
+                        } else {
+                            feed_page(
+                                ui,
+                                tab,
+                                signed_in,
+                                self.signing_in,
+                                self.lib
+                                    .offline_notice
+                                    .as_deref()
+                                    .or(self.feed_note.as_deref()),
+                                self.loading_list,
+                                &visible_cards,
+                                &card_ctx,
+                                &mut self.discovery.scroll_y,
+                                self.discovery.pending_scroll_y.take(),
+                                &mut self.thumbs,
+                                &mut acts,
+                            );
+                        }
                     }
                     Route::Search(q) => {
                         if self
@@ -895,6 +924,9 @@ impl YtApp {
                             global_cfg: &self.global_cfg,
                             history_items: &self.lib.history_items,
                             history_has_next: self.lib.history_has_next,
+                            history_loading: self.lib.history_loading,
+                            history_load_failed: self.lib.history_load_failed,
+                            history_next_offset: self.lib.history_next_offset,
                             search_history: &self.lib.search_history,
                             subscriptions: &self.lib.subscriptions,
                             sub_feed: &self.lib.sub_feed,

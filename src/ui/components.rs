@@ -311,7 +311,7 @@ fn card_menu_id() -> egui::Id {
     egui::Id::unique("fp45d3-card-action-menu-state")
 }
 
-fn open_card_menu(
+pub(super) fn open_card_menu(
     ctx: &egui::Context,
     card: &VideoCard,
     anchor: Rect,
@@ -341,7 +341,11 @@ fn open_card_menu(
     });
 }
 
-fn card_menu_open_for(ctx: &egui::Context, source: &'static str, card_id: &str) -> bool {
+pub(super) fn card_menu_open_for(
+    ctx: &egui::Context,
+    source: &'static str,
+    card_id: &str,
+) -> bool {
     ctx.data(|d| {
         d.get_temp::<CardMenuState>(card_menu_id())
             .is_some_and(|s| s.source == source && s.card.id == card_id)
@@ -407,7 +411,7 @@ pub fn draw_card_action_menu(
     let menu_style = {
         let mut mv = (*ctx.style_of(egui::Theme::Dark)).clone();
         mv.visuals.override_text_color = Some(Color32::from_rgb(230, 237, 243));
-        mv.visuals.window_fill = if source == "search" {
+        mv.visuals.window_fill = if source == "search" || source == "account-history" {
             super::design::shell_popup_bg()
         } else {
             super::design::menu_bg()
@@ -437,10 +441,20 @@ pub fn draw_card_action_menu(
             if enter_t < 1.0 {
                 ui.multiply_opacity(enter_t);
             }
+            let menu_fill = if source == "search" || source == "account-history" {
+                super::design::shell_popup_bg()
+            } else {
+                super::design::menu_bg()
+            };
+            let menu_radius = if source == "account-history" {
+                super::design::HISTORY_MENU_RADIUS as u8
+            } else {
+                10
+            };
             let frame = egui::Frame::NONE
-                .fill(fade(super::design::menu_bg()))
+                .fill(fade(menu_fill))
                 .stroke(Stroke::new(1.0, fade(super::design::MENU_BORDER)))
-                .corner_radius(CornerRadius::same(10))
+                .corner_radius(CornerRadius::same(menu_radius))
                 .shadow(egui::Shadow {
                     offset: [0, 12],
                     blur: 32,

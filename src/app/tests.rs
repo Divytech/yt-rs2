@@ -5636,4 +5636,249 @@ mod win_fp4_live_tests {
         );
         assert_eq!(live_window_seek(None, &ranges, false), None);
     }
+
+    fn wait_history_idle(app: &mut YtApp) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while app.lib.history_loading && std::time::Instant::now() < deadline {
+            app.drain_storage_for_test();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            !app.lib.history_loading,
+            "timed out waiting for history query to finish"
+        );
+    }
+
+    #[test]
+    fn fp45d7a_local_history_infinite_scroll_appends_dedups_terminates_and_reconciles() {
+        use crate::storage::{StoragePaths, schema};
+
+        let dir = TestStorageDir::new("fp45d7a-history-scroll");
+        let paths = StoragePaths::for_root(&dir.0);
+        paths.ensure_dirs().unwrap();
+        let db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+        let base_ts = 1_766_577_600_i64; // 2025-12-24 12:00:00 UTC
+        let tx = db.unchecked_transaction().unwrap();
+        for i in 0..120_i64 {
+            tx.execute(
+                "INSERT INTO watch_history(profile_id, video_id, title, channel_name, duration_secs, position_secs, last_watched_at)
+                 VALUES (1, ?1, ?2, ?3, 120.0, 30.0, ?4)",
+                rusqlite::params![
+                    format!("vid{i:08}"),
+                    if i % 2 == 0 {
+                        format!("Rust Video {i}")
+                    } else {
+                        format!("Music Video {i}")
+                    },
+                    "Channel A",
+                    base_ts - i * 60,
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        drop(db);
+
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app);
+
+        // Fresh batch 1: 50 rows, has_next = true, next_offset = 50.
+        app.apply_actions(
+            vec![UiAction::QueryHistory {
+                query: String::new(),
+                offset: 0,
+            }],
+            &ctx,
+        );
+        wait_history_idle(&mut app);
+        assert_eq!(app.lib.history_items.len(), 50);
+        assert!(app.lib.history_has_next);
+        assert_eq!(app.lib.history_next_offset, 50);
+
+        // Batch 2 appends instead of replacing (50 -> 100).
+        app.apply_actions(
+            vec![UiAction::QueryHistory {
+                query: String::new(),
+                offset: 50,
+            }],
+            &ctx,
+        );
+        let req2 = app.lib.history_request;
+        // Duplicate in-flight append must be ignored.
+        app.apply_actions(
+            vec![UiAction::QueryHistory {
+                query: String::new(),
+                offset: 50,
+            }],
+            &ctx,
+        );
+        assert_eq!(app.lib.history_request, req2);
+        wait_history_idle(&mut app);
+        assert_eq!(app.lib.history_items.len(), 100);
+        assert!(app.lib.history_has_next);
+        assert_eq!(app.lib.history_next_offset, 100);
+        let uniq: std::collections::HashSet<&str> = app
+            .lib
+            .history_items
+            .iter()
+            .map(|e| e.video_id.as_str())
+            .collect();
+        assert_eq!(uniq.len(), 100);
+
+        // Delete one row inside the loaded prefix -> HistoryChanged reconciles prefix (100 -> 100 with next=true, 19 remaining).
+        let deleted_id = app.lib.history_items[10].video_id.clone();
+        app.apply_actions(vec![UiAction::DeleteHistoryEntry(deleted_id.clone())], &ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while app
+            .lib
+            .history_items
+            .iter()
+            .any(|e| e.video_id == deleted_id)
+            && std::time::Instant::now() < deadline
+        {
+            app.drain_storage_for_test();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        wait_history_idle(&mut app);
+        assert!(
+            app.lib
+                .history_items
+                .iter()
+                .all(|e| e.video_id != deleted_id)
+        );
+        assert_eq!(app.lib.history_items.len(), 100);
+        assert!(app.lib.history_has_next);
+        assert_eq!(app.lib.history_next_offset, 100);
+
+        // Final batch appends remaining 19 rows and terminates cleanly.
+        app.apply_actions(
+            vec![UiAction::QueryHistory {
+                query: String::new(),
+                offset: 100,
+            }],
+            &ctx,
+        );
+        wait_history_idle(&mut app);
+        assert_eq!(app.lib.history_items.len(), 119);
+        assert!(!app.lib.history_has_next);
+        assert_eq!(app.lib.history_next_offset, 119);
+
+        // Further append after exhaustion is a no-op.
+        let exhausted_req = app.lib.history_request;
+        app.apply_actions(
+            vec![UiAction::QueryHistory {
+                query: String::new(),
+                offset: 119,
+            }],
+            &ctx,
+        );
+        assert_eq!(app.lib.history_request, exhausted_req);
+
+        // Changing query while a previous request is pending drops stale results.
+        app.apply_actions(
+            vec![
+                UiAction::QueryHistory {
+                    query: "Music".into(),
+                    offset: 0,
+                },
+                UiAction::QueryHistory {
+                    query: "Rust".into(),
+                    offset: 0,
+                },
+            ],
+            &ctx,
+        );
+        wait_history_idle(&mut app);
+        assert_eq!(app.lib.form.history_query, "Rust");
+        assert!(
+            !app.lib.history_items.is_empty()
+                && app.lib.history_items.iter().all(|e| e.title.contains("Rust")),
+            "stale query results must not overwrite active search"
+        );
+
+        // ClearAllHistory clears local state immediately and persists empty DB.
+        app.apply_actions(vec![UiAction::ClearAllHistory], &ctx);
+        assert!(app.lib.history_items.is_empty());
+        assert!(!app.lib.history_has_next);
+        assert_eq!(app.lib.history_next_offset, 0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while app.lib.history_loading && std::time::Instant::now() < deadline {
+            app.drain_storage_for_test();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.flush_and_shutdown_storage();
+    }
+
+    #[test]
+    fn fp45d7a_history_error_stops_retry_and_account_local_stay_isolated() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.lib.form.history_query = String::new();
+        app.lib.history_items = vec![crate::storage::HistoryEntry {
+            video_id: "local000001".into(),
+            channel_id: String::new(),
+            title: "Local Watch".into(),
+            channel_name: "Local Ch".into(),
+            thumb_url: String::new(),
+            duration_secs: 60.0,
+            position_secs: 15.0,
+            progress: 0.25,
+            completed: false,
+            last_watched_at: 1_766_577_600,
+            watch_count: 1,
+        }];
+        app.lib.history_has_next = true;
+        app.lib.history_next_offset = 1;
+        app.lib.history_loading = false;
+        app.lib.history_load_failed = true;
+
+        // Failed state blocks auto-append retry at offset > 0.
+        let before_req = app.lib.history_request;
+        app.apply_actions(
+            vec![UiAction::QueryHistory {
+                query: String::new(),
+                offset: 1,
+            }],
+            &ctx,
+        );
+        assert_eq!(app.lib.history_request, before_req);
+
+        // Account history feed cards stay completely separate from local history rows.
+        app.feed_cards = vec![VideoCard {
+            id: "acct0000001".into(),
+            title: "Account Watch".into(),
+            channel: "Account Ch".into(),
+            meta: "10K views".into(),
+            duration: "04:00".into(),
+            ..Default::default()
+        }];
+        app.apply_actions(vec![UiAction::ClearAllHistory], &ctx);
+        assert!(app.lib.history_items.is_empty());
+        assert_eq!(app.feed_cards.len(), 1);
+        assert_eq!(app.feed_cards[0].id, "acct0000001");
+    }
+
+    #[test]
+    fn fp45d7a_account_history_route_guards_single_in_flight_and_failed_token() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        let route = Route::Feed(crate::backend::BrowseTab::History);
+        app.replace_route(route.clone());
+        app.discovery.owner = Some(route);
+        app.discovery.page.continuation = Some("tok-hist-1".into());
+        app.discovery.failed_continuation = Some("tok-hist-1".into());
+        app.loading_list = false;
+
+        // Failed token must not loop on auto-pagination.
+        app.load_next_browse_page(&ctx);
+        assert!(app.discovery.in_flight.is_none());
+        assert!(!app.loading_list);
+
+        // Already-in-flight request blocks a second concurrent continuation.
+        app.discovery.failed_continuation = None;
+        app.discovery.in_flight = Some("tok-hist-1".into());
+        app.load_next_browse_page(&ctx);
+        assert!(!app.loading_list);
+    }
 }

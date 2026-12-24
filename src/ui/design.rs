@@ -122,6 +122,84 @@ pub fn playlist_detail_row_metrics(avail_w: f32) -> (f32, f32, f32) {
     }
 }
 
+/// FP4.5D.7A local/account history layout tokens (logical pixels / seconds).
+pub const HISTORY_PAGE_TITLE_SIZE: f32 = 28.0;
+pub const HISTORY_GROUP_TITLE_SIZE: f32 = 18.0;
+pub const HISTORY_THUMB_RADIUS: f32 = 10.0;
+pub const HISTORY_ROW_RADIUS: f32 = 10.0;
+pub const HISTORY_ROW_GAP: f32 = 3.0;
+pub const HISTORY_PROGRESS_H: f32 = 3.0;
+pub const HISTORY_AUTO_LOAD_PX: f32 = 420.0;
+pub const HISTORY_MAX_WIDTH: f32 = 1496.0;
+pub const HISTORY_MENU_W: f32 = 236.0;
+pub const HISTORY_MENU_RADIUS: f32 = 11.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HistoryRowMetrics {
+    pub thumb_w: f32,
+    pub thumb_h: f32,
+    pub min_row_h: f32,
+    pub text_gap: f32,
+    pub title_size: f32,
+    pub meta_size: f32,
+    pub pad: f32,
+    pub dots_size: f32,
+    pub compact: bool,
+}
+
+/// Responsive row geometry for local and account history based on available list width.
+pub fn history_row_metrics(avail_w: f32) -> HistoryRowMetrics {
+    if avail_w >= 900.0 {
+        HistoryRowMetrics {
+            thumb_w: 192.0,
+            thumb_h: 108.0,
+            min_row_h: 124.0,
+            text_gap: 16.0,
+            title_size: 16.0,
+            meta_size: 13.0,
+            pad: 8.0,
+            dots_size: 32.0,
+            compact: false,
+        }
+    } else if avail_w >= 600.0 {
+        HistoryRowMetrics {
+            thumb_w: 160.0,
+            thumb_h: 90.0,
+            min_row_h: 106.0,
+            text_gap: 16.0,
+            title_size: 16.0,
+            meta_size: 13.0,
+            pad: 8.0,
+            dots_size: 32.0,
+            compact: false,
+        }
+    } else if avail_w >= 296.0 {
+        HistoryRowMetrics {
+            thumb_w: 112.0,
+            thumb_h: 63.0,
+            min_row_h: 80.0,
+            text_gap: 12.0,
+            title_size: 14.0,
+            meta_size: 12.0,
+            pad: 8.0,
+            dots_size: 32.0,
+            compact: true,
+        }
+    } else {
+        HistoryRowMetrics {
+            thumb_w: 86.0,
+            thumb_h: 48.375,
+            min_row_h: 80.0,
+            text_gap: 7.0,
+            title_size: 14.0,
+            meta_size: 12.0,
+            pad: 5.0,
+            dots_size: 26.0,
+            compact: true,
+        }
+    }
+}
+
 pub fn install(ctx: &egui::Context, scheme: Scheme, reduced_motion: bool) {
     ctx.set_theme(match scheme {
         Scheme::System => egui::ThemePreference::System,

@@ -43,6 +43,9 @@ pub struct LibraryPageProps<'a> {
     pub global_cfg: &'a GlobalConfig,
     pub history_items: &'a [HistoryEntry],
     pub history_has_next: bool,
+    pub history_loading: bool,
+    pub history_load_failed: bool,
+    pub history_next_offset: usize,
     pub search_history: &'a [SearchHistoryItem],
     pub subscriptions: &'a [LocalSubscription],
     pub sub_feed: &'a [SubFeedItem],
@@ -88,7 +91,7 @@ pub fn library_page(
         });
         return;
     }
-    if props.section != LibrarySection::Playlists {
+    if props.section != LibrarySection::Playlists && props.section != LibrarySection::History {
         ui.horizontal_wrapped(|ui| {
             ui.heading(props.section.label());
             if props.private_mode {
@@ -149,137 +152,8 @@ fn draw_history_section(
     thumbs: &mut ThumbCache,
     acts: &mut Vec<UiAction>,
 ) {
-    ui.label(
-        RichText::new(tr!(
-            library_local_watch_history_stored_on_this_device_separate_from
-        ))
-        .size(12.0)
-        .color(ui.visuals().weak_text_color()),
-    );
-    ui.horizontal_wrapped(|ui| {
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut form.history_query)
-                .desired_width(220.0)
-                .hint_text(tr!(library_search_local_history)),
-        );
-        if ui.button(tr!(library_filter)).clicked() || edit.changed() {
-            form.history_offset = 0;
-            acts.push(UiAction::QueryHistory {
-                query: form.history_query.clone(),
-                offset: 0,
-            });
-        }
-        if ui
-            .add_enabled(
-                form.history_offset > 0,
-                egui::Button::new(tr!(library_prev)),
-            )
-            .clicked()
-        {
-            form.history_offset = form.history_offset.saturating_sub(form.history_limit);
-            acts.push(UiAction::QueryHistory {
-                query: form.history_query.clone(),
-                offset: form.history_offset,
-            });
-        }
-        if ui
-            .add_enabled(props.history_has_next, egui::Button::new(tr!(library_next)))
-            .clicked()
-        {
-            form.history_offset += form.history_limit;
-            acts.push(UiAction::QueryHistory {
-                query: form.history_query.clone(),
-                offset: form.history_offset,
-            });
-        }
-        ui.separator();
-        ui.add(
-            egui::DragValue::new(&mut form.clear_days_input)
-                .range(1..=3650)
-                .suffix(tr!(library_d)),
-        );
-        if confirmed(ui, tr!(library_delete_recent_history)) {
-            acts.push(UiAction::DeleteHistoryRangeDays(form.clear_days_input));
-        }
-        if confirmed(ui, tr!(library_clear_all_history)) {
-            acts.push(UiAction::ClearAllHistory);
-        }
-    });
-    ui.add_space(6.0);
-
-    let total_h = ui.available_height();
-    let list_h = if props.search_history.is_empty() {
-        total_h
-    } else {
-        (total_h * 0.72).max(180.0)
-    };
-    ScrollArea::vertical()
-        .id_salt("lib-history-scroll")
-        .max_height(list_h)
-        .show_rows(ui, 56.0, props.history_items.len(), |ui, range| {
-            for entry in &props.history_items[range] {
-                ui.horizontal(|ui| {
-                    let (t_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(88.0, 49.0), egui::Sense::hover());
-                    thumbs.paint(ui, t_rect, &entry.thumb_url, 4.0);
-                    ui.vertical(|ui| {
-                        if ui.link(RichText::new(&entry.title).strong()).clicked() {
-                            acts.push(UiAction::OpenWatch(entry.video_id.clone()));
-                        }
-                        let pct = (entry.progress * 100.0).round() as u32;
-                        let pos_txt = if entry.completed {
-                            tr!(library_watched).to_owned()
-                        } else if entry.position_secs >= 1.0 {
-                            format!(
-                                "{} / {} ({pct}%)",
-                                fmt_time(entry.position_secs),
-                                fmt_time(entry.duration_secs)
-                            )
-                        } else {
-                            fmt_time(entry.duration_secs)
-                        };
-                        ui.label(
-                            RichText::new(format!(
-                                "{}  •  {pos_txt}  •  {}x watched",
-                                entry.channel_name, entry.watch_count
-                            ))
-                            .size(11.5)
-                            .color(ui.visuals().weak_text_color()),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(tr!(library_delete)).clicked() {
-                            acts.push(UiAction::DeleteHistoryEntry(entry.video_id.clone()));
-                        }
-                    });
-                });
-                ui.separator();
-            }
-        });
-
-    if !props.search_history.is_empty() {
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr!(library_local_search_history)).strong());
-            if confirmed(ui, tr!(library_clear_searches)) {
-                acts.push(UiAction::ClearSearchHistory);
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            for s in props.search_history.iter().take(25) {
-                if ui.button(&s.query).clicked() {
-                    acts.push(UiAction::SubmitSearch(s.query.clone()));
-                }
-                if ui
-                    .small_button(tr!(library_x))
-                    .on_hover_text(tr!(library_remove_search_entry))
-                    .clicked()
-                {
-                    acts.push(UiAction::DeleteSearchEntry(s.query.clone()));
-                }
-            }
-        });
-    }
+    super::history::draw_local_history_section(ui, props, form, thumbs, acts);
+    super::history::drain_pending_local_history_action(ui.ctx(), acts);
 }
 
 fn draw_subscriptions_section(
@@ -4405,6 +4279,9 @@ mod playlist_tests {
             global_cfg,
             history_items: &[],
             history_has_next: false,
+            history_loading: false,
+            history_load_failed: false,
+            history_next_offset: 0,
             search_history: &[],
             subscriptions: &[],
             sub_feed: &[],
