@@ -821,347 +821,337 @@ pub(super) fn draw_local_history_section(
         ui.set_opacity(appear);
     }
 
-    let outer_w = ui.available_width().max(180.0);
+    let outer_rect = ui.available_rect_before_wrap();
+    let outer_w = outer_rect.width().max(180.0);
     let col_w = outer_w.min(design::HISTORY_MAX_WIDTH);
     let side_pad = ((outer_w - col_w) * 0.5).max(0.0);
+    let col_rect = Rect::from_min_max(
+        pos2(outer_rect.left() + side_pad, outer_rect.top()),
+        pos2(outer_rect.left() + side_pad + col_w, outer_rect.bottom()),
+    );
+    ui.allocate_space(outer_rect.size());
+    {
+        let mut col_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(col_rect)
+                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+        );
+        let ui = &mut col_ui;
+        ui.set_width(col_w);
+        draw_page_heading(
+            ui,
+            "Local history",
+            "Watch history stored on this device, separate from your Google account.",
+            props.private_mode,
+            props.storage_notice,
+            &pal,
+        );
 
-    ui.horizontal(|ui| {
-        if side_pad > 0.0 {
-            ui.add_space(side_pad);
+        // Toolbar: rounded search field (38px, r19) + Manage history button.
+        let compact_bar = col_w < 530.0;
+        let search_w = if compact_bar {
+            col_w
+        } else {
+            360.0_f32.min((col_w - 170.0).max(180.0))
+        };
+        let draw_search = |ui: &mut Ui,
+                           w: f32,
+                           form: &mut LibraryFormState,
+                           state: &mut LocalHistoryUiState,
+                           acts: &mut Vec<UiAction>| {
+            let (pill, _) = ui
+                .allocate_exact_size(vec2(w, design::SEARCH_INPUT_HEIGHT), Sense::hover());
+            let edit_id = ui.make_persistent_id("fp45d7a-history-search");
+            let focused = ui.ctx().memory(|m| m.has_focus(edit_id));
+            let p = ui.painter();
+            p.rect_filled(
+                pill,
+                CornerRadius::same(design::SEARCH_INPUT_RADIUS as u8),
+                pal.input_bg,
+            );
+            p.rect_stroke(
+                pill,
+                CornerRadius::same(design::SEARCH_INPUT_RADIUS as u8),
+                Stroke::new(
+                    1.0,
+                    if focused {
+                        pal.input_focus
+                    } else {
+                        pal.input_stroke
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            paint_glyph(
+                p,
+                HGlyph::Search,
+                pos2(pill.left() + 20.0, pill.center().y),
+                16.0,
+                pal.muted,
+            );
+            let clear_w = if form.history_query.is_empty() {
+                0.0
+            } else {
+                28.0
+            };
+            let edit_rect = Rect::from_min_max(
+                pos2(pill.left() + 36.0, pill.top() + 5.0),
+                pos2(pill.right() - 12.0 - clear_w, pill.bottom() - 5.0),
+            );
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
+            let resp = child.add_sized(
+                edit_rect.size(),
+                egui::TextEdit::singleline(&mut form.history_query)
+                    .id(edit_id)
+                    .frame(egui::Frame::NONE)
+                    .hint_text("Search local history"),
+            );
+            if resp.changed() {
+                form.history_offset = 0;
+                state.last_auto_key = None;
+                acts.push(UiAction::QueryHistory {
+                    query: form.history_query.clone(),
+                    offset: 0,
+                });
+            }
+            if !form.history_query.is_empty() {
+                let clear_rect = Rect::from_center_size(
+                    pos2(pill.right() - 18.0, pill.center().y),
+                    vec2(26.0, 26.0),
+                );
+                let mut c_ui = ui.new_child(egui::UiBuilder::new().max_rect(clear_rect));
+                if draw_icon_btn(
+                    &mut c_ui,
+                    "fp45d7a-hist-clear-q",
+                    HGlyph::Close,
+                    "Clear history search",
+                    26.0,
+                    false,
+                    &pal,
+                )
+                .clicked()
+                {
+                    form.history_query.clear();
+                    form.history_offset = 0;
+                    state.last_auto_key = None;
+                    acts.push(UiAction::QueryHistory {
+                        query: String::new(),
+                        offset: 0,
+                    });
+                    ui.ctx().memory_mut(|m| m.request_focus(edit_id));
+                }
+            }
+        };
+        let draw_manage = |ui: &mut Ui, state: &mut LocalHistoryUiState| {
+            let manage_open = state
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.kind == LocalHistoryMenuKind::Manage);
+            let btn_r = draw_button(
+                ui,
+                "Manage history",
+                Some(HGlyph::Trash),
+                false,
+                false,
+                true,
+                &pal,
+            );
+            if btn_r.clicked() {
+                if manage_open {
+                    state.menu = None;
+                } else {
+                    state.menu = Some(LocalHistoryMenu {
+                        anchor: btn_r.rect,
+                        opened_at: now,
+                        kind: LocalHistoryMenuKind::Manage,
+                    });
+                }
+            }
+        };
+
+        if compact_bar {
+            draw_search(ui, search_w, form, &mut state, acts);
+            ui.add_space(8.0);
+            draw_manage(ui, &mut state);
+        } else {
+            ui.horizontal(|ui| {
+                draw_search(ui, search_w, form, &mut state, acts);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    draw_manage(ui, &mut state);
+                });
+            });
         }
-        ui.allocate_ui_with_layout(
-            vec2(col_w, ui.available_height()),
-            egui::Layout::top_down(egui::Align::LEFT),
-            |ui| {
-                ui.set_width(col_w);
-                draw_page_heading(
+        ui.add_space(13.0);
+
+        // Collapsible Local Search History card.
+        draw_search_history_panel(ui, props, &mut state, &pal, acts);
+        ui.add_space(18.0);
+
+        // Virtualized chronological history list with infinite scrolling.
+        let list_w = ui.available_width().max(180.0);
+        let metrics = design::history_row_metrics(list_w);
+        if props.history_items.is_empty() {
+            if props.history_loading {
+                draw_empty_state(
                     ui,
-                    "Local history",
-                    "Watch history stored on this device, separate from your Google account.",
-                    props.private_mode,
-                    props.storage_notice,
+                    HGlyph::Clock,
+                    "Loading local history",
+                    "Please wait…",
+                    None,
+                    true,
                     &pal,
                 );
-
-                // Toolbar: rounded search field (38px, r19) + Manage history button.
-                let compact_bar = col_w < 530.0;
-                let search_w = if compact_bar {
-                    col_w
-                } else {
-                    360.0_f32.min((col_w - 170.0).max(180.0))
-                };
-                let draw_search = |ui: &mut Ui,
-                                   w: f32,
-                                   form: &mut LibraryFormState,
-                                   state: &mut LocalHistoryUiState,
-                                   acts: &mut Vec<UiAction>| {
-                    let (pill, _) = ui
-                        .allocate_exact_size(vec2(w, design::SEARCH_INPUT_HEIGHT), Sense::hover());
-                    let edit_id = ui.make_persistent_id("fp45d7a-history-search");
-                    let focused = ui.ctx().memory(|m| m.has_focus(edit_id));
-                    let p = ui.painter();
-                    p.rect_filled(
-                        pill,
-                        CornerRadius::same(design::SEARCH_INPUT_RADIUS as u8),
-                        pal.input_bg,
-                    );
-                    p.rect_stroke(
-                        pill,
-                        CornerRadius::same(design::SEARCH_INPUT_RADIUS as u8),
-                        Stroke::new(
-                            1.0,
-                            if focused {
-                                pal.input_focus
-                            } else {
-                                pal.input_stroke
-                            },
-                        ),
-                        egui::StrokeKind::Inside,
-                    );
-                    paint_glyph(
-                        p,
-                        HGlyph::Search,
-                        pos2(pill.left() + 20.0, pill.center().y),
-                        16.0,
-                        pal.muted,
-                    );
-                    let clear_w = if form.history_query.is_empty() {
-                        0.0
-                    } else {
-                        28.0
-                    };
-                    let edit_rect = Rect::from_min_max(
-                        pos2(pill.left() + 36.0, pill.top() + 5.0),
-                        pos2(pill.right() - 12.0 - clear_w, pill.bottom() - 5.0),
-                    );
-                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
-                    let resp = child.add_sized(
-                        edit_rect.size(),
-                        egui::TextEdit::singleline(&mut form.history_query)
-                            .id(edit_id)
-                            .frame(egui::Frame::NONE)
-                            .hint_text("Search local history"),
-                    );
-                    if resp.changed() {
-                        form.history_offset = 0;
-                        state.last_auto_key = None;
-                        acts.push(UiAction::QueryHistory {
-                            query: form.history_query.clone(),
-                            offset: 0,
-                        });
-                    }
-                    if !form.history_query.is_empty() {
-                        let clear_rect = Rect::from_center_size(
-                            pos2(pill.right() - 18.0, pill.center().y),
-                            vec2(26.0, 26.0),
-                        );
-                        let mut c_ui = ui.new_child(egui::UiBuilder::new().max_rect(clear_rect));
-                        if draw_icon_btn(
-                            &mut c_ui,
-                            "fp45d7a-hist-clear-q",
-                            HGlyph::Close,
-                            "Clear history search",
-                            26.0,
-                            false,
-                            &pal,
-                        )
-                        .clicked()
-                        {
-                            form.history_query.clear();
-                            form.history_offset = 0;
-                            state.last_auto_key = None;
-                            acts.push(UiAction::QueryHistory {
-                                query: String::new(),
-                                offset: 0,
-                            });
-                            ui.ctx().memory_mut(|m| m.request_focus(edit_id));
-                        }
-                    }
-                };
-                let draw_manage = |ui: &mut Ui, state: &mut LocalHistoryUiState| {
-                    let manage_open = state
-                        .menu
-                        .as_ref()
-                        .is_some_and(|m| m.kind == LocalHistoryMenuKind::Manage);
-                    let btn_r = draw_button(
-                        ui,
-                        "Manage history",
-                        Some(HGlyph::Trash),
-                        false,
-                        false,
-                        true,
-                        &pal,
-                    );
-                    if btn_r.clicked() {
-                        if manage_open {
-                            state.menu = None;
-                        } else {
-                            state.menu = Some(LocalHistoryMenu {
-                                anchor: btn_r.rect,
-                                opened_at: now,
-                                kind: LocalHistoryMenuKind::Manage,
-                            });
-                        }
-                    }
-                };
-
-                if compact_bar {
-                    draw_search(ui, search_w, form, &mut state, acts);
-                    ui.add_space(8.0);
-                    draw_manage(ui, &mut state);
-                } else {
-                    ui.horizontal(|ui| {
-                        draw_search(ui, search_w, form, &mut state, acts);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            draw_manage(ui, &mut state);
-                        });
+            } else if !form.history_query.is_empty() {
+                if draw_empty_state(
+                    ui,
+                    HGlyph::Clock,
+                    "No matching history",
+                    "Try another title or channel name.",
+                    Some(("Clear search", false)),
+                    false,
+                    &pal,
+                ) {
+                    form.history_query.clear();
+                    form.history_offset = 0;
+                    state.last_auto_key = None;
+                    acts.push(UiAction::QueryHistory {
+                        query: String::new(),
+                        offset: 0,
                     });
                 }
-                ui.add_space(13.0);
+            } else {
+                draw_empty_state(
+                    ui,
+                    HGlyph::Clock,
+                    "No watch history",
+                    "Videos you watch with local history enabled appear here.",
+                    None,
+                    false,
+                    &pal,
+                );
+            }
+        } else {
+            let today = today_local_date();
+            let display = build_history_display_items(props.history_items, today);
+            let mut offsets = Vec::with_capacity(display.len() + 1);
+            offsets.push(0.0_f32);
+            for (idx, item) in display.iter().enumerate() {
+                let h = match item {
+                    HistoryDisplayItem::Heading(_) if idx == 0 => 38.0,
+                    HistoryDisplayItem::Heading(_) => 51.0,
+                    HistoryDisplayItem::Entry(_) => {
+                        metrics.min_row_h + design::HISTORY_ROW_GAP
+                    }
+                };
+                offsets.push(offsets[idx] + h);
+            }
+            let list_h = offsets.last().copied().unwrap_or(0.0);
+            let footer_h = 48.0;
 
-                // Collapsible Local Search History card.
-                draw_search_history_panel(ui, props, &mut state, &pal, acts);
-                ui.add_space(18.0);
+            let mut scroll = ScrollArea::vertical()
+                .id_salt("lib-history-scroll")
+                .auto_shrink([false, false]);
+            if reset_scroll {
+                scroll = scroll.vertical_scroll_offset(0.0);
+            }
+            let out = scroll.show_viewport(ui, |ui, viewport| {
+                ui.set_width(list_w);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let vis_top = (viewport.min.y - 40.0).max(0.0);
+                let vis_bot = viewport.max.y + 40.0;
+                let first = offsets
+                    .partition_point(|&y| y <= vis_top)
+                    .saturating_sub(1)
+                    .min(display.len());
+                let end = offsets.partition_point(|&y| y < vis_bot).min(display.len());
+                if first > 0 {
+                    ui.allocate_exact_size(vec2(list_w, offsets[first]), Sense::hover());
+                }
+                for (idx, item) in display.iter().enumerate().take(end).skip(first) {
+                    match item {
+                        HistoryDisplayItem::Heading(label) => {
+                            let h = if idx == 0 { 38.0 } else { 51.0 };
+                            let (hr, _) =
+                                ui.allocate_exact_size(vec2(list_w, h), Sense::hover());
+                            if ui.is_rect_visible(hr) {
+                                let y = hr.bottom() - 9.0;
+                                ui.painter().text(
+                                    pos2(hr.left(), y),
+                                    Align2::LEFT_BOTTOM,
+                                    label,
+                                    FontId::proportional(design::HISTORY_GROUP_TITLE_SIZE),
+                                    pal.text,
+                                );
+                            }
+                        }
+                        HistoryDisplayItem::Entry(entry) => {
+                            draw_local_history_row(
+                                ui, list_w, metrics, entry, thumbs, &pal, &mut state, now,
+                                acts,
+                            );
+                            ui.allocate_exact_size(
+                                vec2(list_w, design::HISTORY_ROW_GAP),
+                                Sense::hover(),
+                            );
+                        }
+                    }
+                }
+                if end < display.len() {
+                    let rem = (list_h - offsets[end]).max(0.0);
+                    if rem > 0.0 {
+                        ui.allocate_exact_size(vec2(list_w, rem), Sense::hover());
+                    }
+                }
 
-                // Virtualized chronological history list with infinite scrolling.
-                let list_w = ui.available_width().max(180.0);
-                let metrics = design::history_row_metrics(list_w);
-                if props.history_items.is_empty() {
+                // Subtle infinite-scroll footer: loading spinner, failure note, or End of history.
+                let (fr, _) =
+                    ui.allocate_exact_size(vec2(list_w, footer_h), Sense::hover());
+                if ui.is_rect_visible(fr) {
+                    let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(fr).layout(
+                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    ));
                     if props.history_loading {
-                        draw_empty_state(
-                            ui,
-                            HGlyph::Clock,
-                            "Loading local history",
-                            "Please wait…",
-                            None,
-                            true,
-                            &pal,
-                        );
-                    } else if !form.history_query.is_empty() {
-                        if draw_empty_state(
-                            ui,
-                            HGlyph::Clock,
-                            "No matching history",
-                            "Try another title or channel name.",
-                            Some(("Clear search", false)),
-                            false,
-                            &pal,
-                        ) {
-                            form.history_query.clear();
-                            form.history_offset = 0;
-                            state.last_auto_key = None;
-                            acts.push(UiAction::QueryHistory {
-                                query: String::new(),
-                                offset: 0,
-                            });
-                        }
-                    } else {
-                        draw_empty_state(
-                            ui,
-                            HGlyph::Clock,
-                            "No watch history",
-                            "Videos you watch with local history enabled appear here.",
-                            None,
-                            false,
-                            &pal,
-                        );
-                    }
-                } else {
-                    let today = today_local_date();
-                    let display = build_history_display_items(props.history_items, today);
-                    let mut offsets = Vec::with_capacity(display.len() + 1);
-                    offsets.push(0.0_f32);
-                    for (idx, item) in display.iter().enumerate() {
-                        let h = match item {
-                            HistoryDisplayItem::Heading(_) if idx == 0 => 38.0,
-                            HistoryDisplayItem::Heading(_) => 51.0,
-                            HistoryDisplayItem::Entry(_) => {
-                                metrics.min_row_h + design::HISTORY_ROW_GAP
-                            }
-                        };
-                        offsets.push(offsets[idx] + h);
-                    }
-                    let list_h = offsets.last().copied().unwrap_or(0.0);
-                    let footer_h = 48.0;
-
-                    let mut scroll = ScrollArea::vertical()
-                        .id_salt("lib-history-scroll")
-                        .auto_shrink([false, false]);
-                    if reset_scroll {
-                        scroll = scroll.vertical_scroll_offset(0.0);
-                    }
-                    let out = scroll.show_viewport(ui, |ui, viewport| {
-                        ui.set_width(list_w);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        let vis_top = (viewport.min.y - 40.0).max(0.0);
-                        let vis_bot = viewport.max.y + 40.0;
-                        let first = offsets
-                            .partition_point(|&y| y <= vis_top)
-                            .saturating_sub(1)
-                            .min(display.len());
-                        let end = offsets.partition_point(|&y| y < vis_bot).min(display.len());
-                        if first > 0 {
-                            ui.allocate_exact_size(vec2(list_w, offsets[first]), Sense::hover());
-                        }
-                        for (idx, item) in display.iter().enumerate().take(end).skip(first) {
-                            match item {
-                                HistoryDisplayItem::Heading(label) => {
-                                    let h = if idx == 0 { 38.0 } else { 51.0 };
-                                    let (hr, _) =
-                                        ui.allocate_exact_size(vec2(list_w, h), Sense::hover());
-                                    if ui.is_rect_visible(hr) {
-                                        let y = hr.bottom() - 9.0;
-                                        ui.painter().text(
-                                            pos2(hr.left(), y),
-                                            Align2::LEFT_BOTTOM,
-                                            label,
-                                            FontId::proportional(design::HISTORY_GROUP_TITLE_SIZE),
-                                            pal.text,
-                                        );
-                                    }
-                                }
-                                HistoryDisplayItem::Entry(entry) => {
-                                    draw_local_history_row(
-                                        ui, list_w, metrics, entry, thumbs, &pal, &mut state, now,
-                                        acts,
-                                    );
-                                    ui.allocate_exact_size(
-                                        vec2(list_w, design::HISTORY_ROW_GAP),
-                                        Sense::hover(),
-                                    );
-                                }
-                            }
-                        }
-                        if end < display.len() {
-                            let rem = (list_h - offsets[end]).max(0.0);
-                            if rem > 0.0 {
-                                ui.allocate_exact_size(vec2(list_w, rem), Sense::hover());
-                            }
-                        }
-
-                        // Subtle infinite-scroll footer: loading spinner, failure note, or End of history.
-                        let (fr, _) =
-                            ui.allocate_exact_size(vec2(list_w, footer_h), Sense::hover());
-                        if ui.is_rect_visible(fr) {
-                            let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(fr).layout(
-                                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                            ));
-                            if props.history_loading {
-                                fui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new("Loading more history…")
-                                            .size(12.0)
-                                            .color(pal.muted),
-                                    );
-                                });
-                            } else if props.history_load_failed {
-                                fui.label(
-                                    RichText::new("Couldn't load more history.")
-                                        .size(12.0)
-                                        .color(pal.muted),
-                                );
-                            } else if !props.history_has_next {
-                                fui.label(
-                                    RichText::new("End of history").size(12.0).color(pal.muted),
-                                );
-                            }
-                        }
-                    });
-
-                    // Automatic infinite scroll when within 420 logical px of the bottom.
-                    let remaining = out.content_size.y
-                        - (out.state.clamped_offset().y + out.inner_rect.height());
-                    #[cfg(test)]
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(
-                            egui::Id::unique("fp45d7a-test-scroll-metrics"),
-                            (
-                                out.content_size.y,
-                                out.inner_rect.height(),
-                                out.state.clamped_offset().y,
-                                remaining,
-                            ),
-                        );
-                    });
-                    let auto_key = (form.history_query.clone(), props.history_next_offset);
-                    if remaining <= design::HISTORY_AUTO_LOAD_PX
-                        && props.history_has_next
-                        && !props.history_loading
-                        && !props.history_load_failed
-                        && state.last_auto_key.as_ref() != Some(&auto_key)
-                    {
-                        state.last_auto_key = Some(auto_key);
-                        acts.push(UiAction::QueryHistory {
-                            query: form.history_query.clone(),
-                            offset: props.history_next_offset,
+                        fui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("Loading more history…")
+                                    .size(12.0)
+                                    .color(pal.muted),
+                            );
                         });
+                    } else if props.history_load_failed {
+                        fui.label(
+                            RichText::new("Couldn't load more history.")
+                                .size(12.0)
+                                .color(pal.muted),
+                        );
+                    } else if !props.history_has_next {
+                        fui.label(
+                            RichText::new("End of history").size(12.0).color(pal.muted),
+                        );
                     }
                 }
-            },
-        );
-    });
+            });
+
+            // Automatic infinite scroll when within 420 logical px of the bottom.
+            let remaining = out.content_size.y
+                - (out.state.clamped_offset().y + out.inner_rect.height());
+            let auto_key = (form.history_query.clone(), props.history_next_offset);
+            if remaining <= design::HISTORY_AUTO_LOAD_PX
+                && props.history_has_next
+                && !props.history_loading
+                && !props.history_load_failed
+                && state.last_auto_key.as_ref() != Some(&auto_key)
+            {
+                state.last_auto_key = Some(auto_key);
+                acts.push(UiAction::QueryHistory {
+                    query: form.history_query.clone(),
+                    offset: props.history_next_offset,
+                });
+            }
+        }
+    }
 
     if let Some(menu) = state.menu.clone() {
         draw_local_history_menu(ui.ctx(), &menu, &mut state, now);
@@ -1855,172 +1845,174 @@ pub(super) fn draw_account_history_page(
         ui.set_opacity(appear);
     }
 
-    let outer_w = ui.available_width().max(180.0);
+    let outer_rect = ui.available_rect_before_wrap();
+    let outer_w = outer_rect.width().max(180.0);
     let col_w = outer_w.min(design::HISTORY_MAX_WIDTH);
     let side_pad = ((outer_w - col_w) * 0.5).max(0.0);
-
-    ui.horizontal(|ui| {
-        if side_pad > 0.0 {
-            ui.add_space(side_pad);
-        }
-        ui.allocate_ui_with_layout(
-            vec2(col_w, ui.available_height()),
-            egui::Layout::top_down(egui::Align::LEFT),
-            |ui| {
-                ui.set_width(col_w);
-                draw_page_heading(
-                    ui,
-                    "History",
-                    "Watch history from your signed-in Google account.",
-                    false,
-                    feed_note,
-                    &pal,
-                );
-
-                if !signed_in {
-                    let sign_in_btn = if signing_in {
-                        None
-                    } else {
-                        Some(("Sign in with Google", true))
-                    };
-                    if draw_empty_state(
-                        ui,
-                        HGlyph::User,
-                        "Sign in to view account history",
-                        "Local history is available without signing in.",
-                        sign_in_btn,
-                        signing_in,
-                        &pal,
-                    ) {
-                        acts.push(UiAction::SignIn);
-                    }
-                    return;
-                }
-
-                if !topic_chips.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        for chip in topic_chips {
-                            if ui
-                                .add_enabled(
-                                    !loading,
-                                    egui::Button::selectable(chip.selected, &chip.title),
-                                )
-                                .clicked()
-                                && !chip.selected
-                            {
-                                acts.push(UiAction::ApplyChip(chip.clone()));
-                            }
-                        }
-                    });
-                    ui.add_space(12.0);
-                }
-
-                let list_w = ui.available_width().max(180.0);
-                let metrics = design::history_row_metrics(list_w);
-                if loading && cards.is_empty() {
-                    for _ in 0..4 {
-                        draw_skeleton_row(ui, list_w, metrics, &pal);
-                        ui.add_space(design::HISTORY_ROW_GAP);
-                    }
-                    return;
-                }
-                if cards.is_empty() {
-                    draw_empty_state(
-                        ui,
-                        HGlyph::Clock,
-                        "No account history",
-                        "Your account history is empty.",
-                        None,
-                        false,
-                        &pal,
-                    );
-                    return;
-                }
-
-                let stride = metrics.min_row_h + design::HISTORY_ROW_GAP;
-                let mut scroll = ScrollArea::vertical()
-                    .id_salt("account-history-scroll")
-                    .auto_shrink([false, false]);
-                if let Some(y) = pending_scroll_y {
-                    scroll = scroll.vertical_scroll_offset(y.max(0.0));
-                }
-                let out = scroll.show_viewport(ui, |ui, viewport| {
-                    ui.set_width(list_w);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let total_h = cards.len() as f32 * stride;
-                    let first = ((viewport.min.y - 40.0).max(0.0) / stride).floor() as usize;
-                    let first = first.min(cards.len());
-                    let end = (((viewport.max.y + 40.0).max(0.0) / stride).ceil() as usize)
-                        .min(cards.len());
-                    if first > 0 {
-                        ui.allocate_exact_size(vec2(list_w, first as f32 * stride), Sense::hover());
-                    }
-                    for card in &cards[first..end] {
-                        draw_account_history_row(
-                            ui, list_w, metrics, card, card_ctx, thumbs, &pal, acts,
-                        );
-                        ui.allocate_exact_size(
-                            vec2(list_w, design::HISTORY_ROW_GAP),
-                            Sense::hover(),
-                        );
-                    }
-                    if end < cards.len() {
-                        let rem = (total_h - end as f32 * stride).max(0.0);
-                        if rem > 0.0 {
-                            ui.allocate_exact_size(vec2(list_w, rem), Sense::hover());
-                        }
-                    }
-                    if loading || pagination_failed {
-                        let (fr, _) = ui.allocate_exact_size(vec2(list_w, 48.0), Sense::hover());
-                        if ui.is_rect_visible(fr) {
-                            let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(fr).layout(
-                                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                            ));
-                            if loading {
-                                fui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new("Loading more history…")
-                                            .size(12.0)
-                                            .color(pal.muted),
-                                    );
-                                });
-                            } else {
-                                fui.label(
-                                    RichText::new("Couldn't load more history.")
-                                        .size(12.0)
-                                        .color(pal.muted),
-                                );
-                            }
-                        }
-                    }
-                });
-
-                let offset_y = out.state.clamped_offset().y;
-                *scroll_y = offset_y;
-                let remaining = out.content_size.y - (offset_y + out.inner_rect.height());
-                if let Some(tok) = continuation
-                    && !pagination_failed
-                    && !loading
-                    && !in_flight
-                    && remaining <= design::HISTORY_AUTO_LOAD_PX
-                {
-                    let auto_id = egui::Id::unique("fp45d7a-account-hist-auto");
-                    let now = ui.input(|i| i.time);
-                    let prev = ui.ctx().data(|d| d.get_temp::<(String, f64)>(auto_id));
-                    let cooled_down = prev
-                        .as_ref()
-                        .is_none_or(|(last, at)| last != tok || (now - *at) >= 2.0);
-                    if cooled_down {
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(auto_id, (tok.to_owned(), now)));
-                        acts.push(UiAction::LoadMoreBrowse);
-                    }
-                }
-            },
+    let col_rect = Rect::from_min_max(
+        pos2(outer_rect.left() + side_pad, outer_rect.top()),
+        pos2(outer_rect.left() + side_pad + col_w, outer_rect.bottom()),
+    );
+    ui.allocate_space(outer_rect.size());
+    {
+        let mut col_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(col_rect)
+                .layout(egui::Layout::top_down(egui::Align::LEFT)),
         );
-    });
+        let ui = &mut col_ui;
+        ui.set_width(col_w);
+        draw_page_heading(
+            ui,
+            "History",
+            "Watch history from your signed-in Google account.",
+            false,
+            feed_note,
+            &pal,
+        );
+
+        if !signed_in {
+            let sign_in_btn = if signing_in {
+                None
+            } else {
+                Some(("Sign in with Google", true))
+            };
+            if draw_empty_state(
+                ui,
+                HGlyph::User,
+                "Sign in to view account history",
+                "Local history is available without signing in.",
+                sign_in_btn,
+                signing_in,
+                &pal,
+            ) {
+                acts.push(UiAction::SignIn);
+            }
+            return;
+        }
+
+        if !topic_chips.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for chip in topic_chips {
+                    if ui
+                        .add_enabled(
+                            !loading,
+                            egui::Button::selectable(chip.selected, &chip.title),
+                        )
+                        .clicked()
+                        && !chip.selected
+                    {
+                        acts.push(UiAction::ApplyChip(chip.clone()));
+                    }
+                }
+            });
+            ui.add_space(12.0);
+        }
+
+        let list_w = ui.available_width().max(180.0);
+        let metrics = design::history_row_metrics(list_w);
+        if loading && cards.is_empty() {
+            for _ in 0..4 {
+                draw_skeleton_row(ui, list_w, metrics, &pal);
+                ui.add_space(design::HISTORY_ROW_GAP);
+            }
+            return;
+        }
+        if cards.is_empty() {
+            draw_empty_state(
+                ui,
+                HGlyph::Clock,
+                "No account history",
+                "Your account history is empty.",
+                None,
+                false,
+                &pal,
+            );
+            return;
+        }
+
+        let stride = metrics.min_row_h + design::HISTORY_ROW_GAP;
+        let mut scroll = ScrollArea::vertical()
+            .id_salt("account-history-scroll")
+            .auto_shrink([false, false]);
+        if let Some(y) = pending_scroll_y {
+            scroll = scroll.vertical_scroll_offset(y.max(0.0));
+        }
+        let out = scroll.show_viewport(ui, |ui, viewport| {
+            ui.set_width(list_w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let total_h = cards.len() as f32 * stride;
+            let first = ((viewport.min.y - 40.0).max(0.0) / stride).floor() as usize;
+            let first = first.min(cards.len());
+            let end = (((viewport.max.y + 40.0).max(0.0) / stride).ceil() as usize)
+                .min(cards.len());
+            if first > 0 {
+                ui.allocate_exact_size(vec2(list_w, first as f32 * stride), Sense::hover());
+            }
+            for card in &cards[first..end] {
+                draw_account_history_row(
+                    ui, list_w, metrics, card, card_ctx, thumbs, &pal, acts,
+                );
+                ui.allocate_exact_size(
+                    vec2(list_w, design::HISTORY_ROW_GAP),
+                    Sense::hover(),
+                );
+            }
+            if end < cards.len() {
+                let rem = (total_h - end as f32 * stride).max(0.0);
+                if rem > 0.0 {
+                    ui.allocate_exact_size(vec2(list_w, rem), Sense::hover());
+                }
+            }
+            if loading || pagination_failed {
+                let (fr, _) = ui.allocate_exact_size(vec2(list_w, 48.0), Sense::hover());
+                if ui.is_rect_visible(fr) {
+                    let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(fr).layout(
+                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    ));
+                    if loading {
+                        fui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("Loading more history…")
+                                    .size(12.0)
+                                    .color(pal.muted),
+                            );
+                        });
+                    } else {
+                        fui.label(
+                            RichText::new("Couldn't load more history.")
+                                .size(12.0)
+                                .color(pal.muted),
+                        );
+                    }
+                }
+            }
+        });
+
+        let offset_y = out.state.clamped_offset().y;
+        *scroll_y = offset_y;
+        let remaining = out.content_size.y - (offset_y + out.inner_rect.height());
+        if let Some(tok) = continuation
+            && !pagination_failed
+            && !loading
+            && !in_flight
+            && remaining <= design::HISTORY_AUTO_LOAD_PX
+        {
+            let auto_id = egui::Id::unique("fp45d7a-account-hist-auto");
+            let now = ui.input(|i| i.time);
+            let prev = ui.ctx().data(|d| d.get_temp::<(String, f64)>(auto_id));
+            let cooled_down = prev
+                .as_ref()
+                .is_none_or(|(last, at)| last != tok || (now - *at) >= 2.0);
+            if cooled_down {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(auto_id, (tok.to_owned(), now)));
+                acts.push(UiAction::LoadMoreBrowse);
+            }
+        }
+    }
 }
 
 fn draw_skeleton_row(ui: &mut Ui, row_w: f32, metrics: HistoryRowMetrics, pal: &HistoryPalette) {
@@ -2498,9 +2490,6 @@ mod tests {
                 }
             }
         }
-        let metrics = ctx.data(|d| {
-            d.get_temp::<(f32, f32, f32, f32)>(egui::Id::unique("fp45d7a-test-scroll-metrics"))
-        });
         assert!(
             labels
                 .iter()
@@ -2511,7 +2500,7 @@ mod tests {
                 a,
                 UiAction::QueryHistory { query, offset: 12 } if query.is_empty()
             )),
-            "expected auto-load near bottom, got {acts:?}, metrics={metrics:?}"
+            "expected auto-load near bottom, got {acts:?}"
         );
     }
 
