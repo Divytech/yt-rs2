@@ -1295,12 +1295,7 @@ pub(super) fn draw_local_subscriptions_section(
     ui.ctx().data_mut(|d| d.insert_temp(state_id, state));
 }
 
-fn draw_header_actions(
-    ui: &mut Ui,
-    now: f64,
-    state: &mut LocalSubsUiState,
-    pal: &SubsPalette,
-) {
+fn draw_header_actions(ui: &mut Ui, now: f64, state: &mut LocalSubsUiState, pal: &SubsPalette) {
     if draw_subs_button(
         ui,
         "local-subs-add-ch-compact",
@@ -2985,7 +2980,9 @@ mod tests {
             thumb_url: String::new(),
             discovered_at: 100,
         }];
-        let props = base_props(&cfg, &stats, &portable, &watched, &subs, &feed, false, false);
+        let props = base_props(
+            &cfg, &stats, &portable, &watched, &subs, &feed, false, false,
+        );
         let mut form = LibraryFormState::default();
         let card_ctx = CardViewCtx {
             watched_ids: &watched,

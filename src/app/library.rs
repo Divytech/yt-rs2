@@ -1276,7 +1276,8 @@ impl YtApp {
                 });
                 self.lib.current_flags.subscribed_channel = true;
                 if !self.lib.private_mode {
-                    self.backend.fetch_local_subscription_channel(epoch, cid, ctx);
+                    self.backend
+                        .fetch_local_subscription_channel(epoch, cid, ctx);
                 }
             }
         }

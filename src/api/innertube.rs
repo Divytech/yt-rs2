@@ -430,7 +430,9 @@ impl InnerTubeSession {
         if !cards.is_empty() {
             return Ok((cards, avatar));
         }
-        let fallback = self.post_web("browse", json!({"browseId": trimmed})).await?;
+        let fallback = self
+            .post_web("browse", json!({"browseId": trimmed}))
+            .await?;
         let fallback_avatar = avatar.or_else(|| extract_channel_avatar(&fallback));
         Ok((parse_cards(&fallback, 48), fallback_avatar))
     }
