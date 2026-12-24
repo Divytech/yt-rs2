@@ -1011,3 +1011,23 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 
 **VERDICT: PASS** (Windows CI run `51582284658` green with `309/309` tests and release artifact; manual Windows verification **PENDING**).
 
+### FP4.5D.7B selective fix — Local Subscriptions avatars, card initials & auto-refresh (2026-12-24)
+
+- **Final verified code commit (`Divytech/yt-rs2`, `main`):** `1ae6f2382954ae3b529b9d947c296f79d9e274c9` (from `8df9cdd005ef03ebeec5de82f98eccc3c4548ff7`; 9 code files: `src/api/innertube.rs`, `src/backend.rs`, `src/storage/{worker,repo_library}.rs`, `src/app/{state,library,tests}.rs`, `src/ui/{subscriptions,helpers}.rs`).
+- **What changed:**
+  - Fetches & persists real channel avatar URLs from the channel browse response (`fetch_channel_feed` + `extract_channel_avatar`; `upsert_subscription_feed` keeps non-empty stored `avatar_url`).
+  - Fixes numeric initial circles (`1`/`3`/`9`/`5`) caused by missing `ownerText` in channel Videos tab `lockupViewModel` responses — both on save (`save_sub_channel_feed` + `ON CONFLICT` update) and for already-stored rows at render time (`build_card`).
+  - Immediately fetches a newly subscribed channel's feed & avatar on subscribe (`toggle_subscribe_current` and `AddManualSubscription`), automatically refreshes on visiting Local Subscriptions (respecting private/snapshot/empty/in-flight guards), removes the `Refresh feeds` / `Refreshing…` button completely (shows a subtle spinner next to the video count while refreshing).
+- **Windows GitHub CI (`51588775098`, `https://github.com/Divytech/yt-rs2/actions/runs/51588775098`):** **PASS**
+  - `Dependency & License Policy Audit` (`159448650525`): `success`
+  - `Build, Lint & Test (Windows x64)` (`159448651089`): `success` (`fmt`, locked `check`, locked `clippy -D warnings`, **`312 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** in `10.19s`, release build `3m 55s`, smoke `yt-rs 0.1.0 (alpha, commit 1ae6f2382954, release, x86_64-pc-windows-msvc)`, artifact `yt-rs-windows-x64-ci-unsigned.zip` ID `17769264197`, `7,551,685` bytes, SHA-256 `af441b7f499e2a9ad7bdc4ec3dd2bd37ce146315e63f0d335dbd7aaae3b39871`)
+- **Manual Windows verification (PENDING):**
+  1. Left-panel channel list shows real channel avatar (not generic initial) after subscribing or visiting Local Subscriptions.
+  2. Video cards show the real channel name, real channel avatar, and views/age in the meta line (no numeric initial circles, including previously cached rows).
+  3. Subscribing locally immediately populates the channel's uploads without clicking anything.
+  4. Opening Local Subscriptions auto-refreshes feeds with a subtle spinner beside the video count, and no `Refresh feeds` button appears anywhere in the header.
+- **Left untouched by scope:** Account Subscriptions, Home, Search, Channel, History, Playlist, Queue, Watch, `WIN-FP4.5D6-001`, and signed-in watch history sync.
+
+**VERDICT: PASS** (Windows CI run `51588775098` green with `312/312` tests and release artifact; manual Windows verification **PENDING**).
+
+
