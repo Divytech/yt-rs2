@@ -939,7 +939,7 @@ impl Backend {
         let api = Arc::clone(&self.api);
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let _ = self.rt.spawn(async move {
+        drop(self.rt.spawn(async move {
             let res = api.fetch_channel_feed(&channel_id).await;
             if api.epoch() == epoch {
                 let (avatar_url, items) = match res {
@@ -955,7 +955,7 @@ impl Backend {
                 });
                 ctx.request_repaint();
             }
-        });
+        }));
     }
 
     pub fn recover_streams(&self, gen_id: u64, video_id: String, ctx: &egui::Context) {

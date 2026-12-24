@@ -393,19 +393,6 @@ impl InnerTubeSession {
         Ok(parse_account_handle(&json).map(|h| (login_id, h)))
     }
 
-    pub async fn fetch_browse(
-        &self,
-        browse_id: &str,
-        params: Option<&str>,
-    ) -> Result<Vec<VideoCard>, AppError> {
-        let mut body = json!({"browseId": browse_id});
-        if let Some(p) = params {
-            body["params"] = Value::String(p.to_owned());
-        }
-        let json = self.post_web("browse", body).await?;
-        Ok(parse_cards(&json, 48))
-    }
-
     pub async fn fetch_channel_feed(
         &self,
         channel_id: &str,

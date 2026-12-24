@@ -316,6 +316,7 @@ pub enum UiAction {
         query: String,
         sort: SubscriptionSort,
     },
+    #[cfg_attr(not(test), allow(dead_code))]
     RefreshSubscriptions,
 
     // Collections (Playlists / Watch Later / Favorites)
