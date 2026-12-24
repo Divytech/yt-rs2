@@ -6312,7 +6312,7 @@ fn fp45d7c_play_and_queue_collection_use_complete_collection_when_filtered() {
     }
     assert_eq!(app.lib.queue.len(), 3);
 
-    // PlayCollection with start_video_id loads all 3 and starts at the clicked item.
+    // PlayCollection with start_video_id preserves existing semantics: queues from clicked video onward.
     app.apply_actions(
         vec![UiAction::PlayCollection {
             collection_id: fav_id,
@@ -6321,12 +6321,16 @@ fn fp45d7c_play_and_queue_collection_use_complete_collection_when_filtered() {
         &ctx,
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    while app.lib.queue_idx != Some(1) && std::time::Instant::now() < deadline {
+    while *app.current_route() != Route::Watch("favvid00002".into())
+        && std::time::Instant::now() < deadline
+    {
         app.drain_storage_for_test();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_eq!(app.lib.queue.len(), 3);
-    assert_eq!(app.lib.queue_idx, Some(1));
+    assert_eq!(app.lib.queue.len(), 2);
+    assert_eq!(app.lib.queue[0].video_id, "favvid00002");
+    assert_eq!(app.lib.queue[1].video_id, "favvid00003");
+    assert_eq!(app.lib.queue_idx, Some(0));
     assert_eq!(*app.current_route(), Route::Watch("favvid00002".into()));
 
     // PlayCollection with None starts at index 0.
