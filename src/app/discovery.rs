@@ -289,8 +289,11 @@ impl YtApp {
             return;
         }
         let is_search = matches!(self.current_route(), Route::Search(_));
-        let auto_page =
-            is_search || matches!(self.current_route(), Route::Feed(crate::backend::BrowseTab::History));
+        let auto_page = is_search
+            || matches!(
+                self.current_route(),
+                Route::Feed(crate::backend::BrowseTab::History)
+            );
         if auto_page && self.discovery.in_flight.is_some() {
             return;
         }

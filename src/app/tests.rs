@@ -5793,7 +5793,11 @@ mod win_fp4_live_tests {
         assert_eq!(app.lib.form.history_query, "Rust");
         assert!(
             !app.lib.history_items.is_empty()
-                && app.lib.history_items.iter().all(|e| e.title.contains("Rust")),
+                && app
+                    .lib
+                    .history_items
+                    .iter()
+                    .all(|e| e.title.contains("Rust")),
             "stale query results must not overwrite active search"
         );
 

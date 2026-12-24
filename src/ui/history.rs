@@ -24,7 +24,8 @@ pub(super) struct LocalDate {
 
 impl LocalDate {
     fn from_ymd(year: i32, month: u32, day: u32) -> Option<Self> {
-        if !(1971..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        if !(1971..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day)
+        {
             return None;
         }
         Some(Self { year, month, day })
@@ -577,9 +578,7 @@ fn draw_empty_state(
             ui.add_space(9.0);
             ui.label(RichText::new(heading).size(17.0).strong().color(pal.text));
             ui.add_space(5.0);
-            ui.add(
-                egui::Label::new(RichText::new(detail).size(13.0).color(pal.muted)).wrap(),
-            );
+            ui.add(egui::Label::new(RichText::new(detail).size(13.0).color(pal.muted)).wrap());
             if let Some((label, primary)) = action {
                 ui.add_space(12.0);
                 if draw_button(ui, label, None, primary, false, true, pal).clicked() {
@@ -670,7 +669,10 @@ fn draw_thumb(
         let pad = vec2(5.0, 2.0);
         let bw = galley.size().x + pad.x * 2.0;
         let bh = galley.size().y + pad.y * 2.0;
-        let b_rect = Rect::from_min_size(pos2(rect.right() - bw - 6.0, rect.bottom() - bh - 7.0), vec2(bw, bh));
+        let b_rect = Rect::from_min_size(
+            pos2(rect.right() - bw - 6.0, rect.bottom() - bh - 7.0),
+            vec2(bw, bh),
+        );
         let fill = if is_live {
             Color32::from_rgb(184, 31, 67)
         } else {
@@ -678,7 +680,8 @@ fn draw_thumb(
         };
         ui.painter()
             .rect_filled(b_rect, CornerRadius::same(4), fill);
-        ui.painter().galley(b_rect.min + pad, galley, Color32::WHITE);
+        ui.painter()
+            .galley(b_rect.min + pad, galley, Color32::WHITE);
     }
     if let Some(pct) = progress
         && pct > 0.0
@@ -697,7 +700,16 @@ fn draw_thumb(
             se: if clamped >= 0.999 { r as u8 } else { 0 },
         };
         let p = ui.painter();
-        p.rect_filled(track, CornerRadius { nw: 0, ne: 0, sw: r as u8, se: r as u8 }, Color32::from_white_alpha(85));
+        p.rect_filled(
+            track,
+            CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: r as u8,
+                se: r as u8,
+            },
+            Color32::from_white_alpha(85),
+        );
         p.rect_filled(fill_rect, cr, design::SEEKBAR_COLOR);
     }
 }
@@ -717,13 +729,7 @@ fn popup_enter_t(ctx: &egui::Context, opened_at: f64, now: f64) -> f32 {
     }
 }
 
-fn draw_menu_item(
-    ui: &mut Ui,
-    width: f32,
-    glyph: HGlyph,
-    label: &str,
-    danger: bool,
-) -> bool {
+fn draw_menu_item(ui: &mut Ui, width: f32, glyph: HGlyph, label: &str, danger: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 35.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if ui.is_rect_visible(rect) {
@@ -741,7 +747,13 @@ fn draw_menu_item(
         } else {
             Color32::from_rgb(0xC7, 0xCA, 0xD1)
         };
-        paint_glyph(p, glyph, pos2(rect.left() + 18.0, rect.center().y), 16.0, ic);
+        paint_glyph(
+            p,
+            glyph,
+            pos2(rect.left() + 18.0, rect.center().y),
+            16.0,
+            ic,
+        );
         p.text(
             pos2(rect.left() + 36.0, rect.center().y),
             Align2::LEFT_CENTER,
@@ -847,10 +859,8 @@ pub(super) fn draw_local_history_section(
                     360.0_f32.min((col_w - 170.0).max(180.0))
                 };
                 let draw_search = |ui: &mut Ui, w: f32, acts: &mut Vec<UiAction>| {
-                    let (pill, _) = ui.allocate_exact_size(
-                        vec2(w, design::SEARCH_INPUT_HEIGHT),
-                        Sense::hover(),
-                    );
+                    let (pill, _) = ui
+                        .allocate_exact_size(vec2(w, design::SEARCH_INPUT_HEIGHT), Sense::hover());
                     let edit_id = ui.make_persistent_id("fp45d7a-history-search");
                     let focused = ui.ctx().memory(|m| m.has_focus(edit_id));
                     let p = ui.painter();
@@ -1053,9 +1063,7 @@ pub(super) fn draw_local_history_section(
                             .partition_point(|&y| y <= vis_top)
                             .saturating_sub(1)
                             .min(display.len());
-                        let end = offsets
-                            .partition_point(|&y| y < vis_bot)
-                            .min(display.len());
+                        let end = offsets.partition_point(|&y| y < vis_bot).min(display.len());
                         if first > 0 {
                             ui.allocate_exact_size(vec2(list_w, offsets[first]), Sense::hover());
                         }
@@ -1078,14 +1086,7 @@ pub(super) fn draw_local_history_section(
                                 }
                                 HistoryDisplayItem::Entry(entry) => {
                                     draw_local_history_row(
-                                        ui,
-                                        list_w,
-                                        metrics,
-                                        entry,
-                                        thumbs,
-                                        &pal,
-                                        &mut state,
-                                        now,
+                                        ui, list_w, metrics, entry, thumbs, &pal, &mut state, now,
                                         acts,
                                     );
                                     ui.allocate_exact_size(
@@ -1134,8 +1135,8 @@ pub(super) fn draw_local_history_section(
                     });
 
                     // Automatic infinite scroll when within 420 logical px of the bottom.
-                    let remaining =
-                        out.content_size.y - (out.state.clamped_offset().y + out.inner_rect.height());
+                    let remaining = out.content_size.y
+                        - (out.state.clamped_offset().y + out.inner_rect.height());
                     let auto_key = (form.history_query.clone(), props.history_next_offset);
                     if remaining <= design::HISTORY_AUTO_LOAD_PX
                         && props.history_has_next
@@ -1185,11 +1186,7 @@ fn draw_search_history_panel(
             ui.set_width(w);
             let (hdr_rect, hdr_resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
             hdr_resp.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Button,
-                    true,
-                    "Local search history",
-                )
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "Local search history")
             });
             if hdr_resp.hovered() {
                 ui.painter()
@@ -1226,8 +1223,14 @@ fn draw_search_history_panel(
             let cc = pos2(hdr_rect.right() - 22.0, hdr_rect.center().y);
             let sign = 1.0 - 2.0 * chev_t;
             let st = Stroke::new(1.6, pal.muted);
-            p.line_segment([cc + vec2(-4.5, -2.0 * sign), cc + vec2(0.0, 2.5 * sign)], st);
-            p.line_segment([cc + vec2(0.0, 2.5 * sign), cc + vec2(4.5, -2.0 * sign)], st);
+            p.line_segment(
+                [cc + vec2(-4.5, -2.0 * sign), cc + vec2(0.0, 2.5 * sign)],
+                st,
+            );
+            p.line_segment(
+                [cc + vec2(0.0, 2.5 * sign), cc + vec2(4.5, -2.0 * sign)],
+                st,
+            );
             if hdr_resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
@@ -1361,11 +1364,17 @@ fn draw_local_history_row(
 
     let pad = metrics.pad;
     let thumb_rect = Rect::from_min_size(
-        pos2(row_rect.left() + pad, row_rect.center().y - metrics.thumb_h * 0.5),
+        pos2(
+            row_rect.left() + pad,
+            row_rect.center().y - metrics.thumb_h * 0.5,
+        ),
         vec2(metrics.thumb_w, metrics.thumb_h),
     );
     let dots_rect = Rect::from_center_size(
-        pos2(row_rect.right() - pad - metrics.dots_size * 0.5, row_rect.center().y),
+        pos2(
+            row_rect.right() - pad - metrics.dots_size * 0.5,
+            row_rect.center().y,
+        ),
         vec2(metrics.dots_size, metrics.dots_size),
     );
     let text_left = thumb_rect.right() + metrics.text_gap;
@@ -1578,8 +1587,10 @@ fn draw_local_history_menu(
     };
     let screen = ctx.content_rect();
     let pop_w = design::HISTORY_MENU_W.min((screen.width() - 16.0).max(160.0));
-    let pos_x = (menu.anchor.right() - pop_w)
-        .clamp(screen.left() + 8.0, (screen.right() - pop_w - 8.0).max(screen.left() + 8.0));
+    let pos_x = (menu.anchor.right() - pop_w).clamp(
+        screen.left() + 8.0,
+        (screen.right() - pop_w - 8.0).max(screen.left() + 8.0),
+    );
     let est_h = match menu.kind {
         LocalHistoryMenuKind::Manage => 88.0,
         LocalHistoryMenuKind::Row { .. } => 50.0,
@@ -1618,13 +1629,8 @@ fn draw_local_history_menu(
                     ui.spacing_mut().item_spacing.y = 2.0;
                     match &menu.kind {
                         LocalHistoryMenuKind::Manage => {
-                            if draw_menu_item(
-                                ui,
-                                iw,
-                                HGlyph::Clock,
-                                "Delete recent history",
-                                false,
-                            ) {
+                            if draw_menu_item(ui, iw, HGlyph::Clock, "Delete recent history", false)
+                            {
                                 pending_dialog = Some(LocalHistoryDialog::DeleteRecent);
                             }
                             if draw_menu_item(
@@ -1740,7 +1746,9 @@ fn draw_local_history_dialog(
                     ui.set_width((dw - 40.0).max(200.0));
                     ui.label(RichText::new(title).size(19.0).strong().color(pal.text));
                     ui.add_space(8.0);
-                    ui.add(egui::Label::new(RichText::new(body).size(13.0).color(pal.muted)).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(body).size(13.0).color(pal.muted)).wrap(),
+                    );
                     if dialog == LocalHistoryDialog::DeleteRecent {
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
@@ -1765,16 +1773,8 @@ fn draw_local_history_dialog(
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let valid_days = dialog != LocalHistoryDialog::DeleteRecent
                             || (1..=3650).contains(&form.clear_days_input);
-                        if draw_button(
-                            ui,
-                            confirm_label,
-                            None,
-                            false,
-                            true,
-                            valid_days,
-                            pal,
-                        )
-                        .clicked()
+                        if draw_button(ui, confirm_label, None, false, true, valid_days, pal)
+                            .clicked()
                         {
                             match dialog {
                                 LocalHistoryDialog::DeleteRecent => {
@@ -1948,7 +1948,9 @@ pub(super) fn draw_account_history_page(
                         ui.allocate_exact_size(vec2(list_w, first as f32 * stride), Sense::hover());
                     }
                     for card in &cards[first..end] {
-                        draw_account_history_row(ui, list_w, metrics, card, card_ctx, thumbs, &pal, acts);
+                        draw_account_history_row(
+                            ui, list_w, metrics, card, card_ctx, thumbs, &pal, acts,
+                        );
                         ui.allocate_exact_size(
                             vec2(list_w, design::HISTORY_ROW_GAP),
                             Sense::hover(),
@@ -2033,8 +2035,14 @@ fn draw_skeleton_row(ui: &mut Ui, row_w: f32, metrics: HistoryRowMetrics, pal: &
     );
     let tx = thumb_rect.right() + metrics.text_gap;
     let avail = (row_rect.right() - tx - metrics.dots_size - metrics.pad * 2.0).max(40.0);
-    let line1 = Rect::from_min_size(pos2(tx, row_rect.center().y - 16.0), vec2(avail.min(360.0), 12.0));
-    let line2 = Rect::from_min_size(pos2(tx, row_rect.center().y + 6.0), vec2((avail * 0.55).min(170.0), 10.0));
+    let line1 = Rect::from_min_size(
+        pos2(tx, row_rect.center().y - 16.0),
+        vec2(avail.min(360.0), 12.0),
+    );
+    let line2 = Rect::from_min_size(
+        pos2(tx, row_rect.center().y + 6.0),
+        vec2((avail * 0.55).min(170.0), 10.0),
+    );
     p.rect_filled(line1, CornerRadius::same(6), pal.thumb_bg);
     p.rect_filled(line2, CornerRadius::same(5), pal.thumb_bg);
 }
@@ -2073,11 +2081,17 @@ fn draw_account_history_row(
 
     let pad = metrics.pad;
     let thumb_rect = Rect::from_min_size(
-        pos2(row_rect.left() + pad, row_rect.center().y - metrics.thumb_h * 0.5),
+        pos2(
+            row_rect.left() + pad,
+            row_rect.center().y - metrics.thumb_h * 0.5,
+        ),
         vec2(metrics.thumb_w, metrics.thumb_h),
     );
     let dots_rect = Rect::from_center_size(
-        pos2(row_rect.right() - pad - metrics.dots_size * 0.5, row_rect.center().y),
+        pos2(
+            row_rect.right() - pad - metrics.dots_size * 0.5,
+            row_rect.center().y,
+        ),
         vec2(metrics.dots_size, metrics.dots_size),
     );
     let text_left = thumb_rect.right() + metrics.text_gap;
@@ -2088,7 +2102,11 @@ fn draw_account_history_row(
     );
 
     let clickable = !card.unavailable && !card.id.is_empty();
-    let sense = if clickable { Sense::click() } else { Sense::hover() };
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let thumb_resp = ui.interact(
         thumb_rect,
         ui.make_persistent_id(("fp45d7a-ahist-th", &card.id)),
@@ -2100,7 +2118,8 @@ fn draw_account_history_row(
         sense,
     );
     let open_label = format!("Open {}", card.title);
-    thumb_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, &open_label));
+    thumb_resp
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, &open_label));
     text_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, &card.title));
 
     let badge = if card.is_live {
@@ -2132,7 +2151,11 @@ fn draw_account_history_row(
         card.title.clone(),
         egui::TextFormat {
             font_id: FontId::proportional(metrics.title_size),
-            color: if card.unavailable { pal.muted } else { pal.text },
+            color: if card.unavailable {
+                pal.muted
+            } else {
+                pal.text
+            },
             line_height: Some((metrics.title_size * 1.3).round()),
             ..Default::default()
         },
@@ -2229,15 +2252,20 @@ fn draw_account_history_row(
 mod tests {
     use super::*;
     use crate::api::VideoCard;
-    use crate::storage::{
-        AutoplayPolicy, GlobalConfig, SearchHistoryItem, StorageStats,
-    };
     use crate::platform::PortableStatus;
     use crate::platform::events::PlatformCapabilities;
+    use crate::storage::{AutoplayPolicy, GlobalConfig, SearchHistoryItem, StorageStats};
     use crate::ui::LibrarySection;
     use std::collections::HashSet;
 
-    fn sample_entry(id: &str, title: &str, watched_at: i64, pos: f64, dur: f64, completed: bool) -> HistoryEntry {
+    fn sample_entry(
+        id: &str,
+        title: &str,
+        watched_at: i64,
+        pos: f64,
+        dur: f64,
+        completed: bool,
+    ) -> HistoryEntry {
         HistoryEntry {
             video_id: id.into(),
             channel_id: "UC0000000000000000000001".into(),
@@ -2275,7 +2303,10 @@ mod tests {
             .iter()
             .filter(|i| matches!(i, HistoryDisplayItem::Heading(_)))
             .count();
-        assert_eq!(heading_count, 3, "invalid timestamps must not fabricate headings");
+        assert_eq!(
+            heading_count, 3,
+            "invalid timestamps must not fabricate headings"
+        );
         assert_eq!(
             grouped
                 .iter()
@@ -2315,13 +2346,28 @@ mod tests {
     #[test]
     fn row_metrics_match_fp45d7a_breakpoints() {
         let wide = design::history_row_metrics(900.0);
-        assert_eq!((wide.thumb_w, wide.thumb_h, wide.min_row_h), (192.0, 108.0, 124.0));
-        assert_eq!((wide.title_size, wide.meta_size, wide.text_gap), (16.0, 13.0, 16.0));
+        assert_eq!(
+            (wide.thumb_w, wide.thumb_h, wide.min_row_h),
+            (192.0, 108.0, 124.0)
+        );
+        assert_eq!(
+            (wide.title_size, wide.meta_size, wide.text_gap),
+            (16.0, 13.0, 16.0)
+        );
         let mid = design::history_row_metrics(899.0);
-        assert_eq!((mid.thumb_w, mid.thumb_h, mid.min_row_h), (160.0, 90.0, 106.0));
+        assert_eq!(
+            (mid.thumb_w, mid.thumb_h, mid.min_row_h),
+            (160.0, 90.0, 106.0)
+        );
         let compact = design::history_row_metrics(599.0);
-        assert_eq!((compact.thumb_w, compact.thumb_h, compact.min_row_h), (112.0, 63.0, 80.0));
-        assert_eq!((compact.title_size, compact.meta_size, compact.text_gap), (14.0, 12.0, 12.0));
+        assert_eq!(
+            (compact.thumb_w, compact.thumb_h, compact.min_row_h),
+            (112.0, 63.0, 80.0)
+        );
+        assert_eq!(
+            (compact.title_size, compact.meta_size, compact.text_gap),
+            (14.0, 12.0, 12.0)
+        );
     }
 
     #[test]
@@ -2334,7 +2380,16 @@ mod tests {
         let watched = HashSet::new();
         let now = days_from_civil(2026, 12, 24) * 86_400 + 12 * 3600;
         let items: Vec<HistoryEntry> = (0..12)
-            .map(|i| sample_entry(&format!("vid{i:08}"), &format!("Video {i}"), now - i * 60, 30.0, 120.0, false))
+            .map(|i| {
+                sample_entry(
+                    &format!("vid{i:08}"),
+                    &format!("Video {i}"),
+                    now - i * 60,
+                    30.0,
+                    120.0,
+                    false,
+                )
+            })
             .collect();
         let searches = vec![SearchHistoryItem {
             query: "rust gui".into(),
@@ -2422,7 +2477,11 @@ mod tests {
                 }
             }
         }
-        assert!(labels.iter().all(|l| l != "Previous" && l != "Next" && l != "Load More"));
+        assert!(
+            labels
+                .iter()
+                .all(|l| l != "Previous" && l != "Next" && l != "Load More")
+        );
         assert!(
             acts.iter().any(|a| matches!(
                 a,
@@ -2475,14 +2534,29 @@ mod tests {
                 );
             },
         );
-        let has_signin = out.platform_output.accesskit_update.as_ref().is_some_and(|u| {
-            u.nodes.iter().any(|(_, n)| n.label() == Some("Sign in with Google"))
-        });
+        let has_signin = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .is_some_and(|u| {
+                u.nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("Sign in with Google"))
+            });
         assert!(has_signin);
-        let has_manage = out.platform_output.accesskit_update.as_ref().is_some_and(|u| {
-            u.nodes.iter().any(|(_, n)| n.label() == Some("Manage history"))
-        });
-        assert!(!has_manage, "account history must not expose local history management");
+        let has_manage = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .is_some_and(|u| {
+                u.nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("Manage history"))
+            });
+        assert!(
+            !has_manage,
+            "account history must not expose local history management"
+        );
 
         // Signed-in with real card keeps clean order and omits Manage history.
         let card = VideoCard {
@@ -2524,9 +2598,15 @@ mod tests {
                 );
             },
         );
-        let has_video = out2.platform_output.accesskit_update.as_ref().is_some_and(|u| {
-            u.nodes.iter().any(|(_, n)| n.label() == Some("Account Video"))
-        });
+        let has_video = out2
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .is_some_and(|u| {
+                u.nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("Account Video"))
+            });
         assert!(has_video);
     }
 }

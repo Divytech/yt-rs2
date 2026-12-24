@@ -341,11 +341,7 @@ pub(super) fn open_card_menu(
     });
 }
 
-pub(super) fn card_menu_open_for(
-    ctx: &egui::Context,
-    source: &'static str,
-    card_id: &str,
-) -> bool {
+pub(super) fn card_menu_open_for(ctx: &egui::Context, source: &'static str, card_id: &str) -> bool {
     ctx.data(|d| {
         d.get_temp::<CardMenuState>(card_menu_id())
             .is_some_and(|s| s.source == source && s.card.id == card_id)
