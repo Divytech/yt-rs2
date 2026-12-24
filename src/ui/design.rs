@@ -237,6 +237,25 @@ pub const SUBS_DIALOG_RADIUS: f32 = 14.0;
 pub const SUBS_APPEAR_SECS: f32 = 0.18;
 pub const SUBS_AUTO_LOAD_PX: f32 = 420.0;
 
+/// FP4.5D.7C Favorites and Watch Later layout tokens (logical pixels / seconds).
+/// Row breakpoints reuse `history_row_metrics` (identical 192x108/124, 160x90/106, 112x63/80 specs).
+pub const COLLECTION_MAX_WIDTH: f32 = 1510.0;
+pub const COLLECTION_SECTION_ICON: f32 = 58.0;
+pub const COLLECTION_SECTION_ICON_COMPACT: f32 = 44.0;
+pub const COLLECTION_SECTION_ICON_RADIUS: f32 = 14.0;
+pub const COLLECTION_ROW_GAP: f32 = 3.0;
+pub const COLLECTION_HANDLE_W: f32 = 28.0;
+pub const COLLECTION_HANDLE_COMPACT_W: f32 = 22.0;
+pub const COLLECTION_BTN_H: f32 = 36.0;
+pub const COLLECTION_SEARCH_H: f32 = 38.0;
+pub const COLLECTION_SEARCH_RADIUS: f32 = 19.0;
+pub const COLLECTION_MENU_W: f32 = 245.0;
+pub const COLLECTION_MENU_RADIUS: f32 = 11.0;
+pub const COLLECTION_DIALOG_W: f32 = 425.0;
+pub const COLLECTION_DIALOG_RADIUS: f32 = 14.0;
+pub const COLLECTION_APPEAR_SECS: f32 = 0.18;
+pub const COLLECTION_AUTO_LOAD_PX: f32 = 420.0;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SubsGridMetrics {
     pub cols: usize,

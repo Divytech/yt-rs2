@@ -293,7 +293,9 @@ impl YtApp {
             || matches!(
                 self.current_route(),
                 Route::Feed(
-                    crate::backend::BrowseTab::History | crate::backend::BrowseTab::Subscriptions
+                    crate::backend::BrowseTab::History
+                        | crate::backend::BrowseTab::Subscriptions
+                        | crate::backend::BrowseTab::WatchLater
                 )
             );
         if auto_page && self.discovery.in_flight.is_some() {

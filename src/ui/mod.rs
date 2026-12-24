@@ -8,6 +8,7 @@ pub use design::{
     install as install_design, morph_controls_alpha, morph_progress, motion,
 };
 pub use shell::{NavBarProps, nav_bar};
+mod collections;
 mod controls;
 mod discovery;
 mod helpers;
@@ -23,9 +24,9 @@ pub use helpers::{LibraryFormState, LibrarySection, UiAction, fit_aspect, fmt_ti
 pub use library_views::{LibraryPageProps, library_page};
 pub use pages::{
     SearchPageProps, ViewportFx, WatchPageProps, account_history_page, account_subscriptions_page,
-    audio_mini_card_rect, audio_mini_player_window, feed_page, fullscreen_watch_page,
-    mini_player_bar, mini_player_window, search_page, square_crop_uv, video_mini_card_rect,
-    watch_page,
+    account_watch_later_page, audio_mini_card_rect, audio_mini_player_window, feed_page,
+    fullscreen_watch_page, mini_player_bar, mini_player_window, search_page, square_crop_uv,
+    video_mini_card_rect, watch_page,
 };
 // FP4.4.1: re-exported for the regression tests only (the display gate itself is
 // exercised through `paint_telemetry_line`; the bin target never imports it directly).

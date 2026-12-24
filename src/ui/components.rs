@@ -409,7 +409,7 @@ pub fn draw_card_action_menu(
         mv.visuals.override_text_color = Some(Color32::from_rgb(230, 237, 243));
         mv.visuals.window_fill = if matches!(
             source,
-            "search" | "account-history" | "account-subs" | "local-subs"
+            "search" | "account-history" | "account-subs" | "local-subs" | "account-watch-later"
         ) {
             super::design::shell_popup_bg()
         } else {
@@ -442,13 +442,17 @@ pub fn draw_card_action_menu(
             }
             let menu_fill = if matches!(
                 source,
-                "search" | "account-history" | "account-subs" | "local-subs"
+                "search"
+                    | "account-history"
+                    | "account-subs"
+                    | "local-subs"
+                    | "account-watch-later"
             ) {
                 super::design::shell_popup_bg()
             } else {
                 super::design::menu_bg()
             };
-            let menu_radius = if source == "account-history" {
+            let menu_radius = if source == "account-history" || source == "account-watch-later" {
                 super::design::HISTORY_MENU_RADIUS as u8
             } else if source == "account-subs" || source == "local-subs" {
                 super::design::SUBS_MENU_RADIUS as u8

@@ -1275,3 +1275,34 @@ VERDICT: PASS
 **VERDICT: PASS** (automated gates + staging + launch smoke passed; **user manual Windows verification PASS**).
 
 
+
+### FP4.5D.7C — Favorites and Watch Later Redesign (2026-12-24)
+- **Base HEAD (`Divytech/yt-rs2`, `main`):** `5253ce047ce4e9edcfcb5721a89d2b47ab393371` (CI run `51595878186` `success`). Zero `Cargo.toml`/`Cargo.lock` changes, zero storage schema migrations, zero playback/ABR/Watch/Home/Search/Channel/History/Subscriptions/Playlist/Queue/auth/network changes.
+- **Final verified code commit:** `1046c6d0972bf43937acbb7f58fa7e81f09ce218` (pushed via bridge to `main`).
+- **Scope & files changed (14):** `src/ui/design.rs`, `src/ui/components.rs`, `src/ui/collections.rs` (new), `src/ui/mod.rs`, `src/ui/pages.rs`, `src/ui/library_views.rs`, `src/ui/helpers.rs`, `src/ui/history.rs` (test fixture fields only), `src/ui/subscriptions.rs` (test fixture fields only), `src/app/library.rs`, `src/app/discovery.rs`, `src/app/state.rs`, `src/app/runner.rs`, `src/app/tests.rs`.
+- **Key changes:**
+  1. **Local Favorites & Local Watch Later (`src/ui/collections.rs`, `src/app/library.rs`):** 58×58 r14 icon badge (44×44 compact), heading & count subtitle, `Play all` / `Add to queue` / `Export CSV` (`36px`), rounded `38px`/r19 search field, virtualized responsive rows reusing `design::history_row_metrics` (`192×108`/`160×90`/`112×63`), **drag handle only with NO visible row numbers** (internal collection positions preserved), `RGBA(8,8,8,240)` r11 `•••` / right-click menu (`Move up`, `Move down`, `Copy to collection…`, `Move to collection…`, `Remove`), radio-list transfer dialog, infinite scrolling (`<= 420px` auto-load, no `Previous`/`Next`/`Load More`), non-flickering reconciliation on `CollectionsChanged` (capped at `1000` rows, `// ponytail:`), stale-response rejection, error latch stopping auto-retry, and untouched `LibrarySection::Playlists` page-by-page pagination. Cleaned up orphaned `confirmed()`, `new_playlist_name`, `rename_playlist_name`, and `COLLECTION_ICON_BTN` left behind after removing `draw_collections_section`.
+  2. **Account Watch Later (`src/ui/collections.rs`, `src/app/{discovery,state,runner}.rs`):** Signed-out gate, `feed_note` banner, backend-supplied `topic_chips`/`links` only, responsive rows without drag handle/row numbers/local controls, `account-watch-later` `RGBA(8,8,8,240)` r11 context menu, and `420px` auto-continuation infinite scrolling with single-in-flight, consumed-token, and `failed_continuation` guards.
+  3. **Tests (`src/ui/collections.rs`, `src/app/tests.rs`):** Added 3 UI tests (row breakpoints, no row numbers or Prev/Next + auto-load, signed-out gate + no local controls) and 3 app tests (infinite scroll/dedup/exhaustion/reconcile/reorder/transfer/search, `PlayCollection`/`QueueCollection` using complete collection when filtered while preserving queue-from-clicked-video semantics, error latch + Account Watch Later isolation/guards).
+- **Windows GitHub CI verification (`51604964057`, `https://github.com/Divytech/yt-rs2/actions/runs/51604964057`):**
+  - `Dependency & License Policy Audit` (job `159502721779`): `success`.
+  - `Build, Lint & Test (Windows x64)` (job `159502722261`): `success` (`cargo fmt --check`, `cargo check --locked --all-targets`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, release build `4m 35s`, `--version` smoke, artifact upload).
+  - Exact test result: **`test result: ok. 322 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.00s`** (+6 new tests over `316` baseline).
+  - Smoke output: `yt-rs 0.1.0 (alpha, commit 1046c6d0972b, release, x86_64-pc-windows-msvc)`.
+  - Artifact: `yt-rs-windows-x64-ci-unsigned.zip`, ID `17775124681`, size `7,575,461` bytes, SHA-256 `c7dea74c91a9738989dea77ee5a63a3fdb8e9c039148e85a2da69e550cd0cc1a`.
+- **Manual Windows verification:** **PASS (user manually verified 2026-12-24).**
+- **Open issues (untouched by scope):** `WIN-FP4.5D6-001` (Add to playlist), signed-in watch history synchronization, and missing Google account subscription-status indicator (recorded in `KNOWN_ISSUES.md`). Stopped after FP4.5D.7C.
+
+**VERDICT: PASS** (Windows CI run `51604964057` green — audit, `fmt`, locked check, locked Clippy `-D warnings`, `322/322` tests, release build, `--version` smoke, artifact upload; user manual Windows verification **PASS**).
+
+### Merge resolution — FP4.5D.8A (`af04a0e`) × FP4.5D.7C (`b5e3c3b`) (2026-12-24)
+- **Parents:** `af04a0e` (local FP4.5D.8A) and `b5e3c3b` (remote FP4.5D.7C); common ancestor `5253ce0`; backup branch `backup/fp45d8a` untouched.
+- **Conflicts resolved (2):**
+  - `src/ui/library_views.rs`: Reconciled `library_page()` header-skip guard to `!matches!(props.section, Playlists | History | Subscriptions | WatchLater | Favorites | Desktop)`; preserved D.7C collections delegation (`super::collections::draw_local_collection_section`), `LibraryPageProps` fields, and `pub(super) struct CollectionDrag` (obsolete `draw_collections_section`/`confirmed` removed); preserved full D.8A settings redesign including responsive-width overflow fix (`settings_scroll_content` / `ui.set_max_width`) and updated D.8A's `settings_tests` helper with the 3 new D.7C `LibraryPageProps` fields.
+  - `KNOWN_ISSUES.md`: Preserved both `FP4.5D.7C` and `FP4.5D.8A` sections and all open issues (missing Google account subscription-status indicator, signed-in watch history sync, `WIN-FP4.5D6-001`, local collection reconciliation cap, `WIN-FP4.4.1` items).
+- **Auto-merged files:** All 15 auto-merged files match `b5e3c3b` cleanly; `PROGRESS.md` and `HANDOFF.md` retain both D.8A and D.7C entries. Zero unmerged paths, zero conflict markers.
+- **Windows verification gates:** `cargo fmt --check` clean; `cargo check --locked --all-targets` (`29.12s`); `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`11.80s`); `cargo test --locked` **`333 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`4.31s`); `cargo build --release --locked` (`3m 39s`); `--version` smoke (`EXIT=0`, cached `build.rs` commit `d633aefe9427`).
+- **Staged artifact:** `dist/windows-fp45d7c-fp45d8a-merge/yt-rs.exe` (`18,158,592` B, SHA-256 `C450A05C412D8407EAAFFE84BB1C2E8BA62795C7095DB0C470434B4BA1CE0350`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-24):** User tested the merged EXE and replied **pass**. Committed locally; **NOT pushed** pending explicit push approval.
+
+**VERDICT: PASS** (3-way conflict resolution, all gates, `333/333` tests, release build, smoke check, staged EXE, and user manual verification passed).

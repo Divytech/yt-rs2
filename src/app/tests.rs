@@ -6002,6 +6002,471 @@ fn local_subs_save_feed_persists_avatar_and_repairs_channel_name() {
     app.flush_and_shutdown_storage();
 }
 
+fn wait_collection_idle(app: &mut YtApp) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while (app.lib.collection_loading || app.lib.collection_reconciling)
+        && std::time::Instant::now() < deadline
+    {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        !app.lib.collection_loading && !app.lib.collection_reconciling,
+        "collection query stayed in flight"
+    );
+}
+
+#[test]
+fn fp45d7c_local_collection_infinite_scroll_reconciles_reorders_and_transfers() {
+    use crate::storage::models::CollectionMove;
+    use crate::storage::{COLLECTION_PAGE_SIZE, CollectionKind, StoragePaths, schema};
+    use crate::ui::LibrarySection;
+
+    let dir = TestStorageDir::new("fp45d7c-collections");
+    let paths = StoragePaths::for_root(&dir.0);
+    paths.ensure_dirs().unwrap();
+    let mut db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    let fav_id: i64 = db
+        .query_row(
+            "SELECT id FROM collections WHERE profile_id = 1 AND kind = 'favorites' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let wl_id: i64 = db
+        .query_row(
+            "SELECT id FROM collections WHERE profile_id = 1 AND kind = 'watch_later' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let total = COLLECTION_PAGE_SIZE + 35;
+    let tx = db.transaction().unwrap();
+    for i in 0..total {
+        tx.execute(
+            "INSERT INTO collection_items(collection_id, video_id, position, title, channel_name, duration, added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, '05:00', ?6)",
+            rusqlite::params![
+                fav_id,
+                format!("fav{i:08}"),
+                i as i64,
+                format!("Favorite video {i}"),
+                format!("Channel {}", i % 5),
+                1_766_577_600 + i as i64,
+            ],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(db);
+
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+    assert!(
+        app.lib
+            .collections
+            .iter()
+            .any(|c| c.id == fav_id && c.kind == CollectionKind::Favorites)
+    );
+
+    // Open Favorites -> loads first page (100 rows) with has_next = true.
+    app.apply_actions(vec![UiAction::OpenLibrary(LibrarySection::Favorites)], &ctx);
+    wait_collection_idle(&mut app);
+    assert_eq!(app.lib.active_collection_id, Some(fav_id));
+    assert_eq!(app.lib.collection_items.len(), COLLECTION_PAGE_SIZE);
+    assert!(app.lib.collection_has_next);
+    assert_eq!(app.lib.collection_next_offset, COLLECTION_PAGE_SIZE);
+
+    // Second batch appends instead of replacing; duplicate in-flight append is ignored.
+    app.apply_actions(
+        vec![UiAction::QueryCollectionItems {
+            collection_id: fav_id,
+            query: String::new(),
+            offset: COLLECTION_PAGE_SIZE,
+        }],
+        &ctx,
+    );
+    let req2 = app.lib.collection_request;
+    app.apply_actions(
+        vec![UiAction::QueryCollectionItems {
+            collection_id: fav_id,
+            query: String::new(),
+            offset: COLLECTION_PAGE_SIZE,
+        }],
+        &ctx,
+    );
+    assert_eq!(app.lib.collection_request, req2);
+    wait_collection_idle(&mut app);
+    assert_eq!(app.lib.collection_items.len(), total);
+    assert!(!app.lib.collection_has_next);
+    assert_eq!(app.lib.collection_next_offset, total);
+
+    // Exhausted collection ignores further append requests.
+    let exhausted_req = app.lib.collection_request;
+    app.apply_actions(
+        vec![UiAction::QueryCollectionItems {
+            collection_id: fav_id,
+            query: String::new(),
+            offset: total,
+        }],
+        &ctx,
+    );
+    assert_eq!(app.lib.collection_request, exhausted_req);
+
+    // Remove item reconciles loaded rows in place without losing the tail page.
+    let removed_id = app.lib.collection_items[10].video_id.clone();
+    app.apply_actions(
+        vec![UiAction::RemoveCollectionItem {
+            collection_id: fav_id,
+            video_id: removed_id.clone(),
+        }],
+        &ctx,
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while app
+        .lib
+        .collection_items
+        .iter()
+        .any(|i| i.video_id == removed_id)
+        && std::time::Instant::now() < deadline
+    {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    wait_collection_idle(&mut app);
+    assert_eq!(app.lib.collection_items.len(), total - 1);
+    assert!(
+        app.lib
+            .collection_items
+            .iter()
+            .all(|i| i.video_id != removed_id)
+    );
+
+    // Drag-and-drop reorder via CollectionMove::Onto persists and reconciles.
+    let first_id = app.lib.collection_items[0].video_id.clone();
+    let third_id = app.lib.collection_items[2].video_id.clone();
+    app.apply_actions(
+        vec![UiAction::MoveCollectionItem {
+            collection_id: fav_id,
+            video_id: first_id.clone(),
+            destination: CollectionMove::Onto(third_id),
+        }],
+        &ctx,
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while app
+        .lib
+        .collection_items
+        .first()
+        .map(|i| i.video_id.as_str())
+        == Some(first_id.as_str())
+        && std::time::Instant::now() < deadline
+    {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    wait_collection_idle(&mut app);
+    assert_eq!(app.lib.collection_items[2].video_id, first_id);
+
+    // Copy then move transfer to Local Watch Later updates both collections cleanly.
+    let copy_id = app.lib.collection_items[0].video_id.clone();
+    let move_id = app.lib.collection_items[1].video_id.clone();
+    app.apply_actions(
+        vec![
+            UiAction::TransferCollectionItem {
+                from_collection_id: fav_id,
+                to_collection_id: wl_id,
+                video_id: copy_id.clone(),
+                move_item: false,
+            },
+            UiAction::TransferCollectionItem {
+                from_collection_id: fav_id,
+                to_collection_id: wl_id,
+                video_id: move_id.clone(),
+                move_item: true,
+            },
+        ],
+        &ctx,
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while app
+        .lib
+        .collection_items
+        .iter()
+        .any(|i| i.video_id == move_id)
+        && std::time::Instant::now() < deadline
+    {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    wait_collection_idle(&mut app);
+    assert!(
+        app.lib
+            .collection_items
+            .iter()
+            .any(|i| i.video_id == copy_id)
+    );
+    assert!(
+        app.lib
+            .collection_items
+            .iter()
+            .all(|i| i.video_id != move_id)
+    );
+
+    // Local Watch Later shows both transferred items separately.
+    app.apply_actions(
+        vec![UiAction::OpenLibrary(LibrarySection::WatchLater)],
+        &ctx,
+    );
+    wait_collection_idle(&mut app);
+    assert_eq!(app.lib.active_collection_id, Some(wl_id));
+    assert!(
+        app.lib
+            .collection_items
+            .iter()
+            .any(|i| i.video_id == copy_id)
+    );
+    assert!(
+        app.lib
+            .collection_items
+            .iter()
+            .any(|i| i.video_id == move_id)
+    );
+
+    // Search resets to offset 0 and filters rows accurately.
+    app.apply_actions(vec![UiAction::OpenLibrary(LibrarySection::Favorites)], &ctx);
+    wait_collection_idle(&mut app);
+    app.apply_actions(
+        vec![UiAction::QueryCollectionItems {
+            collection_id: fav_id,
+            query: "Favorite video 120".into(),
+            offset: 0,
+        }],
+        &ctx,
+    );
+    wait_collection_idle(&mut app);
+    assert_eq!(app.lib.collection_items.len(), 1);
+    assert_eq!(app.lib.collection_items[0].video_id, "fav00000120");
+
+    app.flush_and_shutdown_storage();
+}
+
+#[test]
+fn fp45d7c_play_and_queue_collection_use_complete_collection_when_filtered() {
+    use crate::storage::{StoragePaths, schema};
+    use crate::ui::LibrarySection;
+
+    let dir = TestStorageDir::new("fp45d7c-play-queue");
+    let paths = StoragePaths::for_root(&dir.0);
+    paths.ensure_dirs().unwrap();
+    let db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    let fav_id: i64 = db
+        .query_row(
+            "SELECT id FROM collections WHERE profile_id = 1 AND kind = 'favorites' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    for (idx, (id, title)) in [
+        ("favvid00001", "Alpha"),
+        ("favvid00002", "Beta"),
+        ("favvid00003", "Gamma"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        db.execute(
+            "INSERT INTO collection_items(collection_id, video_id, position, title, channel_name, duration, added_at)
+             VALUES (?1, ?2, ?3, ?4, 'Chan', '03:00', ?5)",
+            rusqlite::params![fav_id, id, idx as i64, title, 1_766_577_600 + idx as i64],
+        )
+        .unwrap();
+    }
+    drop(db);
+
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+    app.apply_actions(vec![UiAction::OpenLibrary(LibrarySection::Favorites)], &ctx);
+    wait_collection_idle(&mut app);
+
+    // Filter down to a single visible row.
+    app.apply_actions(
+        vec![UiAction::QueryCollectionItems {
+            collection_id: fav_id,
+            query: "Gamma".into(),
+            offset: 0,
+        }],
+        &ctx,
+    );
+    wait_collection_idle(&mut app);
+    assert_eq!(app.lib.collection_items.len(), 1);
+
+    // QueueCollection still queues all 3 items.
+    app.apply_actions(vec![UiAction::QueueCollection(fav_id)], &ctx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while app.lib.queue.len() < 3 && std::time::Instant::now() < deadline {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(app.lib.queue.len(), 3);
+
+    // PlayCollection with start_video_id preserves existing semantics: queues from clicked video onward.
+    app.apply_actions(
+        vec![UiAction::PlayCollection {
+            collection_id: fav_id,
+            start_video_id: Some("favvid00002".into()),
+        }],
+        &ctx,
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while *app.current_route() != Route::Watch("favvid00002".into())
+        && std::time::Instant::now() < deadline
+    {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(app.lib.queue.len(), 2);
+    assert_eq!(app.lib.queue[0].video_id, "favvid00002");
+    assert_eq!(app.lib.queue[1].video_id, "favvid00003");
+    assert_eq!(app.lib.queue_idx, Some(0));
+    assert_eq!(*app.current_route(), Route::Watch("favvid00002".into()));
+
+    // PlayCollection with None starts at index 0.
+    app.apply_actions(
+        vec![UiAction::PlayCollection {
+            collection_id: fav_id,
+            start_video_id: None,
+        }],
+        &ctx,
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while *app.current_route() != Route::Watch("favvid00001".into())
+        && std::time::Instant::now() < deadline
+    {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(app.lib.queue.len(), 3);
+    assert_eq!(app.lib.queue_idx, Some(0));
+    assert_eq!(*app.current_route(), Route::Watch("favvid00001".into()));
+
+    app.flush_and_shutdown_storage();
+}
+
+#[test]
+fn fp45d7c_collection_error_stops_retry_and_account_wl_stays_isolated() {
+    use crate::ui::LibrarySection;
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Library(LibrarySection::WatchLater), &ctx);
+    app.lib.active_collection_id = Some(42);
+    app.lib.collection_items = vec![crate::storage::CollectionItem {
+        id: 1,
+        collection_id: 42,
+        video_id: "localwl0001".into(),
+        position: 0,
+        title: "Local WL Video".into(),
+        channel_name: "Local Ch".into(),
+        duration: "04:00".into(),
+        thumb_url: String::new(),
+        added_at: 1_766_577_600,
+    }];
+    app.lib.collection_has_next = true;
+    app.lib.collection_next_offset = 1;
+    app.lib.collection_loading = false;
+    app.lib.collection_load_failed = true;
+
+    // Failed state blocks automatic append retries at offset > 0.
+    let before_req = app.lib.collection_request;
+    app.apply_actions(
+        vec![UiAction::QueryCollectionItems {
+            collection_id: 42,
+            query: String::new(),
+            offset: 1,
+        }],
+        &ctx,
+    );
+    assert_eq!(app.lib.collection_request, before_req);
+
+    // Account Watch Later guards single in-flight, dedup, consumed tokens, and failed latch.
+    app.navigate(Route::Feed(crate::backend::BrowseTab::WatchLater), &ctx);
+    let initial = crate::api::BrowsePage {
+        videos: vec![VideoCard {
+            id: "acctwl00001".into(),
+            title: "Account WL Video".into(),
+            channel: "Account Ch".into(),
+            ..Default::default()
+        }],
+        continuation: Some("tok-wl-1".into()),
+        ..Default::default()
+    };
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: false,
+        result: Ok(initial),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.feed_cards.len(), 1);
+    assert_eq!(app.lib.collection_items.len(), 1);
+    assert_eq!(app.lib.collection_items[0].video_id, "localwl0001");
+
+    app.load_next_browse_page(&ctx);
+    assert!(app.loading_list);
+    assert_eq!(app.discovery.in_flight.as_deref(), Some("tok-wl-1"));
+    app.load_next_browse_page(&ctx);
+    assert_eq!(app.discovery.in_flight.as_deref(), Some("tok-wl-1"));
+
+    let next_page = crate::api::BrowsePage {
+        videos: vec![
+            VideoCard {
+                id: "acctwl00001".into(),
+                title: "Duplicate".into(),
+                channel: "Account Ch".into(),
+                ..Default::default()
+            },
+            VideoCard {
+                id: "acctwl00002".into(),
+                title: "Second".into(),
+                channel: "Account Ch".into(),
+                ..Default::default()
+            },
+        ],
+        continuation: Some("tok-wl-2".into()),
+        ..Default::default()
+    };
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: true,
+        result: Ok(next_page),
+    });
+    app.drain_messages(&ctx);
+    let ids: Vec<&str> = app.feed_cards.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, vec!["acctwl00001", "acctwl00002"]);
+
+    // Failure on continuation latches failed_continuation and halts auto retry.
+    app.load_next_browse_page(&ctx);
+    assert!(app.loading_list);
+    app.backend.send_test(BgMessage::Discovery {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        append: true,
+        result: Err(AppError::Network("timeout".into())),
+    });
+    app.drain_messages(&ctx);
+    assert!(!app.loading_list);
+    assert_eq!(
+        app.discovery.failed_continuation.as_deref(),
+        Some("tok-wl-2")
+    );
+    app.load_next_browse_page(&ctx);
+    assert!(!app.loading_list);
+    assert!(app.discovery.in_flight.is_none());
+}
+
 #[cfg(test)]
 mod win_fp4_live_tests {
     use eframe::egui::{self, Pos2, RawInput, Rect, Vec2};
