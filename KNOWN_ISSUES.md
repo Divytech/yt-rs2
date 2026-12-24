@@ -381,9 +381,18 @@ Earlier open items are unchanged: `WIN-FP4.5D6-001` (priority), `WIN-FP4.2-002` 
 
 | Item | Severity | Status and evidence |
 | --- | --- | --- |
-| FP4.5D.7A manual Windows verification | Medium | **PENDING user manual testing on Windows CI run `51556220216` artifact (commit `5cba57ffe1bbbb6cc31092a64374961734bc628d`, `7,479,865` bytes).** Automated CI passed (`audit`, `fmt`, locked `check`, locked `clippy -D warnings`, `302/302` tests, release build `4m 03s`, `--version` smoke). Checklist in [HANDOFF.md](HANDOFF.md). |
+| FP4.5D.7A manual Windows verification | Medium | **CLOSED — user manually verified PASS (2026-12-24).** Windows CI run `51556220216` (commit `5cba57ffe1bbbb6cc31092a64374961734bc628d`, `7,479,865` bytes) passed audit, `fmt`, locked `check`, locked `clippy -D warnings`, `302/302` tests, release build `4m 03s`, `--version` smoke. |
+| Signed-in watch history synchronization | **Medium** | **Open — reported during user testing (2026-12-24).** Existing Google account watch history loads correctly, but videos watched inside `yt-rs` while signed in appear only in Local history (not synced back to Google account history). Left untouched by FP4.5D.7B scope. |
 | Local history prefix reconciliation cap (`src/app/library.rs`) | Low | **Honest ceiling (`// ponytail:`).** `repo_library::query_history` caps `limit.min(500)` and `StorageCmd::QueryHistory` queries `limit + 1`, so reconciling loaded rows after deletion/`HistoryChanged` caps at `499` rows. |
 | Non-Windows date grouping fallback (`src/ui/history.rs`) | Low | **Honest ceiling (`// ponytail:`).** Windows uses Win32 `FileTimeToSystemTime` + `SystemTimeToTzSpecificLocalTime`; non-Windows targets fall back to UTC calendar dates. |
+| `WIN-FP4.5D6-001` (Add to playlist) | Priority | **Open (left untouched by scope).** |
+
+### FP4.5D.7B Account and Local Subscriptions Redesign status (2026-12-24)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| FP4.5D.7B manual Windows verification | Medium | **PENDING user manual testing on Windows CI run `51582284658` artifact (`yt-rs-windows-x64-ci-unsigned.zip`, ID `17767486488`, `7,542,178` bytes, SHA-256 `fd134581f19b0da2f660fb62bfee8c16591c2e070614f03483a95ccf98167d10`, commit `d99c6348f4862e75562d01b8a335bdb6124e6b10`).** Automated CI passed (audit, `fmt`, locked `check`, locked `clippy -D warnings`, `309/309` tests, release build `3m 56s`, `--version` smoke). Checklist in [HANDOFF.md](HANDOFF.md). |
+| Signed-in watch history synchronization | **Medium** | **Open (left untouched by scope).** Videos watched inside `yt-rs` while signed in appear only in Local history. |
 | `WIN-FP4.5D6-001` (Add to playlist) | Priority | **Open (left untouched by scope).** |
 
 Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/003`, `WIN-FP4.4-001/002/003`, and section 8 release blockers.

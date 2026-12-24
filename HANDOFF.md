@@ -987,14 +987,27 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
   - `Dependency & License Policy Audit` (`159339989006`): `success`
   - `Build, Lint & Test (Windows x64)` (`159339989705`): `success` (`fmt`, locked `check`, locked `clippy -D warnings`, **`302 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** in `10.28s`, release build `4m 03s`, smoke `yt-rs 0.1.0 (alpha, commit 5cba57ffe1bb, release, x86_64-pc-windows-msvc)`, artifact `7,479,865` bytes)
 - **Windows build status:** CI release build succeeded and artifact uploaded on run `51556220216`.
-- **Manual Windows verification checklist (PENDING):**
-  1. Local history renders responsive row sizes at ≥900px, 600–899px, <600px, and <296px across Light/Dark/Black themes with 10px corners, 3px `#FF0033` progress bars, completed checkmarks, and no row overlap.
-  2. Chronological headings group entries under `Today`, `Yesterday`, and full calendar dates for older valid timestamps (merging across batch boundaries with no fabricated dates).
-  3. Scrolling within 420px of bottom auto-loads next batch without Previous/Next/Load More buttons, preserves scroll position, shows spinner while fetching, stops at `"End of history"`, and handles errors without retry loops.
-  4. Rounded history search filters and resets cleanly; deleting single entries, Delete recent history (`1..=3650` days), and Clear all work via confirmation dialogs and reconcile the loaded list.
-  5. Local search history panel expands/collapses, clicking chips triggers search, individual remove & Clear searches with confirmation work, and private mode suppresses recording.
-  6. Account Watch History keeps sign-in gate when signed out, preserves account order/context menus/auto-pagination when signed in, omits local progress/dates/management controls, and stays isolated from Local history.
-- **Unresolved / left open:** `WIN-FP4.5D6-001` (Add to playlist) remains open by scope; prefix reconciliation caps at `499` rows; non-Windows date grouping uses UTC fallback. Stopped after FP4.5D.7A.
+- **Manual Windows verification:** **PASS (user manually verified 2026-12-24).**
+- **Unresolved / left open:** `WIN-FP4.5D6-001` (Add to playlist) and newly reported **signed-in watch history synchronization** (Google account history loads correctly, but videos watched inside `yt-rs` while signed in appear only in Local history) remain open by scope; prefix reconciliation caps at `499` rows; non-Windows date grouping uses UTC fallback. Stopped after FP4.5D.7A.
 
-**VERDICT: PASS** (Windows CI run `51556220216` green with `302/302` tests and release artifact; manual Windows verification **PENDING**).
+**VERDICT: PASS** (Windows CI run `51556220216` green with `302/302` tests and release artifact; user manual verification **PASS**).
+
+## FP4.5D.7B handoff — Account and Local Subscriptions Redesign (2026-12-24)
+
+- **Base HEAD:** `07dccb27635422a8a704ecf36c85191276df2148` (D.7A docs commit, CI run `51557997700` success, 302 baseline tests).
+- **Final verified code commit (`Divytech/yt-rs2`, `main`):** `d99c6348f4862e75562d01b8a335bdb6124e6b10` (zero `Cargo.toml`/`Cargo.lock` or backend/storage/mpv/streams/auth/api/render/platform changes).
+- **Modified/created code files (11):** `src/ui/design.rs`, `src/ui/components.rs`, `src/ui/subscriptions.rs` (new), `src/ui/mod.rs`, `src/ui/pages.rs`, `src/ui/library_views.rs`, `src/app/runner.rs`, `src/app/discovery.rs`, `src/app/state.rs`, `src/app/library.rs`, `src/app/tests.rs`.
+- **What changed:** Redesigned Account Subscriptions (`BrowseTab::Subscriptions`) with a responsive Home-style video grid (reusing Home card helpers, `16:9` r10 thumbnails, `36px` avatar/initials fallback, topic chips, backend-supplied channel/playlist links, `RGBA(8,8,8,240)` r11 context menus, auth gate, loading/empty/error states) and `420px` bottom auto-load infinite scrolling (no `Load More` button; single in-flight guard, dedup, consumed-token protection, `failed_continuation` latch stops auto-retry, scroll position preserved). Redesigned Local Subscriptions (`LibrarySection::Subscriptions`) with a two-column layout (`256–296px`, compact `216–250px`, stacked `<700px`), mandatory **`"Uploads"`** rename (never `"Cached uploads"`), header `Refresh feeds` (disabled in private mode, while refreshing, or when empty) & `Add channel` dialog with validation, rounded channel search, `Recent`/`A–Z` sort, group filter, `All channels`, `40px`/`62px` channel rows, channel `•••` menu (`Open channel`, `Unsubscribe locally` confirmation clearing `sub_channel_filter` when active), `Export CSV`, `Unwatched only` and `Hide Shorts` chips, accurate watched badges, and `local-subs` video context menus.
+- **Windows GitHub CI (`51582284658`, `https://github.com/Divytech/yt-rs2/actions/runs/51582284658`):** **PASS**
+  - `Dependency & License Policy Audit` (`159427051044`): `success`
+  - `Build, Lint & Test (Windows x64)` (`159427051497`): `success` (`fmt`, locked `check`, locked `clippy -D warnings`, **`309 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** in `10.64s`, release build `3m 56s`, smoke `yt-rs 0.1.0 (alpha, commit d99c6348f486, release, x86_64-pc-windows-msvc)`, artifact `yt-rs-windows-x64-ci-unsigned.zip` ID `17767486488`, `7,542,178` bytes, SHA-256 `fd134581f19b0da2f660fb62bfee8c16591c2e070614f03483a95ccf98167d10`)
+- **Manual Windows verification checklist (PENDING):**
+  1. Account Subscriptions responsive grid, Home-style cards (`16:9` r10, `36px` avatar/initials, `15px`/`14px` title, `16`/`24` gaps), topic chips, channel/playlist links, context menus (`RGBA(8,8,8,240)`, r11), and sign-in gate.
+  2. Account Subscriptions infinite scrolling within `420px` of bottom with no Load More button, spinner, `"End of subscriptions"`, preserved scroll, and no retry loop on error.
+  3. Local Subscriptions two-column layout (`256–296px`, compact `216–250px`, stacked `<700px`), `"Uploads"` heading (or `"{channel} uploads"`), rounded channel search, Recent/A–Z sort, group filter, `All channels`, `40px`/`62px` channel rows, CSV export.
+  4. Header `Refresh feeds` (disabled in private mode, while refreshing, or with no channels) and `Add channel` dialog validation & dispatch; channel `•••` menu (`Open channel`, `Unsubscribe locally` confirmation).
+  5. `Unwatched only` and `Hide Shorts` chips, accurate watched badges, video context menus, Light/Dark/Black themes, reduced motion.
+- **Unresolved / left open:** `WIN-FP4.5D6-001` (Add to playlist) and **signed-in watch history synchronization** (Google account history loads, but videos watched inside `yt-rs` while signed in appear only in Local history) remain open by scope. Stopped after FP4.5D.7B.
+
+**VERDICT: PASS** (Windows CI run `51582284658` green with `309/309` tests and release artifact; manual Windows verification **PENDING**).
 
