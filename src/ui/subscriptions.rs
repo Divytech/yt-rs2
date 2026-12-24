@@ -1532,13 +1532,13 @@ fn draw_channel_panel(
             ui.add_space(9.0);
 
             // Sort + Group filter row.
-            let mut groups: BTreeSet<&str> = all_subs
+            let mut groups: BTreeSet<String> = all_subs
                 .iter()
-                .map(|s| s.group_name.as_str())
+                .map(|s| s.group_name.clone())
                 .filter(|g| !g.trim().is_empty())
                 .collect();
             if !form.sub_group_filter.is_empty() {
-                groups.insert(form.sub_group_filter.as_str());
+                groups.insert(form.sub_group_filter.clone());
             }
             let dd_w = ((inner_w - 6.0) * 0.5).max(80.0);
             ui.horizontal(|ui| {
@@ -1589,7 +1589,7 @@ fn draw_channel_panel(
                             "All groups",
                         );
                         for g in groups {
-                            ui.selectable_value(&mut form.sub_group_filter, g.to_owned(), g);
+                            ui.selectable_value(&mut form.sub_group_filter, g.clone(), g);
                         }
                     });
             });
