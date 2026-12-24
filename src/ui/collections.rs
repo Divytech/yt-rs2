@@ -188,9 +188,21 @@ fn paint_glyph(p: &egui::Painter, glyph: CGlyph, c: Pos2, sz: f32, col: Color32)
             p.add(egui::Shape::convex_polygon(tri, col, Stroke::NONE));
         }
         CGlyph::Queue => {
-            p.line_segment([pos2(c.x - s * 0.78, c.y - s * 0.48), pos2(c.x + s * 0.78, c.y - s * 0.48)], st);
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.78, c.y - s * 0.48),
+                    pos2(c.x + s * 0.78, c.y - s * 0.48),
+                ],
+                st,
+            );
             p.line_segment([pos2(c.x - s * 0.78, c.y), pos2(c.x + s * 0.32, c.y)], st);
-            p.line_segment([pos2(c.x - s * 0.78, c.y + s * 0.48), pos2(c.x - s * 0.05, c.y + s * 0.48)], st);
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.78, c.y + s * 0.48),
+                    pos2(c.x - s * 0.05, c.y + s * 0.48),
+                ],
+                st,
+            );
             let tri = vec![
                 pos2(c.x + s * 0.25, c.y + s * 0.12),
                 pos2(c.x + s * 0.80, c.y + s * 0.44),
@@ -200,11 +212,41 @@ fn paint_glyph(p: &egui::Painter, glyph: CGlyph, c: Pos2, sz: f32, col: Color32)
         }
         CGlyph::Download => {
             p.line_segment([pos2(c.x, c.y - s * 0.70), pos2(c.x, c.y + s * 0.25)], st);
-            p.line_segment([pos2(c.x - s * 0.42, c.y - s * 0.12), pos2(c.x, c.y + s * 0.28)], st);
-            p.line_segment([pos2(c.x + s * 0.42, c.y - s * 0.12), pos2(c.x, c.y + s * 0.28)], st);
-            p.line_segment([pos2(c.x - s * 0.68, c.y + s * 0.35), pos2(c.x - s * 0.68, c.y + s * 0.68)], st);
-            p.line_segment([pos2(c.x - s * 0.68, c.y + s * 0.68), pos2(c.x + s * 0.68, c.y + s * 0.68)], st);
-            p.line_segment([pos2(c.x + s * 0.68, c.y + s * 0.68), pos2(c.x + s * 0.68, c.y + s * 0.35)], st);
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.42, c.y - s * 0.12),
+                    pos2(c.x, c.y + s * 0.28),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x + s * 0.42, c.y - s * 0.12),
+                    pos2(c.x, c.y + s * 0.28),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.68, c.y + s * 0.35),
+                    pos2(c.x - s * 0.68, c.y + s * 0.68),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.68, c.y + s * 0.68),
+                    pos2(c.x + s * 0.68, c.y + s * 0.68),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x + s * 0.68, c.y + s * 0.68),
+                    pos2(c.x + s * 0.68, c.y + s * 0.35),
+                ],
+                st,
+            );
         }
         CGlyph::Search => {
             let cc = pos2(c.x - s * 0.14, c.y - s * 0.14);
@@ -237,43 +279,164 @@ fn paint_glyph(p: &egui::Painter, glyph: CGlyph, c: Pos2, sz: f32, col: Color32)
             }
         }
         CGlyph::Up => {
-            p.line_segment([pos2(c.x - s * 0.52, c.y + s * 0.22), pos2(c.x, c.y - s * 0.32)], st);
-            p.line_segment([pos2(c.x, c.y - s * 0.32), pos2(c.x + s * 0.52, c.y + s * 0.22)], st);
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.52, c.y + s * 0.22),
+                    pos2(c.x, c.y - s * 0.32),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x, c.y - s * 0.32),
+                    pos2(c.x + s * 0.52, c.y + s * 0.22),
+                ],
+                st,
+            );
         }
         CGlyph::Down => {
-            p.line_segment([pos2(c.x - s * 0.52, c.y - s * 0.22), pos2(c.x, c.y + s * 0.32)], st);
-            p.line_segment([pos2(c.x, c.y + s * 0.32), pos2(c.x + s * 0.52, c.y - s * 0.22)], st);
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.52, c.y - s * 0.22),
+                    pos2(c.x, c.y + s * 0.32),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x, c.y + s * 0.32),
+                    pos2(c.x + s * 0.52, c.y - s * 0.22),
+                ],
+                st,
+            );
         }
         CGlyph::Copy => {
-            let back = Rect::from_min_max(pos2(c.x - s * 0.62, c.y - s * 0.62), pos2(c.x + s * 0.26, c.y + s * 0.26));
-            let front = Rect::from_min_max(pos2(c.x - s * 0.26, c.y - s * 0.26), pos2(c.x + s * 0.62, c.y + s * 0.62));
+            let back = Rect::from_min_max(
+                pos2(c.x - s * 0.62, c.y - s * 0.62),
+                pos2(c.x + s * 0.26, c.y + s * 0.26),
+            );
+            let front = Rect::from_min_max(
+                pos2(c.x - s * 0.26, c.y - s * 0.26),
+                pos2(c.x + s * 0.62, c.y + s * 0.62),
+            );
             p.rect_stroke(back, CornerRadius::same(2), st, egui::StrokeKind::Inside);
             p.rect_stroke(front, CornerRadius::same(2), st, egui::StrokeKind::Inside);
         }
         CGlyph::Move => {
-            p.line_segment([pos2(c.x - s * 0.68, c.y - s * 0.34), pos2(c.x + s * 0.56, c.y - s * 0.34)], st);
-            p.line_segment([pos2(c.x + s * 0.26, c.y - s * 0.64), pos2(c.x + s * 0.56, c.y - s * 0.34)], st);
-            p.line_segment([pos2(c.x + s * 0.26, c.y - s * 0.04), pos2(c.x + s * 0.56, c.y - s * 0.34)], st);
-            p.line_segment([pos2(c.x + s * 0.68, c.y + s * 0.34), pos2(c.x - s * 0.56, c.y + s * 0.34)], st);
-            p.line_segment([pos2(c.x - s * 0.26, c.y + s * 0.04), pos2(c.x - s * 0.56, c.y + s * 0.34)], st);
-            p.line_segment([pos2(c.x - s * 0.26, c.y + s * 0.64), pos2(c.x - s * 0.56, c.y + s * 0.34)], st);
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.68, c.y - s * 0.34),
+                    pos2(c.x + s * 0.56, c.y - s * 0.34),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x + s * 0.26, c.y - s * 0.64),
+                    pos2(c.x + s * 0.56, c.y - s * 0.34),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x + s * 0.26, c.y - s * 0.04),
+                    pos2(c.x + s * 0.56, c.y - s * 0.34),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x + s * 0.68, c.y + s * 0.34),
+                    pos2(c.x - s * 0.56, c.y + s * 0.34),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.26, c.y + s * 0.04),
+                    pos2(c.x - s * 0.56, c.y + s * 0.34),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.26, c.y + s * 0.64),
+                    pos2(c.x - s * 0.56, c.y + s * 0.34),
+                ],
+                st,
+            );
         }
         CGlyph::Trash => {
-            p.line_segment([pos2(c.x - s * 0.68, c.y - s * 0.44), pos2(c.x + s * 0.68, c.y - s * 0.44)], st);
-            p.line_segment([pos2(c.x - s * 0.26, c.y - s * 0.44), pos2(c.x - s * 0.26, c.y - s * 0.72)], st);
-            p.line_segment([pos2(c.x - s * 0.26, c.y - s * 0.72), pos2(c.x + s * 0.26, c.y - s * 0.72)], st);
-            p.line_segment([pos2(c.x + s * 0.26, c.y - s * 0.72), pos2(c.x + s * 0.26, c.y - s * 0.44)], st);
-            let body = Rect::from_min_max(pos2(c.x - s * 0.48, c.y - s * 0.42), pos2(c.x + s * 0.48, c.y + s * 0.68));
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.68, c.y - s * 0.44),
+                    pos2(c.x + s * 0.68, c.y - s * 0.44),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.26, c.y - s * 0.44),
+                    pos2(c.x - s * 0.26, c.y - s * 0.72),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.26, c.y - s * 0.72),
+                    pos2(c.x + s * 0.26, c.y - s * 0.72),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x + s * 0.26, c.y - s * 0.72),
+                    pos2(c.x + s * 0.26, c.y - s * 0.44),
+                ],
+                st,
+            );
+            let body = Rect::from_min_max(
+                pos2(c.x - s * 0.48, c.y - s * 0.42),
+                pos2(c.x + s * 0.48, c.y + s * 0.68),
+            );
             p.rect_stroke(body, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-            p.line_segment([pos2(c.x - s * 0.16, c.y - s * 0.12), pos2(c.x - s * 0.16, c.y + s * 0.42)], st);
-            p.line_segment([pos2(c.x + s * 0.16, c.y - s * 0.12), pos2(c.x + s * 0.16, c.y + s * 0.42)], st);
+            p.line_segment(
+                [
+                    pos2(c.x - s * 0.16, c.y - s * 0.12),
+                    pos2(c.x - s * 0.16, c.y + s * 0.42),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(c.x + s * 0.16, c.y - s * 0.12),
+                    pos2(c.x + s * 0.16, c.y + s * 0.42),
+                ],
+                st,
+            );
         }
         CGlyph::Image => {
             let r = Rect::from_center_size(c, vec2(s * 1.48, s * 1.24));
             p.rect_stroke(r, CornerRadius::same(2), st, egui::StrokeKind::Inside);
-            p.circle_stroke(pos2(r.left() + r.width() * 0.30, r.top() + r.height() * 0.34), (s * 0.16).max(1.5), st);
-            p.line_segment([pos2(r.left() + 2.0, r.bottom() - 2.0), pos2(r.left() + r.width() * 0.42, r.top() + r.height() * 0.56)], st);
-            p.line_segment([pos2(r.left() + r.width() * 0.42, r.top() + r.height() * 0.56), pos2(r.right() - 2.0, r.bottom() - 2.0)], st);
+            p.circle_stroke(
+                pos2(r.left() + r.width() * 0.30, r.top() + r.height() * 0.34),
+                (s * 0.16).max(1.5),
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(r.left() + 2.0, r.bottom() - 2.0),
+                    pos2(r.left() + r.width() * 0.42, r.top() + r.height() * 0.56),
+                ],
+                st,
+            );
+            p.line_segment(
+                [
+                    pos2(r.left() + r.width() * 0.42, r.top() + r.height() * 0.56),
+                    pos2(r.right() - 2.0, r.bottom() - 2.0),
+                ],
+                st,
+            );
         }
         CGlyph::Folder => {
             let pts = [
@@ -325,7 +488,11 @@ fn draw_action_button(
     let w = (galley.size().x + icon_w + 26.0).max(70.0);
     let (rect, resp) = ui.allocate_exact_size(
         vec2(w, design::COLLECTION_BTN_H),
-        if enabled { Sense::click() } else { Sense::hover() },
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let hovered = enabled && (resp.hovered() || ui.rect_contains_pointer(rect));
@@ -362,7 +529,13 @@ fn draw_action_button(
     let total_w = icon_w + galley.size().x;
     let mut x = rect.center().x - total_w * 0.5;
     if glyph != CGlyph::None {
-        paint_glyph(p, glyph, pos2(x + 8.0, rect.center().y), 15.0, fg.gamma_multiply(alpha));
+        paint_glyph(
+            p,
+            glyph,
+            pos2(x + 8.0, rect.center().y),
+            15.0,
+            fg.gamma_multiply(alpha),
+        );
         x += icon_w;
     }
     p.text(
@@ -419,7 +592,12 @@ fn draw_icon_btn(
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |x: u8, y: u8| ((x as f32) + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()), mix(a.a(), b.a()))
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
 }
 
 fn draw_title_block(
@@ -436,7 +614,11 @@ fn draw_title_block(
     } else {
         design::COLLECTION_SECTION_ICON
     };
-    let box_r = if narrow { 10 } else { design::COLLECTION_SECTION_ICON_RADIUS as u8 };
+    let box_r = if narrow {
+        10
+    } else {
+        design::COLLECTION_SECTION_ICON_RADIUS as u8
+    };
     let (bg, stroke, fg, glyph) = if is_fav {
         (pal.fav_bg, pal.fav_stroke, pal.fav_fg, CGlyph::Heart)
     } else {
@@ -445,7 +627,8 @@ fn draw_title_block(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = if narrow { 10.0 } else { 15.0 };
         let (icon_rect, _) = ui.allocate_exact_size(vec2(box_sz, box_sz), Sense::hover());
-        ui.painter().rect_filled(icon_rect, CornerRadius::same(box_r), bg);
+        ui.painter()
+            .rect_filled(icon_rect, CornerRadius::same(box_r), bg);
         ui.painter().rect_stroke(
             icon_rect,
             CornerRadius::same(box_r),
@@ -539,7 +722,10 @@ fn draw_skeleton_row(ui: &mut Ui, row_w: f32, metrics: HistoryRowMetrics, pal: &
     }
     let p = ui.painter();
     let thumb_rect = Rect::from_min_size(
-        pos2(row_rect.left() + metrics.pad, row_rect.center().y - metrics.thumb_h * 0.5),
+        pos2(
+            row_rect.left() + metrics.pad,
+            row_rect.center().y - metrics.thumb_h * 0.5,
+        ),
         vec2(metrics.thumb_w, metrics.thumb_h),
     );
     p.rect_filled(
@@ -550,12 +736,18 @@ fn draw_skeleton_row(ui: &mut Ui, row_w: f32, metrics: HistoryRowMetrics, pal: &
     let tx = thumb_rect.right() + metrics.text_gap;
     let max_w = (row_rect.right() - tx - 48.0).max(40.0);
     p.rect_filled(
-        Rect::from_min_size(pos2(tx, row_rect.center().y - 16.0), vec2(340.0_f32.min(max_w), 12.0)),
+        Rect::from_min_size(
+            pos2(tx, row_rect.center().y - 16.0),
+            vec2(340.0_f32.min(max_w), 12.0),
+        ),
         CornerRadius::same(6),
         pal.thumb_bg,
     );
     p.rect_filled(
-        Rect::from_min_size(pos2(tx, row_rect.center().y + 6.0), vec2(170.0_f32.min(max_w), 10.0)),
+        Rect::from_min_size(
+            pos2(tx, row_rect.center().y + 6.0),
+            vec2(170.0_f32.min(max_w), 10.0),
+        ),
         CornerRadius::same(5),
         pal.thumb_bg,
     );
@@ -590,8 +782,16 @@ fn draw_empty_state(
                     ui.spinner();
                 } else if let Some((label, primary)) = button {
                     ui.add_space(14.0);
-                    if draw_action_button(ui, ("fp45d7c-empty-btn", label), label, CGlyph::None, primary, true, pal)
-                        .clicked()
+                    if draw_action_button(
+                        ui,
+                        ("fp45d7c-empty-btn", label),
+                        label,
+                        CGlyph::None,
+                        primary,
+                        true,
+                        pal,
+                    )
+                    .clicked()
                     {
                         clicked = true;
                     }
@@ -690,7 +890,12 @@ pub(super) fn draw_local_collection_section(
         };
         let active_summary = props
             .active_collection_id
-            .and_then(|id| props.collections.iter().find(|c| c.id == id && c.kind == target_kind))
+            .and_then(|id| {
+                props
+                    .collections
+                    .iter()
+                    .find(|c| c.id == id && c.kind == target_kind)
+            })
             .or_else(|| props.collections.iter().find(|c| c.kind == target_kind));
 
         let heading = if is_fav {
@@ -724,7 +929,11 @@ pub(super) fn draw_local_collection_section(
             draw_empty_state(
                 ui,
                 if is_fav { CGlyph::Heart } else { CGlyph::Clock },
-                if is_fav { "No favorites yet" } else { "Nothing in Watch Later" },
+                if is_fav {
+                    "No favorites yet"
+                } else {
+                    "Nothing in Watch Later"
+                },
                 if is_fav {
                     "Save videos to Favorites to find them here."
                 } else {
@@ -740,10 +949,18 @@ pub(super) fn draw_local_collection_section(
 
         let active_id = summary.id;
         // Drop stale popover/dialog if user switched collections.
-        if state.open_menu.as_ref().is_some_and(|m| m.collection_id != active_id) {
+        if state
+            .open_menu
+            .as_ref()
+            .is_some_and(|m| m.collection_id != active_id)
+        {
             state.open_menu = None;
         }
-        if state.transfer.as_ref().is_some_and(|t| t.src_collection_id != active_id) {
+        if state
+            .transfer
+            .as_ref()
+            .is_some_and(|t| t.src_collection_id != active_id)
+        {
             state.transfer = None;
         }
 
@@ -799,7 +1016,12 @@ pub(super) fn draw_local_collection_section(
             let stride = metrics.min_row_h + design::COLLECTION_ROW_GAP;
             let items = props.collection_items;
             let out = ScrollArea::vertical()
-                .id_salt(("fp45d7c-local-col-scroll", props.active_profile_id, active_id, &form.collection_search))
+                .id_salt((
+                    "fp45d7c-local-col-scroll",
+                    props.active_profile_id,
+                    active_id,
+                    &form.collection_search,
+                ))
                 .auto_shrink([false, false])
                 .show_viewport(ui, |ui, viewport| {
                     ui.set_width(list_w);
@@ -814,17 +1036,8 @@ pub(super) fn draw_local_collection_section(
                     }
                     for item in &items[first..end] {
                         draw_local_col_row(
-                            ui,
-                            list_w,
-                            metrics,
-                            summary,
-                            is_fav,
-                            item,
-                            thumbs,
-                            &pal,
-                            &mut state,
-                            now,
-                            acts,
+                            ui, list_w, metrics, summary, is_fav, item, thumbs, &pal, &mut state,
+                            now, acts,
                         );
                         ui.allocate_exact_size(
                             vec2(list_w, design::COLLECTION_ROW_GAP),
@@ -850,7 +1063,8 @@ pub(super) fn draw_local_collection_section(
                     );
                 });
 
-            let remaining = out.content_size.y - (out.state.clamped_offset().y + out.inner_rect.height());
+            let remaining =
+                out.content_size.y - (out.state.clamped_offset().y + out.inner_rect.height());
             if props.collection_has_next
                 && !props.collection_loading
                 && !props.collection_load_failed
@@ -863,7 +1077,9 @@ pub(super) fn draw_local_collection_section(
                     form.collection_search.clone(),
                     props.collection_next_offset,
                 );
-                let prev = ui.ctx().data(|d| d.get_temp::<((i64, i64, String, usize), f64)>(auto_id));
+                let prev = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<((i64, i64, String, usize), f64)>(auto_id));
                 let cooled_down = prev
                     .as_ref()
                     .is_none_or(|(last, at)| *last != key || (now - *at) >= 2.0);
@@ -945,82 +1161,112 @@ fn draw_local_toolbar(
         }
     };
 
-    let draw_search = |ui: &mut Ui, w: f32, form: &mut LibraryFormState, acts: &mut Vec<UiAction>| {
-        let (pill_rect, _) =
-            ui.allocate_exact_size(vec2(w, design::COLLECTION_SEARCH_H), Sense::hover());
-        let edit_id = ui.make_persistent_id(("fp45d7c-col-search", summary.id));
-        let focused = ui.ctx().memory(|m| m.has_focus(edit_id));
-        let p = ui.painter();
-        p.rect_filled(
-            pill_rect,
-            CornerRadius::same(design::COLLECTION_SEARCH_RADIUS as u8),
-            pal.input_bg,
-        );
-        p.rect_stroke(
-            pill_rect,
-            CornerRadius::same(design::COLLECTION_SEARCH_RADIUS as u8),
-            Stroke::new(1.0, if focused { pal.input_focus } else { pal.input_stroke }),
-            egui::StrokeKind::Inside,
-        );
-        paint_glyph(
-            p,
-            CGlyph::Search,
-            pos2(pill_rect.left() + 19.0, pill_rect.center().y),
-            15.0,
-            pal.muted,
-        );
-        let right_pad = if form.collection_search.is_empty() { 14.0 } else { 34.0 };
-        let edit_rect = Rect::from_min_max(
-            pos2(pill_rect.left() + 36.0, pill_rect.top() + 5.0),
-            pos2((pill_rect.right() - right_pad).max(pill_rect.left() + 56.0), pill_rect.bottom() - 5.0),
-        );
-        let resp = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
-                ui.add_sized(
-                    edit_rect.size(),
-                    egui::TextEdit::singleline(&mut form.collection_search)
-                        .id(edit_id)
-                        .frame(egui::Frame::NONE)
-                        .hint_text("Search this collection"),
-                )
-            })
-            .inner;
-        if resp.changed() {
-            acts.push(UiAction::QueryCollectionItems {
-                collection_id: summary.id,
-                query: form.collection_search.clone(),
-                offset: 0,
-            });
-        }
-        if !form.collection_search.is_empty() {
-            let clear_rect = Rect::from_center_size(
-                pos2(pill_rect.right() - 18.0, pill_rect.center().y),
-                vec2(26.0, 26.0),
+    let draw_search =
+        |ui: &mut Ui, w: f32, form: &mut LibraryFormState, acts: &mut Vec<UiAction>| {
+            let (pill_rect, _) =
+                ui.allocate_exact_size(vec2(w, design::COLLECTION_SEARCH_H), Sense::hover());
+            let edit_id = ui.make_persistent_id(("fp45d7c-col-search", summary.id));
+            let focused = ui.ctx().memory(|m| m.has_focus(edit_id));
+            let p = ui.painter();
+            p.rect_filled(
+                pill_rect,
+                CornerRadius::same(design::COLLECTION_SEARCH_RADIUS as u8),
+                pal.input_bg,
             );
-            let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(clear_rect));
-            if draw_icon_btn(&mut cui, ("fp45d7c-col-clear", summary.id), CGlyph::Close, "Clear search", 26.0, false, pal)
-                .clicked()
-            {
-                form.collection_search.clear();
+            p.rect_stroke(
+                pill_rect,
+                CornerRadius::same(design::COLLECTION_SEARCH_RADIUS as u8),
+                Stroke::new(
+                    1.0,
+                    if focused {
+                        pal.input_focus
+                    } else {
+                        pal.input_stroke
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            paint_glyph(
+                p,
+                CGlyph::Search,
+                pos2(pill_rect.left() + 19.0, pill_rect.center().y),
+                15.0,
+                pal.muted,
+            );
+            let right_pad = if form.collection_search.is_empty() {
+                14.0
+            } else {
+                34.0
+            };
+            let edit_rect = Rect::from_min_max(
+                pos2(pill_rect.left() + 36.0, pill_rect.top() + 5.0),
+                pos2(
+                    (pill_rect.right() - right_pad).max(pill_rect.left() + 56.0),
+                    pill_rect.bottom() - 5.0,
+                ),
+            );
+            let resp = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
+                    ui.add_sized(
+                        edit_rect.size(),
+                        egui::TextEdit::singleline(&mut form.collection_search)
+                            .id(edit_id)
+                            .frame(egui::Frame::NONE)
+                            .hint_text("Search this collection"),
+                    )
+                })
+                .inner;
+            if resp.changed() {
                 acts.push(UiAction::QueryCollectionItems {
                     collection_id: summary.id,
-                    query: String::new(),
+                    query: form.collection_search.clone(),
                     offset: 0,
                 });
             }
-        }
-    };
+            if !form.collection_search.is_empty() {
+                let clear_rect = Rect::from_center_size(
+                    pos2(pill_rect.right() - 18.0, pill_rect.center().y),
+                    vec2(26.0, 26.0),
+                );
+                let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(clear_rect));
+                if draw_icon_btn(
+                    &mut cui,
+                    ("fp45d7c-col-clear", summary.id),
+                    CGlyph::Close,
+                    "Clear search",
+                    26.0,
+                    false,
+                    pal,
+                )
+                .clicked()
+                {
+                    form.collection_search.clear();
+                    acts.push(UiAction::QueryCollectionItems {
+                        collection_id: summary.id,
+                        query: String::new(),
+                        offset: 0,
+                    });
+                }
+            }
+        };
 
     if col_w < 680.0 {
         ui.horizontal_wrapped(|ui| draw_actions(ui, acts));
         ui.add_space(10.0);
         draw_search(ui, search_w, form, acts);
     } else {
-        let (bar_rect, _) = ui.allocate_exact_size(vec2(col_w, design::COLLECTION_SEARCH_H), Sense::hover());
-        let left_rect = Rect::from_min_max(bar_rect.min, pos2(bar_rect.right() - search_w - 12.0, bar_rect.bottom()));
+        let (bar_rect, _) =
+            ui.allocate_exact_size(vec2(col_w, design::COLLECTION_SEARCH_H), Sense::hover());
+        let left_rect = Rect::from_min_max(
+            bar_rect.min,
+            pos2(bar_rect.right() - search_w - 12.0, bar_rect.bottom()),
+        );
         let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect));
         lui.horizontal(|ui| draw_actions(ui, acts));
-        let right_rect = Rect::from_min_max(pos2(bar_rect.right() - search_w, bar_rect.top()), bar_rect.max);
+        let right_rect = Rect::from_min_max(
+            pos2(bar_rect.right() - search_w, bar_rect.top()),
+            bar_rect.max,
+        );
         let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right_rect));
         draw_search(&mut rui, search_w, form, acts);
     }
@@ -1095,9 +1341,10 @@ fn draw_local_col_row(
         Sense::click(),
     );
 
-    let menu_open = state.open_menu.as_ref().is_some_and(|m| {
-        m.collection_id == summary.id && m.video_id == item.video_id
-    });
+    let menu_open = state
+        .open_menu
+        .as_ref()
+        .is_some_and(|m| m.collection_id == summary.id && m.video_id == item.video_id);
     let hovered = row_resp.hovered()
         || drag_resp.hovered()
         || thumb_resp.hovered()
@@ -1182,7 +1429,8 @@ fn draw_local_col_row(
         let block_h = title_g.size().y + meta_g.as_ref().map_or(0.0, |g| 5.0 + g.size().y);
         let top_y = (row_rect.center().y - block_h * 0.5).max(row_rect.top() + 4.0);
         let title_h = title_g.size().y;
-        ui.painter().galley(pos2(text_rect.left(), top_y), title_g, pal.text);
+        ui.painter()
+            .galley(pos2(text_rect.left(), top_y), title_g, pal.text);
         if let Some(mg) = meta_g {
             ui.painter()
                 .galley(pos2(text_rect.left(), top_y + title_h + 5.0), mg, pal.muted);
@@ -1215,8 +1463,12 @@ fn draw_local_col_row(
     let play_label = format!("Play {title_str}");
     thumb_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &play_label));
     text_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title_str));
-    if thumb_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-        || text_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    if thumb_resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+        || text_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
     {
         state.open_menu = None;
         acts.push(UiAction::PlayCollection {
@@ -1235,7 +1487,9 @@ fn draw_local_col_row(
         menu_open,
         pal,
     );
-    let right_clicked = thumb_resp.secondary_clicked() || text_resp.secondary_clicked() || row_resp.secondary_clicked();
+    let right_clicked = thumb_resp.secondary_clicked()
+        || text_resp.secondary_clicked()
+        || row_resp.secondary_clicked();
     if dots_resp.clicked() || right_clicked {
         if menu_open && !right_clicked {
             state.open_menu = None;
@@ -1276,7 +1530,10 @@ fn draw_local_col_menu(
     let screen = ctx.available_rect();
     let menu_w = design::COLLECTION_MENU_W.min((screen.width() - 16.0).max(160.0));
     let est_h = 228.0;
-    let x = (menu.anchor.right() - menu_w).clamp(screen.left() + 8.0, (screen.right() - menu_w - 8.0).max(8.0));
+    let x = (menu.anchor.right() - menu_w).clamp(
+        screen.left() + 8.0,
+        (screen.right() - menu_w - 8.0).max(8.0),
+    );
     let y = if menu.anchor.bottom() + 6.0 + est_h > screen.bottom() - 8.0 {
         (menu.anchor.top() - est_h - 6.0).max(screen.top() + 8.0)
     } else {
@@ -1334,7 +1591,15 @@ fn draw_local_col_menu(
                         close_now = true;
                     }
                     menu_divider(ui, iw);
-                    if menu_row(ui, "Copy to collection…", CGlyph::Copy, true, false, iw, pal) {
+                    if menu_row(
+                        ui,
+                        "Copy to collection…",
+                        CGlyph::Copy,
+                        true,
+                        false,
+                        iw,
+                        pal,
+                    ) {
                         state.transfer = Some(TransferDialogState {
                             src_collection_id: menu.collection_id,
                             video_id: menu.video_id.clone(),
@@ -1344,7 +1609,15 @@ fn draw_local_col_menu(
                         });
                         close_now = true;
                     }
-                    if menu_row(ui, "Move to collection…", CGlyph::Move, true, false, iw, pal) {
+                    if menu_row(
+                        ui,
+                        "Move to collection…",
+                        CGlyph::Move,
+                        true,
+                        false,
+                        iw,
+                        pal,
+                    ) {
                         state.transfer = Some(TransferDialogState {
                             src_collection_id: menu.collection_id,
                             video_id: menu.video_id.clone(),
@@ -1395,7 +1668,11 @@ fn menu_row(
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(
         vec2(width, 35.0),
-        if enabled { Sense::click() } else { Sense::hover() },
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let hovered = enabled && (resp.hovered() || ui.rect_contains_pointer(rect));
@@ -1409,7 +1686,13 @@ fn menu_row(
         Color32::from_rgb(0xEC, 0xED, 0xF0)
     }
     .gamma_multiply(if enabled { 1.0 } else { 0.35 });
-    paint_glyph(ui.painter(), glyph, pos2(rect.left() + 18.0, rect.center().y), 16.0, col);
+    paint_glyph(
+        ui.painter(),
+        glyph,
+        pos2(rect.left() + 18.0, rect.center().y),
+        16.0,
+        col,
+    );
     ui.painter().text(
         pos2(rect.left() + 36.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -1417,13 +1700,19 @@ fn menu_row(
         FontId::proportional(13.0),
         col,
     );
-    enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    enabled
+        && resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
 }
 
 fn menu_divider(ui: &mut Ui, width: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 9.0), Sense::hover());
     ui.painter().line_segment(
-        [pos2(rect.left() + 4.0, rect.center().y), pos2(rect.right() - 4.0, rect.center().y)],
+        [
+            pos2(rect.left() + 4.0, rect.center().y),
+            pos2(rect.right() - 4.0, rect.center().y),
+        ],
         Stroke::new(1.0, Color32::from_rgb(0x30, 0x31, 0x37)),
     );
 }
@@ -1483,7 +1772,11 @@ fn draw_transfer_dialog(
             ui.label(RichText::new(&dlg.title).size(13.0).color(pal.muted));
             ui.add_space(14.0);
             if targets.is_empty() {
-                ui.label(RichText::new("No other collections available.").size(13.0).color(pal.muted));
+                ui.label(
+                    RichText::new("No other collections available.")
+                        .size(13.0)
+                        .color(pal.muted),
+                );
             } else {
                 ScrollArea::vertical()
                     .id_salt("fp45d7c-transfer-dests")
@@ -1548,7 +1841,10 @@ fn draw_transfer_dialog(
                                 FontId::proportional(11.0),
                                 pal.muted,
                             );
-                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            if resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
                                 dlg.selected_dst = Some(dst.id);
                             }
                         }
@@ -1559,8 +1855,16 @@ fn draw_transfer_dialog(
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let confirm_label = if dlg.move_item { "Move" } else { "Copy" };
                 let can_confirm = dlg.selected_dst.is_some();
-                if draw_action_button(ui, "fp45d7c-xfer-ok", confirm_label, CGlyph::None, true, can_confirm, pal)
-                    .clicked()
+                if draw_action_button(
+                    ui,
+                    "fp45d7c-xfer-ok",
+                    confirm_label,
+                    CGlyph::None,
+                    true,
+                    can_confirm,
+                    pal,
+                )
+                .clicked()
                     && let Some(dst_id) = dlg.selected_dst
                 {
                     acts.push(UiAction::TransferCollectionItem {
@@ -1571,8 +1875,16 @@ fn draw_transfer_dialog(
                     });
                     close = true;
                 }
-                if draw_action_button(ui, "fp45d7c-xfer-cancel", "Cancel", CGlyph::None, false, true, pal)
-                    .clicked()
+                if draw_action_button(
+                    ui,
+                    "fp45d7c-xfer-cancel",
+                    "Cancel",
+                    CGlyph::None,
+                    false,
+                    true,
+                    pal,
+                )
+                .clicked()
                 {
                     close = true;
                 }
@@ -1706,7 +2018,10 @@ pub(super) fn draw_account_watch_later_page(
             ui.horizontal_wrapped(|ui| {
                 for chip in topic_chips {
                     if ui
-                        .add_enabled(!loading, egui::Button::selectable(chip.selected, &chip.title))
+                        .add_enabled(
+                            !loading,
+                            egui::Button::selectable(chip.selected, &chip.title),
+                        )
                         .clicked()
                         && !chip.selected
                     {
@@ -1778,7 +2093,8 @@ pub(super) fn draw_account_watch_later_page(
             let total_h = cards.len() as f32 * stride;
             let first = ((viewport.min.y - 40.0).max(0.0) / stride).floor() as usize;
             let first = first.min(cards.len());
-            let end = (((viewport.max.y + 40.0).max(0.0) / stride).ceil() as usize).min(cards.len());
+            let end =
+                (((viewport.max.y + 40.0).max(0.0) / stride).ceil() as usize).min(cards.len());
             if first > 0 {
                 ui.allocate_exact_size(vec2(list_w, first as f32 * stride), Sense::hover());
             }
@@ -1821,7 +2137,8 @@ pub(super) fn draw_account_watch_later_page(
                 .as_ref()
                 .is_none_or(|(last, at)| last != tok || (now - *at) >= 2.0);
             if cooled_down {
-                ui.ctx().data_mut(|d| d.insert_temp(auto_id, (tok.to_owned(), now)));
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(auto_id, (tok.to_owned(), now)));
                 acts.push(UiAction::LoadMoreBrowse);
             }
         }
@@ -1861,7 +2178,10 @@ fn draw_account_wl_row(
     }
 
     let thumb_rect = Rect::from_min_size(
-        pos2(row_rect.left() + metrics.pad, row_rect.center().y - metrics.thumb_h * 0.5),
+        pos2(
+            row_rect.left() + metrics.pad,
+            row_rect.center().y - metrics.thumb_h * 0.5,
+        ),
         vec2(metrics.thumb_w, metrics.thumb_h),
     );
     let dots_rect = Rect::from_center_size(
@@ -1879,7 +2199,11 @@ fn draw_account_wl_row(
     );
 
     let clickable = !card.unavailable && !card.id.is_empty();
-    let sense = if clickable { Sense::click() } else { Sense::hover() };
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let thumb_resp = ui.interact(
         thumb_rect,
         ui.make_persistent_id(("fp45d7c-awl-th", &card.id)),
@@ -1902,7 +2226,15 @@ fn draw_account_wl_row(
     } else {
         None
     };
-    draw_thumb(ui, thumbs, thumb_rect, &card.thumbnail_url, badge, card.is_live, pal);
+    draw_thumb(
+        ui,
+        thumbs,
+        thumb_rect,
+        &card.thumbnail_url,
+        badge,
+        card.is_live,
+        pal,
+    );
 
     let mut title_job = egui::text::LayoutJob::single_section(
         card.title.clone(),
@@ -1956,7 +2288,8 @@ fn draw_account_wl_row(
         + m2.as_ref().map_or(0.0, |g| 3.0 + g.size().y);
     let mut y = (row_rect.center().y - block_h * 0.5).max(row_rect.top() + 4.0);
     let th = title_g.size().y;
-    ui.painter().galley(pos2(text_rect.left(), y), title_g, pal.text);
+    ui.painter()
+        .galley(pos2(text_rect.left(), y), title_g, pal.text);
     y += th;
     if let Some(g) = m1 {
         y += 5.0;
@@ -1970,11 +2303,16 @@ fn draw_account_wl_row(
     }
 
     let open_label = format!("Open {}", card.title);
-    thumb_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, &open_label));
+    thumb_resp
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, &open_label));
     text_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, &card.title));
     if clickable
-        && (thumb_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-            || text_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked())
+        && (thumb_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+            || text_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked())
     {
         acts.push(UiAction::OpenWatch(card.id.clone()));
     }
@@ -2012,9 +2350,7 @@ mod tests {
 
     use super::*;
     use crate::platform::events::PlatformCapabilities;
-    use crate::storage::{
-        AutoplayPolicy, GlobalConfig, PortableStatus, StorageStats,
-    };
+    use crate::storage::{AutoplayPolicy, GlobalConfig, PortableStatus, StorageStats};
 
     fn collect_texts(out: &egui::FullOutput) -> Vec<String> {
         let mut texts = Vec::new();
@@ -2102,13 +2438,28 @@ mod tests {
     #[test]
     fn fp45d7c_row_metrics_match_spec_breakpoints() {
         let wide = design::history_row_metrics(960.0);
-        assert_eq!((wide.thumb_w, wide.thumb_h, wide.min_row_h), (192.0, 108.0, 124.0));
-        assert_eq!((wide.title_size, wide.meta_size, wide.text_gap), (16.0, 13.0, 16.0));
+        assert_eq!(
+            (wide.thumb_w, wide.thumb_h, wide.min_row_h),
+            (192.0, 108.0, 124.0)
+        );
+        assert_eq!(
+            (wide.title_size, wide.meta_size, wide.text_gap),
+            (16.0, 13.0, 16.0)
+        );
         let mid = design::history_row_metrics(720.0);
-        assert_eq!((mid.thumb_w, mid.thumb_h, mid.min_row_h), (160.0, 90.0, 106.0));
+        assert_eq!(
+            (mid.thumb_w, mid.thumb_h, mid.min_row_h),
+            (160.0, 90.0, 106.0)
+        );
         let narrow = design::history_row_metrics(480.0);
-        assert_eq!((narrow.thumb_w, narrow.thumb_h, narrow.min_row_h), (112.0, 63.0, 80.0));
-        assert_eq!((narrow.title_size, narrow.meta_size, narrow.text_gap), (14.0, 12.0, 12.0));
+        assert_eq!(
+            (narrow.thumb_w, narrow.thumb_h, narrow.min_row_h),
+            (112.0, 63.0, 80.0)
+        );
+        assert_eq!(
+            (narrow.title_size, narrow.meta_size, narrow.text_gap),
+            (14.0, 12.0, 12.0)
+        );
         assert_eq!(design::COLLECTION_AUTO_LOAD_PX, 420.0);
         assert_eq!(design::COLLECTION_SEARCH_H, 38.0);
         assert_eq!(design::COLLECTION_SEARCH_RADIUS, 19.0);
@@ -2189,11 +2540,19 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Export CSV"));
         // No visible numeric row indices or Previous/Next/Load More controls.
         assert!(!texts.iter().any(|t| t == "1" || t == "2"));
-        assert!(!texts.iter().any(|t| t == "Previous" || t == "Next" || t == "Load More"));
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t == "Previous" || t == "Next" || t == "Load More")
+        );
         // Two short rows fit inside viewport, so remaining <= 420px triggers auto-load.
         assert!(acts.iter().any(|a| matches!(
             a,
-            UiAction::QueryCollectionItems { collection_id: 10, offset: 2, .. }
+            UiAction::QueryCollectionItems {
+                collection_id: 10,
+                offset: 2,
+                ..
+            }
         )));
     }
 
@@ -2219,14 +2578,32 @@ mod tests {
             },
             |ui| {
                 draw_account_watch_later_page(
-                    ui, false, false, None, false, &[], &[], &[], None, false, false, &card_ctx,
-                    &mut scroll_y, None, &mut thumbs, &mut acts,
+                    ui,
+                    false,
+                    false,
+                    None,
+                    false,
+                    &[],
+                    &[],
+                    &[],
+                    None,
+                    false,
+                    false,
+                    &card_ctx,
+                    &mut scroll_y,
+                    None,
+                    &mut thumbs,
+                    &mut acts,
                 );
             },
         );
         let texts = collect_texts(&out);
         out.textures_delta.clear();
-        assert!(texts.iter().any(|t| t.contains("Sign in to view Watch Later")));
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Sign in to view Watch Later"))
+        );
 
         // Signed in shows upstream rows without Play all / Add to queue / Export CSV / search.
         let cards = vec![VideoCard {
@@ -2269,8 +2646,16 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Watch Later"));
         assert!(texts.iter().any(|t| t == "Account Saved Video"));
         assert!(texts.iter().any(|t| t == "Upstream Channel"));
-        assert!(!texts.iter().any(|t| t == "Play all" || t == "Add to queue" || t == "Export CSV"));
-        assert!(!texts.iter().any(|t| t == "Load More" || t == "Previous" || t == "Next"));
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t == "Play all" || t == "Add to queue" || t == "Export CSV")
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t == "Load More" || t == "Previous" || t == "Next")
+        );
         assert!(acts.iter().any(|a| matches!(a, UiAction::LoadMoreBrowse)));
     }
 }

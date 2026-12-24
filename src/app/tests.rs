@@ -6154,7 +6154,12 @@ fn fp45d7c_local_collection_infinite_scroll_reconciles_reorders_and_transfers() 
         &ctx,
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
-    while app.lib.collection_items.first().map(|i| i.video_id.as_str()) == Some(first_id.as_str())
+    while app
+        .lib
+        .collection_items
+        .first()
+        .map(|i| i.video_id.as_str())
+        == Some(first_id.as_str())
         && std::time::Instant::now() < deadline
     {
         app.drain_storage_for_test();
@@ -6195,15 +6200,38 @@ fn fp45d7c_local_collection_infinite_scroll_reconciles_reorders_and_transfers() 
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     wait_collection_idle(&mut app);
-    assert!(app.lib.collection_items.iter().any(|i| i.video_id == copy_id));
-    assert!(app.lib.collection_items.iter().all(|i| i.video_id != move_id));
+    assert!(
+        app.lib
+            .collection_items
+            .iter()
+            .any(|i| i.video_id == copy_id)
+    );
+    assert!(
+        app.lib
+            .collection_items
+            .iter()
+            .all(|i| i.video_id != move_id)
+    );
 
     // Local Watch Later shows both transferred items separately.
-    app.apply_actions(vec![UiAction::OpenLibrary(LibrarySection::WatchLater)], &ctx);
+    app.apply_actions(
+        vec![UiAction::OpenLibrary(LibrarySection::WatchLater)],
+        &ctx,
+    );
     wait_collection_idle(&mut app);
     assert_eq!(app.lib.active_collection_id, Some(wl_id));
-    assert!(app.lib.collection_items.iter().any(|i| i.video_id == copy_id));
-    assert!(app.lib.collection_items.iter().any(|i| i.video_id == move_id));
+    assert!(
+        app.lib
+            .collection_items
+            .iter()
+            .any(|i| i.video_id == copy_id)
+    );
+    assert!(
+        app.lib
+            .collection_items
+            .iter()
+            .any(|i| i.video_id == move_id)
+    );
 
     // Search resets to offset 0 and filters rows accurately.
     app.apply_actions(vec![UiAction::OpenLibrary(LibrarySection::Favorites)], &ctx);
