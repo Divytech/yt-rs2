@@ -1644,13 +1644,13 @@ fn draw_local_col_menu(
             popup_rect = inner.response.rect;
         });
 
-    if !close_now && ctx.input(|i| i.pointer.any_pressed()) {
-        if let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
-            && !popup_rect.contains(pos)
-            && !menu.anchor.contains(pos)
-        {
-            close_now = true;
-        }
+    if !close_now
+        && ctx.input(|i| i.pointer.any_pressed())
+        && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+        && !popup_rect.contains(pos)
+        && !menu.anchor.contains(pos)
+    {
+        close_now = true;
     }
     if close_now {
         state.open_menu = None;
@@ -2363,6 +2363,7 @@ mod tests {
         texts
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn base_props<'a>(
         section: LibrarySection,
         cfg: &'a GlobalConfig,
@@ -2465,7 +2466,7 @@ mod tests {
         assert_eq!(design::COLLECTION_SEARCH_H, 38.0);
         assert_eq!(design::COLLECTION_SEARCH_RADIUS, 19.0);
         assert_eq!(design::COLLECTION_BTN_H, 36.0);
-        assert_eq!(design::COLLECTION_ICON_BTN, 32.0);
+        assert_eq!(wide.dots_size, 32.0);
         assert_eq!(design::COLLECTION_MENU_RADIUS, 11.0);
     }
 

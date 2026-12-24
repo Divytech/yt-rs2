@@ -135,25 +135,6 @@ pub fn library_page(
     }
 }
 
-fn confirmed(ui: &mut Ui, label: &str) -> bool {
-    ui.menu_button(label, |ui| {
-        ui.label("This cannot be undone.");
-        if ui
-            .button(egui::RichText::new(label).color(ui.visuals().error_fg_color))
-            .clicked()
-        {
-            ui.close();
-            return true;
-        }
-        if ui.button(tr!(library_cancel)).clicked() {
-            ui.close();
-        }
-        false
-    })
-    .inner
-    .unwrap_or(false)
-}
-
 fn draw_history_section(
     ui: &mut Ui,
     props: &LibraryPageProps<'_>,

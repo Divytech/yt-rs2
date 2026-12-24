@@ -1903,8 +1903,7 @@ impl YtApp {
                 .lib
                 .collection_items
                 .len()
-                .max(COLLECTION_PAGE_SIZE)
-                .min(1000);
+                .clamp(COLLECTION_PAGE_SIZE, 1000);
             self.lib.collection_reconcile_buf.clear();
             let query = self.lib.form.collection_search.clone();
             self.send_collection_query(collection_id, query, 0, false, true);
