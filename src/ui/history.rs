@@ -859,8 +859,8 @@ pub(super) fn draw_local_history_section(
                            form: &mut LibraryFormState,
                            state: &mut LocalHistoryUiState,
                            acts: &mut Vec<UiAction>| {
-            let (pill, _) = ui
-                .allocate_exact_size(vec2(w, design::SEARCH_INPUT_HEIGHT), Sense::hover());
+            let (pill, _) =
+                ui.allocate_exact_size(vec2(w, design::SEARCH_INPUT_HEIGHT), Sense::hover());
             let edit_id = ui.make_persistent_id("fp45d7a-history-search");
             let focused = ui.ctx().memory(|m| m.has_focus(edit_id));
             let p = ui.painter();
@@ -1039,9 +1039,7 @@ pub(super) fn draw_local_history_section(
                 let h = match item {
                     HistoryDisplayItem::Heading(_) if idx == 0 => 38.0,
                     HistoryDisplayItem::Heading(_) => 51.0,
-                    HistoryDisplayItem::Entry(_) => {
-                        metrics.min_row_h + design::HISTORY_ROW_GAP
-                    }
+                    HistoryDisplayItem::Entry(_) => metrics.min_row_h + design::HISTORY_ROW_GAP,
                 };
                 offsets.push(offsets[idx] + h);
             }
@@ -1071,8 +1069,7 @@ pub(super) fn draw_local_history_section(
                     match item {
                         HistoryDisplayItem::Heading(label) => {
                             let h = if idx == 0 { 38.0 } else { 51.0 };
-                            let (hr, _) =
-                                ui.allocate_exact_size(vec2(list_w, h), Sense::hover());
+                            let (hr, _) = ui.allocate_exact_size(vec2(list_w, h), Sense::hover());
                             if ui.is_rect_visible(hr) {
                                 let y = hr.bottom() - 9.0;
                                 ui.painter().text(
@@ -1086,8 +1083,7 @@ pub(super) fn draw_local_history_section(
                         }
                         HistoryDisplayItem::Entry(entry) => {
                             draw_local_history_row(
-                                ui, list_w, metrics, entry, thumbs, &pal, &mut state, now,
-                                acts,
+                                ui, list_w, metrics, entry, thumbs, &pal, &mut state, now, acts,
                             );
                             ui.allocate_exact_size(
                                 vec2(list_w, design::HISTORY_ROW_GAP),
@@ -1104,8 +1100,7 @@ pub(super) fn draw_local_history_section(
                 }
 
                 // Subtle infinite-scroll footer: loading spinner, failure note, or End of history.
-                let (fr, _) =
-                    ui.allocate_exact_size(vec2(list_w, footer_h), Sense::hover());
+                let (fr, _) = ui.allocate_exact_size(vec2(list_w, footer_h), Sense::hover());
                 if ui.is_rect_visible(fr) {
                     let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(fr).layout(
                         egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
@@ -1127,16 +1122,14 @@ pub(super) fn draw_local_history_section(
                                 .color(pal.muted),
                         );
                     } else if !props.history_has_next {
-                        fui.label(
-                            RichText::new("End of history").size(12.0).color(pal.muted),
-                        );
+                        fui.label(RichText::new("End of history").size(12.0).color(pal.muted));
                     }
                 }
             });
 
             // Automatic infinite scroll when within 420 logical px of the bottom.
-            let remaining = out.content_size.y
-                - (out.state.clamped_offset().y + out.inner_rect.height());
+            let remaining =
+                out.content_size.y - (out.state.clamped_offset().y + out.inner_rect.height());
             let auto_key = (form.history_query.clone(), props.history_next_offset);
             if remaining <= design::HISTORY_AUTO_LOAD_PX
                 && props.history_has_next
@@ -1944,19 +1937,14 @@ pub(super) fn draw_account_history_page(
             let total_h = cards.len() as f32 * stride;
             let first = ((viewport.min.y - 40.0).max(0.0) / stride).floor() as usize;
             let first = first.min(cards.len());
-            let end = (((viewport.max.y + 40.0).max(0.0) / stride).ceil() as usize)
-                .min(cards.len());
+            let end =
+                (((viewport.max.y + 40.0).max(0.0) / stride).ceil() as usize).min(cards.len());
             if first > 0 {
                 ui.allocate_exact_size(vec2(list_w, first as f32 * stride), Sense::hover());
             }
             for card in &cards[first..end] {
-                draw_account_history_row(
-                    ui, list_w, metrics, card, card_ctx, thumbs, &pal, acts,
-                );
-                ui.allocate_exact_size(
-                    vec2(list_w, design::HISTORY_ROW_GAP),
-                    Sense::hover(),
-                );
+                draw_account_history_row(ui, list_w, metrics, card, card_ctx, thumbs, &pal, acts);
+                ui.allocate_exact_size(vec2(list_w, design::HISTORY_ROW_GAP), Sense::hover());
             }
             if end < cards.len() {
                 let rem = (total_h - end as f32 * stride).max(0.0);
