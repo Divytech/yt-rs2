@@ -2939,8 +2939,26 @@ mod tests {
             "refresh must stay disabled in private mode"
         );
 
-        // Channel filter click dispatches FilterSubChannel.
-        let alpha_pos = find_label_center(&out, "Alpha").expect("Alpha channel row");
+        // Channel filter click in left panel dispatches FilterSubChannel.
+        let alpha_pos = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|u| {
+                u.nodes.iter().find_map(|(_, n)| {
+                    if n.label() != Some("Alpha") {
+                        return None;
+                    }
+                    let b = n.bounds()?;
+                    (b.x0 < 320.0).then(|| {
+                        pos2(
+                            (b.x0 as f32 + b.x1 as f32) * 0.5,
+                            (b.y0 as f32 + b.y1 as f32) * 0.5,
+                        )
+                    })
+                })
+            })
+            .expect("Alpha channel row in left panel");
         click_at(&ctx, size, alpha_pos, |ui| {
             draw_local_subscriptions_section(
                 ui,
