@@ -1463,6 +1463,9 @@ fn draw_local_col_row(
     let play_label = format!("Play {title_str}");
     thumb_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &play_label));
     text_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title_str));
+    let right_clicked = thumb_resp.secondary_clicked()
+        || text_resp.secondary_clicked()
+        || row_resp.secondary_clicked();
     if thumb_resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
@@ -1487,9 +1490,6 @@ fn draw_local_col_row(
         menu_open,
         pal,
     );
-    let right_clicked = thumb_resp.secondary_clicked()
-        || text_resp.secondary_clicked()
-        || row_resp.secondary_clicked();
     if dots_resp.clicked() || right_clicked {
         if menu_open && !right_clicked {
             state.open_menu = None;
@@ -1518,7 +1518,7 @@ fn draw_local_col_menu(
     let Some(menu) = state.open_menu.clone() else {
         return;
     };
-    let reduced = design::motion(ctx).reduced;
+    let reduced = ctx.global_style().animation_time == 0.0;
     let enter_t = if reduced {
         1.0
     } else {
@@ -1527,7 +1527,7 @@ fn draw_local_col_menu(
     if enter_t < 1.0 {
         ctx.request_repaint();
     }
-    let screen = ctx.available_rect();
+    let screen = ctx.content_rect();
     let menu_w = design::COLLECTION_MENU_W.min((screen.width() - 16.0).max(160.0));
     let est_h = 228.0;
     let x = (menu.anchor.right() - menu_w).clamp(
@@ -1736,7 +1736,7 @@ fn draw_transfer_dialog(
         dlg.selected_dst = targets.first().map(|c| c.id);
     }
     let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
-    let dlg_w = design::COLLECTION_DIALOG_W.min((ctx.available_rect().width() - 24.0).max(240.0));
+    let dlg_w = design::COLLECTION_DIALOG_W.min((ctx.content_rect().width() - 24.0).max(240.0));
     egui::Window::new("fp45d7c-transfer-dialog")
         .title_bar(false)
         .collapsible(false)
@@ -2306,6 +2306,9 @@ fn draw_account_wl_row(
     thumb_resp
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, &open_label));
     text_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, &card.title));
+    let right_clicked = thumb_resp.secondary_clicked()
+        || text_resp.secondary_clicked()
+        || row_resp.secondary_clicked();
     if clickable
         && (thumb_resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2330,10 +2333,7 @@ fn draw_account_wl_row(
         );
         if dots_resp.clicked() {
             open_card_menu(ui.ctx(), card, dots_resp.rect, None, ACCOUNT_WL_MENU_SRC);
-        } else if thumb_resp.secondary_clicked()
-            || text_resp.secondary_clicked()
-            || row_resp.secondary_clicked()
-        {
+        } else if right_clicked {
             let ptr = ui.input(|i| i.pointer.interact_pos());
             open_card_menu(ui.ctx(), card, dots_resp.rect, ptr, ACCOUNT_WL_MENU_SRC);
         }
@@ -2349,8 +2349,9 @@ mod tests {
     use eframe::egui::{self, RawInput, Rect, pos2, vec2};
 
     use super::*;
+    use crate::platform::PortableStatus;
     use crate::platform::events::PlatformCapabilities;
-    use crate::storage::{AutoplayPolicy, GlobalConfig, PortableStatus, StorageStats};
+    use crate::storage::{AutoplayPolicy, GlobalConfig, StorageStats};
 
     fn collect_texts(out: &egui::FullOutput) -> Vec<String> {
         let mut texts = Vec::new();
@@ -2389,7 +2390,7 @@ mod tests {
             ryd_enabled: false,
             dearrow_enabled: false,
             persist_queue: true,
-            autoplay_policy: AutoplayPolicy::AutoplayRelated,
+            autoplay_policy: AutoplayPolicy::default(),
             hide_shorts: false,
             hide_watched: false,
             hide_upcoming: false,
@@ -2483,6 +2484,7 @@ mod tests {
             name: "Favorites".into(),
             item_count: 120,
             updated_at: 100,
+            cover_thumb_url: String::new(),
         }];
         let items = vec![
             CollectionItem {
@@ -2520,7 +2522,8 @@ mod tests {
             true,
         );
         let mut form = LibraryFormState::default();
-        let mut thumbs = ThumbCache::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
         let mut acts = Vec::new();
         let mut out = ctx.run_ui(
             RawInput {
@@ -2566,7 +2569,8 @@ mod tests {
             watched_ids: &watched,
             ..Default::default()
         };
-        let mut thumbs = ThumbCache::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
         let mut acts = Vec::new();
         let mut scroll_y = 0.0;
 

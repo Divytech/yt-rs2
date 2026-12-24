@@ -6020,6 +6020,7 @@ fn wait_collection_idle(app: &mut YtApp) {
 fn fp45d7c_local_collection_infinite_scroll_reconciles_reorders_and_transfers() {
     use crate::storage::models::CollectionMove;
     use crate::storage::{COLLECTION_PAGE_SIZE, CollectionKind, StoragePaths, schema};
+    use crate::ui::LibrarySection;
 
     let dir = TestStorageDir::new("fp45d7c-collections");
     let paths = StoragePaths::for_root(&dir.0);
@@ -6254,6 +6255,7 @@ fn fp45d7c_local_collection_infinite_scroll_reconciles_reorders_and_transfers() 
 #[test]
 fn fp45d7c_play_and_queue_collection_use_complete_collection_when_filtered() {
     use crate::storage::{StoragePaths, schema};
+    use crate::ui::LibrarySection;
 
     let dir = TestStorageDir::new("fp45d7c-play-queue");
     let paths = StoragePaths::for_root(&dir.0);
@@ -6349,6 +6351,7 @@ fn fp45d7c_play_and_queue_collection_use_complete_collection_when_filtered() {
 
 #[test]
 fn fp45d7c_collection_error_stops_retry_and_account_wl_stays_isolated() {
+    use crate::ui::LibrarySection;
     let ctx = egui::Context::default();
     let mut app = YtApp::new_headless();
     app.navigate(Route::Library(LibrarySection::WatchLater), &ctx);
