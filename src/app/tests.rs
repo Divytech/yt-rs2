@@ -128,6 +128,7 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
             title: "Rust in 100 Seconds".into(),
             author: "Fireship".into(),
             is_live: false,
+            is_active_live: false,
             videos: vec![MediaFormat {
                 itag: 401,
                 is_video: true,
@@ -482,6 +483,7 @@ fn mock_watch(video_id: &str, title: &str) -> WatchLoad {
             title: title.to_owned(),
             author: "Channel".into(),
             is_live: false,
+            is_active_live: false,
             videos: Vec::new(),
             audios: Vec::new(),
             hls_manifest_url: None,
@@ -5363,4 +5365,275 @@ fn stats_phase_reconciles_from_paused_when_mpv_reports_unpaused_without_signals(
     app.handle_mpv_signals(&[]);
     assert_eq!(app.playback.phase, PlaybackPhase::Playing);
     assert_eq!(app.status.phase, PlaybackPhase::Playing);
+}
+
+#[cfg(test)]
+mod win_fp4_live_tests {
+    use eframe::egui::{self, Pos2, RawInput, Rect, Vec2};
+
+    use crate::api::{DynamicRange, MediaFormat, PlayerStreams, VISIONOS_UA, VideoCard, WatchLoad};
+    use crate::backend::BgMessage;
+    use crate::mpv::state::{BufferedRange, PlaybackPhase};
+    use crate::mpv::{MpvSignal, PendingRestore};
+    use crate::ui::UiAction;
+
+    use super::super::state::{Route, YtApp, live_window_seek};
+    use super::mock_watch;
+
+    const VID: &str = "LIVE00000001";
+    const HLS: &str = "https://example.invalid/live/master.m3u8";
+
+    fn mock_live_streams(video_id: &str, is_active_live: bool) -> PlayerStreams {
+        PlayerStreams {
+            video_id: video_id.to_owned(),
+            title: "Live Broadcast".into(),
+            author: "Channel".into(),
+            is_live: true,
+            is_active_live,
+            videos: vec![MediaFormat {
+                itag: 299,
+                is_video: true,
+                codec: "avc1".into(),
+                width: 1920,
+                height: 1080,
+                fps: 60,
+                bitrate: 4_500_000,
+                content_length: Some(30_000_000),
+                dynamic_range: DynamicRange::Sdr,
+                bit_depth: 8,
+                audio_lang: None,
+                audio_label: None,
+                is_default_audio: false,
+                url: "https://example.invalid/299".into(),
+            }],
+            audios: Vec::new(),
+            hls_manifest_url: Some(HLS.into()),
+            captions: Vec::new(),
+            translation_languages: Vec::new(),
+            playback_ua: VISIONOS_UA.to_owned(),
+        }
+    }
+
+    /// Headless live-broadcast playback: watch loaded (active live with an HLS manifest and
+    /// a decoy progressive snapshot), live classification recorded through the real
+    /// `load_stream_quality` path, stream loaded, phase Playing.
+    fn live_app_playing(related: bool) -> (YtApp, egui::Context, RawInput) {
+        let ctx = egui::Context::default();
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1240.0, 1200.0))),
+            ..Default::default()
+        };
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Watch(VID.into()), &ctx);
+        let mut load = WatchLoad {
+            streams: mock_live_streams(VID, true),
+            details: mock_watch(VID, "Live Broadcast").details,
+        };
+        if related {
+            load.details.related.push(VideoCard {
+                id: "NEXTVIDEO01".into(),
+                title: "Next Up".into(),
+                channel: "Channel".into(),
+                ..Default::default()
+            });
+            app.apply_actions(vec![UiAction::ToggleAutoplay], &ctx);
+        }
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            res: Ok(Box::new(load)),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            app.playback.live_stream,
+            "load classified the stream as active live"
+        );
+
+        app.playback.begin_load(
+            HLS.into(),
+            3,
+            PendingRestore {
+                seek_pos: None,
+                paused: false,
+            },
+            false,
+            false,
+        );
+        app.handle_mpv_signals(&[
+            MpvSignal::StartFile {
+                playlist_entry_id: 3,
+                path: HLS.into(),
+            },
+            MpvSignal::FileLoaded { path: HLS.into() },
+            MpvSignal::PlaybackRestart,
+        ]);
+        assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+        (app, ctx, raw)
+    }
+
+    fn fire_live_eof(app: &mut YtApp) {
+        app.status.eof_reached = true;
+        app.handle_mpv_signals(&[MpvSignal::EofReached(true)]);
+        app.status.eof_reached = false;
+    }
+
+    fn recover_with(app: &mut YtApp, ctx: &egui::Context, streams: PlayerStreams) {
+        // Mimic the runner consuming the due recovery and dispatching the fresh resolve.
+        app.playback.recovery_due = None;
+        app.playback.recovery_in_flight = true;
+        app.backend.send_test(BgMessage::RecoveredStreams {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            res: Ok(Box::new(streams)),
+        });
+        app.drain_messages(ctx);
+    }
+
+    #[test]
+    fn live_eof_schedules_recovery_not_autoplay_or_ended() {
+        // WIN-FP4-LIVE-001 Windows symptom (autoplay on): EOF at the live edge of an
+        // active broadcast was classified as EndedEof, so autoplay advanced to the next
+        // video and kept switching. The same stream must be recovered instead.
+        let (mut app, _ctx, _raw) = live_app_playing(true);
+        fire_live_eof(&mut app);
+
+        assert_eq!(app.playback.phase, PlaybackPhase::Recovering);
+        assert!(
+            app.playback.recovery_due.is_some(),
+            "bounded live recovery scheduled"
+        );
+        assert!(
+            app.playback.recovery_pos.is_none(),
+            "no stale position is recorded for a live recovery"
+        );
+        assert_eq!(
+            app.pending_autoplay, None,
+            "temporary live EOF never autoplays"
+        );
+        assert!(app.error.is_none());
+        assert_ne!(app.playback.phase, PlaybackPhase::Ended);
+
+        // A duplicate EOF signal for the same interruption (EndFile after EofReached for
+        // one latch) must not burn a second recovery attempt.
+        let attempts = app.playback.recovery_attempts;
+        app.status.eof_reached = true;
+        app.handle_mpv_signals(&[MpvSignal::EofReached(true)]);
+        app.status.eof_reached = false;
+        assert_eq!(app.playback.recovery_attempts, attempts);
+        assert_eq!(app.playback.phase, PlaybackPhase::Recovering);
+    }
+
+    #[test]
+    fn live_recovery_resolves_fresh_streams_and_stays_live() {
+        // WIN-FP4-LIVE-001 Windows symptom (autoplay off): EOF latched Ended and Play
+        // could not resume. The recovery resolves fresh stream information and reloads the
+        // same broadcast (still active) instead of ending.
+        let (mut app, ctx, _raw) = live_app_playing(false);
+        fire_live_eof(&mut app);
+
+        let mut fresh = mock_live_streams(VID, true);
+        fresh.hls_manifest_url = Some("https://example.invalid/live/fresh.m3u8".into());
+        recover_with(&mut app, &ctx, fresh);
+
+        assert_eq!(app.playback.phase, PlaybackPhase::Recovering);
+        assert!(
+            app.watch
+                .as_ref()
+                .and_then(|w| w.streams.hls_manifest_url.as_deref())
+                == Some("https://example.invalid/live/fresh.m3u8"),
+            "fresh live stream information replaced the expired resolve"
+        );
+        assert!(app.playback.live_stream);
+        assert!(app.error.is_none());
+        assert_eq!(app.pending_autoplay, None);
+    }
+
+    #[test]
+    fn live_broadcast_ended_confirms_completion_and_autoplays() {
+        // WIN-FP4-LIVE-001: distinguishing confirmed completion from temporary EOF — when
+        // the fresh resolution reports the broadcast has ended, the earlier EOF is a
+        // confirmed completion and the normal VOD completion flow (autoplay included) runs.
+        let (mut app, ctx, _raw) = live_app_playing(true);
+        fire_live_eof(&mut app);
+        assert_eq!(
+            app.pending_autoplay, None,
+            "not before the fresh resolve says so"
+        );
+
+        // Archive resolve: isLiveContent fallback keeps is_live, but the broadcast is over.
+        recover_with(&mut app, &ctx, mock_live_streams(VID, false));
+
+        assert_eq!(app.playback.phase, PlaybackPhase::Ended);
+        assert_eq!(
+            app.pending_autoplay.as_deref(),
+            Some("NEXTVIDEO01"),
+            "confirmed completion runs the normal autoplay flow"
+        );
+    }
+
+    #[test]
+    fn live_recovery_exhaustion_shows_honest_error_and_allows_retry_route() {
+        // WIN-FP4-LIVE-001: bounded retries. A broadcast that keeps hitting EOF without
+        // recovering exhausts the quick-retry budget and surfaces an honest error (with
+        // the watch-page Retry action available) instead of silently switching videos.
+        let (mut app, ctx, _raw) = live_app_playing(false);
+        for _ in 0..3 {
+            fire_live_eof(&mut app);
+            assert_ne!(app.playback.phase, PlaybackPhase::Error);
+            recover_with(&mut app, &ctx, mock_live_streams(VID, true));
+        }
+        // 4th interruption inside the quick window exceeds MAX_RECOVERIES (3).
+        fire_live_eof(&mut app);
+        assert_eq!(app.playback.phase, PlaybackPhase::Error);
+        let msg = app
+            .error
+            .as_ref()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            msg.contains("live stream recovery exhausted"),
+            "honest exhaustion error, got: {msg}"
+        );
+        assert_eq!(app.pending_autoplay, None);
+        // The retry path remains available for the errored route.
+        assert!(app.current_route().watch_id().is_some());
+    }
+
+    #[test]
+    fn live_window_seek_policy_keeps_only_in_window_positions() {
+        // WIN-FP4-LIVE-001: a live reload must never restore a stale position outside the
+        // available live window.
+        let ranges = [BufferedRange {
+            start: 120.0,
+            end: 180.0,
+        }];
+        assert_eq!(
+            live_window_seek(Some(150.0), &ranges, true),
+            None,
+            "recovery always reopens at the live edge"
+        );
+        assert_eq!(
+            live_window_seek(Some(150.0), &ranges, false),
+            Some(150.0),
+            "a quality switch keeps a position inside the buffered window"
+        );
+        assert_eq!(
+            live_window_seek(Some(90.0), &ranges, false),
+            None,
+            "a stale position behind the window is dropped"
+        );
+        assert_eq!(
+            live_window_seek(Some(200.0), &ranges, false),
+            None,
+            "a position beyond the live edge is dropped"
+        );
+        assert_eq!(
+            live_window_seek(Some(90.0), &[], false),
+            None,
+            "no known window -> live edge"
+        );
+        assert_eq!(live_window_seek(None, &ranges, false), None);
+    }
 }

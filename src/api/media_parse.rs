@@ -343,6 +343,9 @@ pub fn parse_player(video_id: &str, resp: &Value) -> Result<PlayerStreams, Strin
             .as_bool()
             .or_else(|| resp["videoDetails"]["isLiveContent"].as_bool())
             .unwrap_or(false),
+        // WIN-FP4-LIVE-001: no `isLiveContent` fallback here — the archive VOD of a finished
+        // broadcast is a normal finite video and must complete on EOF like any VOD.
+        is_active_live: resp["videoDetails"]["isLive"].as_bool().unwrap_or(false),
         videos,
         audios,
         hls_manifest_url,
@@ -443,6 +446,7 @@ pub fn parse_yt_dlp_json(
         title: json["title"].as_str().unwrap_or("(untitled)").to_owned(),
         author: json["uploader"].as_str().unwrap_or("(unknown)").to_owned(),
         is_live: json["is_live"].as_bool().unwrap_or(false),
+        is_active_live: json["is_live"].as_bool().unwrap_or(false),
         videos,
         audios,
         hls_manifest_url,
@@ -486,6 +490,47 @@ mod tests {
         assert_eq!(pick_video(&parsed, 1080).unwrap().itag, 399);
         assert_eq!(pick_audio(&parsed).unwrap().itag, 251);
         assert!(parsed.hls_manifest_url.is_some());
+    }
+
+    #[test]
+    fn parse_player_distinguishes_active_live_from_past_live_archive() {
+        // WIN-FP4-LIVE-001: only `videoDetails.isLive` marks an *active* broadcast.
+        // `isLiveContent` stays true forever on the archive VOD of a finished stream
+        // (legacy `is_live` fallback keeps that meaning) — a past-live VOD must complete
+        // on EOF like any normal video, so `is_active_live` must NOT inherit the fallback.
+        let base_formats = json!([
+            {"itag": 137, "mimeType": "video/mp4; codecs=\"avc1.640028\"", "width": 1920, "height": 1080, "fps": 60, "bitrate": 3_500_000, "url": "https://example.invalid/137"},
+            {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128_000, "url": "https://example.invalid/140"}
+        ]);
+        let active = parse_player(
+            "vid12345678",
+            &json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"title": "Now", "author": "A", "isLive": true, "isLiveContent": true},
+                "streamingData": {"adaptiveFormats": base_formats}
+            }),
+        )
+        .unwrap();
+        assert!(active.is_live);
+        assert!(active.is_active_live);
+
+        let archive = parse_player(
+            "vid12345678",
+            &json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"title": "Was Live", "author": "A", "isLiveContent": true},
+                "streamingData": {"adaptiveFormats": base_formats}
+            }),
+        )
+        .unwrap();
+        assert!(
+            archive.is_live,
+            "legacy is_live keeps the isLiveContent fallback"
+        );
+        assert!(
+            !archive.is_active_live,
+            "a finished broadcast is a finite VOD"
+        );
     }
 
     #[test]

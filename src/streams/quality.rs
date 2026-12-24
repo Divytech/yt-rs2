@@ -39,6 +39,16 @@ pub enum HwProfile {
     SoftwareOnly,
 }
 
+/// WIN-FP4-LIVE-001: an active live broadcast must play its live HLS manifest. Every
+/// progressive adaptive URL YouTube returns for an ongoing broadcast is a finite
+/// resolve-time snapshot of the DVR window — mpv reaches the snapshot's end seconds
+/// after load and fires `eof-reached`, which the app then misclassified as completion.
+/// The manifest's playlist keeps advancing with the broadcast, so while `is_active_live`
+/// holds and a manifest exists, it is the correct format for every quality mode.
+pub fn live_uses_hls(streams: &PlayerStreams) -> bool {
+    streams.is_active_live && streams.hls_manifest_url.is_some()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioTrackChoice {
     pub lang: String,
@@ -348,12 +358,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn live_uses_hls_requires_active_broadcast_and_manifest() {
+        // WIN-FP4-LIVE-001: an active broadcast with a manifest must use live HLS
+        // (progressive URLs are finite resolve-time snapshots of the DVR window).
+        let mut s = sample_streams();
+        s.is_active_live = true;
+        assert!(s.hls_manifest_url.is_some());
+        assert!(live_uses_hls(&s));
+
+        // Past-live archive VOD (is_live via the isLiveContent fallback, but no active
+        // broadcast): normal VOD semantics — progressive formats remain correct.
+        s.is_active_live = false;
+        s.is_live = true;
+        assert!(!live_uses_hls(&s));
+
+        // Active broadcast without a manifest: nothing to prefer; the progressive
+        // fallback and live-aware recovery still apply.
+        s.is_live = false;
+        s.is_active_live = true;
+        s.hls_manifest_url = None;
+        assert!(!live_uses_hls(&s));
+
+        // Ordinary VOD: unchanged.
+        s.is_active_live = false;
+        assert!(!live_uses_hls(&s));
+    }
+
     fn sample_streams() -> PlayerStreams {
         PlayerStreams {
             video_id: "vid12345678".into(),
             title: "Sample".into(),
             author: "Auth".into(),
             is_live: false,
+            is_active_live: false,
             videos: vec![
                 vfmt(701, "av01", 2160, 60, 22_000_000, DynamicRange::Hdr10),
                 vfmt(313, "vp9", 2160, 30, 15_000_000, DynamicRange::Sdr),

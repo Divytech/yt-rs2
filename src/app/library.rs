@@ -765,6 +765,7 @@ impl YtApp {
                 title: details.title.clone(),
                 author: details.channel.clone(),
                 is_live: false,
+                is_active_live: false,
                 videos: Vec::new(),
                 audios: Vec::new(),
                 hls_manifest_url: None,

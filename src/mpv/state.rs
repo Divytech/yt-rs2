@@ -221,6 +221,11 @@ pub enum TransitionOutcome {
     None,
     ApplyRestore,
     EndedEof,
+    /// WIN-FP4-LIVE-001: EOF was observed while the loaded stream is an *active live*
+    /// broadcast. Live EOF is a temporary interruption (live-edge stall, HLS playlist gap,
+    /// brief network drop) until fresh stream information proves the broadcast ended, so the
+    /// supervisor must recover the same stream instead of completing (autoplay/Ended).
+    LiveEof,
     RecoverableError(String),
     FatalError(String),
 }
@@ -234,6 +239,12 @@ pub struct PlaybackState {
     pub active_entry_id: Option<i64>,
     pub file_loaded: bool,
     pub stream_epoch: u64,
+    /// WIN-FP4-LIVE-001: the loaded stream is an active live broadcast (set by the app from
+    /// `PlayerStreams.is_active_live` on every load). While set, EOF signals are reported as
+    /// [`TransitionOutcome::LiveEof`] instead of completion — the caller runs bounded
+    /// same-stream recovery with fresh information and decides completion from the fresh
+    /// `is_active_live`, never from the EOF alone.
+    pub live_stream: bool,
     pub user_paused: bool,
     pub switching_quality: bool,
     pub recovering: bool,
@@ -484,6 +495,7 @@ impl PlaybackState {
         self.expected_uri = None;
         self.active_entry_id = None;
         self.file_loaded = false;
+        self.live_stream = false;
         self.user_paused = false;
         self.switching_quality = false;
         self.clear_recovery();
@@ -496,6 +508,7 @@ impl PlaybackState {
         self.expected_uri = None;
         self.active_entry_id = None;
         self.file_loaded = false;
+        self.live_stream = false;
         self.user_paused = false;
         self.switching_quality = false;
         self.clear_recovery();
@@ -627,6 +640,7 @@ impl PlaybackState {
         self.expected_uri = None;
         self.active_entry_id = None;
         self.file_loaded = false;
+        self.live_stream = false;
         self.switching_quality = false;
         self.clear_recovery();
         self.restore = None;
@@ -709,6 +723,14 @@ impl PlaybackState {
                 if !reached || self.active_entry_id.is_none() || !self.file_loaded {
                     return TransitionOutcome::None;
                 }
+                // WIN-FP4-LIVE-001: an active live broadcast never completes on its own EOF —
+                // the demuxer reached the resolve-time/live edge, which is a temporary
+                // interruption until fresh stream information proves the broadcast ended.
+                // This is not an event suppression: the signal is fully consumed and
+                // reported as `LiveEof` so the supervisor runs bounded same-stream recovery.
+                if self.live_stream {
+                    return TransitionOutcome::LiveEof;
+                }
                 self.settle_eof_satisfied_seek(st);
                 let premature = self.has_unsettled_seek()
                     || (st.duration > 5.0 && st.time_pos < st.duration - 5.0);
@@ -738,6 +760,12 @@ impl PlaybackState {
                         TransitionOutcome::None
                     }
                     EndReason::Eof => {
+                        // WIN-FP4-LIVE-001: same live rule as `EofReached` — an unloaded live
+                        // file (demuxer gave up, keep-open off, or the file ended while the
+                        // next load is pending) is an interruption, not a completion.
+                        if self.live_stream {
+                            return TransitionOutcome::LiveEof;
+                        }
                         self.settle_eof_satisfied_seek(st);
                         if self.has_unsettled_seek()
                             || (st.duration > 5.0 && st.time_pos < st.duration - 5.0)
@@ -1542,5 +1570,120 @@ mod tests {
             634.57,
             Some(&tail_far)
         ));
+    }
+}
+
+#[cfg(test)]
+mod win_fp4_live_tests {
+    use super::*;
+
+    fn live_loaded(dur: f64, pos: f64) -> (PlaybackState, PlaybackStatus) {
+        let mut sm = PlaybackState::default();
+        sm.begin_load(
+            "https://manifest.googlevideo.com/hls.m3u8".into(),
+            7,
+            PendingRestore {
+                seek_pos: None,
+                paused: false,
+            },
+            false,
+            false,
+        );
+        sm.live_stream = true;
+        let st = PlaybackStatus {
+            duration: dur,
+            time_pos: pos,
+            eof_reached: true,
+            ..PlaybackStatus::default()
+        };
+        sm.on_signal(
+            &MpvSignal::StartFile {
+                playlist_entry_id: 7,
+                path: "https://manifest.googlevideo.com/hls.m3u8".into(),
+            },
+            &st,
+        );
+        sm.on_signal(
+            &MpvSignal::FileLoaded {
+                path: "https://manifest.googlevideo.com/hls.m3u8".into(),
+            },
+            &st,
+        );
+        (sm, st)
+    }
+
+    #[test]
+    fn live_eof_is_interruption_not_completion() {
+        // WIN-FP4-LIVE-001: a live stream reports no usable duration (or a tiny DVR
+        // window), which slipped past the VOD premature-EOF heuristic and classified a
+        // mid-broadcast interruption as EndedEof -> autoplay advanced / Ended latch.
+        let (mut sm, st) = live_loaded(0.0, 12.0);
+        assert_eq!(
+            sm.on_signal(&MpvSignal::EofReached(true), &st),
+            TransitionOutcome::LiveEof
+        );
+        assert_ne!(sm.phase, PlaybackPhase::Ended);
+        assert_eq!(
+            sm.recovery_attempts, 0,
+            "classification only; recovery is the app's"
+        );
+    }
+
+    #[test]
+    fn live_eof_near_reported_window_end_still_interrupts() {
+        // Even a live-edge position near the reported window end (the old VOD exemption
+        // zone: time_pos >= duration - 5.0) is an interruption while the broadcast is
+        // active — the demuxer simply ran out of currently available segments.
+        let (mut sm, st) = live_loaded(600.0, 598.5);
+        assert_eq!(
+            sm.on_signal(&MpvSignal::EofReached(true), &st),
+            TransitionOutcome::LiveEof
+        );
+    }
+
+    #[test]
+    fn live_end_file_eof_is_interruption() {
+        // Same rule when the file is unloaded (demuxer gave up) instead of parked by
+        // keep-open: EndFile(Eof) on an active live broadcast is not a completion.
+        let (mut sm, st) = live_loaded(30.0, 30.0);
+        assert_eq!(
+            sm.on_signal(
+                &MpvSignal::EndFile {
+                    playlist_entry_id: 7,
+                    reason: EndReason::Eof,
+                    error_code: 0,
+                    error_text: String::new(),
+                },
+                &st
+            ),
+            TransitionOutcome::LiveEof
+        );
+        assert_ne!(sm.phase, PlaybackPhase::Ended);
+    }
+
+    #[test]
+    fn vod_eof_near_end_still_completes() {
+        // Regression guard: the identical status on a non-live stream must keep the
+        // normal VOD completion semantics (no duration / near-end position).
+        let (mut sm, st) = live_loaded(0.0, 12.0);
+        sm.live_stream = false;
+        assert_eq!(
+            sm.on_signal(&MpvSignal::EofReached(true), &st),
+            TransitionOutcome::EndedEof
+        );
+        assert_eq!(sm.phase, PlaybackPhase::Ended);
+    }
+
+    #[test]
+    fn live_flag_resets_on_resolving_stop_and_error() {
+        let (mut sm, _) = live_loaded(0.0, 0.0);
+        sm.begin_resolving();
+        assert!(!sm.live_stream);
+        let (mut sm2, _) = live_loaded(0.0, 0.0);
+        sm2.mark_stop();
+        assert!(!sm2.live_stream);
+        let (mut sm3, _) = live_loaded(0.0, 0.0);
+        sm3.mark_error();
+        assert!(!sm3.live_stream);
     }
 }

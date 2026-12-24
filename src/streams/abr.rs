@@ -290,6 +290,7 @@ mod tests {
             audios: Vec::new(),
             hls_manifest_url: None,
             is_live: false,
+            is_active_live: false,
             playback_ua: "ua".to_owned(),
             captions: Vec::new(),
             translation_languages: Vec::new(),

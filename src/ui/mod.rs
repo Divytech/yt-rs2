@@ -1632,4 +1632,349 @@ mod tests {
         assert!((watch_stage_height(1000.0, 700.0, 1920, 1080) - 562.5).abs() < 0.01);
         assert!((watch_stage_height(811.0, 520.0, 2560, 1080) - 342.14).abs() < 0.01);
     }
+
+    #[test]
+    fn watch_overlay_alpha_and_scrim_do_not_oscillate_on_hover() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let http = reqwest::Client::new();
+        let mut thumbs = crate::thumbs::ThumbCache::new(rt.handle().clone(), http);
+        let card_ctx = super::CardViewCtx {
+            playlists: &[],
+            watched_ids: &std::collections::HashSet::new(),
+            signed_in: false,
+            remote_playlist_id: None,
+        };
+
+        for (fullscreen, paused) in [(false, true), (false, false), (true, true), (true, false)] {
+            let ctx = egui::Context::default();
+            super::install_design(&ctx, crate::storage::global::Scheme::Dark, false);
+            let status = PlaybackStatus {
+                width: 1920,
+                height: 1080,
+                fps: 60.0,
+                duration: 180.0,
+                time_pos: 30.0,
+                paused,
+                seekable: true,
+                phase: if paused {
+                    crate::mpv::state::PlaybackPhase::Paused
+                } else {
+                    crate::mpv::state::PlaybackPhase::Playing
+                },
+                ..Default::default()
+            };
+            let mut video_size_px = [0, 0];
+            let mut comment_heights = Vec::new();
+            let mut show_full_desc = false;
+            let mut acts = Vec::new();
+            let props = super::WatchPageProps {
+                tex_id: Some(egui::TextureId::User(1)),
+                fx: None,
+                active_video_id: Some("aqz-KE-bpKQ"),
+                watch: None,
+                loading_watch: false,
+                loading_related: false,
+                can_undo_sponsor: false,
+                library_flags: crate::storage::VideoLibraryFlags::default(),
+                playlists: &[],
+                watched_ids: &std::collections::HashSet::new(),
+                signed_in: false,
+                account_liked: None,
+                offline_notice: None,
+                queue_pos: None,
+                queue_len: 0,
+                comments: &[],
+                expanded_comments: &std::collections::HashSet::new(),
+                replies: None,
+                loading_comments: false,
+                has_more_comments: false,
+                caption_cues: &[],
+                caption_track: None,
+                caption_tlang: None,
+                sub_font_scale: 1.0,
+                sub_bottom_margin: 20.0,
+                sub_bg_alpha: 205,
+                sponsor_skip: false,
+                sponsor_segments: &[],
+                sb_categories: "",
+                sb_channel_excluded: false,
+                sponsor_note: None,
+                ryd_enabled: false,
+                ryd_votes: None,
+                dearrow_enabled: false,
+                dearrow_info: None,
+                dearrow_show_original: false,
+                live_chat_open: false,
+                live_chat_messages: &[],
+                has_live_chat: false,
+                quality: QualityMode::Auto,
+                audio_lang: None,
+                status: &status,
+                render_fps: 0.0,
+                ui_fps: 60.0,
+                cpu_gl_ms: 0.0,
+                gpu_gl_ms: None,
+                stream_summary: "",
+                video_bitrate: 0,
+                audio_bitrate: 0,
+                dynamic_range: crate::api::DynamicRange::Sdr,
+                bit_depth: 8,
+                volume: 100.0,
+                speed: 1.0,
+                loudnorm: false,
+                autoplay_policy: crate::storage::AutoplayPolicy::QueueOrPlaylist,
+                repeat_mode: crate::storage::RepeatMode::Off,
+                tone_mapping: ToneMapping::Hable,
+                safe_mode: false,
+                interpolation: false,
+                audio_devices: &[],
+                selected_audio_device: "auto",
+                show_stats: false,
+                buffer_profile: BufferProfile::Balanced,
+                power_mode: PowerMode::Balanced,
+                video_variants: &[],
+                audio_tracks: &[],
+                net: &crate::streams::net::NetTelemetry::default(),
+                abr_note: None,
+                recovery_attempts: 0,
+                status_note: None,
+                pip_open: false,
+                audio_only: false,
+                always_on_top: false,
+                scroll_wheel_volume: true,
+            };
+
+            let mut expected_scrim = None;
+            for frame in 0..16 {
+                let p = if frame < 3 {
+                    pos2(300.0, 220.0)
+                } else {
+                    pos2(300.0 + (frame as f32) * 5.0, 220.0)
+                };
+                let raw = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+                    time: Some(frame as f64 * (1.0 / 60.0)),
+                    predicted_dt: 1.0 / 60.0,
+                    events: vec![Event::PointerMoved(p)],
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    if fullscreen {
+                        super::fullscreen_watch_page(
+                            ui,
+                            &props,
+                            &mut video_size_px,
+                            &mut thumbs,
+                            &mut acts,
+                        );
+                    } else {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            super::watch_page(
+                                ui,
+                                &props,
+                                &[],
+                                &card_ctx,
+                                &mut show_full_desc,
+                                &mut comment_heights,
+                                &mut video_size_px,
+                                &mut thumbs,
+                                &mut acts,
+                            );
+                        });
+                    }
+                });
+                let alpha = ctx
+                    .data(|d| d.get_temp::<f32>(egui::Id::unique("watch-overlay-alpha")))
+                    .unwrap_or(-1.0);
+                assert_eq!(
+                    alpha, 1.0,
+                    "overlay alpha flickered on fullscreen={fullscreen} paused={paused} frame={frame}"
+                );
+                let scrim_colors: Vec<_> = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Mesh(m) if m.vertices.len() == 6 => {
+                            Some(m.vertices.iter().map(|v| v.color).collect::<Vec<_>>())
+                        }
+                        _ => None,
+                    })
+                    .expect("bottom scrim mesh must be present");
+                if let Some(prev) = &expected_scrim {
+                    assert_eq!(
+                        &scrim_colors, prev,
+                        "scrim colors changed on fullscreen={fullscreen} paused={paused} frame={frame}"
+                    );
+                } else {
+                    expected_scrim = Some(scrim_colors);
+                }
+                out.textures_delta.clear();
+            }
+
+            // Verify idle fade-out still works while playing (and does not oscillate at 0.0).
+            if !paused {
+                let mut last_alpha = 1.0;
+                for frame in 16..45 {
+                    let t = 2.5 + (frame - 16) as f64 * 0.025;
+                    let raw = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+                        time: Some(t),
+                        predicted_dt: 0.025,
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(raw, |ui| {
+                        if fullscreen {
+                            super::fullscreen_watch_page(
+                                ui,
+                                &props,
+                                &mut video_size_px,
+                                &mut thumbs,
+                                &mut acts,
+                            );
+                        } else {
+                            egui::CentralPanel::default().show(ui, |ui| {
+                                super::watch_page(
+                                    ui,
+                                    &props,
+                                    &[],
+                                    &card_ctx,
+                                    &mut show_full_desc,
+                                    &mut comment_heights,
+                                    &mut video_size_px,
+                                    &mut thumbs,
+                                    &mut acts,
+                                );
+                            });
+                        }
+                    });
+                    let alpha = ctx
+                        .data(|d| d.get_temp::<f32>(egui::Id::unique("watch-overlay-alpha")))
+                        .unwrap_or(-1.0);
+                    assert!(
+                        alpha <= last_alpha + f32::EPSILON,
+                        "idle fade bounced upward on fullscreen={fullscreen} frame={frame}: {last_alpha} -> {alpha}"
+                    );
+                    last_alpha = alpha;
+                    out.textures_delta.clear();
+                }
+                assert_eq!(last_alpha, 0.0, "expected idle overlay fade to reach 0.0");
+            }
+        }
+    }
+
+    #[test]
+    fn volume_slider_expand_does_not_oscillate_at_full_width() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::install_design(&ctx, crate::storage::global::Scheme::Dark, false);
+        let status = PlaybackStatus {
+            duration: 180.0,
+            time_pos: 10.0,
+            paused: true,
+            ..Default::default()
+        };
+        let ctrl = WatchControls {
+            status: &status,
+            is_live: false,
+            quality: QualityMode::Auto,
+            variants: &[],
+            has_hls: false,
+            audio_tracks: &[],
+            selected_audio_lang: None,
+            captions: &[],
+            translation_languages: &[],
+            selected_caption: None,
+            selected_tlang: None,
+            sub_font_scale: 1.0,
+            sub_bottom_margin: 20.0,
+            sub_bg_alpha: 205,
+            chapters: &[],
+            sponsor_segments: &[],
+            sponsor_skip: false,
+            sb_categories: "",
+            sb_channel_excluded: false,
+            ryd_enabled: false,
+            dearrow_enabled: false,
+            repeat_mode: crate::storage::RepeatMode::Off,
+            autoplay_policy: crate::storage::AutoplayPolicy::QueueOrPlaylist,
+            fullscreen: false,
+            volume: 100.0,
+            speed: 1.0,
+            loudnorm: false,
+            tone_mapping: ToneMapping::Hable,
+            safe_mode: false,
+            interpolation: false,
+            audio_devices: &[],
+            selected_audio_device: "auto",
+            show_stats: false,
+            buffer_profile: BufferProfile::Balanced,
+            power_mode: PowerMode::Balanced,
+            pip_open: false,
+            audio_only: false,
+        };
+        let mut acts = Vec::new();
+        let stage = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 560.0));
+        let mut mute_pos = None;
+        let mut sent_move = false;
+        let mut collapsed_rects = 0usize;
+        let mut expected_shapes = None;
+        for frame in 0..30 {
+            let mut events = Vec::new();
+            if let Some(p) = mute_pos
+                && !sent_move
+            {
+                events.push(Event::PointerMoved(p));
+                sent_move = true;
+            }
+            let raw = RawInput {
+                screen_rect: Some(stage),
+                time: Some(frame as f64 * (1.0 / 60.0)),
+                predicted_dt: 1.0 / 60.0,
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                super::controls::watch_overlay_controls(ui, stage, &ctrl, 1.0, &mut acts);
+            });
+            if mute_pos.is_none() {
+                mute_pos = center_for_label(&out, "Mute");
+                assert!(mute_pos.is_some(), "expected Mute button bounds");
+                collapsed_rects = out
+                    .shapes
+                    .iter()
+                    .filter(|s| matches!(s.shape, egui::Shape::Rect(_)))
+                    .count();
+            }
+            if frame >= 20 {
+                // Confirm settled expanded volume slider emits identical shapes (no width/alpha bounce).
+                let shape_count = out.shapes.len();
+                let rect_fills: Vec<_> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(r) => Some((r.rect, r.fill)),
+                        _ => None,
+                    })
+                    .collect();
+                if let Some((exp_n, exp_rects)) = &expected_shapes {
+                    assert_eq!(shape_count, *exp_n, "shape count changed on frame={frame}");
+                    assert_eq!(
+                        &rect_fills, exp_rects,
+                        "slider rects/alpha changed on frame={frame}"
+                    );
+                } else {
+                    expected_shapes = Some((shape_count, rect_fills));
+                }
+            }
+            out.textures_delta.clear();
+        }
+        let (_, settled_rects) = expected_shapes.expect("settled frames");
+        assert!(
+            settled_rects.len() > collapsed_rects,
+            "volume slider did not stay expanded: collapsed={collapsed_rects}, settled={}",
+            settled_rects.len()
+        );
+    }
 }

@@ -192,6 +192,11 @@ pub struct PlayerStreams {
     pub title: String,
     pub author: String,
     pub is_live: bool,
+    /// WIN-FP4-LIVE-001: strictly an *active* broadcast (`videoDetails.isLive`), without the
+    /// `isLiveContent` fallback used by `is_live` (which stays `true` forever on the archive
+    /// VOD of a finished stream). Only an active broadcast may treat EOF as a temporary
+    /// interruption; a past-live VOD completes like any normal video.
+    pub is_active_live: bool,
     pub videos: Vec<MediaFormat>,
     pub audios: Vec<MediaFormat>,
     pub hls_manifest_url: Option<String>,

@@ -184,6 +184,16 @@ pub fn paint_quality_badge(
     );
 }
 
+fn step_toward(cur: f32, target: f32, step: f32) -> f32 {
+    if target > cur {
+        (cur + step).min(target)
+    } else if target < cur {
+        (cur - step).max(target)
+    } else {
+        target
+    }
+}
+
 /// Computes auto-hide opacity for Watch overlay controls (`2,000 ms` idle timeout,
 /// `160 ms` fade). Keeps controls visible while paused, seeking, interacting with
 /// popups, or using keyboard navigation.
@@ -235,12 +245,7 @@ pub fn overlay_visibility(ui: &Ui, stage: Rect, bar: Rect, keep_open: bool) -> f
         let next = if reduced {
             target
         } else {
-            let step = dt / CONTROLS_FADE_SECS as f32;
-            if target > cur {
-                (cur + step).min(1.0)
-            } else {
-                (cur - step).max(0.0)
-            }
+            step_toward(cur, target, dt / CONTROLS_FADE_SECS as f32)
         };
         d.insert_temp(fade_id, next);
         next
@@ -463,16 +468,8 @@ fn draw_control_row(
             vol_st.width_t = target_v;
             vol_st.alpha_t = target_v;
         } else {
-            let move_toward = |cur: f32, dur: f32| {
-                let step = dt / dur;
-                if target_v > cur {
-                    (cur + step).min(1.0)
-                } else {
-                    (cur - step).max(0.0)
-                }
-            };
-            vol_st.width_t = move_toward(vol_st.width_t, VOL_EXPAND_SECS);
-            vol_st.alpha_t = move_toward(vol_st.alpha_t, VOL_FADE_SECS);
+            vol_st.width_t = step_toward(vol_st.width_t, target_v, dt / VOL_EXPAND_SECS);
+            vol_st.alpha_t = step_toward(vol_st.alpha_t, target_v, dt / VOL_FADE_SECS);
             if (vol_st.width_t - target_v).abs() > 0.005
                 || (vol_st.alpha_t - target_v).abs() > 0.005
             {

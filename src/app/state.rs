@@ -1204,9 +1204,22 @@ impl YtApp {
             self.effective_quality = mode;
             return false;
         }
-        // WIN-FP1-001: a recovery reload must not clobber a newer pending user seek with the
-        // stale position captured when the failure was scheduled (pending target wins).
-        let seek_pos = if is_recovery {
+        // WIN-FP4-LIVE-001: strictly an active broadcast (`is_active_live`, not the legacy
+        // `is_live` which also covers the archive VOD of a finished stream).
+        let live_play = self
+            .watch
+            .as_ref()
+            .is_some_and(|w| w.streams.is_active_live);
+        // WIN-FP4-LIVE-001: live streams never restore an absolute position — the live
+        // window moves ahead, so a recorded position can be stale (outside the available
+        // window) by the time the reload lands. A live recovery always reopens at the live
+        // edge; a live quality switch keeps its position only while it is still inside the
+        // currently buffered window.
+        let seek_pos = if live_play {
+            live_window_seek(seek_pos, &self.status.buffered_ranges, is_recovery)
+        } else if is_recovery {
+            // WIN-FP1-001: a recovery reload must not clobber a newer pending user seek with
+            // the stale position captured when the failure was scheduled (pending target wins).
             crate::mpv::state::recovery_restore_position(
                 self.mpv
                     .as_ref()
@@ -1228,9 +1241,15 @@ impl YtApp {
             && !self.playback.recovery_in_flight
             && self.playback.recovery_attempts < crate::mpv::state::MAX_RECOVERIES
         {
-            let resume_pos = seek_pos
-                .or(self.playback.recovery_pos)
-                .unwrap_or(self.status.time_pos);
+            // WIN-FP4-LIVE-001: a live URL refresh keeps the live-edge policy (no stale
+            // restore position); `begin_recovery(0.0)` records no recovery position.
+            let resume_pos = if live_play {
+                0.0
+            } else {
+                seek_pos
+                    .or(self.playback.recovery_pos)
+                    .unwrap_or(self.status.time_pos)
+            };
             if self.playback.begin_recovery(resume_pos).is_some() {
                 self.playback.recovery_due = Some(Instant::now());
                 self.status.phase = self.playback.phase;
@@ -1321,26 +1340,42 @@ impl YtApp {
         }
 
         let plan: Result<PlannedStream, String> = if self.desktop.audio_only {
-            match audio {
-                Some(a) => Ok(PlannedStream::AudioOnly {
-                    summary: format!("Audio-Only {} kbps", a.bitrate / 1000),
-                    audio_bitrate: a.bitrate,
-                    url: a.url.clone(),
-                    size: a.content_length,
-                    bitrate: a.bitrate,
-                    is_live,
-                }),
-                None => match s.hls_manifest_url.as_deref() {
-                    Some(hls) => Ok(PlannedStream::AudioOnly {
-                        summary: "Audio-Only HLS".to_owned(),
-                        audio_bitrate: 0,
-                        url: hls.to_owned(),
-                        size: None,
-                        bitrate: 0,
-                        is_live: true,
+            // WIN-FP4-LIVE-001: an active broadcast's progressive audio URL is also a
+            // resolve-time snapshot of the live window; prefer the live HLS manifest
+            // (vid=no keeps it audio-only) whenever one exists.
+            if crate::streams::quality::live_uses_hls(s)
+                && let Some(hls) = s.hls_manifest_url.as_deref()
+            {
+                Ok(PlannedStream::AudioOnly {
+                    summary: "Audio-Only Live HLS".to_owned(),
+                    audio_bitrate: 0,
+                    url: hls.to_owned(),
+                    size: None,
+                    bitrate: 0,
+                    is_live: true,
+                })
+            } else {
+                match audio {
+                    Some(a) => Ok(PlannedStream::AudioOnly {
+                        summary: format!("Audio-Only {} kbps", a.bitrate / 1000),
+                        audio_bitrate: a.bitrate,
+                        url: a.url.clone(),
+                        size: a.content_length,
+                        bitrate: a.bitrate,
+                        is_live,
                     }),
-                    None => Err("no playable audio stream found".to_owned()),
-                },
+                    None => match s.hls_manifest_url.as_deref() {
+                        Some(hls) => Ok(PlannedStream::AudioOnly {
+                            summary: "Audio-Only HLS".to_owned(),
+                            audio_bitrate: 0,
+                            url: hls.to_owned(),
+                            size: None,
+                            bitrate: 0,
+                            is_live: true,
+                        }),
+                        None => Err("no playable audio stream found".to_owned()),
+                    },
+                }
             }
         } else {
             match mode {
@@ -1360,6 +1395,28 @@ impl YtApp {
                     }),
                     None => Err("no HLS manifest on this video".to_owned()),
                 },
+                // WIN-FP4-LIVE-001: for an active broadcast, every progressive adaptive URL
+                // is a finite snapshot of the DVR window at resolve time — mpv reaches that
+                // snapshot's end seconds after load and fires EOF (the Windows symptom: live
+                // playback "ended" every few seconds). The live HLS manifest is the only
+                // format whose playlist keeps advancing with the broadcast, so prefer it for
+                // every quality mode while the broadcast is active.
+                _ if crate::streams::quality::live_uses_hls(s) => {
+                    let hls = s.hls_manifest_url.as_deref().unwrap_or_default();
+                    Ok(PlannedStream::Av {
+                        summary: "Live HLS stream".to_owned(),
+                        video_bitrate: 0,
+                        audio_bitrate: 0,
+                        dynamic_range: DynamicRange::Sdr,
+                        bit_depth: 8,
+                        height: 0,
+                        video_url: hls.to_owned(),
+                        video_size: None,
+                        audio_url: None,
+                        audio_size: None,
+                        is_live: true,
+                    })
+                }
                 _ => match pick_video_for_mode(s, mode, hw) {
                     Ok(Some(v)) => Ok(PlannedStream::Av {
                         summary: format!("{} {}p{}", v.codec, v.height, v.fps),
@@ -1402,6 +1459,9 @@ impl YtApp {
                     self.quality = requested_mode;
                     self.effective_quality = mode;
                     self.status_note = fallback_note;
+                    // WIN-FP4-LIVE-001: the headless/no-player path records the same live
+                    // classification the real load records so supervisor decisions match.
+                    self.playback.live_stream = live_play;
                     // FP4.4 (headless/no player): mirror the recorded open position for the
                     // restore bookkeeping exactly as the real load path does.
                     self.stream_loaded_at =
@@ -1509,6 +1569,9 @@ impl YtApp {
                     seek_pos,
                     paused: self.playback.user_paused,
                 };
+                // WIN-FP4-LIVE-001: classify the stream being loaded as an active live
+                // broadcast so EOF is treated as a temporary interruption, not completion.
+                self.playback.live_stream = live_play;
                 self.playback.begin_load(
                     uri,
                     stream_epoch,
@@ -1615,6 +1678,90 @@ impl YtApp {
             }
             self.error = None;
             self.status.phase = self.playback.phase;
+        }
+    }
+
+    /// WIN-FP4-LIVE-001: bounded recovery for an active live broadcast. Mirrors
+    /// [`Self::try_schedule_recovery`] (same quick-retry budget and backoff cadence) with two
+    /// live-specific differences: no restore position is recorded (`begin_recovery(0.0)` —
+    /// the live window moved ahead, so the reload must reopen at the live edge), and the
+    /// honest exhaustion error names the live-stream condition. The runner's existing
+    /// recovery pipeline resolves fresh stream information and reloads the same stream.
+    pub(super) fn try_schedule_live_recovery(&mut self, reason: String) {
+        // Duplicate EOF signals for the same interruption (EofReached + EndFile for one
+        // latch, or a second EOF while the reload is already pending) must not burn the
+        // bounded budget: one live recovery cycle per interruption.
+        if self.playback.recovery_in_flight
+            || (self.playback.recovering && self.playback.recovery_due.is_some())
+        {
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .last_recovery_at
+            .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(20))
+        {
+            self.quick_recoveries = 0;
+        }
+        self.last_recovery_at = Some(now);
+        self.quick_recoveries = self.quick_recoveries.saturating_add(1);
+        if self.quick_recoveries > crate::mpv::state::MAX_RECOVERIES
+            || self.watch.is_none()
+            || self.playback.begin_recovery(0.0).is_none()
+        {
+            // Recovery exhausted: honest error, no autoplay. The watch-page error surface
+            // keeps the Retry action, so the user can re-attempt the same live stream.
+            self.playback.mark_error();
+            self.status.phase = self.playback.phase;
+            let budget = crate::mpv::state::MAX_RECOVERIES;
+            self.record_error(AppError::Playback(format!(
+                "live stream recovery exhausted after {budget} attempts — {reason}"
+            )));
+        } else {
+            self.error = None;
+            self.status.phase = self.playback.phase;
+        }
+    }
+
+    /// WIN-FP4-LIVE-001: extracted VOD completion flow (flush progress, repeat/loop, then
+    /// queue/related autoplay per the stored policy). Byte-identical to the previous inline
+    /// `EndedEof` body; reused for a live broadcast whose recovery resolution confirms the
+    /// broadcast has ended (that EOF is a confirmed completion, not a temporary one).
+    pub(super) fn complete_playback_eof(&mut self) {
+        if self.last_ended_stream_epoch != self.playback.stream_epoch {
+            self.last_ended_stream_epoch = self.playback.stream_epoch;
+            self.flush_playback_progress(true);
+            if self.lib.repeat_mode == RepeatMode::One || self.loop_enabled {
+                self.issue_seek_absolute(0.0);
+                if let Some(mpv) = self.mpv.as_mut() {
+                    mpv.set_paused(false);
+                }
+            } else {
+                let use_queue = matches!(
+                    self.lib.autoplay_policy,
+                    AutoplayPolicy::QueueOrPlaylist | AutoplayPolicy::QueueThenRelated
+                ) && self.lib.autoplay_queue;
+                let use_related = matches!(
+                    self.lib.autoplay_policy,
+                    AutoplayPolicy::Related | AutoplayPolicy::QueueThenRelated
+                ) || (self.autoplay_next
+                    && self.lib.autoplay_policy != AutoplayPolicy::Off);
+                if use_queue && let Some(next_q) = self.next_queue_video() {
+                    self.pending_autoplay = Some(next_q);
+                } else if use_related {
+                    self.pending_autoplay = self.watch.as_ref().and_then(|w| {
+                        w.details
+                            .related
+                            .iter()
+                            .find(|c| {
+                                !c.unavailable
+                                    && self.lib.card_visible(c)
+                                    && !self.lib.unavailable_skipped.contains(&c.id)
+                            })
+                            .map(|c| c.id.clone())
+                    });
+                }
+            }
         }
     }
 
@@ -1760,41 +1907,24 @@ impl YtApp {
                             }
                         };
                         self.try_schedule_recovery(msg.to_owned());
-                    } else if self.last_ended_stream_epoch != self.playback.stream_epoch {
-                        self.last_ended_stream_epoch = self.playback.stream_epoch;
-                        self.flush_playback_progress(true);
-                        if self.lib.repeat_mode == RepeatMode::One || self.loop_enabled {
-                            self.issue_seek_absolute(0.0);
-                            if let Some(mpv) = self.mpv.as_mut() {
-                                mpv.set_paused(false);
-                            }
-                        } else {
-                            let use_queue = matches!(
-                                self.lib.autoplay_policy,
-                                AutoplayPolicy::QueueOrPlaylist | AutoplayPolicy::QueueThenRelated
-                            ) && self.lib.autoplay_queue;
-                            let use_related = matches!(
-                                self.lib.autoplay_policy,
-                                AutoplayPolicy::Related | AutoplayPolicy::QueueThenRelated
-                            ) || (self.autoplay_next
-                                && self.lib.autoplay_policy != AutoplayPolicy::Off);
-                            if use_queue && let Some(next_q) = self.next_queue_video() {
-                                self.pending_autoplay = Some(next_q);
-                            } else if use_related {
-                                self.pending_autoplay = self.watch.as_ref().and_then(|w| {
-                                    w.details
-                                        .related
-                                        .iter()
-                                        .find(|c| {
-                                            !c.unavailable
-                                                && self.lib.card_visible(c)
-                                                && !self.lib.unavailable_skipped.contains(&c.id)
-                                        })
-                                        .map(|c| c.id.clone())
-                                });
-                            }
-                        }
+                    } else {
+                        self.complete_playback_eof();
                     }
+                }
+                TransitionOutcome::LiveEof => {
+                    // WIN-FP4-LIVE-001: EOF while an active live broadcast is loaded is a
+                    // temporary interruption, never a completion: no progress flush, no
+                    // queue/related autoplay, no `Ended` latch. Recover the same stream with
+                    // fresh information (the fresh resolve decides whether the broadcast
+                    // actually ended); a live window moved ahead, so any pending seek target
+                    // is stale and dropped.
+                    self.playback.pending_seek = None;
+                    if let Some(restore) = &mut self.playback.restore {
+                        restore.seek_pos = None;
+                    }
+                    self.try_schedule_live_recovery(
+                        "live stream interrupted at the live edge".to_owned(),
+                    );
                 }
                 TransitionOutcome::RecoverableError(msg) => {
                     let failure = self
@@ -1810,7 +1940,14 @@ impl YtApp {
                         }
                         None => msg,
                     };
-                    self.try_schedule_recovery(reason);
+                    // WIN-FP4-LIVE-001: a live broadcast's recoverable failures use the
+                    // live policy — the recorded position is stale, so recover at the live
+                    // edge with fresh stream information instead of a positioned reload.
+                    if self.playback.live_stream {
+                        self.try_schedule_live_recovery(reason);
+                    } else {
+                        self.try_schedule_recovery(reason);
+                    }
                 }
                 TransitionOutcome::FatalError(msg) => {
                     self.playback.mark_error();
@@ -2258,8 +2395,38 @@ impl YtApp {
                                     w.streams = *streams;
                                 }
                                 self.sync_watch_caches();
-                                let pos = self.playback.recovery_pos.take();
-                                self.load_stream_quality(self.quality, pos, false, true);
+                                if self.playback.live_stream
+                                    && !self
+                                        .watch
+                                        .as_ref()
+                                        .is_some_and(|w| w.streams.is_active_live)
+                                {
+                                    // WIN-FP4-LIVE-001: the loaded stream was an active live
+                                    // broadcast, but the fresh resolution says the broadcast
+                                    // has ended. That EOF is a *confirmed* completion, not a
+                                    // temporary interruption: settle as Ended and run the
+                                    // normal completion flow (progress flush + repeat/queue/
+                                    // related autoplay). No reload — there is nothing live
+                                    // left to recover to.
+                                    self.playback.recovery_pos = None;
+                                    self.playback.switching_quality = false;
+                                    self.playback.recovering = false;
+                                    self.playback.phase = PlaybackPhase::Ended;
+                                    self.status.phase = PlaybackPhase::Ended;
+                                    self.complete_playback_eof();
+                                } else {
+                                    // WIN-FP4-LIVE-001: still live (or a regular VOD
+                                    // recovery): reload the same stream. A live reload never
+                                    // restores the stale recorded position — it reopens at
+                                    // the live edge with the fresh URLs.
+                                    let live_reload = self.playback.live_stream;
+                                    let pos = if live_reload {
+                                        None
+                                    } else {
+                                        self.playback.recovery_pos.take()
+                                    };
+                                    self.load_stream_quality(self.quality, pos, false, true);
+                                }
                             }
                             Err(e @ AppError::Unavailable(_)) => {
                                 self.playback.mark_error();
@@ -2273,7 +2440,12 @@ impl YtApp {
                                 self.record_error(e);
                             }
                             Err(e) => {
-                                if self.playback.recovery_attempts
+                                if self.playback.live_stream {
+                                    // WIN-FP4-LIVE-001: live failures keep the live policy
+                                    // (live-edge reload, live exhaustion error).
+                                    self.try_schedule_live_recovery(e.to_string());
+                                    self.status.phase = self.playback.phase;
+                                } else if self.playback.recovery_attempts
                                     < crate::mpv::state::MAX_RECOVERIES
                                 {
                                     self.try_schedule_recovery(e.to_string());
@@ -2634,6 +2806,25 @@ pub(super) fn should_sync_playback(
     user_paused: bool,
 ) -> bool {
     has_signals || phase.is_active() || (phase == PlaybackPhase::Paused && !paused && !user_paused)
+}
+
+/// WIN-FP4-LIVE-001: restore-position policy for an active live broadcast. The live window
+/// keeps moving ahead, so an absolute position recorded earlier can be stale (outside the
+/// available window) by the time a reload lands; `mpv loadfile start=` beyond the window
+/// would fail or land at a wrong offset. A recovery reload always reopens at the live edge
+/// (`None`); a quality switch keeps its position only while it is still inside the currently
+/// buffered window.
+pub(super) fn live_window_seek(
+    requested: Option<f64>,
+    ranges: &[crate::mpv::state::BufferedRange],
+    is_recovery: bool,
+) -> Option<f64> {
+    if is_recovery {
+        return None;
+    }
+    requested.filter(|p| {
+        p.is_finite() && *p >= 0.0 && ranges.iter().any(|r| *p >= r.start && *p <= r.end)
+    })
 }
 
 fn append_comments(comments: &mut Vec<Comment>, batch: Vec<Comment>, limit: usize) {
