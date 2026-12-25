@@ -852,10 +852,8 @@ fn paint_caption_icon(
         }
         CaptionIcon::Restore => {
             let s = half * 1.55;
-            let front = Rect::from_min_size(
-                pos2(center.x - half, center.y - half * 0.55),
-                vec2(s, s),
-            );
+            let front =
+                Rect::from_min_size(pos2(center.x - half, center.y - half * 0.55), vec2(s, s));
             p.rect_stroke(front, CornerRadius::ZERO, stroke, StrokeKind::Middle);
             let off = half * 0.45;
             let bx0 = front.left() + off;
@@ -922,12 +920,7 @@ fn caption_circle_btn(
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if ui.is_rect_visible(rect) {
         let active = force_hover || resp.hovered() || resp.has_focus();
-        let hover_t = design::timed_bool(
-            ui,
-            resp.id.with("cap-hover"),
-            active,
-            CAPTION_HOVER_SECS,
-        );
+        let hover_t = design::timed_bool(ui, resp.id.with("cap-hover"), active, CAPTION_HOVER_SECS);
         let p = ui.painter();
         let r_pill = (rect.width().min(rect.height()) * 0.5).round() as u8;
         if hover_t > 0.0 {
@@ -956,12 +949,7 @@ fn caption_circle_btn(
     resp.on_hover_text(label).clicked()
 }
 
-fn handle_header_drag_region(
-    ui: &mut Ui,
-    rect: Rect,
-    id_salt: &str,
-    acts: &mut Vec<UiAction>,
-) {
+fn handle_header_drag_region(ui: &mut Ui, rect: Rect, id_salt: &str, acts: &mut Vec<UiAction>) {
     if rect.width() <= 0.5 || rect.height() <= 0.5 {
         return;
     }
@@ -1191,8 +1179,7 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
                     pal.pill_border,
                 );
 
-                let avatar_rect =
-                    paint_account_avatar_button_at(ui, layout.avatar_btn, p, pal);
+                let avatar_rect = paint_account_avatar_button_at(ui, layout.avatar_btn, p, pal);
                 ui.painter().line_segment(
                     [
                         pos2(layout.pill_divider.center().x, layout.pill_divider.top()),
@@ -1267,198 +1254,200 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
                 } else {
                     16.0
                 };
-            let show_private_text = p.private_mode && wide;
-            let private_chip_w = if p.private_mode {
-                if show_private_text { 76.0 } else { 28.0 }
-            } else {
-                0.0
-            };
-            let right_w = design::ACCOUNT_AVATAR_SIZE
-                + if private_chip_w > 0.0 {
-                    private_chip_w + 8.0
+                let show_private_text = p.private_mode && wide;
+                let private_chip_w = if p.private_mode {
+                    if show_private_text { 76.0 } else { 28.0 }
                 } else {
                     0.0
                 };
-            let brand_w = if full.width() >= 360.0 {
-                let sz = if wide { 19.0 } else { 16.0 };
-                let g = ui.painter().layout_no_wrap(
-                    "yt-rs".to_owned(),
-                    FontId::proportional(sz),
-                    pal.brand_fg,
-                );
-                g.size().x + if wide { 10.0 } else { 4.0 }
-            } else {
-                0.0
-            };
-            let left_gap = if !wide { 3.0 } else { 8.0 };
-            let left_w = 34.0 * 4.0
-                + left_gap * 3.0
-                + if brand_w > 0.0 {
-                    brand_w + left_gap
+                let right_w = design::ACCOUNT_AVATAR_SIZE
+                    + if private_chip_w > 0.0 {
+                        private_chip_w + 8.0
+                    } else {
+                        0.0
+                    };
+                let brand_w = if full.width() >= 360.0 {
+                    let sz = if wide { 19.0 } else { 16.0 };
+                    let g = ui.painter().layout_no_wrap(
+                        "yt-rs".to_owned(),
+                        FontId::proportional(sz),
+                        pal.brand_fg,
+                    );
+                    g.size().x + if wide { 10.0 } else { 4.0 }
                 } else {
                     0.0
                 };
+                let left_gap = if !wide { 3.0 } else { 8.0 };
+                let left_w = 34.0 * 4.0
+                    + left_gap * 3.0
+                    + if brand_w > 0.0 {
+                        brand_w + left_gap
+                    } else {
+                        0.0
+                    };
 
-            let (left_rect, right_rect, search_rect) = if compact_header {
-                let row1_y = full.top() + (47.0 - 36.0) * 0.5;
-                let lr = Rect::from_min_size(
-                    pos2(full.left() + pad_x, row1_y),
-                    vec2(
-                        left_w.min((full.width() - right_w - pad_x * 2.0 - 8.0).max(0.0)),
-                        36.0,
-                    ),
-                );
-                let rr = Rect::from_min_size(
-                    pos2(full.right() - pad_x - right_w, row1_y),
-                    vec2(right_w, 36.0),
-                );
-                let sr = Rect::from_min_size(
-                    pos2(full.left() + pad_x, full.top() + 52.0),
-                    vec2(
-                        (full.width() - pad_x * 2.0).max(160.0),
-                        design::SEARCH_INPUT_HEIGHT,
-                    ),
-                );
-                (lr, rr, sr)
-            } else {
-                let row_y = full.center().y - design::SEARCH_INPUT_HEIGHT * 0.5;
-                let inner_left = full.left() + pad_x;
-                let inner_right = full.right() - pad_x;
-                let gap = if wide { 18.0 } else { 9.0 };
-                let side_max = left_w.max(right_w);
-                let centered_w =
-                    (inner_right - inner_left - (side_max + gap) * 2.0).clamp(0.0, 680.0);
-                let free_w =
-                    (inner_right - inner_left - left_w - right_w - gap * 2.0).clamp(120.0, 680.0);
-                let (search_x, search_w) = if centered_w >= 260.0 || centered_w >= free_w {
-                    let w = centered_w.max(free_w.min(260.0));
-                    (full.center().x - w * 0.5, w)
+                let (left_rect, right_rect, search_rect) = if compact_header {
+                    let row1_y = full.top() + (47.0 - 36.0) * 0.5;
+                    let lr = Rect::from_min_size(
+                        pos2(full.left() + pad_x, row1_y),
+                        vec2(
+                            left_w.min((full.width() - right_w - pad_x * 2.0 - 8.0).max(0.0)),
+                            36.0,
+                        ),
+                    );
+                    let rr = Rect::from_min_size(
+                        pos2(full.right() - pad_x - right_w, row1_y),
+                        vec2(right_w, 36.0),
+                    );
+                    let sr = Rect::from_min_size(
+                        pos2(full.left() + pad_x, full.top() + 52.0),
+                        vec2(
+                            (full.width() - pad_x * 2.0).max(160.0),
+                            design::SEARCH_INPUT_HEIGHT,
+                        ),
+                    );
+                    (lr, rr, sr)
                 } else {
-                    let avail_mid = (inner_right - right_w - gap) - (inner_left + left_w + gap);
-                    let w = avail_mid.clamp(120.0, 680.0);
-                    let x = inner_left + left_w + gap + ((avail_mid - w) * 0.5).max(0.0);
-                    (x, w)
+                    let row_y = full.center().y - design::SEARCH_INPUT_HEIGHT * 0.5;
+                    let inner_left = full.left() + pad_x;
+                    let inner_right = full.right() - pad_x;
+                    let gap = if wide { 18.0 } else { 9.0 };
+                    let side_max = left_w.max(right_w);
+                    let centered_w =
+                        (inner_right - inner_left - (side_max + gap) * 2.0).clamp(0.0, 680.0);
+                    let free_w = (inner_right - inner_left - left_w - right_w - gap * 2.0)
+                        .clamp(120.0, 680.0);
+                    let (search_x, search_w) = if centered_w >= 260.0 || centered_w >= free_w {
+                        let w = centered_w.max(free_w.min(260.0));
+                        (full.center().x - w * 0.5, w)
+                    } else {
+                        let avail_mid = (inner_right - right_w - gap) - (inner_left + left_w + gap);
+                        let w = avail_mid.clamp(120.0, 680.0);
+                        let x = inner_left + left_w + gap + ((avail_mid - w) * 0.5).max(0.0);
+                        (x, w)
+                    };
+                    let lr = Rect::from_min_size(pos2(inner_left, row_y), vec2(left_w, 38.0));
+                    let rr = Rect::from_min_size(
+                        pos2(inner_right - right_w, row_y),
+                        vec2(right_w, 38.0),
+                    );
+                    let sr = Rect::from_min_size(
+                        pos2(search_x, row_y),
+                        vec2(search_w, design::SEARCH_INPUT_HEIGHT),
+                    );
+                    (lr, rr, sr)
                 };
-                let lr = Rect::from_min_size(pos2(inner_left, row_y), vec2(left_w, 38.0));
-                let rr =
-                    Rect::from_min_size(pos2(inner_right - right_w, row_y), vec2(right_w, 38.0));
-                let sr = Rect::from_min_size(
-                    pos2(search_x, row_y),
-                    vec2(search_w, design::SEARCH_INPUT_HEIGHT),
-                );
-                (lr, rr, sr)
-            };
 
-            // Left cluster: toggle menu, brand, back, forward, refresh.
-            let mut left_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(left_rect)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            left_ui.spacing_mut().item_spacing.x = left_gap;
-            let toggle_tip = if !wide {
-                "Navigation is compact at this width"
-            } else if p.expanded {
-                "Collapse navigation"
-            } else {
-                "Expand navigation"
-            };
-            if header_icon_btn(
-                &mut left_ui,
-                Icon::Menu,
-                "Toggle navigation",
-                toggle_tip,
-                true,
-                pal,
-            ) && wide
-            {
-                acts.push(UiAction::ToggleSidebar);
-            }
-            if brand_w > 0.0 {
-                let sz = if wide { 19.0 } else { 16.0 };
-                left_ui.label(
-                    egui::RichText::new("yt-rs")
-                        .strong()
-                        .size(sz)
-                        .color(pal.brand_fg),
+                // Left cluster: toggle menu, brand, back, forward, refresh.
+                let mut left_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(left_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
-                left_ui.add_space(if wide { 6.0 } else { 2.0 });
-            }
-            if header_icon_btn(
-                &mut left_ui,
-                Icon::Back,
-                "Back",
-                "Back (Alt+Left)",
-                p.can_back,
-                pal,
-            ) {
-                acts.push(UiAction::Back);
-            }
-            if header_icon_btn(
-                &mut left_ui,
-                Icon::Next,
-                "Forward",
-                "Forward (Alt+Right)",
-                p.can_forward,
-                pal,
-            ) {
-                acts.push(UiAction::Forward);
-            }
-            if header_icon_btn(
-                &mut left_ui,
-                Icon::Refresh,
-                tr!(phase6_refresh),
-                tr!(phase6_refresh),
-                p.can_refresh && !p.loading,
-                pal,
-            ) {
-                acts.push(UiAction::RefreshBrowse);
-            }
-
-            // Center cluster: pill search field + submit + paste.
-            let mut search_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(search_rect)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            search_box(&mut search_ui, p, input, search_rect.width(), pal, acts);
-
-            // Right cluster: optional Private badge + 36px circular account avatar.
-            let mut right_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(right_rect)
-                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            );
-            right_ui.spacing_mut().item_spacing.x = 8.0;
-            let avatar_rect = paint_account_avatar_button(&mut right_ui, p, pal);
-            if p.private_mode {
-                let chip_size = vec2(private_chip_w, 26.0);
-                let (cr, _) = right_ui.allocate_exact_size(chip_size, Sense::hover());
-                let cp = right_ui.painter();
-                cp.rect_filled(cr, CornerRadius::same(6), pal.private_bg);
-                cp.rect_stroke(
-                    cr,
-                    CornerRadius::same(6),
-                    Stroke::new(1.0, pal.private_border),
-                    StrokeKind::Inside,
-                );
-                if show_private_text {
-                    Icon::Private.paint_at(
-                        cp,
-                        pos2(cr.left() + 13.0, cr.center().y),
-                        pal.private_fg,
-                    );
-                    cp.text(
-                        pos2(cr.left() + 26.0, cr.center().y),
-                        Align2::LEFT_CENTER,
-                        "Private",
-                        FontId::proportional(11.5),
-                        pal.private_fg,
-                    );
+                left_ui.spacing_mut().item_spacing.x = left_gap;
+                let toggle_tip = if !wide {
+                    "Navigation is compact at this width"
+                } else if p.expanded {
+                    "Collapse navigation"
                 } else {
-                    Icon::Private.paint_at(cp, cr.center(), pal.private_fg);
+                    "Expand navigation"
+                };
+                if header_icon_btn(
+                    &mut left_ui,
+                    Icon::Menu,
+                    "Toggle navigation",
+                    toggle_tip,
+                    true,
+                    pal,
+                ) && wide
+                {
+                    acts.push(UiAction::ToggleSidebar);
                 }
-            }
+                if brand_w > 0.0 {
+                    let sz = if wide { 19.0 } else { 16.0 };
+                    left_ui.label(
+                        egui::RichText::new("yt-rs")
+                            .strong()
+                            .size(sz)
+                            .color(pal.brand_fg),
+                    );
+                    left_ui.add_space(if wide { 6.0 } else { 2.0 });
+                }
+                if header_icon_btn(
+                    &mut left_ui,
+                    Icon::Back,
+                    "Back",
+                    "Back (Alt+Left)",
+                    p.can_back,
+                    pal,
+                ) {
+                    acts.push(UiAction::Back);
+                }
+                if header_icon_btn(
+                    &mut left_ui,
+                    Icon::Next,
+                    "Forward",
+                    "Forward (Alt+Right)",
+                    p.can_forward,
+                    pal,
+                ) {
+                    acts.push(UiAction::Forward);
+                }
+                if header_icon_btn(
+                    &mut left_ui,
+                    Icon::Refresh,
+                    tr!(phase6_refresh),
+                    tr!(phase6_refresh),
+                    p.can_refresh && !p.loading,
+                    pal,
+                ) {
+                    acts.push(UiAction::RefreshBrowse);
+                }
+
+                // Center cluster: pill search field + submit + paste.
+                let mut search_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(search_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                search_box(&mut search_ui, p, input, search_rect.width(), pal, acts);
+
+                // Right cluster: optional Private badge + 36px circular account avatar.
+                let mut right_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(right_rect)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                );
+                right_ui.spacing_mut().item_spacing.x = 8.0;
+                let avatar_rect = paint_account_avatar_button(&mut right_ui, p, pal);
+                if p.private_mode {
+                    let chip_size = vec2(private_chip_w, 26.0);
+                    let (cr, _) = right_ui.allocate_exact_size(chip_size, Sense::hover());
+                    let cp = right_ui.painter();
+                    cp.rect_filled(cr, CornerRadius::same(6), pal.private_bg);
+                    cp.rect_stroke(
+                        cr,
+                        CornerRadius::same(6),
+                        Stroke::new(1.0, pal.private_border),
+                        StrokeKind::Inside,
+                    );
+                    if show_private_text {
+                        Icon::Private.paint_at(
+                            cp,
+                            pos2(cr.left() + 13.0, cr.center().y),
+                            pal.private_fg,
+                        );
+                        cp.text(
+                            pos2(cr.left() + 26.0, cr.center().y),
+                            Align2::LEFT_CENTER,
+                            "Private",
+                            FontId::proportional(11.5),
+                            pal.private_fg,
+                        );
+                    } else {
+                        Icon::Private.paint_at(cp, cr.center(), pal.private_fg);
+                    }
+                }
                 account_popup(ui.ctx(), avatar_rect, p, acts);
             })
     };
