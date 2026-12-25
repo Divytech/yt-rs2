@@ -3137,8 +3137,8 @@ mod tests {
 
         let _ = click_at(&ctx, size, del_pos, &props2, &mut form, &mut acts);
         let open_out = run_frame(&ctx, size, vec![], &props2, &mut form, &mut acts);
-        let confirm_pos = find_label_in_modal(&open_out, "Delete profile", size)
-            .expect("confirm button missing");
+        let confirm_pos =
+            find_label_in_modal(&open_out, "Delete profile", size).expect("confirm button missing");
         let _ = click_at(&ctx, size, confirm_pos, &props2, &mut form, &mut acts);
         assert_eq!(acts, vec![UiAction::DeleteProfile(2)]);
     }
