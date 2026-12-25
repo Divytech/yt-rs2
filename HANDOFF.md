@@ -1082,3 +1082,33 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **Manual verification:** **PASS (user verified 2026-12-24).** Committed locally; awaiting explicit approval before pushing to `origin/main`.
 
 **VERDICT: PASS** (merge conflicts resolved, all automated gates green, staged EXE verified by user).
+
+## WIN-FP4.5D6-001 handoff — Fix: `Add to playlist` in the video `•••` menu (2026-12-25)
+
+- **Base HEAD (`Divytech/yt-rs2`, `main`):** `188990ee9dd163e0800b26b7df7289f6c89976e8` (Windows baseline `333` tests).
+- **Root cause:** The custom three-dot card action menu (`draw_card_action_menu`, `src/ui/components.rs`) was an `egui::Area` with `Order::Tooltip`, while the `Add to Playlist` submenu (`ui.menu_button` — the app's only submenu) renders in `Order::Foreground`. egui hit-tests `Tooltip` layers above `Foreground`, so when the submenu overlapped its parent menu (routine near screen edges), playlist-entry clicks were swallowed by the parent menu's items (reproduced headlessly: a playlist-row click dispatched `UiAction::MarkWatched` instead of `AddCardToPlaylist`). Dispatch (`handle_library_action`), storage (`AddToCollection`), and reconciliation (`CollectionsChanged`) were verified correct; the click never reached them.
+- **Fix (1 production line, `src/ui/components.rs:440`):** The card action menu Area order is now `Order::Foreground`, matching egui's own menu nesting. The right-click context-menu path (egui-native popup, already `Foreground`) was never affected. No other surface hosts a `menu_button`, so nothing else needed changing.
+- **Changed files (2):**
+  - `src/ui/components.rs`: the order fix + explanatory comment; new regression test `fp45d6_add_to_playlist_submenu_dispatches_action` (opens the `•••` menu, clicks `Add to Playlist`, clicks the playlist entry, asserts the exact `AddCardToPlaylist { collection_id, card }` dispatch; fails on pre-fix code).
+  - `src/app/tests.rs`: new end-to-end regression test `fp45d6_add_card_to_playlist_persists_reconciles_and_dedups` (real storage worker: create playlist → add card → `CollectionsChanged` count reconciliation → duplicate re-add ignored → invalid id ignored → persists across restart, verified via snapshot + direct `query_collection_items` row).
+- **Linux gates (all pass):** `cargo fmt --check` clean; `cargo check --locked --all-targets` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings; `cargo test --locked` **`334 passed; 0 failed; 0 ignored`** (332 Linux baseline + 2 new; Windows `333` baseline includes one platform-gated test not run on Linux); `cargo build --release --locked` success (`7m 52s`); `git diff --check` clean.
+- **Scope:** No changes to settings, playback/quality/seeking, miniplayer/PiP, queue, auth, history sync, subscriptions, account playlists, storage schema, or dependencies.
+- **Status:** **CLOSED — user manually verified PASS (2026-12-25).**
+
+### WIN-FP4.5D6-001 local Windows release build & staged EXE (2026-12-25)
+- **Base HEAD:** `188990ee9dd163e0800b26b7df7289f6c89976e8` (compiled existing uncommitted working tree directly; zero source edits).
+- **Stale-mtime catch:** Updated `src/ui/components.rs` and `src/app/tests.rs` timestamps (`24-12-2026 18:13:08` -> current time) after initial `cargo test` skipped recompiling and ran the old `333`-test binary.
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`7.41s`); `cargo test --locked` **`335 passed; 0 failed; 0 ignored`** (`5.45s`, both new `fp45d6_add_*` tests verified executed); `cargo build --release --locked` passed (`5m 15s`); `--version` smoke passed (`EXIT=0`, cached `build.rs` commit `d633aefe9427`).
+- **Staged EXE:** [dist/windows-win-fp45d6-001/yt-rs.exe](dist/windows-win-fp45d6-001/yt-rs.exe) (`18,158,592` B, `25-12-2026 09:05:23`, SHA-256 `2E796C4E896EFA4FF590FA2BB89697DED9B1667066B46DBB00537F1C50D16A69`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-25):** User manually verified `WIN-FP4.5D6-001` **PASS** on [dist/windows-playlist-thumb-fix/yt-rs.exe](dist/windows-playlist-thumb-fix/yt-rs.exe) (SHA-256 `4B0B6A6461EB5E92D7A82A055D74FEB44A2D9A4A90337C76487E15A336A847E6`).
+
+**VERDICT: PASS** (local Windows gates, `--version` smoke, staged release EXE, and user manual verification passed).
+
+### Selective fix — Remove bottom black overlay on local playlist thumbnails (2026-12-25)
+- **Base HEAD:** `188990ee9dd163e0800b26b7df7289f6c89976e8` (preserved `WIN-FP4.5D6-001` edits intact).
+- **Changed file (1):** `src/ui/library_views.rs` (`+46/-13`) — removed the flat `Color32::from_black_alpha(102)` bottom `36%` scrim from `draw_playlist_cover` (matches `draw_rp_cover`; count/duration badges keep their dark pill background) and added `playlist_cover_has_no_bottom_black_overlay`.
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`3.14s`); `cargo test --locked` **`336 passed; 0 failed; 0 ignored`** (plus targeted `1/1` re-run after removing a duplicate test-only copy); `cargo build --release --locked` passed (`3m 25s`); `--version` smoke passed (`EXIT=0`, cached `build.rs` commit `d633aefe9427`).
+- **Staged EXE:** [dist/windows-playlist-thumb-fix/yt-rs.exe](dist/windows-playlist-thumb-fix/yt-rs.exe) (`18,158,080` B, `25-12-2026 09:16:49`, SHA-256 `4B0B6A6461EB5E92D7A82A055D74FEB44A2D9A4A90337C76487E15A336A847E6`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-25):** User manually tested [dist/windows-playlist-thumb-fix/yt-rs.exe](dist/windows-playlist-thumb-fix/yt-rs.exe) (SHA-256 `4B0B6A6461EB5E92D7A82A055D74FEB44A2D9A4A90337C76487E15A336A847E6`) and marked both the playlist thumbnail overlay fix and `WIN-FP4.5D6-001` **PASS** (approved for commit and push).
+
+**VERDICT: PASS** (local Windows gates, `--version` smoke, staged release EXE, and user manual verification passed).

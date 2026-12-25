@@ -1306,3 +1306,43 @@ VERDICT: PASS
 - **User manual verification (2026-12-24):** User tested the merged EXE and replied **pass**. Committed locally; **NOT pushed** pending explicit push approval.
 
 **VERDICT: PASS** (3-way conflict resolution, all gates, `333/333` tests, release build, smoke check, staged EXE, and user manual verification passed).
+
+### WIN-FP4.5D6-001 — Fix: `Add to playlist` in the video `•••` menu not working (2026-12-25)
+- **Starting Git commit:** `188990ee9dd163e0800b26b7df7289f6c89976e8` (fresh clone of `Divytech/yt-rs2` `main`; `origin/main` == HEAD verified, clean tree, 333-test Windows baseline).
+- **Reported issue (High Priority, open in `KNOWN_ISSUES.md` since 2026-12-23):** The `Add to Playlist` option in a video's three-dot context menu does not work on Windows.
+- **Diagnosis (reproduced headlessly before fixing):** The custom card action menu (`draw_card_action_menu`, `src/ui/components.rs`) was an `egui::Area` with `Order::Tooltip`. The `Add to Playlist` submenu (`ui.menu_button` in `paint_card_menu_items` — the only `menu_button` in the app) is an `egui::menu`/`Popup` that egui renders in `Order::Foreground`. egui hit-tests `Tooltip` layers above `Foreground` layers, so whenever the submenu opened overlapping its parent menu (routine near screen edges: the popup flips inward to stay on screen), clicks on playlist entries were intercepted by the parent menu's items underneath. A headless click on the playlist row dispatched `UiAction::MarkWatched { watched: true }` (the outer-menu item under the submenu) and never `AddCardToPlaylist` — action dispatch, storage, and reconciliation were all correct in isolation; the click never reached the submenu.
+- **Fix (one production line, `src/ui/components.rs:440`):** `draw_card_action_menu`'s `egui::Area` order `Order::Tooltip` → `Order::Foreground`, matching how egui nests its own menus (submenus register later within the same order, so the submenu correctly paints/receives interaction above the parent). Comment documents the constraint. The right-click `video_context_menu` path (egui-native `Response::context_menu`, already `Foreground`) was never affected; no other menu hosts a `menu_button`, so no other surface needed the change.
+- **Files modified (2):** `src/ui/components.rs` (fix + UI regression test), `src/app/tests.rs` (app-level regression test).
+- **Regression tests (2 new):**
+  - `ui::components::fp45d3_tests::fp45d6_add_to_playlist_submenu_dispatches_action` — opens the three-dot menu, clicks `Add to Playlist`, clicks the playlist entry in the submenu, and asserts the exact `UiAction::AddCardToPlaylist { collection_id: 7, card.id: "plvid1" }` dispatch. Fails on pre-fix code (dispatches `MarkWatched` instead); passes with the fix.
+  - `app::tests::fp45d6_add_card_to_playlist_persists_reconciles_and_dedups` — end-to-end with a real storage worker: `CreatePlaylist` → `AddCardToPlaylist` → `CollectionsChanged` reconciles the visible collection summary (`item_count == 1`) → duplicate re-add ignored (existing `INSERT OR IGNORE` rule) → invalid video id ignored honestly → item persists across a full app restart (re-opened snapshot + direct `repo_library::query_collection_items` row assertion).
+- **Linux verification gates (all pass):**
+  - `cargo fmt --check` — clean.
+  - `cargo check --locked --all-targets` — clean (`1m 31s`).
+  - `cargo clippy --locked --all-targets -- -D warnings` — **0 warnings**.
+  - `cargo test --locked` — **`334 passed; 0 failed; 0 ignored; 0 measured`** (`8.44s`; 332 Linux baseline + 2 new; the Windows baseline of 333 includes one platform-gated test that does not run on Linux).
+  - `cargo build --release --locked` — **success** (`7m 52s`).
+  - `git diff --check` — clean.
+- **Scope discipline:** No changes to D.8A settings, playback/quality/seeking, miniplayer/PiP, queue behavior, authentication, account history sync, subscriptions, storage schema, or dependencies (`Cargo.toml`/`Cargo.lock` untouched). All other existing Tooltip-order surfaces left as-is.
+- **Manual Windows verification:** **PENDING user local testing.** `WIN-FP4.5D6-001` stays open until user verifies.
+
+**VERDICT: PASS** (automated Linux gates all green: fmt, locked check, locked Clippy `-D warnings`, `334/334` tests, release build, `git diff --check`; Windows runtime verification pending).
+
+### WIN-FP4.5D6-001 local Windows release build & staging (2026-12-25)
+- **Base HEAD:** `188990ee9dd163e0800b26b7df7289f6c89976e8` (compiled existing uncommitted `WIN-FP4.5D6-001` working tree directly; zero source edits).
+- **Stale-mtime catch:** Initial `cargo test --locked` reused the prior `333`-test binary because `src/ui/components.rs` and `src/app/tests.rs` had `24-12-2026 18:13:08` timestamps (older than the previous `22:48`/`22:52` build artifacts). Updated both file mtimes and re-ran strict Clippy, tests, and release build from scratch for `yt-rs`.
+- **Windows verification gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`7.41s`); `cargo test --locked` **`335 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.45s`, confirmed both `fp45d6_add_to_playlist_submenu_dispatches_action` and `fp45d6_add_card_to_playlist_persists_reconciles_and_dedups` ran and passed); `cargo build --release --locked` passed (`5m 15s`); `--version` smoke printed `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (`EXIT=0`, cached `build.rs` metadata).
+- **Staged artifact:** `dist/windows-win-fp45d6-001/yt-rs.exe` (`18,158,592` B, `25-12-2026 09:05:23`, SHA-256 `2E796C4E896EFA4FF590FA2BB89697DED9B1667066B46DBB00537F1C50D16A69`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-25):** User manually verified `WIN-FP4.5D6-001` **PASS** on `dist/windows-playlist-thumb-fix/yt-rs.exe` (SHA-256 `4B0B6A6461EB5E92D7A82A055D74FEB44A2D9A4A90337C76487E15A336A847E6`, containing both `WIN-FP4.5D6-001` and the playlist thumbnail overlay fix).
+
+**VERDICT: PASS** (local Windows `fmt`, locked Clippy, `335/335` tests, release build, `--version` smoke, staged release EXE, and user manual verification passed).
+
+### Selective fix — Remove bottom black overlay on local playlist thumbnails (2026-12-25)
+- **Base HEAD:** `188990ee9dd163e0800b26b7df7289f6c89976e8` (preserved uncommitted `WIN-FP4.5D6-001` edits intact; zero `Cargo.toml`/`Cargo.lock` or unrelated UI changes).
+- **Root cause:** `draw_playlist_cover` in `src/ui/library_views.rs` drew a flat solid `Color32::from_black_alpha(102)` rectangle over the bottom `36%` (`max(20px)`) of every playlist cover, summary thumbnail, and video row thumbnail — creating a hard horizontal black band even though the count/duration badge already has its own dark pill (`rgba(16, 20, 25, 232)`). `draw_rp_cover` (online playlists) draws no scrim.
+- **Minimal fix (1 file, `+46/-13`):** Removed the 13-line flat scrim block from `draw_playlist_cover` and added regression test `playlist_cover_has_no_bottom_black_overlay` in `mod playlist_tests`. (Cleaned up a duplicate test-only copy of `playlist_cover_has_no_bottom_black_overlay` observed in `git diff` after formatting; production lines unchanged.)
+- **Windows verification gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`3.14s` final check); `cargo test --locked` **`336 passed; 0 failed; 0 ignored`** (`5.19s`, plus targeted re-run `1/1` after duplicate test cleanup); `cargo build --release --locked` passed (`3m 25s`); `--version` smoke printed `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (`EXIT=0`, cached `build.rs` metadata); `git diff --check -- src/ui/library_views.rs` clean.
+- **Staged artifact:** `dist/windows-playlist-thumb-fix/yt-rs.exe` (`18,158,080` B, `25-12-2026 09:16:49`, SHA-256 `4B0B6A6461EB5E92D7A82A055D74FEB44A2D9A4A90337C76487E15A336A847E6`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-25):** User manually tested `dist/windows-playlist-thumb-fix/yt-rs.exe` (SHA-256 `4B0B6A6461EB5E92D7A82A055D74FEB44A2D9A4A90337C76487E15A336A847E6`) and marked both the playlist thumbnail overlay fix and `WIN-FP4.5D6-001` **PASS** (approved for commit and push).
+
+**VERDICT: PASS** (`fmt`, locked Clippy, `336/336` tests, targeted post-cleanup test, release build, `--version` smoke, staged release EXE, and user manual verification passed).

@@ -431,8 +431,14 @@ pub fn draw_card_action_menu(
         std::sync::Arc::new(mv)
     };
 
+    // WIN-FP4.5D6-001: `Order::Foreground` (not `Order::Tooltip`) is required because the
+    // "Add to Playlist" submenu inside `paint_card_menu_items` is an `egui::menu` popup,
+    // which egui draws in `Order::Foreground`. A `Tooltip`-order parent menu is hit-tested
+    // above `Foreground` submenus, so clicks on playlist entries in any overlapping region
+    // were swallowed by this menu (e.g. landing on "Mark Watched") and never dispatched
+    // `UiAction::AddCardToPlaylist`.
     egui::Area::new(egui::Id::unique("fp45d3-card-action-menu-area"))
-        .order(egui::Order::Tooltip)
+        .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(pos_x, pos_y))
         .show(ctx, |ui| {
             ui.set_style(menu_style);
@@ -2886,6 +2892,109 @@ mod fp45d3_tests {
             "expected CopyText(home1), got {acts:?}"
         );
         assert!(!card_menu_open_for(&ctx, "home", "home1"));
+    }
+
+    fn click_at(
+        pos: Pos2,
+        run: &mut dyn FnMut(Vec<egui::Event>, &mut Vec<UiAction>) -> egui::FullOutput,
+        acts: &mut Vec<UiAction>,
+    ) {
+        run(
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            acts,
+        );
+        let mut o = run(
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            acts,
+        );
+        o.textures_delta.clear();
+    }
+
+    #[test]
+    fn fp45d6_add_to_playlist_submenu_dispatches_action() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Light, true);
+        let card = sample_card("plvid1");
+        let playlists = [CollectionSummary {
+            id: 7,
+            kind: CollectionKind::Playlist,
+            name: "Road Trip Mix".to_owned(),
+            item_count: 0,
+            updated_at: 0,
+            cover_thumb_url: String::new(),
+        }];
+        let card_ctx = CardViewCtx {
+            playlists: &playlists,
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 620.0));
+        let mut scroll_y = 0.0;
+        let mut acts = Vec::new();
+        let mut run_home = |events, acts: &mut Vec<UiAction>| {
+            let mut o = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    home_grid_scrolled(
+                        ui,
+                        "t-pl",
+                        std::slice::from_ref(&card),
+                        &card_ctx,
+                        &mut scroll_y,
+                        None,
+                        None,
+                        acts,
+                    );
+                    draw_card_action_menu(ui.ctx(), "home", &card_ctx, acts);
+                },
+            );
+            o.textures_delta.clear();
+            o
+        };
+        // Open the three-dot card menu.
+        let o0 = run_home(vec![], &mut acts);
+        let dots_rect = find_ak_rect(&o0, "More actions for Rust Async").expect("dots missing");
+        click_at(dots_rect.center(), &mut run_home, &mut acts);
+        let _ = run_home(vec![], &mut acts);
+        let o_open = run_home(vec![], &mut acts);
+        assert!(
+            card_menu_open_for(&ctx, "home", "plvid1"),
+            "dots menu should be open"
+        );
+        // Click the "Add to Playlist" submenu button in the open card menu.
+        let sub_rect = find_ak_rect(&o_open, "Add to Playlist").expect("Add to Playlist missing");
+        click_at(sub_rect.center(), &mut run_home, &mut acts);
+        // Warmup frames: the popup runs an invisible sizing pass when it opens.
+        let _ = run_home(vec![], &mut acts);
+        let o_sub = run_home(vec![], &mut acts);
+        // Click the playlist name inside the opened submenu.
+        let pl_rect = find_ak_rect(&o_sub, "Road Trip Mix").expect("playlist entry missing");
+        click_at(pl_rect.center(), &mut run_home, &mut acts);
+        let _ = run_home(vec![], &mut acts);
+        assert!(
+            acts.iter().any(
+                |a| matches!(a, UiAction::AddCardToPlaylist { collection_id, card }
+                    if *collection_id == 7 && card.id == "plvid1")
+            ),
+            "expected AddCardToPlaylist(collection 7, plvid1), got {acts:?}"
+        );
     }
 
     #[test]

@@ -1345,6 +1345,132 @@ fn persists_settings_history_and_resume_across_headless_restart() {
     app2.flush_and_shutdown_storage();
 }
 
+/// WIN-FP4.5D6-001 regression: the `UiAction::AddCardToPlaylist` emitted by the video
+/// three-dot menu must add the exact video to the selected local playlist, reconcile the
+/// updated collection summary, follow existing duplicate rules, and persist across restart.
+#[test]
+fn fp45d6_add_card_to_playlist_persists_reconciles_and_dedups() {
+    use crate::storage::{StoragePaths, repo_library, schema};
+
+    let dir = TestStorageDir::new("fp45d6-add-playlist");
+    let card = VideoCard {
+        id: "5C_HPTJg5ek".into(),
+        title: "Rust in 100 Seconds".into(),
+        channel: "Fireship".into(),
+        meta: "2.7M views".into(),
+        duration: "02:29".into(),
+        thumbnail_url: String::new(),
+        ..Default::default()
+    };
+    let cid;
+    {
+        let mut app = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app);
+        let ctx = egui::Context::default();
+
+        app.apply_actions(vec![UiAction::CreatePlaylist("Focus Mix".into())], &ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            app.drain_storage_for_test();
+            if app.lib.collections.iter().any(|c| {
+                c.name == "Focus Mix" && c.kind == crate::storage::CollectionKind::Playlist
+            }) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cid = app
+            .lib
+            .collections
+            .iter()
+            .find(|c| c.name == "Focus Mix")
+            .map(|c| c.id)
+            .expect("Focus Mix playlist missing");
+
+        app.apply_actions(
+            vec![UiAction::AddCardToPlaylist {
+                collection_id: cid,
+                card: card.clone(),
+            }],
+            &ctx,
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            app.drain_storage_for_test();
+            if app
+                .lib
+                .collections
+                .iter()
+                .any(|c| c.id == cid && c.item_count == 1)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            app.lib
+                .collections
+                .iter()
+                .any(|c| c.id == cid && c.item_count == 1),
+            "CollectionsChanged must reconcile the updated playlist count: {:?}",
+            app.lib.collections
+        );
+
+        // Existing duplicate rule: re-adding the same video is ignored (INSERT OR IGNORE).
+        app.apply_actions(
+            vec![UiAction::AddCardToPlaylist {
+                collection_id: cid,
+                card: card.clone(),
+            }],
+            &ctx,
+        );
+        // Invalid video ids are ignored honestly instead of creating a junk row.
+        app.apply_actions(
+            vec![UiAction::AddCardToPlaylist {
+                collection_id: cid,
+                card: VideoCard {
+                    id: "short".into(),
+                    ..card.clone()
+                },
+            }],
+            &ctx,
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            app.drain_storage_for_test();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            app.lib
+                .collections
+                .iter()
+                .any(|c| c.id == cid && c.item_count == 1),
+            "duplicate/invalid adds must not change the count: {:?}",
+            app.lib.collections
+        );
+        app.flush_and_shutdown_storage();
+    }
+
+    // The addition persists after application restart.
+    let paths = StoragePaths::for_root(&dir.0);
+    let mut app2 = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app2);
+    assert!(
+        app2.lib
+            .collections
+            .iter()
+            .any(|c| c.id == cid && c.item_count == 1),
+        "playlist item must survive restart: {:?}",
+        app2.lib.collections
+    );
+    app2.flush_and_shutdown_storage();
+    let db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    let items = repo_library::query_collection_items(&db, cid, "", 10, 0).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].video_id, "5C_HPTJg5ek");
+    assert_eq!(items[0].title, "Rust in 100 Seconds");
+}
+
 #[test]
 fn isolates_profiles_and_private_session_writes_nothing() {
     let dir = TestStorageDir::new("privacy");

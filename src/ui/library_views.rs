@@ -719,19 +719,6 @@ fn draw_playlist_cover(
     let has_url = !thumb_url.is_empty() && thumb_url.starts_with("https://");
     if has_url {
         thumbs.paint(ui, rect, thumb_url, radius);
-        // Subtle bottom scrim so count/duration badges stay crisp over bright images.
-        let scrim_h = (rect.height() * 0.36).max(20.0);
-        let scrim = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - scrim_h), rect.max);
-        ui.painter().rect_filled(
-            scrim,
-            CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: radius as u8,
-                se: radius as u8,
-            },
-            Color32::from_black_alpha(102),
-        );
     } else {
         let p = ui.painter();
         p.rect_filled(rect, CornerRadius::same(radius as u8), pal.cover_empty_bg);
@@ -6189,6 +6176,52 @@ mod playlist_tests {
             (thumb_ys[1] - thumb_ys[0] - 127.0).abs() < 0.5,
             "expected 124px row height + 3px gap (127px stride), got {}",
             thumb_ys[1] - thumb_ys[0]
+        );
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn playlist_cover_has_no_bottom_black_overlay() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let ctx = egui::Context::default();
+        design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(192.0, 108.0));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    vec2(320.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let pal = playlist_palette(ui);
+                draw_playlist_cover(
+                    ui,
+                    &mut thumbs,
+                    rect,
+                    "https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg",
+                    Some("1:00:47"),
+                    false,
+                    false,
+                    &pal,
+                );
+            },
+        );
+        let has_scrim = out.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Rect(r) => {
+                r.fill == Color32::from_black_alpha(102)
+                    && (r.rect.width() - rect.width()).abs() < 0.5
+                    && r.rect.height() < rect.height()
+            }
+            _ => false,
+        });
+        assert!(
+            !has_scrim,
+            "playlist cover must not paint a bottom black overlay"
         );
         out.textures_delta.clear();
     }
