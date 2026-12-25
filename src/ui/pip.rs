@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Key, Mesh,
-    PointerButton, Pos2, Rect, ResizeDirection, Response, Sense, Stroke, StrokeKind,
-    TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo, pos2, vec2,
+    PointerButton, Pos2, Rect, ResizeDirection, Response, Sense, Stroke, StrokeKind, TextureHandle,
+    TextureOptions, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 use crate::api::CaptionCue;
@@ -247,13 +247,12 @@ impl PipUiState {
         let silent = currently_muted || current_volume <= 0.0;
         if silent {
             if current_volume <= 0.0 {
-                let restore = if self.last_nonzero_volume.is_finite()
-                    && self.last_nonzero_volume > 0.0
-                {
-                    self.last_nonzero_volume.clamp(1.0, 100.0)
-                } else {
-                    PIP_FALLBACK_VOLUME
-                };
+                let restore =
+                    if self.last_nonzero_volume.is_finite() && self.last_nonzero_volume > 0.0 {
+                        self.last_nonzero_volume.clamp(1.0, 100.0)
+                    } else {
+                        PIP_FALLBACK_VOLUME
+                    };
                 out.push(UiAction::SetVolume(restore));
             }
             if currently_muted {
@@ -387,7 +386,10 @@ pub fn extract_ico_png(ico_bytes: &[u8], target_px: u16) -> Option<&[u8]> {
             ico_bytes[base + 14],
             ico_bytes[base + 15],
         ]) as usize;
-        if offset.checked_add(size).is_none_or(|end| end > ico_bytes.len()) {
+        if offset
+            .checked_add(size)
+            .is_none_or(|end| end > ico_bytes.len())
+        {
             continue;
         }
         let slice = &ico_bytes[offset..offset + size];
@@ -550,13 +552,7 @@ enum PipIcon {
     Captions,
 }
 
-fn paint_pip_icon(
-    painter: &egui::Painter,
-    icon: PipIcon,
-    center: Pos2,
-    size: f32,
-    color: Color32,
-) {
+fn paint_pip_icon(painter: &egui::Painter, icon: PipIcon, center: Pos2, size: f32, color: Color32) {
     let s = size / 24.0;
     let p = |x: f32, y: f32| center + vec2((x - 12.0) * s, (y - 12.0) * s);
     let stroke = Stroke::new((1.85 * s).clamp(1.2, 2.2), color);
@@ -567,7 +563,12 @@ fn paint_pip_icon(
         PipIcon::Return => {
             // Outer screen outline with return arrow pointing back to main player.
             let r = Rect::from_min_max(p(3.0, 5.0), p(21.0, 19.0));
-            painter.rect_stroke(r, CornerRadius::same((2.0 * s).max(1.0) as u8), stroke, StrokeKind::Middle);
+            painter.rect_stroke(
+                r,
+                CornerRadius::same((2.0 * s).max(1.0) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
             painter.line_segment([p(15.5, 14.5), p(9.5, 8.5)], stroke);
             painter.line_segment([p(9.5, 8.5), p(14.5, 8.5)], stroke);
             painter.line_segment([p(9.5, 8.5), p(9.5, 13.5)], stroke);
@@ -725,7 +726,13 @@ fn pip_icon_button(ui: &mut Ui, id: egui::Id, spec: PipBtnSpec<'_>) -> Response 
     } else {
         Color32::from_white_alpha(115)
     };
-    paint_pip_icon(ui.painter(), spec.icon, draw_rect.center(), spec.icon_size, fg);
+    paint_pip_icon(
+        ui.painter(),
+        spec.icon,
+        draw_rect.center(),
+        spec.icon_size,
+        fg,
+    );
     if spec.enabled {
         resp.on_hover_text(spec.label)
     } else {
@@ -758,9 +765,7 @@ fn pip_slider(
     };
     let resp = ui.interact(rect, id, sense);
     let clamped = spec.fraction.clamp(0.0, 1.0);
-    resp.widget_info(|| {
-        WidgetInfo::slider(spec.enabled, (clamped * 100.0) as f64, spec.label)
-    });
+    resp.widget_info(|| WidgetInfo::slider(spec.enabled, (clamped * 100.0) as f64, spec.label));
     let active = spec.enabled && (resp.hovered() || resp.dragged() || resp.has_focus());
     let th = if active {
         spec.hover_track_h
@@ -787,11 +792,8 @@ fn pip_slider(
     );
     if clamped > 0.0 && spec.enabled {
         let filled = Rect::from_min_max(full_track.min, pos2(fill_x, full_track.max.y));
-        ui.painter().rect_filled(
-            filled,
-            track_radius,
-            Color32::from_rgb(0xF4, 0xF4, 0xF5),
-        );
+        ui.painter()
+            .rect_filled(filled, track_radius, Color32::from_rgb(0xF4, 0xF4, 0xF5));
     }
     if spec.show_thumb && spec.enabled {
         let thumb_center = pos2(fill_x, cy);
@@ -819,13 +821,7 @@ fn pip_slider(
 }
 
 /// Caption pill positioned at 12% bottom when controls are hidden, 17% when visible.
-fn paint_pip_caption(
-    ui: &Ui,
-    rect: Rect,
-    text: &str,
-    font_scale: f32,
-    controls_visible: bool,
-) {
+fn paint_pip_caption(ui: &Ui, rect: Rect, text: &str, font_scale: f32, controls_visible: bool) {
     if text.trim().is_empty() || rect.width() < 120.0 || rect.height() < 60.0 {
         return;
     }
@@ -960,9 +956,7 @@ pub fn draw_pip_ui(
     if let Some(id) = props.tex_id {
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         ui.painter().image(id, video_rect, uv, Color32::WHITE);
-    } else if let Some(vid) = props
-        .active_video_id
-        .filter(|v| crate::api::is_video_id(v))
+    } else if let Some(vid) = props.active_video_id.filter(|v| crate::api::is_video_id(v))
         && !props.suppress_placeholder
     {
         let fallback_url;
@@ -1026,23 +1020,36 @@ pub fn draw_pip_ui(
                 pos2(full_rect.min.x, full_rect.max.y - PIP_CORNER_HIT),
                 vec2(PIP_CORNER_HIT, PIP_CORNER_HIT),
             ),
-            ResizeDirection::SouthEast => {
-                Rect::from_min_size(full_rect.max - vec2(PIP_CORNER_HIT, PIP_CORNER_HIT), vec2(PIP_CORNER_HIT, PIP_CORNER_HIT))
-            }
+            ResizeDirection::SouthEast => Rect::from_min_size(
+                full_rect.max - vec2(PIP_CORNER_HIT, PIP_CORNER_HIT),
+                vec2(PIP_CORNER_HIT, PIP_CORNER_HIT),
+            ),
             ResizeDirection::North => Rect::from_min_max(
                 pos2(full_rect.min.x + PIP_CORNER_HIT, full_rect.min.y),
-                pos2(full_rect.max.x - PIP_CORNER_HIT, full_rect.min.y + PIP_EDGE_HIT),
+                pos2(
+                    full_rect.max.x - PIP_CORNER_HIT,
+                    full_rect.min.y + PIP_EDGE_HIT,
+                ),
             ),
             ResizeDirection::South => Rect::from_min_max(
-                pos2(full_rect.min.x + PIP_CORNER_HIT, full_rect.max.y - PIP_EDGE_HIT),
+                pos2(
+                    full_rect.min.x + PIP_CORNER_HIT,
+                    full_rect.max.y - PIP_EDGE_HIT,
+                ),
                 pos2(full_rect.max.x - PIP_CORNER_HIT, full_rect.max.y),
             ),
             ResizeDirection::West => Rect::from_min_max(
                 pos2(full_rect.min.x, full_rect.min.y + PIP_CORNER_HIT),
-                pos2(full_rect.min.x + PIP_EDGE_HIT, full_rect.max.y - PIP_CORNER_HIT),
+                pos2(
+                    full_rect.min.x + PIP_EDGE_HIT,
+                    full_rect.max.y - PIP_CORNER_HIT,
+                ),
             ),
             ResizeDirection::East => Rect::from_min_max(
-                pos2(full_rect.max.x - PIP_EDGE_HIT, full_rect.min.y + PIP_CORNER_HIT),
+                pos2(
+                    full_rect.max.x - PIP_EDGE_HIT,
+                    full_rect.min.y + PIP_CORNER_HIT,
+                ),
                 pos2(full_rect.max.x, full_rect.max.y - PIP_CORNER_HIT),
             ),
         };
@@ -1091,7 +1098,8 @@ pub fn draw_pip_ui(
         let top_y = full_rect.min.y + metrics.top_pad_y;
         let btns_w = metrics.win_btn * 3.0 + metrics.win_gap * 2.0;
         let title_x = full_rect.min.x + metrics.top_pad_l;
-        let btns_x = (full_rect.max.x - metrics.top_pad_r - btns_w).max(title_x + metrics.icon_size);
+        let btns_x =
+            (full_rect.max.x - metrics.top_pad_r - btns_w).max(title_x + metrics.icon_size);
         let drag_title_rect = Rect::from_min_max(
             pos2(title_x, top_y),
             pos2((btns_x - metrics.title_gap).max(title_x), top_y + top_row_h),
@@ -1128,10 +1136,8 @@ pub fn draw_pip_ui(
         // Truncated video title with subtle drop shadow.
         let text_left = icon_rect.max.x + metrics.title_gap;
         if drag_title_rect.max.x > text_left + 12.0 {
-            let text_rect = Rect::from_min_max(
-                pos2(text_left, drag_title_rect.min.y),
-                drag_title_rect.max,
-            );
+            let text_rect =
+                Rect::from_min_max(pos2(text_left, drag_title_rect.min.y), drag_title_rect.max);
             let mut title_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(text_rect)
@@ -1389,8 +1395,11 @@ pub fn draw_pip_ui(
         let time_font = FontId::monospace(metrics.time_size);
         let time_pos = pos2(bot_l, row_y + row_h * 0.5);
         if props.is_live {
-            ui.painter()
-                .circle_filled(time_pos + vec2(4.0, 0.0), 3.0, Color32::from_rgb(0xFF, 0x3B, 0x30));
+            ui.painter().circle_filled(
+                time_pos + vec2(4.0, 0.0),
+                3.0,
+                Color32::from_rgb(0xFF, 0x3B, 0x30),
+            );
             ui.painter().text(
                 time_pos + vec2(11.0, 0.0),
                 Align2::LEFT_CENTER,
@@ -1601,7 +1610,9 @@ mod tests {
         }
     }
 
-    fn collect_labels(out: &egui::FullOutput) -> std::collections::HashMap<String, egui::accesskit::Rect> {
+    fn collect_labels(
+        out: &egui::FullOutput,
+    ) -> std::collections::HashMap<String, egui::accesskit::Rect> {
         let mut map = std::collections::HashMap::new();
         if let Some(u) = &out.platform_output.accesskit_update {
             for (_, n) in &u.nodes {
@@ -1615,7 +1626,8 @@ mod tests {
 
     #[test]
     fn embeds_real_yt_rs_ico_png_frame() {
-        let png = extract_ico_png(YT_RS_ICO, 48).expect("embedded 48x48 PNG missing from yt-rs.ico");
+        let png =
+            extract_ico_png(YT_RS_ICO, 48).expect("embedded 48x48 PNG missing from yt-rs.ico");
         let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
             .expect("embedded ICO PNG failed to decode");
         assert!(img.width() >= 19 && img.height() >= 19);
@@ -1632,7 +1644,10 @@ mod tests {
 
         // Cursor enters -> smoothly ramps up over 150 ms.
         let (a1, anim1, _) = st.step_visibility(0.075, true, false);
-        assert!((a1 - 0.5).abs() < 0.01, "expected ~0.5 mid fade-in, got {a1}");
+        assert!(
+            (a1 - 0.5).abs() < 0.01,
+            "expected ~0.5 mid fade-in, got {a1}"
+        );
         assert!(anim1);
         let (a2, anim2, _) = st.step_visibility(0.15, true, false);
         assert_eq!(a2, 1.0);
@@ -1640,7 +1655,10 @@ mod tests {
 
         // Cursor leaves -> IMMEDIATELY starts fading out (no timer delay!).
         let (a3, anim3, _) = st.step_visibility(0.20, false, false);
-        assert!(a3 < 1.0 && a3 > 0.5, "leave must begin fading immediately: {a3}");
+        assert!(
+            a3 < 1.0 && a3 > 0.5,
+            "leave must begin fading immediately: {a3}"
+        );
         assert!(anim3);
         let (a4, anim4, _) = st.step_visibility(0.35, false, false);
         assert_eq!(a4, 0.0);
@@ -1658,9 +1676,15 @@ mod tests {
         let mut st = PipUiState::default();
         st.observe_volume(62.0);
         // Normal mute preserves volume via ToggleMute.
-        assert_eq!(st.toggle_mute_actions(62.0, false), vec![UiAction::ToggleMute]);
+        assert_eq!(
+            st.toggle_mute_actions(62.0, false),
+            vec![UiAction::ToggleMute]
+        );
         // Unmuting while muted with non-zero volume just unmutes.
-        assert_eq!(st.toggle_mute_actions(62.0, true), vec![UiAction::ToggleMute]);
+        assert_eq!(
+            st.toggle_mute_actions(62.0, true),
+            vec![UiAction::ToggleMute]
+        );
         // Unmuting from zero volume restores saved non-zero volume (62.0).
         assert_eq!(
             st.toggle_mute_actions(0.0, false),
@@ -1687,7 +1711,9 @@ mod tests {
         assert_eq!(fixed_h, vec2(640.0, 360.0));
 
         // Already locked -> no redundant command.
-        assert!(enforce_pip_aspect(vec2(480.0, 270.0), vec2(640.0, 360.0), 16.0 / 9.0, 260.0).is_none());
+        assert!(
+            enforce_pip_aspect(vec2(480.0, 270.0), vec2(640.0, 360.0), 16.0 / 9.0, 260.0).is_none()
+        );
 
         let reg = PipMetrics::for_size(vec2(720.0, 405.0));
         assert!(!reg.compact);
@@ -1711,14 +1737,38 @@ mod tests {
     #[test]
     fn resize_hit_zones_cover_all_eight_edges_and_corners() {
         let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(480.0, 270.0));
-        assert_eq!(resize_hit_at(r, pos2(2.0, 2.0)).map(|x| x.0), Some(ResizeDirection::NorthWest));
-        assert_eq!(resize_hit_at(r, pos2(478.0, 2.0)).map(|x| x.0), Some(ResizeDirection::NorthEast));
-        assert_eq!(resize_hit_at(r, pos2(2.0, 268.0)).map(|x| x.0), Some(ResizeDirection::SouthWest));
-        assert_eq!(resize_hit_at(r, pos2(478.0, 268.0)).map(|x| x.0), Some(ResizeDirection::SouthEast));
-        assert_eq!(resize_hit_at(r, pos2(240.0, 2.0)).map(|x| x.0), Some(ResizeDirection::North));
-        assert_eq!(resize_hit_at(r, pos2(240.0, 268.0)).map(|x| x.0), Some(ResizeDirection::South));
-        assert_eq!(resize_hit_at(r, pos2(2.0, 135.0)).map(|x| x.0), Some(ResizeDirection::West));
-        assert_eq!(resize_hit_at(r, pos2(478.0, 135.0)).map(|x| x.0), Some(ResizeDirection::East));
+        assert_eq!(
+            resize_hit_at(r, pos2(2.0, 2.0)).map(|x| x.0),
+            Some(ResizeDirection::NorthWest)
+        );
+        assert_eq!(
+            resize_hit_at(r, pos2(478.0, 2.0)).map(|x| x.0),
+            Some(ResizeDirection::NorthEast)
+        );
+        assert_eq!(
+            resize_hit_at(r, pos2(2.0, 268.0)).map(|x| x.0),
+            Some(ResizeDirection::SouthWest)
+        );
+        assert_eq!(
+            resize_hit_at(r, pos2(478.0, 268.0)).map(|x| x.0),
+            Some(ResizeDirection::SouthEast)
+        );
+        assert_eq!(
+            resize_hit_at(r, pos2(240.0, 2.0)).map(|x| x.0),
+            Some(ResizeDirection::North)
+        );
+        assert_eq!(
+            resize_hit_at(r, pos2(240.0, 268.0)).map(|x| x.0),
+            Some(ResizeDirection::South)
+        );
+        assert_eq!(
+            resize_hit_at(r, pos2(2.0, 135.0)).map(|x| x.0),
+            Some(ResizeDirection::West)
+        );
+        assert_eq!(
+            resize_hit_at(r, pos2(478.0, 135.0)).map(|x| x.0),
+            Some(ResizeDirection::East)
+        );
         assert!(resize_hit_at(r, pos2(240.0, 135.0)).is_none());
     }
 
@@ -1768,8 +1818,16 @@ mod tests {
         assert!(!hidden.contains_key("Pause"));
 
         // Pointer enters -> controls appear immediately (reduced_motion=true).
-        let _ = run(0.1, vec![Event::PointerMoved(pos2(320.0, 180.0))], &mut acts);
-        let vis = run(0.12, vec![Event::PointerMoved(pos2(320.0, 180.0))], &mut acts);
+        let _ = run(
+            0.1,
+            vec![Event::PointerMoved(pos2(320.0, 180.0))],
+            &mut acts,
+        );
+        let vis = run(
+            0.12,
+            vec![Event::PointerMoved(pos2(320.0, 180.0))],
+            &mut acts,
+        );
         for key in [
             "Minimize PiP",
             "Return to main player",
@@ -1801,7 +1859,10 @@ mod tests {
 
         // Moving pointer directly onto a button keeps controls visible (no flicker).
         let fwd = vis["Forward 10 seconds"];
-        let fwd_c = pos2((fwd.x0 + fwd.x1) as f32 * 0.5, (fwd.y0 + fwd.y1) as f32 * 0.5);
+        let fwd_c = pos2(
+            (fwd.x0 + fwd.x1) as f32 * 0.5,
+            (fwd.y0 + fwd.y1) as f32 * 0.5,
+        );
         let over_btn = run(0.15, vec![Event::PointerMoved(fwd_c)], &mut acts);
         assert!(over_btn.contains_key("Forward 10 seconds"));
 
@@ -1830,7 +1891,10 @@ mod tests {
 
         // Pointer leaves -> controls hide immediately.
         let left = run(0.20, vec![Event::PointerLeft], &mut acts);
-        assert!(!left.contains_key("Pause"), "controls must hide on PointerLeft");
+        assert!(
+            !left.contains_key("Pause"),
+            "controls must hide on PointerLeft"
+        );
     }
 
     #[test]
@@ -1915,7 +1979,10 @@ mod tests {
             },
         );
         out2.textures_delta.clear();
-        assert!(acts.is_empty(), "live/no-cc must guard seek & captions: {acts:?}");
+        assert!(
+            acts.is_empty(),
+            "live/no-cc must guard seek & captions: {acts:?}"
+        );
     }
 
     #[test]
