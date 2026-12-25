@@ -222,6 +222,10 @@ pub enum UiAction {
         from: Rect,
     },
     RetryWatch,
+    ShortsPrev,
+    ShortsNext,
+    ShortsToggleComments,
+    ShortsToggleLoop,
     TogglePause,
     #[allow(dead_code)]
     Stop,

@@ -41,6 +41,7 @@ pub enum Route {
     Search(String),
     Watch(String),
     WatchLink(VideoLink),
+    Shorts(String),
     Remote(RemoteTarget, Option<String>),
     Queue,
     Library(LibrarySection),
@@ -49,7 +50,7 @@ pub enum Route {
 impl Route {
     pub fn watch_id(&self) -> Option<&str> {
         match self {
-            Self::Watch(id) => Some(id),
+            Self::Watch(id) | Self::Shorts(id) => Some(id),
             Self::WatchLink(link) => Some(&link.id),
             _ => None,
         }
@@ -234,6 +235,7 @@ pub struct YtApp {
     pub(super) last_abr_eval: Instant,
     pub(super) status_note: Option<String>,
     pub(super) pending_autoplay: Option<String>,
+    pub(super) shorts: crate::ui::ShortsSession,
     pub(super) playback: PlaybackState,
     pub(super) status: PlaybackStatus,
     pub(super) last_poll: Instant,
@@ -448,6 +450,7 @@ impl YtApp {
             last_abr_eval: Instant::now(),
             status_note: None,
             pending_autoplay: None,
+            shorts: crate::ui::ShortsSession::default(),
             playback: PlaybackState::default(),
             status: PlaybackStatus::default(),
             last_poll: Instant::now() - Duration::from_secs(1),
@@ -640,6 +643,7 @@ impl YtApp {
             last_abr_eval: Instant::now(),
             status_note: None,
             pending_autoplay: None,
+            shorts: crate::ui::ShortsSession::default(),
             playback: PlaybackState::default(),
             status: PlaybackStatus::default(),
             last_poll: Instant::now(),
@@ -689,7 +693,13 @@ impl YtApp {
 
     pub(super) fn go_back(&mut self, ctx: &egui::Context) {
         if self.hist_idx > 0 {
-            let leaving_watch_id = self.current_route().watch_id().map(str::to_owned);
+            let leaving_normal_watch = matches!(
+                self.current_route(),
+                Route::Watch(_) | Route::WatchLink(_)
+            );
+            let leaving_watch_id = leaving_normal_watch
+                .then(|| self.current_route().watch_id().map(str::to_owned))
+                .flatten();
             self.hist_idx -= 1;
             let route = self.current_route().clone();
             // FP4.5C: Watch -> original video card (260 ms smoothstep), resolved
@@ -744,7 +754,12 @@ impl YtApp {
             Route::Feed(_) | Route::Search(_) | Route::Remote(_, _) => {
                 self.open_discovery(route, ctx)
             }
-            Route::Watch(video_id) | Route::WatchLink(VideoLink { id: video_id, .. }) => {
+            Route::Watch(video_id)
+            | Route::WatchLink(VideoLink { id: video_id, .. })
+            | Route::Shorts(video_id) => {
+                if matches!(self.current_route(), Route::Shorts(_)) {
+                    self.shorts.ensure_single(&video_id);
+                }
                 if self.playback.phase != PlaybackPhase::Error
                     && self
                         .watch
@@ -1473,7 +1488,7 @@ impl YtApp {
                 };
                 mpv.set_user_agent(&playback_ua);
                 mpv.set_buffer_profile(self.buffer_profile);
-                mpv.set_loop_file(self.loop_enabled);
+                mpv.set_loop_file(self.effective_loop_file());
                 mpv.set_volume(self.volume);
                 mpv.set_speed(self.speed);
                 mpv.set_loudnorm(self.loudnorm);
@@ -1730,11 +1745,26 @@ impl YtApp {
     /// queue/related autoplay per the stored policy). Byte-identical to the previous inline
     /// `EndedEof` body; reused for a live broadcast whose recovery resolution confirms the
     /// broadcast has ended (that EOF is a confirmed completion, not a temporary one).
+    pub(super) fn effective_loop_file(&self) -> bool {
+        if matches!(self.current_route(), Route::Shorts(_)) {
+            self.shorts.local_loop
+        } else {
+            self.loop_enabled
+        }
+    }
+
     pub(super) fn complete_playback_eof(&mut self) {
         if self.last_ended_stream_epoch != self.playback.stream_epoch {
             self.last_ended_stream_epoch = self.playback.stream_epoch;
             self.flush_playback_progress(true);
-            if self.lib.repeat_mode == RepeatMode::One || self.loop_enabled {
+            if matches!(self.current_route(), Route::Shorts(_)) {
+                if self.shorts.local_loop {
+                    self.issue_seek_absolute(0.0);
+                    if let Some(mpv) = self.mpv.as_mut() {
+                        mpv.set_paused(false);
+                    }
+                }
+            } else if self.lib.repeat_mode == RepeatMode::One || self.loop_enabled {
                 self.issue_seek_absolute(0.0);
                 if let Some(mpv) = self.mpv.as_mut() {
                     mpv.set_paused(false);

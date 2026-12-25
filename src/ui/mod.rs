@@ -15,6 +15,7 @@ mod helpers;
 mod history;
 mod library_views;
 mod pages;
+mod shorts;
 mod storage;
 mod subscriptions;
 
@@ -28,6 +29,10 @@ pub use pages::{
     account_watch_later_page, audio_mini_card_rect, audio_mini_player_window, feed_page,
     fullscreen_watch_page, mini_player_bar, mini_player_window, search_page, square_crop_uv,
     video_mini_card_rect, watch_page,
+};
+pub use shorts::{
+    ShortsPageProps, ShortsSession, ShortsSnapshot, close_shorts_popup, shorts_any_popup_open,
+    shorts_page,
 };
 // FP4.4.1: re-exported for the regression tests only (the display gate itself is
 // exercised through `paint_telemetry_line`; the bin target never imports it directly).

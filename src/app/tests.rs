@@ -6863,3 +6863,180 @@ mod win_fp4_live_tests {
         assert_eq!(live_window_seek(None, &ranges, false), None);
     }
 }
+
+#[cfg(test)]
+mod fp45d9_shorts_tests {
+    use super::*;
+
+    fn short_card(id: &str, title: &str) -> crate::api::VideoCard {
+        crate::api::VideoCard {
+            id: id.into(),
+            title: title.into(),
+            channel: "Field Notes".into(),
+            is_short: true,
+            ..Default::default()
+        }
+    }
+
+    fn normal_card(id: &str, title: &str) -> crate::api::VideoCard {
+        crate::api::VideoCard {
+            id: id.into(),
+            title: title.into(),
+            channel: "Field Notes".into(),
+            is_short: false,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn shorts_urls_and_cards_route_to_shorts_while_normal_videos_keep_watch() {
+        assert_eq!(
+            parse_initial_route(&["https://www.youtube.com/shorts/aqz-KE-bpKQ".into()]),
+            Route::Shorts("aqz-KE-bpKQ".into())
+        );
+
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.feed_cards = vec![
+            short_card("vidSHORT001", "Short 1"),
+            normal_card("vidNORM0001", "Normal 1"),
+            short_card("vidSHORT002", "Short 2"),
+            short_card("vidSHORT001", "Short 1 dup"),
+        ];
+
+        app.apply_actions(vec![UiAction::OpenWatch("vidSHORT001".into())], &ctx);
+        assert_eq!(*app.current_route(), Route::Shorts("vidSHORT001".into()));
+        assert_eq!(app.shorts.context.len(), 2);
+        assert_eq!(app.shorts.context[0].id, "vidSHORT001");
+        assert_eq!(app.shorts.context[1].id, "vidSHORT002");
+
+        // Normal video click keeps Route::Watch.
+        app.go_back(&ctx);
+        assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+        app.apply_actions(vec![UiAction::OpenWatch("vidNORM0001".into())], &ctx);
+        assert_eq!(*app.current_route(), Route::Watch("vidNORM0001".into()));
+    }
+
+    #[test]
+    fn shorts_prev_next_replaces_history_guards_rapid_steps_and_isolates_stale_watch() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.feed_cards = vec![
+            short_card("vidSHORT001", "Short 1"),
+            short_card("vidSHORT002", "Short 2"),
+            short_card("vidSHORT003", "Short 3"),
+        ];
+        app.apply_actions(vec![UiAction::OpenWatch("vidSHORT001".into())], &ctx);
+        let gen1 = app.watch_gen;
+
+        app.apply_actions(vec![UiAction::ShortsNext], &ctx);
+        assert_eq!(*app.current_route(), Route::Shorts("vidSHORT002".into()));
+        assert!(app.shorts.slide.is_some());
+        assert_ne!(app.watch_gen, gen1);
+
+        // Stale response for Short 1 must be ignored after stepping to Short 2.
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: gen1,
+            video_id: "vidSHORT001".into(),
+            res: Ok(Box::new(mock_watch("vidSHORT001", "Stale Short 1"))),
+        });
+        app.drain_messages(&ctx);
+        assert!(app.watch.is_none());
+
+        // Rapid second next within 420 ms guard is blocked.
+        app.apply_actions(vec![UiAction::ShortsNext], &ctx);
+        assert_eq!(*app.current_route(), Route::Shorts("vidSHORT002".into()));
+
+        // Back returns straight to originating feed (no history stack bloat).
+        app.go_back(&ctx);
+        assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+    }
+
+    #[test]
+    fn shorts_arrows_and_escape_are_scoped_without_affecting_watch_shortcuts() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.feed_cards = vec![
+            short_card("vidSHORT001", "Short 1"),
+            short_card("vidSHORT002", "Short 2"),
+        ];
+        app.apply_actions(vec![UiAction::OpenWatch("vidSHORT001".into())], &ctx);
+
+        let key_raw = |key: egui::Key| RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))),
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+
+        let mut acts = Vec::new();
+        let _ = ctx.run_ui(key_raw(egui::Key::ArrowDown), |ui| {
+            app.handle_shortcuts(ui.ctx(), &mut acts);
+        });
+        assert!(acts.contains(&UiAction::ShortsNext));
+        assert!(!acts.iter().any(|a| matches!(a, UiAction::SetVolume(_))));
+
+        // Escape closes Shorts comments drawer first.
+        app.shorts.comments_open = true;
+        acts.clear();
+        let _ = ctx.run_ui(key_raw(egui::Key::Escape), |ui| {
+            app.handle_shortcuts(ui.ctx(), &mut acts);
+        });
+        assert!(!app.shorts.comments_open);
+
+        // Normal Watch keeps ArrowDown -> volume down.
+        app.apply_actions(vec![UiAction::OpenWatch("vidNORM0001".into())], &ctx);
+        app.watch = Some(mock_watch("vidNORM0001", "Normal Watch"));
+        acts.clear();
+        let vol_before = app.volume;
+        let _ = ctx.run_ui(key_raw(egui::Key::ArrowDown), |ui| {
+            app.handle_shortcuts(ui.ctx(), &mut acts);
+        });
+        assert!(!acts.contains(&UiAction::ShortsNext));
+        assert!(acts.iter().any(|a| matches!(a, UiAction::SetVolume(v) if *v < vol_before)));
+    }
+
+    #[test]
+    fn shorts_eof_loops_independently_of_global_autoplay_and_repeat() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.loop_enabled = false;
+        app.lib.repeat_mode = crate::storage::RepeatMode::Off;
+        app.autoplay_next = true;
+        app.lib.autoplay_policy = crate::storage::AutoplayPolicy::Related;
+
+        app.navigate(Route::Shorts("vidSHORT001".into()), &ctx);
+        let mut load = mock_watch("vidSHORT001", "Looping Short");
+        load.details.related.push(normal_card("vidNEXT0001", "Next"));
+        app.watch = Some(load);
+        app.playback.stream_epoch = 7;
+        app.last_ended_stream_epoch = 0;
+
+        app.complete_playback_eof();
+        assert_eq!(app.pending_autoplay, None);
+        assert!(!app.loop_enabled);
+        assert_eq!(app.lib.repeat_mode, crate::storage::RepeatMode::Off);
+        assert!(app.shorts.local_loop);
+
+        // Toggling Shorts loop never touches global loop or repeat mode.
+        app.apply_actions(vec![UiAction::ShortsToggleLoop], &ctx);
+        assert!(!app.shorts.local_loop);
+        assert!(!app.loop_enabled);
+        assert_eq!(app.lib.repeat_mode, crate::storage::RepeatMode::Off);
+
+        // Normal Watch still obeys global autoplay policy.
+        app.navigate(Route::Watch("vidNORM0001".into()), &ctx);
+        let mut wload = mock_watch("vidNORM0001", "Normal Watch");
+        wload.details.related.push(normal_card("vidNEXT0001", "Next"));
+        app.watch = Some(wload);
+        app.playback.stream_epoch = 8;
+        app.complete_playback_eof();
+        assert_eq!(app.pending_autoplay.as_deref(), Some("vidNEXT0001"));
+    }
+}

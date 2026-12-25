@@ -7,10 +7,11 @@ use eframe::glow;
 use crate::api::VideoCard;
 use crate::diagnostics;
 use crate::ui::{
-    CardViewCtx, LibraryPageProps, NavBarProps, QueuePageProps, SearchPageProps, UiAction,
-    WatchPageProps, account_history_page, account_subscriptions_page, account_watch_later_page,
-    audio_mini_player_window, feed_page, fullscreen_watch_page, library_page, mini_player_bar,
-    mini_player_window, nav_bar, search_page, watch_page,
+    CardViewCtx, LibraryPageProps, NavBarProps, QueuePageProps, SearchPageProps, ShortsPageProps,
+    UiAction, WatchPageProps, account_history_page, account_subscriptions_page,
+    account_watch_later_page, audio_mini_player_window, feed_page, fullscreen_watch_page,
+    library_page, mini_player_bar, mini_player_window, nav_bar, search_page, shorts_page,
+    watch_page,
 };
 
 use super::library::CardFilter;
@@ -585,16 +586,21 @@ impl YtApp {
                     _ => None,
                 },
             };
+            let on_shorts = matches!(route, Route::Shorts(_));
             let panel = egui::CentralPanel::default().frame(
                 egui::Frame::NONE
                     .fill(ui.visuals().panel_fill)
-                    .inner_margin(14),
+                    .inner_margin(if on_shorts {
+                        egui::Margin::symmetric(14, 8)
+                    } else {
+                        egui::Margin::same(14)
+                    }),
             );
             panel.show(ui, |ui| {
                 // Bypass the separate 150 ms route fade when a shared-element morph
-                // drives the transition, and keep a stable key across same-channel tab
-                // switches so the banner, header, and tab bar never blink.
-                let route_fade = if incoming_morph_active || exit_morph_info.is_some() {
+                // drives the transition, on Shorts vertical slides, and keep a stable
+                // key across same-channel tab switches so chrome never blinks.
+                let route_fade = if incoming_morph_active || exit_morph_info.is_some() || on_shorts {
                     1.0
                 } else {
                     use std::hash::{Hash, Hasher};
@@ -922,6 +928,43 @@ impl YtApp {
                             &mut self.show_full_desc,
                             &mut self.comment_heights,
                             &mut self.video_size_px,
+                            &mut self.thumbs,
+                            &mut acts,
+                        );
+                    }
+                    Route::Shorts(video_id) => {
+                        let mut shorts_props = ShortsPageProps {
+                            active_video_id: video_id,
+                            tex_id,
+                            watch: self.watch.as_ref(),
+                            loading_watch: self.loading_watch,
+                            status: &self.status,
+                            phase: self.playback.phase,
+                            video_size_px: &mut self.video_size_px,
+                            library_flags: &self.lib.current_flags,
+                            playlists: &self.lib.collections,
+                            watched_ids: &self.lib.watched_ids,
+                            signed_in,
+                            account_liked: self.account_liked_state,
+                            ryd_enabled: self.lib.ryd_enabled,
+                            ryd_votes: self.ryd_votes.as_ref(),
+                            comments: &self.comments,
+                            expanded_comments: &self.expanded_comments,
+                            loading_comments: self.loading_comments,
+                            has_more_comments: self.comments_token.is_some(),
+                            replies: self.replies.as_ref().map(|thread| crate::ui::RepliesView {
+                                parent: &thread.parent,
+                                items: &thread.items,
+                                continuation: thread.continuation.as_deref(),
+                                loading: thread.loading,
+                            }),
+                            reduced_motion,
+                        };
+                        shorts_page(
+                            ui,
+                            &mut self.shorts,
+                            &mut shorts_props,
+                            &mut self.comment_heights,
                             &mut self.thumbs,
                             &mut acts,
                         );
@@ -1453,6 +1496,7 @@ impl eframe::App for YtApp {
                         Route::Feed(_) => "feed",
                         Route::Search(_) => "search",
                         Route::Watch(_) | Route::WatchLink(_) => "watch",
+                        Route::Shorts(_) => "shorts",
                         Route::Remote(_, _) => "remote",
                         Route::Queue => "queue",
                         Route::Library(_) => "library",

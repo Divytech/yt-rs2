@@ -76,6 +76,7 @@ pub fn parse_initial_route(args: &[String]) -> Route {
 
 fn link_route(link: YouTubeLink) -> Route {
     match link {
+        YouTubeLink::Video(link) if link.is_short => Route::Shorts(link.id),
         YouTubeLink::Video(link) if link.start.is_none() && link.playlist.is_none() => {
             Route::Watch(link.id)
         }
@@ -103,9 +104,132 @@ impl YtApp {
         self.backend.abort_suggestions();
     }
 
+    /// Collect ordered Shorts cards from the active source view if `id` is a Short.
+    fn collect_shorts_context(&self, id: &str) -> Option<Vec<crate::api::VideoCard>> {
+        let cards: Vec<crate::api::VideoCard> = match self.current_route() {
+            Route::Feed(_) => self.feed_cards.iter().filter(|c| c.is_short).cloned().collect(),
+            Route::Search(_) => self
+                .discovery
+                .page
+                .entries
+                .iter()
+                .filter_map(|e| match e {
+                    crate::api::SearchEntry::Video(c) if c.is_short => Some(c.clone()),
+                    _ => None,
+                })
+                .collect(),
+            Route::Remote(_, _) => self
+                .discovery
+                .page
+                .videos
+                .iter()
+                .filter(|c| c.is_short)
+                .cloned()
+                .collect(),
+            Route::Watch(_) | Route::WatchLink(_) => self
+                .watch
+                .as_ref()
+                .map(|w| {
+                    w.details
+                        .related
+                        .iter()
+                        .filter(|c| c.is_short)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Route::Shorts(_) => self.shorts.context.clone(),
+            Route::Queue | Route::Library(_) => Vec::new(),
+        };
+        cards.iter().any(|c| c.id == id).then_some(cards)
+    }
+
+    fn current_shorts_snapshot(&self) -> crate::ui::ShortsSnapshot {
+        let card = self.shorts.current_card();
+        let details = self.watch.as_ref().map(|w| &w.details);
+        let active_id = self
+            .current_route()
+            .watch_id()
+            .map(str::to_owned)
+            .or_else(|| card.map(|c| c.id.clone()))
+            .unwrap_or_default();
+        let thumb_url = card
+            .map(|c| c.thumbnail_url.as_str())
+            .filter(|u| !u.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if is_video_id(&active_id) {
+                    format!("https://i.ytimg.com/vi/{active_id}/hqdefault.jpg")
+                } else {
+                    String::new()
+                }
+            });
+        crate::ui::ShortsSnapshot {
+            title: details
+                .map(|d| d.title.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| card.map(|c| c.title.clone()))
+                .unwrap_or_default(),
+            channel: details
+                .map(|d| d.channel.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| card.map(|c| c.channel.clone()))
+                .unwrap_or_default(),
+            channel_avatar: details
+                .map(|d| d.channel_avatar.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| card.map(|c| c.channel_avatar.clone()))
+                .unwrap_or_default(),
+            views: details
+                .map(|d| d.views.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| card.map(|c| c.meta.clone()))
+                .unwrap_or_default(),
+            likes: details.map(|d| d.likes.clone()).unwrap_or_default(),
+            thumb_url,
+            is_liked: self.account_liked_state,
+            dislike_label: self
+                .ryd_votes
+                .as_ref()
+                .filter(|_| self.lib.ryd_enabled)
+                .map(|r| r.dislikes.to_string()),
+            is_saved: self.lib.current_flags.in_favorites
+                || self.lib.current_flags.in_watch_later,
+        }
+    }
+
+    fn step_shorts(&mut self, direction: i8, ctx: &egui::Context) {
+        if !matches!(self.current_route(), Route::Shorts(_)) {
+            return;
+        }
+        let snap = self.current_shorts_snapshot();
+        let reduced = self.global_cfg.desktop.reduced_motion;
+        if let Some(next_id) = self
+            .shorts
+            .step(direction, snap, reduced, std::time::Instant::now())
+        {
+            crate::ui::close_shorts_popup(ctx);
+            let route = Route::Shorts(next_id);
+            if let Some(slot) = self.history.get_mut(self.hist_idx) {
+                *slot = route.clone();
+            } else {
+                self.history.push(route.clone());
+                self.hist_idx = self.history.len() - 1;
+            }
+            self.activate_route(route, ctx);
+        }
+    }
+
     /// Shared `OpenWatch` / `OpenWatchMorph` navigation: syncs the queue cursor
-    /// and routes to the watch page.
+    /// and routes Shorts cards to `Route::Shorts`, normal videos to `Route::Watch`.
     fn open_watch(&mut self, id: String, ctx: &egui::Context) {
+        if let Some(cards) = self.collect_shorts_context(&id) {
+            self.shorts.load_context(cards, &id);
+            self.morph_seed = None;
+            self.exit_morph = None;
+            self.navigate(Route::Shorts(id), ctx);
+            return;
+        }
         let next_idx = self
             .lib
             .queue
@@ -249,7 +373,7 @@ impl YtApp {
                     self.lib.repeat_mode = self.lib.repeat_mode.cycle();
                     self.loop_enabled = self.lib.repeat_mode == RepeatMode::One;
                     if let Some(mpv) = &self.mpv {
-                        mpv.set_loop_file(self.loop_enabled);
+                        mpv.set_loop_file(self.effective_loop_file());
                     }
                     self.mark_queue_dirty();
                 }
@@ -321,6 +445,17 @@ impl YtApp {
                         && !self.loading_watch
                     {
                         self.activate_route(self.current_route().clone(), ctx);
+                    }
+                }
+                UiAction::ShortsPrev => self.step_shorts(-1, ctx),
+                UiAction::ShortsNext => self.step_shorts(1, ctx),
+                UiAction::ShortsToggleComments => {
+                    self.shorts.comments_open = !self.shorts.comments_open;
+                }
+                UiAction::ShortsToggleLoop => {
+                    self.shorts.local_loop = !self.shorts.local_loop;
+                    if let Some(mpv) = &self.mpv {
+                        mpv.set_loop_file(self.effective_loop_file());
                     }
                 }
                 UiAction::OpenWatch(id) => self.open_watch(id, ctx),
@@ -433,7 +568,7 @@ impl YtApp {
                         self.lib.repeat_mode
                     };
                     if let Some(mpv) = &self.mpv {
-                        mpv.set_loop_file(self.loop_enabled);
+                        mpv.set_loop_file(self.effective_loop_file());
                     }
                     self.mark_queue_dirty();
                 }
@@ -792,20 +927,46 @@ impl YtApp {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        let on_shorts = matches!(self.current_route(), Route::Shorts(_));
+        let shorts_popup_open = on_shorts && crate::ui::shorts_any_popup_open(ctx);
         let mut close_dialog = false;
+        let mut close_shorts_pop = false;
+        let mut close_shorts_comments = false;
+        let mut shorts_step: i8 = 0;
         let mut matched_actions = Vec::new();
         let mut seek_pct = None;
         let mut exit_fullscreen = false;
         ctx.input(|i| {
             if i.key_pressed(Key::Escape) {
-                if self.desktop.close_dialog_open {
+                if shorts_popup_open {
+                    close_shorts_pop = true;
+                } else if on_shorts && self.shorts.comments_open {
+                    close_shorts_comments = true;
+                } else if self.desktop.close_dialog_open {
                     close_dialog = true;
                 } else if self.fullscreen {
                     exit_fullscreen = true;
                 }
                 return;
             }
+            if on_shorts && !shorts_popup_open && !self.shorts.comments_open {
+                let plain = !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.shift;
+                if plain && i.key_pressed(Key::ArrowUp) {
+                    shorts_step = -1;
+                } else if plain && i.key_pressed(Key::ArrowDown) {
+                    shorts_step = 1;
+                }
+            }
             matched_actions = self.desktop.shortcuts.match_pressed(i);
+            if shorts_step != 0 {
+                matched_actions.retain(|a| {
+                    !matches!(
+                        a,
+                        super::shortcuts::ShortcutAction::VolumeUp
+                            | super::shortcuts::ShortcutAction::VolumeDown
+                    )
+                });
+            }
             if self.watch.is_some()
                 && self.status.seekable
                 && self.status.duration > 1.0
@@ -829,6 +990,17 @@ impl YtApp {
                 }
             }
         });
+        if close_shorts_pop {
+            crate::ui::close_shorts_popup(ctx);
+        }
+        if close_shorts_comments {
+            self.shorts.comments_open = false;
+        }
+        if shorts_step < 0 {
+            acts.push(UiAction::ShortsPrev);
+        } else if shorts_step > 0 {
+            acts.push(UiAction::ShortsNext);
+        }
         if close_dialog {
             self.desktop.close_dialog_open = false;
         }

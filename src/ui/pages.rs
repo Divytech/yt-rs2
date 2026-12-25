@@ -3308,7 +3308,7 @@ fn watch_subscribe_btn(ui: &mut Ui, subscribed: bool, label: &str) -> egui::Resp
     resp
 }
 
-fn watch_pop_section(ui: &mut Ui, title: &str) {
+pub(super) fn watch_pop_section(ui: &mut Ui, title: &str) {
     egui::Frame::NONE
         .inner_margin(egui::Margin {
             left: 10,
@@ -3326,7 +3326,7 @@ fn watch_pop_section(ui: &mut Ui, title: &str) {
         });
 }
 
-fn watch_pop_divider(ui: &mut Ui) {
+pub(super) fn watch_pop_divider(ui: &mut Ui) {
     let r = ui
         .allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover())
         .0;
@@ -3339,7 +3339,7 @@ fn watch_pop_divider(ui: &mut Ui) {
     );
 }
 
-fn watch_pop_item(ui: &mut Ui, label: &str, checked: bool) -> bool {
+pub(super) fn watch_pop_item(ui: &mut Ui, label: &str, checked: bool) -> bool {
     let w = (ui.available_width() - 4.0).max(150.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
     if resp.hovered() {
