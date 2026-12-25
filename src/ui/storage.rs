@@ -353,12 +353,7 @@ fn paint_glyph(p: &egui::Painter, glyph: StorageGlyph, c: Pos2, sz: f32, col: Co
             p.line_segment([pt(3.6, 5.6), pt(14.4, 5.6)], st);
             p.line_segment([pt(7.0, 3.6), pt(11.0, 3.6)], st);
             p.add(egui::Shape::line(
-                vec![
-                    pt(5.0, 5.6),
-                    pt(5.6, 14.6),
-                    pt(12.4, 14.6),
-                    pt(13.0, 5.6),
-                ],
+                vec![pt(5.0, 5.6), pt(5.6, 14.6), pt(12.4, 14.6), pt(13.0, 5.6)],
                 st,
             ));
             p.line_segment([pt(7.8, 8.2), pt(7.8, 12.2)], st);
@@ -371,12 +366,7 @@ fn paint_glyph(p: &egui::Painter, glyph: StorageGlyph, c: Pos2, sz: f32, col: Co
                 st,
             ));
             p.add(egui::Shape::line(
-                vec![
-                    pt(3.6, 12.4),
-                    pt(3.6, 14.8),
-                    pt(14.4, 14.8),
-                    pt(14.4, 12.4),
-                ],
+                vec![pt(3.6, 12.4), pt(3.6, 14.8), pt(14.4, 14.8), pt(14.4, 12.4)],
                 st,
             ));
         }
@@ -457,12 +447,7 @@ fn wrapped_galley(
     p.layout_job(job)
 }
 
-fn styled_button_width(
-    ui: &Ui,
-    label: &str,
-    glyph: Option<StorageGlyph>,
-    min_w: f32,
-) -> f32 {
+fn styled_button_width(ui: &Ui, label: &str, glyph: Option<StorageGlyph>, min_w: f32) -> f32 {
     let text_w = ui
         .painter()
         .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), Color32::WHITE)
@@ -519,11 +504,7 @@ fn draw_styled_button_at(
             ),
             ButtonStyle::Danger => {
                 let (d_fg, d_border, d_bg, d_hov) = danger_colors(ui);
-                (
-                    settings_lerp_color(d_bg, d_hov, hover_t),
-                    d_border,
-                    d_fg,
-                )
+                (settings_lerp_color(d_bg, d_hov, hover_t), d_border, d_fg)
             }
         };
         p.rect_filled(rect, CornerRadius::same(8), bg.gamma_multiply(alpha));
@@ -892,7 +873,11 @@ fn draw_private_banner(ui: &mut Ui, pal: &SettingsPalette) {
             17.0,
             pal.text,
         );
-        p.galley(Pos2::new(rect.left() + 38.0, rect.top() + 12.0), galley, pal.text);
+        p.galley(
+            Pos2::new(rect.left() + 38.0, rect.top() + 12.0),
+            galley,
+            pal.text,
+        );
     }
     ui.add_space(16.0);
 }
@@ -1342,10 +1327,7 @@ fn draw_profile_row(
         p.rect_stroke(
             mark_rect,
             CornerRadius::same(PROFILE_MARK_RADIUS),
-            Stroke::new(
-                1.0,
-                if is_active { pal.accent } else { pal.border },
-            ),
+            Stroke::new(1.0, if is_active { pal.accent } else { pal.border }),
             StrokeKind::Inside,
         );
         let initial = profile
@@ -1366,7 +1348,11 @@ fn draw_profile_row(
         let text_top = rect.center().y - text_h * 0.5;
         let title_h = title_g.size().y;
         p.galley(Pos2::new(text_x, text_top), title_g, pal.text);
-        p.galley(Pos2::new(text_x, text_top + title_h + 3.0), meta_g, pal.muted);
+        p.galley(
+            Pos2::new(text_x, text_top + title_h + 3.0),
+            meta_g,
+            pal.muted,
+        );
     }
 
     if is_active {
@@ -1468,7 +1454,9 @@ fn privacy_page(
             false,
             pal,
         ) {
-            acts.push(UiAction::SetRecordSearchHistory(!props.record_search_history));
+            acts.push(UiAction::SetRecordSearchHistory(
+                !props.record_search_history,
+            ));
         }
         if settings_toggle_row(
             ui,
@@ -1996,7 +1984,10 @@ fn draw_stats_row(
     if single_col {
         for (i, (title, value, caption)) in cards.iter().enumerate() {
             let r = Rect::from_min_size(
-                Pos2::new(rect.left() + pad, rect.top() + top_pad + i as f32 * (card_h + gap)),
+                Pos2::new(
+                    rect.left() + pad,
+                    rect.top() + top_pad + i as f32 * (card_h + gap),
+                ),
                 vec2(inner_w, card_h),
             );
             draw_stat_card(ui, r, title, value, caption, value_size, filled, pal);
@@ -2005,7 +1996,10 @@ fn draw_stats_row(
         let card_w = (inner_w - gap * 2.0) / 3.0;
         for (i, (title, value, caption)) in cards.iter().enumerate() {
             let r = Rect::from_min_size(
-                Pos2::new(rect.left() + pad + i as f32 * (card_w + gap), rect.top() + top_pad),
+                Pos2::new(
+                    rect.left() + pad + i as f32 * (card_w + gap),
+                    rect.top() + top_pad,
+                ),
                 vec2(card_w, card_h),
             );
             draw_stat_card(ui, r, title, value, caption, value_size, filled, pal);
@@ -2122,7 +2116,9 @@ fn storage_page(
             false,
             pal,
         ) {
-            acts.push(UiAction::SetMetaCacheEnabled(!props.global_cfg.meta_cache_enabled));
+            acts.push(UiAction::SetMetaCacheEnabled(
+                !props.global_cfg.meta_cache_enabled,
+            ));
         }
         if settings_toggle_row(
             ui,
@@ -2479,7 +2475,13 @@ fn draw_backup_row(
             vec2(mark_sz, mark_sz),
         );
         p.rect_filled(mark_rect, CornerRadius::same(8), pal.control);
-        paint_glyph(p, StorageGlyph::Archive, mark_rect.center(), 17.0, pal.muted);
+        paint_glyph(
+            p,
+            StorageGlyph::Archive,
+            mark_rect.center(),
+            17.0,
+            pal.muted,
+        );
         let text_x = mark_rect.right() + 11.0;
         let text_top = top_y + (top_block_h - text_h) * 0.5;
         let nh = name_g.size().y;
@@ -2587,7 +2589,8 @@ fn draw_active_dialog(
         StorageDialogKind::DeleteProfile { name, .. } => (
             format!("Delete {name}?"),
             "This deletes the local profile and its associated data. \
-             It does not delete your Google account.".to_owned(),
+             It does not delete your Google account."
+                .to_owned(),
             "Delete profile",
             true,
             false,
@@ -2595,7 +2598,8 @@ fn draw_active_dialog(
         StorageDialogKind::ClearCaches => (
             "Clear disposable caches?".to_owned(),
             "Remove thumbnail and metadata caches. Your history, subscriptions and playlists \
-             remain intact. Cached content may need to be fetched again.".to_owned(),
+             remain intact. Cached content may need to be fetched again."
+                .to_owned(),
             "Clear caches",
             true,
             false,
@@ -2603,7 +2607,8 @@ fn draw_active_dialog(
         StorageDialogKind::ClearActivity { profile_name } => (
             format!("Clear {profile_name}’s activity?"),
             "Permanently clear this local profile’s watch history, playback resume positions, \
-             search history and saved queue. Subscriptions and playlists remain intact.".to_owned(),
+             search history and saved queue. Subscriptions and playlists remain intact."
+                .to_owned(),
             "Clear activity",
             true,
             false,
@@ -2676,18 +2681,10 @@ fn draw_active_dialog(
                     ui.set_width(card_w - 40.0);
                     ui.label(RichText::new(&title).size(18.0).strong().color(pal.text));
                     ui.add_space(9.0);
-                    let body_g = wrapped_galley(
-                        ui.painter(),
-                        &body,
-                        13.0,
-                        pal.muted,
-                        card_w - 40.0,
-                        false,
-                    );
-                    let (b_rect, _) = ui.allocate_exact_size(
-                        vec2(card_w - 40.0, body_g.size().y),
-                        Sense::hover(),
-                    );
+                    let body_g =
+                        wrapped_galley(ui.painter(), &body, 13.0, pal.muted, card_w - 40.0, false);
+                    let (b_rect, _) = ui
+                        .allocate_exact_size(vec2(card_w - 40.0, body_g.size().y), Sense::hover());
                     ui.painter().galley(b_rect.min, body_g, pal.muted);
 
                     if is_input {
@@ -3096,7 +3093,17 @@ mod tests {
         let size = vec2(1180.0, 820.0);
 
         // Switch profile from default (1) -> Work (2).
-        let props = base_props(&profiles, 1, &cfg, &stats, &backups, None, &[], &[], &portable);
+        let props = base_props(
+            &profiles,
+            1,
+            &cfg,
+            &stats,
+            &backups,
+            None,
+            &[],
+            &[],
+            &portable,
+        );
         let mut form = LibraryFormState::default();
         let mut acts = Vec::new();
         let _ = run_frame(&ctx, size, vec![], &props, &mut form, &mut acts);
@@ -3106,14 +3113,34 @@ mod tests {
         assert_eq!(acts, vec![UiAction::SwitchProfile(2)]);
 
         // Active non-default profile opens confirmation dialog; Escape cancels; confirm deletes.
-        let props2 = base_props(&profiles, 2, &cfg, &stats, &backups, None, &[], &[], &portable);
+        let props2 = base_props(
+            &profiles,
+            2,
+            &cfg,
+            &stats,
+            &backups,
+            None,
+            &[],
+            &[],
+            &portable,
+        );
         acts.clear();
         let out2 = run_frame(&ctx, size, vec![], &props2, &mut form, &mut acts);
         let del_pos = find_label(&out2, "Delete profile").expect("Delete profile button missing");
         let dlg_out = click_at(&ctx, size, del_pos, &props2, &mut form, &mut acts);
-        assert!(acts.is_empty(), "opening dialog must not delete immediately");
+        assert!(
+            acts.is_empty(),
+            "opening dialog must not delete immediately"
+        );
         assert!(has_text(&dlg_out, "Delete Work?"));
-        let _ = run_frame(&ctx, size, vec![escape_key()], &props2, &mut form, &mut acts);
+        let _ = run_frame(
+            &ctx,
+            size,
+            vec![escape_key()],
+            &props2,
+            &mut form,
+            &mut acts,
+        );
         assert!(acts.is_empty(), "Escape must cancel profile deletion");
 
         let _ = click_at(&ctx, size, del_pos, &props2, &mut form, &mut acts);
@@ -3136,25 +3163,51 @@ mod tests {
         let size = vec2(1180.0, 900.0);
 
         set_category(&ctx, 1);
-        let props = base_props(&profiles, 1, &cfg, &stats, &backups, None, &[], &[], &portable);
+        let props = base_props(
+            &profiles,
+            1,
+            &cfg,
+            &stats,
+            &backups,
+            None,
+            &[],
+            &[],
+            &portable,
+        );
         let mut form = LibraryFormState::default();
         let mut acts = Vec::new();
         let _ = run_frame(&ctx, size, vec![], &props, &mut form, &mut acts);
         let out = run_frame(&ctx, size, vec![], &props, &mut form, &mut acts);
         for (label, expected) in [
             ("Private Session", UiAction::TogglePrivateSession),
-            ("Record local watch history", UiAction::SetRecordWatchHistory(false)),
+            (
+                "Record local watch history",
+                UiAction::SetRecordWatchHistory(false),
+            ),
             ("Return YouTube Dislike", UiAction::SetRydEnabled(true)),
             ("DeArrow clean titles", UiAction::SetDeArrowEnabled(true)),
         ] {
             let pos = find_label(&out, label).unwrap_or_else(|| panic!("{label} missing"));
             let _ = click_at(&ctx, size, pos, &props, &mut form, &mut acts);
-            assert!(acts.contains(&expected), "expected {expected:?} in {acts:?}");
+            assert!(
+                acts.contains(&expected),
+                "expected {expected:?} in {acts:?}"
+            );
         }
 
         // Content filters: add keyword and remove existing keyword chip.
         let kws = vec!["spoilers".to_owned()];
-        let fprops = base_props(&profiles, 1, &cfg, &stats, &backups, None, &kws, &[], &portable);
+        let fprops = base_props(
+            &profiles,
+            1,
+            &cfg,
+            &stats,
+            &backups,
+            None,
+            &kws,
+            &[],
+            &portable,
+        );
         set_category(&ctx, 2);
         acts.clear();
         form.blocked_kw_input = "  leaks  ".into();
@@ -3220,7 +3273,10 @@ mod tests {
         let act_pos = find_label(&out, "Clear activity").expect("Clear activity missing");
         let act_dlg = click_at(&ctx, size, act_pos, &props, &mut form, &mut acts);
         assert!(acts.is_empty());
-        assert!(has_text(&act_dlg, "Subscriptions and playlists remain intact"));
+        assert!(has_text(
+            &act_dlg,
+            "Subscriptions and playlists remain intact"
+        ));
         let act_confirm =
             find_label_last(&act_dlg, "Clear activity").expect("confirm clear activity missing");
         let _ = click_at(&ctx, size, act_confirm, &props, &mut form, &mut acts);
@@ -3269,7 +3325,9 @@ mod tests {
         let _ = click_at(&ctx, size, dconfirm, &props, &mut form, &mut acts);
         assert_eq!(
             acts,
-            vec![UiAction::DeleteBackupFile("library_manual_test.ytdb".into())]
+            vec![UiAction::DeleteBackupFile(
+                "library_manual_test.ytdb".into()
+            )]
         );
     }
 
@@ -3280,7 +3338,17 @@ mod tests {
         let stats = StorageStats::default();
         let backups = sample_backups();
         let portable = PortableStatus::Standard;
-        let props = base_props(&profiles, 1, &cfg, &stats, &backups, None, &[], &[], &portable);
+        let props = base_props(
+            &profiles,
+            1,
+            &cfg,
+            &stats,
+            &backups,
+            None,
+            &[],
+            &[],
+            &portable,
+        );
 
         for width in [420.0, 720.0, 980.0, 1280.0] {
             let ctx = egui::Context::default();
@@ -3290,7 +3358,10 @@ mod tests {
             for cat in 0..STORAGE_CATEGORIES.len() {
                 set_category(&ctx, cat);
                 let out = run_frame(&ctx, size, vec![], &props, &mut form, &mut acts);
-                assert!(!out.shapes.is_empty(), "empty frame at width={width} cat={cat}");
+                assert!(
+                    !out.shapes.is_empty(),
+                    "empty frame at width={width} cat={cat}"
+                );
             }
             // Scroll offset snap keeps integer offsets.
             set_category(&ctx, 1);
@@ -3323,7 +3394,17 @@ mod tests {
         let card_ctx = CardViewCtx::default();
         for failed in [false, true] {
             let ctx = egui::Context::default();
-            let mut p = base_props(&profiles, 1, &cfg, &stats, &backups, None, &[], &[], &portable);
+            let mut p = base_props(
+                &profiles,
+                1,
+                &cfg,
+                &stats,
+                &backups,
+                None,
+                &[],
+                &[],
+                &portable,
+            );
             p.ready = false;
             p.storage_failed = failed;
             let mut form = LibraryFormState::default();
@@ -3355,7 +3436,17 @@ mod tests {
 
         // Private Session banner and storage_notice render inside Storage & privacy.
         let ctx = egui::Context::default();
-        let mut p = base_props(&profiles, 1, &cfg, &stats, &backups, None, &[], &[], &portable);
+        let mut p = base_props(
+            &profiles,
+            1,
+            &cfg,
+            &stats,
+            &backups,
+            None,
+            &[],
+            &[],
+            &portable,
+        );
         p.private_mode = true;
         p.storage_notice = Some("Backup saved.");
         let mut form = LibraryFormState::default();
