@@ -15,6 +15,7 @@ mod helpers;
 mod history;
 mod library_views;
 mod pages;
+mod pip;
 mod shorts;
 mod storage;
 mod subscriptions;
@@ -29,6 +30,10 @@ pub use pages::{
     account_watch_later_page, audio_mini_card_rect, audio_mini_player_window, feed_page,
     fullscreen_watch_page, mini_player_bar, mini_player_window, search_page, square_crop_uv,
     video_mini_card_rect, watch_page,
+};
+pub use pip::{
+    PIP_MIN_WIDTH, PipRenderProps, PipUiState, apply_native_rounded_corners, draw_pip_ui,
+    enforce_pip_aspect, pip_aspect_ratio,
 };
 pub use shorts::{
     ShortsPageProps, ShortsSession, ShortsSnapshot, close_shorts_popup, shorts_any_popup_open,

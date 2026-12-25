@@ -16,7 +16,10 @@ use crate::platform::instance::IpcCommand;
 use crate::platform::power::AwakeMode;
 use crate::platform::window::{clamp_rect_to_monitors, visible_monitors};
 use crate::storage::{CloseBehavior, DesktopConfig};
-use crate::ui::{UiAction, fit_aspect, fmt_time};
+use crate::ui::{
+    PIP_MIN_WIDTH, PipRenderProps, PipUiState, UiAction, apply_native_rounded_corners, draw_pip_ui,
+    enforce_pip_aspect, pip_aspect_ratio,
+};
 
 use super::shortcuts::{KeyCombo, REBINDABLE_KEYS, ShortcutAction, ShortcutMap};
 use super::state::{Route, YtApp};
@@ -115,6 +118,7 @@ pub(super) struct DesktopState {
     pub rebind_action: Option<ShortcutAction>,
     pub last_window_title: String,
     pub last_pip_on_top: Option<bool>,
+    pub pip_ui: PipUiState,
     pub startup_os_enabled: bool,
     pub protocol_os_registered: bool,
 }
@@ -143,6 +147,7 @@ impl DesktopState {
             rebind_action: None,
             last_window_title: String::new(),
             last_pip_on_top: None,
+            pip_ui: PipUiState::default(),
             startup_os_enabled: autostart::is_launch_at_startup_enabled(),
             protocol_os_registered: is_protocol_registered(),
         }
@@ -167,6 +172,7 @@ impl DesktopState {
             rebind_action: None,
             last_window_title: String::new(),
             last_pip_on_top: None,
+            pip_ui: PipUiState::default(),
             startup_os_enabled: false,
             protocol_os_registered: false,
         }
@@ -1073,6 +1079,7 @@ impl YtApp {
     ) {
         if !self.desktop.pip_open || self.desktop.audio_only {
             self.desktop.last_pip_on_top = None;
+            self.desktop.pip_ui.reset_visibility();
             return;
         }
         let title = self
@@ -1093,6 +1100,16 @@ impl YtApp {
             .watch_id()
             .map(str::to_owned)
             .or_else(|| self.watch.as_ref().map(|w| w.streams.video_id.clone()));
+        let is_live = self
+            .watch
+            .as_ref()
+            .is_some_and(|w| w.streams.is_live || w.details.is_live);
+        let captions_available = self
+            .watch
+            .as_ref()
+            .is_some_and(|w| !w.streams.captions.is_empty());
+        let captions_enabled = captions_available && self.caption_track.is_some();
+        let aspect = pip_aspect_ratio(self.status.width, self.status.height);
         // Prefer an already-cached thumbnail (morph seed / queue entry) over a
         // fresh `hqdefault.jpg` fetch so the PiP placeholder is instant.
         let pip_placeholder = self
@@ -1110,13 +1127,16 @@ impl YtApp {
             });
         let mons = visible_monitors();
         let geom = &self.global_cfg.desktop.pip_geometry;
+        let min_h = (PIP_MIN_WIDTH / aspect).round().max(120.0);
+        let init_w = geom.width.max(PIP_MIN_WIDTH);
+        let init_h = (init_w / aspect).round().max(min_h);
         let (cx, cy, cw, ch) =
-            clamp_rect_to_monitors(geom.x, geom.y, geom.width, geom.height, 260.0, 160.0, &mons);
+            clamp_rect_to_monitors(geom.x, geom.y, init_w, init_h, PIP_MIN_WIDTH, min_h, &mons);
         let mut builder = egui::ViewportBuilder::default()
-            .with_title(title)
+            .with_title(title.clone())
             .with_decorations(false)
             .with_inner_size([cw, ch])
-            .with_min_inner_size([260.0, 160.0])
+            .with_min_inner_size([PIP_MIN_WIDTH, min_h])
             .with_resizable(true);
         if self.global_cfg.desktop.pip_always_on_top {
             builder = builder.with_always_on_top();
@@ -1128,6 +1148,10 @@ impl YtApp {
         let pip_id = ViewportId::from_hash_of("yt-rs-pip-window");
         ctx.show_viewport_immediate(pip_id, builder, |pip_ui, _| {
             let pip_ctx = pip_ui.ctx().clone();
+            if self.desktop.pip_ui.rounded_applied_for.as_deref() != Some(title.as_str()) {
+                apply_native_rounded_corners(&title);
+                self.desktop.pip_ui.rounded_applied_for = Some(title.clone());
+            }
             let want_top = self.global_cfg.desktop.pip_always_on_top;
             if self.desktop.last_pip_on_top != Some(want_top) {
                 self.desktop.last_pip_on_top = Some(want_top);
@@ -1138,216 +1162,81 @@ impl YtApp {
                 };
                 pip_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(pip_level));
             }
-            let pointer_inside = pip_ctx.input(|i| {
+            let inner_size = pip_ctx.input(|i| {
                 let v = i.viewport();
                 if v.close_requested() {
                     self.desktop.pip_open = false;
-                }
-                if let Some(r) = v.inner_rect {
-                    self.global_cfg.desktop.pip_geometry.width = r.width();
-                    self.global_cfg.desktop.pip_geometry.height = r.height();
                 }
                 if let Some(o) = v.outer_rect {
                     self.global_cfg.desktop.pip_geometry.x = Some(o.min.x);
                     self.global_cfg.desktop.pip_geometry.y = Some(o.min.y);
                 }
-                i.pointer.hover_pos().is_some() || i.pointer.any_down()
+                v.inner_rect.map(|r| r.size())
             });
+            if let Some(cur) = inner_size {
+                let aspect_changed = (self.desktop.pip_ui.last_aspect - aspect).abs() > 0.02;
+                let prev = self.desktop.pip_ui.last_inner_size.unwrap_or(cur);
+                let matches_pending = self
+                    .desktop
+                    .pip_ui
+                    .pending_resize_target
+                    .is_some_and(|t| (t.x - cur.x).abs() <= 3.0 && (t.y - cur.y).abs() <= 3.0);
+                if matches_pending {
+                    self.desktop.pip_ui.pending_resize_target = None;
+                } else if aspect_changed || (cur - prev).length() > 1.0 {
+                    if let Some(target) = enforce_pip_aspect(prev, cur, aspect, PIP_MIN_WIDTH) {
+                        self.desktop.pip_ui.pending_resize_target = Some(target);
+                        pip_ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
+                        self.global_cfg.desktop.pip_geometry.width = target.x;
+                        self.global_cfg.desktop.pip_geometry.height = target.y;
+                    } else {
+                        self.global_cfg.desktop.pip_geometry.width = cur.x;
+                        self.global_cfg.desktop.pip_geometry.height = cur.y;
+                    }
+                }
+                self.desktop.pip_ui.last_inner_size = Some(cur);
+                self.desktop.pip_ui.last_aspect = aspect;
+            }
 
+            let props = PipRenderProps {
+                title: &overlay_title,
+                active_video_id: active_vid.as_deref(),
+                placeholder_url: pip_placeholder.as_deref(),
+                tex_id,
+                status: &self.status,
+                is_live,
+                volume: self.volume,
+                captions_available,
+                captions_enabled,
+                caption_cues: &self.caption_cues,
+                sub_font_scale: self.lib.sub_font_scale,
+                reduced_motion: self.global_cfg.desktop.reduced_motion,
+                scroll_wheel_volume: self.global_cfg.desktop.scroll_wheel_volume,
+                suppress_placeholder: self.neutral_video_load
+                    || self.playback.switching_quality
+                    || self.playback.recovering,
+            };
+            let bg = Color32::from_rgb(0x05, 0x05, 0x06);
+            let mut want_minimize = false;
             egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.fill(Color32::BLACK))
+                .frame(egui::Frame::NONE.fill(bg))
                 .show(pip_ui, |ui| {
-                    let full_rect = ui.available_rect_before_wrap();
-                    let size = fit_aspect(full_rect.size(), self.status.width, self.status.height);
-                    let video_rect = egui::Rect::from_center_size(full_rect.center(), size);
-                    let ppp = ui.ctx().pixels_per_point();
-                    let px = [(size.x * ppp).round() as i32, (size.y * ppp).round() as i32];
+                    let (px, min_req) = draw_pip_ui(
+                        ui,
+                        &pip_ctx,
+                        &mut self.desktop.pip_ui,
+                        &props,
+                        &mut self.thumbs,
+                        acts,
+                    );
                     if px[0] > 0 && px[1] > 0 {
                         self.video_size_px = px;
                     }
-
-                    let resp = ui.allocate_rect(full_rect, Sense::click_and_drag());
-                    ui.painter().rect_filled(full_rect, 0.0, Color32::BLACK);
-                    if let Some(id) = tex_id {
-                        let uv =
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                        ui.painter().image(id, video_rect, uv, Color32::WHITE);
-                    } else if let Some(vid) = active_vid.as_deref().filter(|v| is_video_id(v))
-                        && !self.neutral_video_load
-                        && !self.playback.switching_quality
-                        && !self.playback.recovering
-                    {
-                        let url = pip_placeholder.clone().unwrap_or_else(|| {
-                            format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
-                        });
-                        self.thumbs.paint(ui, video_rect, &url, 0.0);
-                    }
-
-                    if resp.drag_started_by(PointerButton::Primary) {
-                        pip_ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                    } else if resp.double_clicked() {
-                        acts.push(UiAction::ReturnToWatch);
-                    } else if resp.clicked() {
-                        acts.push(UiAction::TogglePause);
-                    }
-                    if self.global_cfg.desktop.scroll_wheel_volume && resp.hovered() {
-                        let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-                        if scroll_y.abs() >= 1.0 {
-                            let step = if scroll_y > 0.0 { 5.0 } else { -5.0 };
-                            acts.push(UiAction::SetVolume((self.volume + step).clamp(0.0, 100.0)));
-                        }
-                    }
-
-                    let show = pointer_inside
-                        || pip_ctx.egui_wants_keyboard_input()
-                        || pip_ctx.input(|i| i.key_pressed(egui::Key::Tab));
-                    let alpha = crate::ui::motion(ui, ui.scope_id().with("pip-controls"), show);
-                    if alpha > 0.0 {
-                        ui.set_style(pip_ctx.style_of(egui::Theme::Dark));
-                        ui.set_opacity(alpha);
-                        ui.spacing_mut().button_padding = vec2(5.0, 2.0);
-                        ui.spacing_mut().interact_size.y = 22.0;
-                        let bg = Color32::from_rgba_unmultiplied(12, 14, 18, 195);
-                        let top_h = 30.0_f32.min(full_rect.height() * 0.35);
-                        let bot_h = 36.0_f32.min(full_rect.height() * 0.35);
-                        let top_rect = egui::Rect::from_min_max(
-                            full_rect.min,
-                            egui::pos2(full_rect.max.x, full_rect.min.y + top_h),
-                        );
-                        let bot_rect = egui::Rect::from_min_max(
-                            egui::pos2(full_rect.min.x, full_rect.max.y - bot_h),
-                            full_rect.max,
-                        );
-                        ui.painter().rect_filled(top_rect, 0.0, bg);
-                        ui.painter().rect_filled(bot_rect, 0.0, bg);
-
-                        let top_inner = top_rect.shrink2(vec2(6.0, 3.0));
-                        let mut top_ui = ui.new_child(
-                            egui::UiBuilder::new()
-                                .max_rect(top_inner)
-                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                        );
-                        top_ui.set_clip_rect(top_rect);
-                        let drag_w = (top_inner.width() - 122.0).max(40.0);
-                        let (drag_rect, drag_resp) = top_ui.allocate_exact_size(
-                            vec2(drag_w, top_inner.height()),
-                            Sense::click_and_drag(),
-                        );
-                        if drag_resp.drag_started_by(PointerButton::Primary) {
-                            pip_ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
-                        let mut title_ui = top_ui.new_child(
-                            egui::UiBuilder::new()
-                                .max_rect(drag_rect)
-                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                        );
-                        title_ui.set_clip_rect(drag_rect);
-                        title_ui.add(
-                            egui::Label::new(
-                                RichText::new(&overlay_title)
-                                    .size(11.5)
-                                    .color(Color32::from_gray(235)),
-                            )
-                            .truncate(),
-                        );
-                        if top_ui
-                            .selectable_label(self.global_cfg.desktop.pip_always_on_top, "Pin")
-                            .on_hover_text("Keep PiP window always on top")
-                            .clicked()
-                        {
-                            acts.push(UiAction::SetPipAlwaysOnTop(
-                                !self.global_cfg.desktop.pip_always_on_top,
-                            ));
-                        }
-                        if top_ui
-                            .small_button("Return")
-                            .on_hover_text("Return to main window")
-                            .clicked()
-                        {
-                            acts.push(UiAction::ReturnToWatch);
-                        }
-                        if top_ui
-                            .small_button("X")
-                            .on_hover_text("Close PiP")
-                            .clicked()
-                        {
-                            acts.push(UiAction::TogglePip);
-                        }
-
-                        let bot_inner = bot_rect.shrink2(vec2(6.0, 4.0));
-                        let mut bot_ui = ui.new_child(
-                            egui::UiBuilder::new()
-                                .max_rect(bot_inner)
-                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                        );
-                        bot_ui.set_clip_rect(bot_rect);
-                        if bot_ui
-                            .small_button(if self.status.paused { "Play" } else { "Pause" })
-                            .clicked()
-                        {
-                            acts.push(UiAction::TogglePause);
-                        }
-                        if bot_ui
-                            .small_button(if self.status.muted { "Unmute" } else { "Mute" })
-                            .clicked()
-                        {
-                            acts.push(UiAction::ToggleMute);
-                        }
-                        if self.status.duration > 1.0 && self.status.seekable {
-                            let slider_w = (bot_inner.width() - 210.0).clamp(48.0, 260.0);
-                            bot_ui.spacing_mut().slider_width = slider_w;
-                            let mut pos = self.status.time_pos.clamp(0.0, self.status.duration);
-                            let slider = bot_ui.add(
-                                egui::Slider::new(&mut pos, 0.0..=self.status.duration)
-                                    .show_value(false),
-                            );
-                            if slider.changed() {
-                                acts.push(UiAction::ScrubSeek(pos));
-                            }
-                            if slider.drag_stopped() {
-                                acts.push(UiAction::Seek(pos));
-                            }
-                        }
-                        bot_ui.label(
-                            RichText::new(format!(
-                                "{}/{}",
-                                fmt_time(self.status.time_pos),
-                                fmt_time(self.status.duration)
-                            ))
-                            .size(10.5)
-                            .color(Color32::from_gray(225)),
-                        );
-
-                        let grip_rect = egui::Rect::from_min_max(
-                            full_rect.max - vec2(16.0, 16.0),
-                            full_rect.max,
-                        );
-                        let grip_resp = ui.allocate_rect(grip_rect, Sense::click_and_drag());
-                        if grip_resp.hovered() {
-                            pip_ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-                        }
-                        if grip_resp.drag_started_by(PointerButton::Primary) {
-                            pip_ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(
-                                egui::ResizeDirection::SouthEast,
-                            ));
-                        }
-                        let grip_stroke = egui::Stroke::new(1.2, Color32::from_gray(190));
-                        ui.painter().line_segment(
-                            [
-                                egui::pos2(grip_rect.max.x - 10.0, grip_rect.max.y - 3.0),
-                                egui::pos2(grip_rect.max.x - 3.0, grip_rect.max.y - 10.0),
-                            ],
-                            grip_stroke,
-                        );
-                        ui.painter().line_segment(
-                            [
-                                egui::pos2(grip_rect.max.x - 6.0, grip_rect.max.y - 3.0),
-                                egui::pos2(grip_rect.max.x - 3.0, grip_rect.max.y - 6.0),
-                            ],
-                            grip_stroke,
-                        );
-                    }
+                    want_minimize = min_req;
                 });
+            if want_minimize {
+                pip_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
         });
     }
 

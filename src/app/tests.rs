@@ -7053,4 +7053,61 @@ mod fp45d9_shorts_tests {
         app.complete_playback_eof();
         assert_eq!(app.pending_autoplay.as_deref(), Some("vidNEXT0001"));
     }
+
+    #[test]
+    fn fp45d10_pip_transitions_preserve_playback_continuity_and_single_surface() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Watch("vidPIP00001".into()), &ctx);
+        app.watch = Some(mock_watch("vidPIP00001", "PiP Continuity Test"));
+        app.playback.phase = crate::mpv::state::PlaybackPhase::Playing;
+        app.playback.stream_epoch = 42;
+        app.status.duration = 240.0;
+        app.status.time_pos = 73.5;
+        app.status.seekable = true;
+        let gen_before = app.watch_gen;
+
+        // Open PiP: switches to PictureInPicture without touching watch/epoch/position.
+        app.apply_actions(vec![UiAction::TogglePip], &ctx);
+        assert!(app.desktop.pip_open);
+        let mode_pip = app.presentation_mode(false);
+        assert_eq!(mode_pip, super::desktop::PresentationMode::PictureInPicture);
+        assert!(mode_pip.shows_pip_video() && !mode_pip.shows_main_video());
+        assert_eq!(app.watch_gen, gen_before);
+        assert_eq!(app.playback.stream_epoch, 42);
+        assert_eq!(app.status.time_pos, 73.5);
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.streams.video_id.as_str()),
+            Some("vidPIP00001")
+        );
+
+        // Return to main player: restores Main surface without restarting playback.
+        app.apply_actions(vec![UiAction::ReturnToWatch], &ctx);
+        assert!(!app.desktop.pip_open);
+        let mode_main = app.presentation_mode(false);
+        assert_eq!(mode_main, super::desktop::PresentationMode::Main);
+        assert!(mode_main.shows_main_video() && !mode_main.shows_pip_video());
+        assert_eq!(app.watch_gen, gen_before);
+        assert_eq!(app.playback.stream_epoch, 42);
+        assert_eq!(app.status.time_pos, 73.5);
+
+        // Re-open PiP from a browse route and return: still zero reload.
+        app.apply_actions(vec![UiAction::TogglePip], &ctx);
+        app.navigate(Route::Feed(BrowseTab::Home), &ctx);
+        assert!(app.desktop.pip_open);
+        app.apply_actions(vec![UiAction::ReturnToWatch], &ctx);
+        assert!(!app.desktop.pip_open);
+        assert_eq!(app.current_route().watch_id(), Some("vidPIP00001"));
+        assert_eq!(app.watch_gen, gen_before);
+        assert_eq!(app.playback.stream_epoch, 42);
+        assert_eq!(app.status.time_pos, 73.5);
+
+        // Close PiP via TogglePip keeps the watch session active cleanly.
+        app.apply_actions(vec![UiAction::TogglePip], &ctx);
+        assert!(app.desktop.pip_open);
+        app.apply_actions(vec![UiAction::TogglePip], &ctx);
+        assert!(!app.desktop.pip_open);
+        assert_eq!(app.watch_gen, gen_before);
+        assert_eq!(app.playback.stream_epoch, 42);
+    }
 }
