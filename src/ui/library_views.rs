@@ -3146,6 +3146,12 @@ const SETTINGS_SEARCH_RADIUS: u8 = 19;
 const SETTINGS_MENU_RADIUS: u8 = 11;
 const SETTINGS_TOGGLE_SECS: f32 = 0.16;
 const SETTINGS_APPEAR_SECS: f32 = 0.18;
+const SETTINGS_SHORTCUT_ROW_MIN_H: f32 = 52.0;
+const SETTINGS_KEYCAP_MIN_H: f32 = 28.0;
+const SETTINGS_KEYCAP_RADIUS: u8 = 6;
+const SETTINGS_KEYCAP_FONT_SIZE: f32 = 12.0;
+const SETTINGS_REBIND_MIN_W: f32 = 75.0;
+const SETTINGS_SHORTCUT_BTN_H: f32 = 32.0;
 
 fn settings_menu_bg() -> Color32 {
     design::shell_popup_bg()
@@ -3577,6 +3583,9 @@ fn settings_row_layout(
     control_w: f32,
     control_h: f32,
     stack_control: bool,
+    min_h: f32,
+    highlight: bool,
+    last: bool,
 ) -> SettingsRowLayout {
     let avail_w = ui.available_width().max(120.0);
     let text_w = if stack_control {
@@ -3621,12 +3630,34 @@ fn settings_row_layout(
         13.0 + text_block_h + 10.0 + control_h + 13.0
     } else {
         (26.0 + text_block_h.max(0.0))
-            .max(SETTINGS_ROW_MIN_H)
+            .max(min_h)
             .max(control_h + 26.0)
     };
     let (rect, _) = ui.allocate_exact_size(vec2(avail_w, row_h), Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
+        if highlight {
+            p.rect_filled(
+                rect,
+                CornerRadius {
+                    nw: if first { SETTINGS_CARD_RADIUS } else { 0 },
+                    ne: if first { SETTINGS_CARD_RADIUS } else { 0 },
+                    sw: if last { SETTINGS_CARD_RADIUS } else { 0 },
+                    se: if last { SETTINGS_CARD_RADIUS } else { 0 },
+                },
+                pal.selected,
+            );
+            let bar_top = rect.top() + if first { 6.0 } else { 0.0 };
+            let bar_bottom = rect.bottom() - if last { 6.0 } else { 0.0 };
+            p.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(rect.left(), bar_top),
+                    Pos2::new(rect.left() + 3.0, bar_bottom),
+                ),
+                CornerRadius::ZERO,
+                pal.accent,
+            );
+        }
         if !first {
             p.line_segment(
                 [
@@ -3694,6 +3725,9 @@ fn settings_toggle_row(
         pal,
         SETTINGS_TOGGLE_W,
         SETTINGS_TOGGLE_H,
+        false,
+        SETTINGS_ROW_MIN_H,
+        false,
         false,
     );
     let rect = layout.control;
@@ -3777,6 +3811,9 @@ fn settings_button_row(
         control_w,
         SETTINGS_BUTTON_H,
         stack,
+        SETTINGS_ROW_MIN_H,
+        false,
+        false,
     );
     let rect = layout.control;
     let resp = ui.interact(
@@ -3827,6 +3864,394 @@ fn settings_button_row(
         resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     enabled && resp.clicked()
+}
+
+fn settings_value_row(
+    ui: &mut Ui,
+    title: &str,
+    meta: &str,
+    value: &str,
+    first: bool,
+    pal: &SettingsPalette,
+) {
+    let avail_w = ui.available_width().max(120.0);
+    let stack = avail_w < 520.0;
+    let value_w = ui
+        .painter()
+        .layout_no_wrap(value.to_owned(), FontId::proportional(13.0), pal.muted)
+        .size()
+        .x
+        .max(120.0);
+    let layout = settings_row_layout(
+        ui,
+        first,
+        title,
+        Some(meta),
+        true,
+        pal,
+        value_w,
+        24.0,
+        stack,
+        SETTINGS_ROW_MIN_H,
+        false,
+        false,
+    );
+    let rect = layout.control;
+    if ui.is_rect_visible(rect) {
+        ui.painter().text(
+            Pos2::new(rect.right(), rect.center().y),
+            Align2::RIGHT_CENTER,
+            value,
+            FontId::proportional(13.0),
+            pal.muted,
+        );
+    }
+}
+
+fn settings_card_status_line(ui: &mut Ui, text: &str, pal: &SettingsPalette) {
+    let avail_w = ui.available_width().max(120.0);
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat {
+            font_id: FontId::proportional(SETTINGS_SUPPORTING_SIZE),
+            color: pal.muted,
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: (avail_w - SETTINGS_CARD_PAD * 2.0).max(60.0),
+        max_rows: usize::MAX,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.painter().layout_job(job);
+    let h = galley.size().y + 26.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(avail_w, h), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.line_segment(
+            [
+                Pos2::new(rect.left(), rect.top()),
+                Pos2::new(rect.right(), rect.top()),
+            ],
+            Stroke::new(1.0, pal.border),
+        );
+        p.galley(
+            Pos2::new(rect.left() + SETTINGS_CARD_PAD, rect.top() + 13.0),
+            galley,
+            pal.muted,
+        );
+    }
+}
+
+fn settings_capture_note(ui: &mut Ui, label: &str, pal: &SettingsPalette) -> bool {
+    let avail_w = ui.available_width().max(200.0);
+    let btn_w = (ui
+        .painter()
+        .layout_no_wrap("Cancel".to_owned(), FontId::proportional(13.0), pal.text)
+        .size()
+        .x
+        + 26.0)
+        .max(SETTINGS_REBIND_MIN_W);
+    let text = format!("Listening for {label}. Press Esc to cancel.");
+    let text_w = (avail_w - 26.0 - btn_w - 10.0).max(80.0);
+    let mut job = egui::text::LayoutJob::single_section(
+        text,
+        egui::TextFormat {
+            font_id: FontId::proportional(SETTINGS_SUPPORTING_SIZE),
+            color: pal.text,
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: text_w,
+        max_rows: usize::MAX,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.painter().layout_job(job);
+    let text_h = galley.size().y;
+    let h = (text_h + 22.0).max(SETTINGS_BUTTON_H + 22.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(avail_w, h), Sense::hover());
+    let btn_rect = Rect::from_min_size(
+        Pos2::new(
+            rect.right() - 13.0 - btn_w,
+            rect.center().y - SETTINGS_BUTTON_H * 0.5,
+        ),
+        vec2(btn_w, SETTINGS_BUTTON_H),
+    );
+    let resp = ui.interact(
+        btn_rect,
+        ui.make_persistent_id("settings-cancel-rebind"),
+        Sense::click(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Cancel rebinding"));
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(9), pal.surface);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(9),
+            Stroke::new(1.0, pal.accent),
+            egui::StrokeKind::Inside,
+        );
+        p.galley(
+            Pos2::new(rect.left() + 13.0, rect.top() + (h - text_h) * 0.5),
+            galley,
+            pal.text,
+        );
+        let hover_t = design::timed_bool(
+            ui,
+            resp.id.with("hov"),
+            resp.hovered() || resp.has_focus(),
+            design::SHELL_HOVER_SECS,
+        );
+        let bg = settings_lerp_color(pal.control, pal.hover, hover_t);
+        let border = settings_lerp_color(pal.border, pal.muted, hover_t);
+        p.rect_filled(btn_rect, CornerRadius::same(8), bg);
+        p.rect_stroke(
+            btn_rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        if resp.has_focus() {
+            p.rect_stroke(
+                btn_rect.expand(1.0),
+                CornerRadius::same(9),
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        p.text(
+            btn_rect.center(),
+            Align2::CENTER_CENTER,
+            "Cancel",
+            FontId::proportional(13.0),
+            pal.text,
+        );
+    }
+    if resp.hovered() {
+        resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    ui.add_space(16.0);
+    resp.clicked()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settings_shortcut_row(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    combo: &str,
+    capturing: bool,
+    first: bool,
+    last: bool,
+    pal: &SettingsPalette,
+) -> bool {
+    let font = FontId::proportional(SETTINGS_KEYCAP_FONT_SIZE);
+    let tokens: Vec<&str> = combo.split('+').filter(|t| !t.is_empty()).collect();
+    let tokens = if tokens.is_empty() {
+        vec!["—"]
+    } else {
+        tokens
+    };
+    let mut cap_widths: Vec<f32> = Vec::with_capacity(tokens.len());
+    for token in &tokens {
+        let w = ui
+            .painter()
+            .layout_no_wrap((*token).to_owned(), font.clone(), pal.text)
+            .size()
+            .x
+            + 16.0;
+        cap_widths.push(w.max(SETTINGS_KEYCAP_MIN_H));
+    }
+    let cap_h = (SETTINGS_KEYCAP_FONT_SIZE * 1.2 + 10.0).max(SETTINGS_KEYCAP_MIN_H);
+    let btn_label = if capturing { "Press key…" } else { "Rebind" };
+    let btn_w = (ui
+        .painter()
+        .layout_no_wrap(btn_label.to_owned(), font.clone(), pal.text)
+        .size()
+        .x
+        + 26.0)
+        .max(SETTINGS_REBIND_MIN_W);
+    let cap_gap = 4.0;
+    let group_gap = 12.0;
+    let caps_w: f32 =
+        cap_widths.iter().sum::<f32>() + cap_gap * (cap_widths.len().saturating_sub(1) as f32);
+    let total_w = caps_w + group_gap + btn_w;
+    let control_h = SETTINGS_SHORTCUT_BTN_H.max(cap_h);
+    let stack = ui.available_width() < 560.0;
+    let layout = settings_row_layout(
+        ui,
+        first,
+        label,
+        None,
+        true,
+        pal,
+        total_w,
+        control_h,
+        stack,
+        SETTINGS_SHORTCUT_ROW_MIN_H,
+        capturing,
+        last,
+    );
+    let control = layout.control;
+    let btn_rect = Rect::from_min_size(
+        Pos2::new(
+            control.right() - btn_w,
+            control.center().y - SETTINGS_SHORTCUT_BTN_H * 0.5,
+        ),
+        vec2(btn_w, SETTINGS_SHORTCUT_BTN_H),
+    );
+    let btn_resp = ui.interact(
+        btn_rect,
+        ui.make_persistent_id(("settings-rebind", id)),
+        Sense::click(),
+    );
+    btn_resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Rebind {label}"))
+    });
+    if ui.is_rect_visible(control) {
+        let p = ui.painter();
+        let mut x = control.left();
+        for (token, w) in tokens.iter().zip(cap_widths.iter()) {
+            let rect = Rect::from_min_size(
+                Pos2::new(x, control.center().y - cap_h * 0.5),
+                vec2(*w, cap_h),
+            );
+            p.rect_filled(
+                rect,
+                CornerRadius::same(SETTINGS_KEYCAP_RADIUS),
+                pal.control,
+            );
+            p.rect_stroke(
+                rect,
+                CornerRadius::same(SETTINGS_KEYCAP_RADIUS),
+                Stroke::new(1.0, pal.border),
+                egui::StrokeKind::Inside,
+            );
+            p.line_segment(
+                [
+                    Pos2::new(rect.left() + 3.0, rect.bottom() - 1.0),
+                    Pos2::new(rect.right() - 3.0, rect.bottom() - 1.0),
+                ],
+                Stroke::new(1.0, pal.border),
+            );
+            p.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                *token,
+                font.clone(),
+                pal.text,
+            );
+            x += w + cap_gap;
+        }
+        let hover_t = design::timed_bool(
+            ui,
+            btn_resp.id.with("hov"),
+            btn_resp.hovered() || btn_resp.has_focus(),
+            design::SHELL_HOVER_SECS,
+        );
+        let bg = settings_lerp_color(pal.control, pal.hover, hover_t);
+        let border = settings_lerp_color(pal.border, pal.muted, hover_t);
+        p.rect_filled(btn_rect, CornerRadius::same(8), bg);
+        p.rect_stroke(
+            btn_rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        if btn_resp.has_focus() {
+            p.rect_stroke(
+                btn_rect.expand(1.0),
+                CornerRadius::same(9),
+                ui.visuals().selection.stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        p.text(
+            btn_rect.center(),
+            Align2::CENTER_CENTER,
+            btn_label,
+            font,
+            pal.text,
+        );
+    }
+    if btn_resp.hovered() {
+        btn_resp
+            .clone()
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    btn_resp.clicked()
+}
+
+const SHORTCUT_GROUPS: [(&str, &[&str]); 3] = [
+    (
+        "Playback",
+        &[
+            "play_pause",
+            "seek_back_5",
+            "seek_forward_5",
+            "seek_back_10",
+            "seek_forward_10",
+            "seek_start",
+            "seek_end",
+            "volume_up",
+            "volume_down",
+            "toggle_mute",
+            "toggle_fullscreen",
+            "toggle_captions",
+            "speed_down",
+            "speed_up",
+            "frame_back",
+            "frame_forward",
+            "screenshot",
+        ],
+    ),
+    (
+        "Queue and chapters",
+        &["next_queue", "prev_queue", "prev_chapter", "next_chapter"],
+    ),
+    (
+        "Navigation and player modes",
+        &[
+            "nav_back",
+            "nav_forward",
+            "focus_search",
+            "toggle_pip",
+            "toggle_miniplayer",
+            "toggle_audio_only",
+            "toggle_always_on_top",
+        ],
+    ),
+];
+
+fn shortcut_group_index(id: &str) -> usize {
+    SHORTCUT_GROUPS
+        .iter()
+        .position(|(_, ids)| ids.contains(&id))
+        .unwrap_or(2)
+}
+
+fn about_build_meta_line(info: crate::platform::version::BuildInfo) -> String {
+    format!(
+        "{} · {} · {} · commit {} · DB schema v{}",
+        info.channel, info.target, info.profile, info.commit, info.schema_version
+    )
+}
+
+fn about_update_status_text(checking: bool, status: Option<&str>, configured: bool) -> String {
+    if let Some(s) = status {
+        s.to_owned()
+    } else if checking {
+        "Checking…".to_owned()
+    } else if !configured {
+        "Updates: manual/unconfigured (no signed release endpoint configured for this build)."
+            .to_owned()
+    } else {
+        "Updates: signed endpoint configured.".to_owned()
+    }
 }
 
 struct SettingsSelectItem {
@@ -4030,6 +4455,9 @@ fn settings_select_row(
         control_w,
         SETTINGS_DROPDOWN_H,
         stack,
+        SETTINGS_ROW_MIN_H,
+        false,
+        false,
     );
     let rect = layout.control;
     let current_label = items
@@ -4686,35 +5114,44 @@ fn settings_scroll_content(
     section: usize,
     acts: &mut Vec<UiAction>,
 ) {
-    ScrollArea::vertical()
+    // Snap the scroll offset to whole logical pixels (the manual-offset
+    // pattern the other pages use): with a fractional offset, the 1px row
+    // divider lines sweep through half-pixel phases while scrolling and
+    // visibly fade/shift at certain lines (perceived auto-adjust jerk).
+    // ponytail: integer snap loses sub-pixel settle precision; upgrade when
+    // egui gains pixel-snapped scroll offsets.
+    let offset_key = egui::Id::unique(("lib-desktop-scroll-offset", section));
+    let offset = ui.data(|d| d.get_temp::<f32>(offset_key)).unwrap_or(0.0);
+    let resp = ScrollArea::vertical()
         .id_salt(("lib-desktop-scroll", section))
+        .vertical_scroll_offset(offset)
         .show(ui, |ui| {
             let max_w = ui.available_width().min(900.0);
             ui.set_max_width(max_w);
-            match section {
-                0..=2 => {
-                    let t = design::timed_appear(
-                        ui,
-                        egui::Id::unique(("fp45d8a-settings-appear", section)),
-                        SETTINGS_APPEAR_SECS,
-                    );
-                    ui.scope(|ui| {
-                        if t < 1.0 {
-                            ui.multiply_opacity(t);
-                        }
-                        match section {
-                            0 => appearance(ui, props, acts),
-                            1 => window_options(ui, props, acts),
-                            _ => power_options(ui, props, acts),
-                        }
-                    });
+            let t = design::timed_appear(
+                ui,
+                egui::Id::unique(("fp45d8a-settings-appear", section)),
+                SETTINGS_APPEAR_SECS,
+            );
+            ui.scope(|ui| {
+                if t < 1.0 {
+                    ui.multiply_opacity(t);
                 }
-                3 => notifications(ui, props, acts),
-                4 => integrations(ui, props, acts),
-                5 => shortcuts(ui, props, acts),
-                _ => about(ui, props, acts),
-            }
+                match section {
+                    0 => appearance(ui, props, acts),
+                    1 => window_options(ui, props, acts),
+                    2 => power_options(ui, props, acts),
+                    3 => notifications(ui, props, acts),
+                    4 => integrations(ui, props, acts),
+                    5 => shortcuts(ui, props, acts),
+                    _ => about(ui, props, acts),
+                }
+            });
         });
+    let snapped = resp.state.unclamped_offset().y.round();
+    if (snapped - offset).abs() > f32::EPSILON {
+        ui.data_mut(|d| d.insert_temp(offset_key, snapped));
+    }
 }
 
 fn window_options(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
@@ -4933,268 +5370,395 @@ fn power_options(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAct
 }
 
 fn notifications(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    let pal = settings_palette(ui);
     let d = &props.global_cfg.desktop;
     let caps = props.desktop_caps;
-    ui.heading("Notifications");
-    ui.label(
-        RichText::new("All notifications are suppressed automatically during Private Session.")
-            .size(11.5)
-            .color(ui.visuals().weak_text_color()),
+    settings_panel_header(
+        ui,
+        "Notifications",
+        "Manage the desktop alerts sent by yt-rs.",
+        &pal,
     );
-    ui.horizontal_wrapped(|ui| {
-        let mut notif = d.notifications_enabled;
-        if ui
-            .add_enabled(
-                caps.notifications,
-                egui::Checkbox::new(&mut notif, "Enable Desktop Notifications"),
-            )
-            .changed()
-        {
-            acts.push(UiAction::SetNotificationsEnabled(notif));
-        }
-        let mut up = d.notify_new_uploads;
-        if ui
-            .add_enabled(
-                caps.notifications && d.notifications_enabled,
-                egui::Checkbox::new(&mut up, "New Subscription Uploads"),
-            )
-            .changed()
-        {
-            acts.push(UiAction::SetNotifyNewUploads(up));
-        }
-        let mut live = d.notify_live_premieres;
-        if ui
-            .add_enabled(
-                caps.notifications && d.notifications_enabled,
-                egui::Checkbox::new(&mut live, "Live / Premieres"),
-            )
-            .changed()
-        {
-            acts.push(UiAction::SetNotifyLivePremieres(live));
-        }
-        let mut err = d.notify_background_errors;
-        if ui
-            .add_enabled(
-                caps.notifications && d.notifications_enabled,
-                egui::Checkbox::new(&mut err, "Background Playback Errors"),
-            )
-            .changed()
-        {
-            acts.push(UiAction::SetNotifyBackgroundErrors(err));
+    if !caps.notifications {
+        settings_notice(ui, "Some desktop integrations require Windows.", &pal);
+    }
+    if props.private_mode {
+        settings_notice(
+            ui,
+            "Private Session is active. Notifications are suppressed without changing saved preferences.",
+            &pal,
+        );
+    }
+
+    settings_group(ui, "Desktop notifications", &pal, |ui| {
+        if settings_toggle_row(
+            ui,
+            "Enable desktop notifications",
+            "Allow yt-rs to send desktop alerts.",
+            d.notifications_enabled,
+            caps.notifications,
+            true,
+            &pal,
+        ) {
+            acts.push(UiAction::SetNotificationsEnabled(!d.notifications_enabled));
         }
     });
+
+    // Dependent controls stay disabled (stored preferences preserved) while the
+    // master toggle is off or the platform capability is unavailable.
+    let dependent = caps.notifications && d.notifications_enabled;
+    settings_group(ui, "Notification types", &pal, |ui| {
+        if settings_toggle_row(
+            ui,
+            "New subscription uploads",
+            "Notify me about uploads from subscribed channels.",
+            d.notify_new_uploads,
+            dependent,
+            true,
+            &pal,
+        ) {
+            acts.push(UiAction::SetNotifyNewUploads(!d.notify_new_uploads));
+        }
+        if settings_toggle_row(
+            ui,
+            "Live / premieres",
+            "Notify me about live broadcasts and premieres.",
+            d.notify_live_premieres,
+            dependent,
+            false,
+            &pal,
+        ) {
+            acts.push(UiAction::SetNotifyLivePremieres(!d.notify_live_premieres));
+        }
+        if settings_toggle_row(
+            ui,
+            "Background playback errors",
+            "Show an alert when background playback encounters an error.",
+            d.notify_background_errors,
+            dependent,
+            false,
+            &pal,
+        ) {
+            acts.push(UiAction::SetNotifyBackgroundErrors(
+                !d.notify_background_errors,
+            ));
+        }
+    });
+
+    settings_notice(
+        ui,
+        "All notifications are automatically suppressed during Private Session.",
+        &pal,
+    );
 }
 
 fn integrations(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    let pal = settings_palette(ui);
     let d = &props.global_cfg.desktop;
     let caps = props.desktop_caps;
-    ui.heading("Optional integrations");
-    ui.horizontal_wrapped(|ui| {
-        let mut single = d.single_instance;
-        if ui
-            .checkbox(
-                &mut single,
-                "Single-Instance Mode (forward CLI/links to running window)",
-            )
-            .changed()
-        {
-            acts.push(UiAction::SetSingleInstance(single));
+    settings_panel_header(
+        ui,
+        "Integrations",
+        "Manage optional connections to your desktop and other apps.",
+        &pal,
+    );
+    if !caps.windows_shell {
+        settings_notice(ui, "Some desktop integrations require Windows.", &pal);
+    }
+
+    settings_group(ui, "Startup and app behavior", &pal, |ui| {
+        if settings_toggle_row(
+            ui,
+            "Single-instance mode",
+            "Forward command-line requests and links to the running window.",
+            d.single_instance,
+            true,
+            true,
+            &pal,
+        ) {
+            acts.push(UiAction::SetSingleInstance(!d.single_instance));
+        }
+        if settings_toggle_row(
+            ui,
+            "Launch yt-rs at user login",
+            "Start the app automatically when you sign in to Windows.",
+            props.startup_os_enabled,
+            caps.startup,
+            false,
+            &pal,
+        ) {
+            acts.push(UiAction::SetLaunchAtStartup(!props.startup_os_enabled));
+        }
+        if settings_toggle_row(
+            ui,
+            "Start minimized / tray on auto-start",
+            "Available when launching at user login is enabled.",
+            d.start_minimized,
+            caps.startup && props.startup_os_enabled,
+            false,
+            &pal,
+        ) {
+            acts.push(UiAction::SetStartMinimized(!d.start_minimized));
         }
     });
-    ui.horizontal_wrapped(|ui| {
-        let mut startup = props.startup_os_enabled;
-        if ui
-            .add_enabled(
-                caps.startup,
-                egui::Checkbox::new(&mut startup, "Launch yt-rs at User Login (HKCU Run)"),
-            )
-            .changed()
-        {
-            acts.push(UiAction::SetLaunchAtStartup(startup));
+
+    settings_group(ui, "Links and presence", &pal, |ui| {
+        if settings_toggle_row(
+            ui,
+            "Register yt-rs:// custom protocol",
+            "Registers only yt-rs:// for the current user. Never changes browser defaults or HTTPS links.",
+            props.protocol_os_registered,
+            caps.protocol,
+            true,
+            &pal,
+        ) {
+            acts.push(UiAction::SetProtocolRegistered(
+                !props.protocol_os_registered,
+            ));
         }
-        let mut start_min = d.start_minimized;
-        if ui
-            .add_enabled(
-                caps.startup && props.startup_os_enabled,
-                egui::Checkbox::new(&mut start_min, "Start Minimized / Tray on Auto-Start"),
-            )
-            .changed()
-        {
-            acts.push(UiAction::SetStartMinimized(start_min));
+        if settings_toggle_row(
+            ui,
+            "Discord Rich Presence",
+            "Use local IPC to show playback activity in Discord. Off by default; cleared in Private Session.",
+            d.discord_rpc_enabled,
+            caps.discord_ipc,
+            false,
+            &pal,
+        ) {
+            acts.push(UiAction::SetDiscordRpcEnabled(!d.discord_rpc_enabled));
         }
     });
-    ui.horizontal_wrapped(|ui| {
-                let mut proto = props.protocol_os_registered;
-                if ui
-                    .add_enabled(
-                        caps.protocol,
-                        egui::Checkbox::new(&mut proto, "Register yt-rs:// Custom Protocol (HKCU)"),
-                    )
-                    .on_hover_text(
-                        "Registers only yt-rs:// for the current user; never modifies https:// or browser defaults",
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetProtocolRegistered(proto));
-                }
-                let mut rpc = d.discord_rpc_enabled;
-                if ui
-                    .add_enabled(
-                        caps.discord_ipc,
-                        egui::Checkbox::new(
-                            &mut rpc,
-                            "Discord Rich Presence (Local IPC, Off Default)",
-                        ),
-                    )
-                    .on_hover_text(
-                        "Disabled by default; automatically cleared during Private Session",
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetDiscordRpcEnabled(rpc));
-                }
-            });
+
+    if props.private_mode {
+        settings_notice(
+            ui,
+            "Private Session is active. Discord Rich Presence is cleared automatically.",
+            &pal,
+        );
+    }
 }
 
 fn shortcuts(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    let pal = settings_palette(ui);
     let d = &props.global_cfg.desktop;
     let caps = props.desktop_caps;
-    ui.heading("Keyboard Shortcuts");
-    ui.horizontal_wrapped(|ui| {
-                let mut global_hk = d.global_hotkeys_enabled;
-                if ui
-                    .add_enabled(
-                        caps.global_hotkeys,
-                        egui::Checkbox::new(
-                            &mut global_hk,
-                            "Enable Optional OS Global Hotkeys (Ctrl+Alt+K/N/P, Ctrl+Shift+P/A/T)",
-                        ),
-                    )
-                    .on_hover_text(
-                        "Uses Win32 RegisterHotKey (never installs keyboard hooks); media keys work via SMTC without this",
-                    )
-                    .changed()
-                {
-                    acts.push(UiAction::SetGlobalHotkeysEnabled(global_hk));
-                }
-                if ui.button("Reset Shortcuts to Defaults").clicked() {
-                    acts.push(UiAction::ResetShortcuts);
-                }
-            });
-    if !props.shortcut_conflicts.is_empty() {
-        for (a, b, combo) in props.shortcut_conflicts {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!("Shortcut conflict on [{combo}]: {a} and {b}"),
-            );
-        }
+    settings_panel_header(
+        ui,
+        "Keyboard shortcuts",
+        "View or change existing keyboard shortcuts.",
+        &pal,
+    );
+    if !caps.windows_shell {
+        settings_notice(ui, "Some desktop integrations require Windows.", &pal);
     }
-    if let Some(reb) = props.rebinding_action_id {
-        ui.colored_label(
-            ui.visuals().hyperlink_color,
-            format!("Listening for new key combination for '{reb}'... (Press Esc to cancel)"),
+
+    settings_group(ui, "Global hotkeys", &pal, |ui| {
+        if settings_toggle_row(
+            ui,
+            "Enable optional OS global hotkeys",
+            "Ctrl+Alt+K/N/P and Ctrl+Shift+P/A/T. Media keys work through SMTC without this setting.",
+            d.global_hotkeys_enabled,
+            caps.global_hotkeys,
+            true,
+            &pal,
+        ) {
+            acts.push(UiAction::SetGlobalHotkeysEnabled(!d.global_hotkeys_enabled));
+        }
+    });
+
+    settings_group(ui, "Shortcut customization", &pal, |ui| {
+        if settings_button_row(
+            ui,
+            "Reset shortcuts to defaults",
+            "Restore the original key combinations.",
+            "Reset shortcuts",
+            true,
+            true,
+            &pal,
+        ) {
+            acts.push(UiAction::ResetShortcuts);
+        }
+    });
+
+    for (a, b, combo) in props.shortcut_conflicts {
+        settings_notice(
+            ui,
+            &format!("Shortcut conflict on [{combo}]: {a} and {b}"),
+            &pal,
         );
     }
-    egui::Grid::new("shortcuts-grid")
-        .striped(true)
-        .num_columns(3)
-        .spacing([14.0, 4.0])
-        .show(ui, |ui| {
-            ui.strong("Action");
-            ui.strong("Shortcut");
-            ui.strong("");
-            ui.end_row();
-            for (id, label, combo) in props.shortcuts {
-                ui.label(label);
-                ui.monospace(combo);
-                let is_rebinding = props.rebinding_action_id == Some(id.as_str());
-                if ui
-                    .small_button(if is_rebinding {
-                        "Press key..."
-                    } else {
-                        "Rebind"
-                    })
-                    .clicked()
-                {
+
+    if let Some(reb) = props.rebinding_action_id {
+        let label = props
+            .shortcuts
+            .iter()
+            .find(|(id, _, _)| id == reb)
+            .map_or(reb, |(_, label, _)| label.as_str());
+        if settings_capture_note(ui, label, &pal) {
+            acts.push(UiAction::CancelShortcutRebind);
+        }
+    }
+
+    let mut groups: [Vec<&(String, String, String)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for row in props.shortcuts {
+        groups[shortcut_group_index(&row.0)].push(row);
+    }
+    for (group_idx, (title, _)) in SHORTCUT_GROUPS.iter().enumerate() {
+        let rows = &groups[group_idx];
+        if rows.is_empty() {
+            continue;
+        }
+        let last_idx = rows.len() - 1;
+        settings_group(ui, title, &pal, |ui| {
+            for (i, (id, label, combo)) in rows.iter().enumerate() {
+                let capturing = props.rebinding_action_id == Some(id.as_str());
+                if settings_shortcut_row(
+                    ui,
+                    id,
+                    label,
+                    combo,
+                    capturing,
+                    i == 0,
+                    i == last_idx,
+                    &pal,
+                ) {
                     acts.push(UiAction::BeginShortcutRebind(id.clone()));
                 }
-                ui.end_row();
             }
         });
+    }
 }
 
 fn about(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
-    ui.heading("About, Diagnostics & Updates");
-    ui.label(crate::platform::version::BuildInfo::current().about_summary());
-    ui.label(format!("Storage mode: {}", props.portable_status.label()));
+    let pal = settings_palette(ui);
+    settings_panel_header(
+        ui,
+        "About and updates",
+        "View build details, diagnostics and signed-update preferences.",
+        &pal,
+    );
+    if props.safe_mode {
+        settings_notice(
+            ui,
+            "Safe Mode is active for this session. Saved preferences remain untouched.",
+            &pal,
+        );
+    }
     if let crate::platform::PortableStatus::ReadOnlyFallback { attempted } = props.portable_status {
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
-            format!(
+        settings_notice(
+            ui,
+            &format!(
                 "Portable path '{}' was read-only; fell back to standard per-user storage.",
                 attempted.display()
             ),
+            &pal,
         );
     }
-    if props.safe_mode {
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
-            "Safe Mode is active for this session (saved preferences remain untouched).",
+
+    let info = crate::platform::version::BuildInfo::current();
+    settings_group(ui, "Application", &pal, |ui| {
+        egui::Frame::NONE
+            .inner_margin(egui::Margin {
+                left: SETTINGS_CARD_PAD as i8,
+                right: SETTINGS_CARD_PAD as i8,
+                top: 19,
+                bottom: 16,
+            })
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!("{} v{}", info.name, info.version))
+                        .size(21.0)
+                        .strong()
+                        .color(pal.text),
+                );
+                ui.add_space(7.0);
+                ui.label(
+                    RichText::new(about_build_meta_line(info))
+                        .size(SETTINGS_SUPPORTING_SIZE)
+                        .color(pal.muted),
+                );
+            });
+        settings_value_row(
+            ui,
+            "Storage mode",
+            "Current application data location mode.",
+            props.portable_status.label(),
+            false,
+            &pal,
         );
-    }
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Export Sanitized Diagnostics").clicked() {
+    });
+
+    settings_group(ui, "Diagnostics", &pal, |ui| {
+        if settings_button_row(
+            ui,
+            "Export sanitized diagnostics",
+            "Export the existing sanitized diagnostic report for troubleshooting.",
+            "Export diagnostics",
+            true,
+            true,
+            &pal,
+        ) {
             acts.push(UiAction::ExportDiagnostics);
         }
+    });
+
+    let updates = &props.global_cfg.updates;
+    settings_group(ui, "Updates", &pal, |ui| {
+        let items: Vec<SettingsSelectItem> = crate::platform::updater::UpdateChannel::ALL
+            .iter()
+            .map(|ch| SettingsSelectItem {
+                label: ch.label().to_owned(),
+                selected: updates.channel == *ch,
+                enabled: true,
+            })
+            .collect();
+        if let Some(idx) = settings_select_row(
+            ui,
+            "Update channel",
+            Some("Choose stable or prerelease updates."),
+            &items,
+            true,
+            true,
+            &pal,
+        ) {
+            acts.push(UiAction::SetUpdateChannel(
+                crate::platform::updater::UpdateChannel::ALL[idx],
+            ));
+        }
+        if settings_toggle_row(
+            ui,
+            "Auto-check signed updates on launch",
+            "Check the configured signed release endpoint when the app starts.",
+            updates.auto_check,
+            true,
+            false,
+            &pal,
+        ) {
+            acts.push(UiAction::SetUpdateAutoCheck(!updates.auto_check));
+        }
         let check_label = if props.checking_updates {
-            "Checking Updates..."
+            "Checking updates…"
         } else {
-            "Check for Updates"
+            "Check for updates"
         };
-        if ui
-            .add_enabled(!props.checking_updates, egui::Button::new(check_label))
-            .clicked()
-        {
+        if settings_button_row(
+            ui,
+            "Check for updates",
+            "Manually check for signed releases.",
+            check_label,
+            !props.checking_updates,
+            false,
+            &pal,
+        ) {
             acts.push(UiAction::CheckForUpdates);
         }
-        egui::ComboBox::from_id_salt("update-channel-combo")
-            .selected_text(format!(
-                "Channel: {}",
-                props.global_cfg.updates.channel.label()
-            ))
-            .show_ui(ui, |ui| {
-                for ch in crate::platform::updater::UpdateChannel::ALL {
-                    if ui
-                        .selectable_label(props.global_cfg.updates.channel == ch, ch.label())
-                        .clicked()
-                    {
-                        acts.push(UiAction::SetUpdateChannel(ch));
-                    }
-                }
-            });
-        let mut auto_chk = props.global_cfg.updates.auto_check;
-        if ui
-            .checkbox(&mut auto_chk, "Auto-check signed updates on launch")
-            .changed()
-        {
-            acts.push(UiAction::SetUpdateAutoCheck(auto_chk));
-        }
-    });
-    if let Some(status) = props.update_status {
-        ui.label(
-            RichText::new(status)
-                .size(11.5)
-                .color(ui.visuals().weak_text_color()),
+        let status = about_update_status_text(
+            props.checking_updates,
+            props.update_status,
+            updates.is_configured(),
         );
-    } else if !props.global_cfg.updates.is_configured() {
-        ui.label(
-                    RichText::new(
-                        "Updates: manual/unconfigured (no signed release endpoint configured for this build).",
-                    )
-                    .size(11.5)
-                    .color(ui.visuals().weak_text_color()),
-                );
-    }
+        settings_card_status_line(ui, &status, &pal);
+    });
 }
 
 #[test]
@@ -5346,13 +5910,14 @@ mod settings_tests {
         texts
     }
 
-    fn run_frame(
+    fn run_frame_sized(
         ctx: &egui::Context,
         props: &LibraryPageProps<'_>,
         form: &mut LibraryFormState,
         thumbs: &mut ThumbCache,
         acts: &mut Vec<UiAction>,
         events: Vec<egui::Event>,
+        screen_h: f32,
     ) -> egui::FullOutput {
         let watched: &HashSet<String> = props.watched_ids;
         let card_ctx = CardViewCtx {
@@ -5364,7 +5929,7 @@ mod settings_tests {
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
-                vec2(1280.0, 900.0),
+                vec2(1280.0, screen_h),
             )),
             events,
             ..Default::default()
@@ -5376,13 +5941,25 @@ mod settings_tests {
         out
     }
 
-    fn click_at(
+    fn run_frame(
+        ctx: &egui::Context,
+        props: &LibraryPageProps<'_>,
+        form: &mut LibraryFormState,
+        thumbs: &mut ThumbCache,
+        acts: &mut Vec<UiAction>,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        run_frame_sized(ctx, props, form, thumbs, acts, events, 900.0)
+    }
+
+    fn click_at_sized(
         ctx: &egui::Context,
         props: &LibraryPageProps<'_>,
         form: &mut LibraryFormState,
         thumbs: &mut ThumbCache,
         acts: &mut Vec<UiAction>,
         pos: Pos2,
+        screen_h: f32,
     ) -> egui::FullOutput {
         let press = vec![
             egui::Event::PointerMoved(pos),
@@ -5393,14 +5970,81 @@ mod settings_tests {
                 modifiers: egui::Modifiers::NONE,
             },
         ];
-        let _ = run_frame(ctx, props, form, thumbs, acts, press);
+        let _ = run_frame_sized(ctx, props, form, thumbs, acts, press, screen_h);
         let release = vec![egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed: false,
             modifiers: egui::Modifiers::NONE,
         }];
-        run_frame(ctx, props, form, thumbs, acts, release)
+        run_frame_sized(ctx, props, form, thumbs, acts, release, screen_h)
+    }
+
+    fn click_at(
+        ctx: &egui::Context,
+        props: &LibraryPageProps<'_>,
+        form: &mut LibraryFormState,
+        thumbs: &mut ThumbCache,
+        acts: &mut Vec<UiAction>,
+        pos: Pos2,
+    ) -> egui::FullOutput {
+        click_at_sized(ctx, props, form, thumbs, acts, pos, 900.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_frame_timed(
+        ctx: &egui::Context,
+        props: &LibraryPageProps<'_>,
+        form: &mut LibraryFormState,
+        thumbs: &mut ThumbCache,
+        acts: &mut Vec<UiAction>,
+        events: Vec<egui::Event>,
+        time: f64,
+        screen_w: f32,
+    ) -> egui::FullOutput {
+        let watched: &HashSet<String> = props.watched_ids;
+        let card_ctx = CardViewCtx {
+            playlists: &[],
+            watched_ids: watched,
+            signed_in: false,
+            remote_playlist_id: None,
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                vec2(screen_w, 900.0),
+            )),
+            time: Some(time),
+            predicted_dt: 0.016,
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            library_page(ui, props, form, &card_ctx, thumbs, acts);
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    fn find_text_y(out: &egui::FullOutput, marker: &str) -> Option<f32> {
+        fn walk(shape: &egui::Shape, marker: &str, found: &mut Option<f32>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.job.text == marker => {
+                    *found = Some(t.pos.y);
+                }
+                egui::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, marker, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = None;
+        for s in &out.shapes {
+            walk(&s.shape, marker, &mut found);
+        }
+        found
     }
 
     fn setup_ctx() -> egui::Context {
@@ -5553,10 +6197,10 @@ mod settings_tests {
             "Follow system",
             "Windows OS media controls (SMTC)",
             "Preferred audio output device",
-            "All notifications are suppressed automatically during Private Session.",
-            "Optional integrations",
-            "Keyboard Shortcuts",
-            "About, Diagnostics & Updates",
+            "New subscription uploads",
+            "Single-instance mode",
+            "Keyboard shortcuts",
+            "DB schema v",
         ];
         for (section, marker) in markers.iter().enumerate() {
             ctx.data_mut(|d| d.insert_temp(settings_section_id(), section));
@@ -5791,6 +6435,735 @@ mod settings_tests {
     }
 
     #[test]
+    fn settings_advanced_tokens_groups_and_about_helpers() {
+        assert_eq!(SETTINGS_SHORTCUT_ROW_MIN_H, 52.0);
+        assert_eq!(SETTINGS_KEYCAP_MIN_H, 28.0);
+        assert_eq!(SETTINGS_KEYCAP_RADIUS, 6);
+        assert_eq!(SETTINGS_REBIND_MIN_W, 75.0);
+        assert_eq!(SETTINGS_SHORTCUT_BTN_H, 32.0);
+
+        // All 28 shortcut ids in ShortcutAction::ALL order, grouped 17/4/7.
+        let ids = [
+            "play_pause",
+            "seek_back_5",
+            "seek_forward_5",
+            "seek_back_10",
+            "seek_forward_10",
+            "seek_start",
+            "seek_end",
+            "volume_up",
+            "volume_down",
+            "toggle_mute",
+            "toggle_fullscreen",
+            "toggle_captions",
+            "speed_down",
+            "speed_up",
+            "frame_back",
+            "frame_forward",
+            "screenshot",
+            "next_queue",
+            "prev_queue",
+            "prev_chapter",
+            "next_chapter",
+            "nav_back",
+            "nav_forward",
+            "focus_search",
+            "toggle_pip",
+            "toggle_miniplayer",
+            "toggle_audio_only",
+            "toggle_always_on_top",
+        ];
+        assert_eq!(ids.len(), 28);
+        for (i, id) in ids.iter().enumerate() {
+            let expected = if i < 17 {
+                0
+            } else if i < 21 {
+                1
+            } else {
+                2
+            };
+            assert_eq!(shortcut_group_index(id), expected, "group for {id}");
+        }
+        assert_eq!(shortcut_group_index("unknown_id"), 2);
+
+        let info = crate::platform::version::BuildInfo::current();
+        let meta = about_build_meta_line(info);
+        assert!(meta.contains(info.channel), "meta missing channel: {meta}");
+        assert!(meta.contains(info.target), "meta missing target: {meta}");
+        assert!(meta.contains(info.profile), "meta missing profile: {meta}");
+        assert!(meta.contains(info.commit), "meta missing commit: {meta}");
+        assert!(
+            meta.contains(&format!("DB schema v{}", info.schema_version)),
+            "meta missing schema: {meta}"
+        );
+
+        assert_eq!(about_update_status_text(true, None, false), "Checking…");
+        assert_eq!(
+            about_update_status_text(true, Some("Checking signed release manifest..."), true),
+            "Checking signed release manifest..."
+        );
+        assert_eq!(
+            about_update_status_text(false, Some("Updates: up to date."), true),
+            "Updates: up to date."
+        );
+        assert!(
+            about_update_status_text(false, None, false).contains("unconfigured"),
+            "unconfigured state must be explicit"
+        );
+        assert!(
+            about_update_status_text(false, None, true).contains("configured"),
+            "configured state must be explicit"
+        );
+    }
+
+    #[test]
+    fn settings_notifications_dependent_rows_gate_on_master_and_capability() {
+        let ctx = setup_ctx();
+        let (_rt, mut thumbs) = make_thumbs();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let mut form = LibraryFormState::default();
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 3usize));
+
+        // Master off by default: dependent rows are disabled and dispatch nothing.
+        let cfg = GlobalConfig::default();
+        let props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
+        let mut acts = Vec::new();
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let uploads = find_label_center(&out, "New subscription uploads").expect("uploads switch");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, uploads);
+        assert!(
+            acts.is_empty(),
+            "dependent row must not dispatch while master is off, got {acts:?}"
+        );
+
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let master =
+            find_label_center(&out, "Enable desktop notifications").expect("master switch");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, master);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetNotificationsEnabled(true))),
+            "master toggle must dispatch SetNotificationsEnabled(true), got {acts:?}"
+        );
+
+        // Master on: dependent toggles dispatch flipped values.
+        let cfg_on = GlobalConfig {
+            desktop: crate::storage::global::DesktopConfig {
+                notifications_enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let props_on = settings_props(&cfg_on, &stats, &portable, &[], "auto", full_caps());
+        acts.clear();
+        let out = run_frame(&ctx, &props_on, &mut form, &mut thumbs, &mut acts, vec![]);
+        let uploads = find_label_center(&out, "New subscription uploads").expect("uploads switch");
+        let _ = click_at(&ctx, &props_on, &mut form, &mut thumbs, &mut acts, uploads);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetNotifyNewUploads(false))),
+            "uploads toggle must dispatch SetNotifyNewUploads(false), got {acts:?}"
+        );
+
+        // Capability unavailable: master toggle dispatches nothing.
+        let mut no_caps = full_caps();
+        no_caps.notifications = false;
+        let props_off = settings_props(&cfg, &stats, &portable, &[], "auto", no_caps);
+        acts.clear();
+        let out = run_frame(&ctx, &props_off, &mut form, &mut thumbs, &mut acts, vec![]);
+        let master =
+            find_label_center(&out, "Enable desktop notifications").expect("disabled master");
+        let _ = click_at(&ctx, &props_off, &mut form, &mut thumbs, &mut acts, master);
+        assert!(
+            acts.is_empty(),
+            "master must not dispatch without the notifications capability, got {acts:?}"
+        );
+    }
+
+    #[test]
+    fn settings_integrations_rows_use_os_state_and_dependencies() {
+        let ctx = setup_ctx();
+        let (_rt, mut thumbs) = make_thumbs();
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let mut props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
+        let mut form = LibraryFormState::default();
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 4usize));
+        let mut acts = Vec::new();
+
+        // OS startup off: the minimized-on-autostart preference stays disabled.
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let minimized =
+            find_label_center(&out, "Start minimized / tray on auto-start").expect("minimized");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, minimized);
+        assert!(
+            acts.is_empty(),
+            "minimized preference must not dispatch while OS startup is off, got {acts:?}"
+        );
+
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let login = find_label_center(&out, "Launch yt-rs at user login").expect("login toggle");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, login);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetLaunchAtStartup(true))),
+            "expected SetLaunchAtStartup(true) from OS-off state, got {acts:?}"
+        );
+
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let proto = find_label_center(&out, "Register yt-rs:// custom protocol").expect("protocol");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, proto);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetProtocolRegistered(true))),
+            "expected SetProtocolRegistered(true) from OS-unregistered state, got {acts:?}"
+        );
+
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let single = find_label_center(&out, "Single-instance mode").expect("single-instance");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, single);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetSingleInstance(false))),
+            "expected SetSingleInstance(false) (default true flipped), got {acts:?}"
+        );
+
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let discord = find_label_center(&out, "Discord Rich Presence").expect("discord toggle");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, discord);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetDiscordRpcEnabled(true))),
+            "expected SetDiscordRpcEnabled(true), got {acts:?}"
+        );
+
+        // OS startup on: the minimized preference becomes dispatchable.
+        props.startup_os_enabled = true;
+        acts.clear();
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let minimized =
+            find_label_center(&out, "Start minimized / tray on auto-start").expect("minimized");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, minimized);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetStartMinimized(true))),
+            "expected SetStartMinimized(true) with OS startup on, got {acts:?}"
+        );
+    }
+
+    #[test]
+    fn settings_shortcuts_render_groups_keycaps_capture_and_dispatch() {
+        let ctx = setup_ctx();
+        let (_rt, mut thumbs) = make_thumbs();
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        // Mirror of the 28 production rows (ShortcutAction::ALL id/label/default
+        // combo); the app module is private to the UI layer.
+        let raw_rows: [(&str, &str, &str); 28] = [
+            ("play_pause", "Play / Pause", "Space"),
+            ("seek_back_5", "Seek Back 5s", "Left"),
+            ("seek_forward_5", "Seek Forward 5s", "Right"),
+            ("seek_back_10", "Seek Back 10s", "J"),
+            ("seek_forward_10", "Seek Forward 10s", "L"),
+            ("seek_start", "Jump to Start", "Home"),
+            ("seek_end", "Jump Near End", "End"),
+            ("volume_up", "Volume Up (+5%)", "Up"),
+            ("volume_down", "Volume Down (-5%)", "Down"),
+            ("toggle_mute", "Mute / Unmute", "M"),
+            ("toggle_fullscreen", "Toggle Fullscreen", "F"),
+            ("toggle_captions", "Toggle Captions", "C"),
+            ("speed_down", "Decrease Speed", "["),
+            ("speed_up", "Increase Speed", "]"),
+            ("frame_back", "Previous Frame", ","),
+            ("frame_forward", "Next Frame", "."),
+            ("screenshot", "Capture Screenshot", "S"),
+            ("next_queue", "Next in Queue", "Shift+N"),
+            ("prev_queue", "Previous in Queue", "Shift+P"),
+            ("prev_chapter", "Previous Chapter", "Shift+Left"),
+            ("next_chapter", "Next Chapter", "Shift+Right"),
+            ("nav_back", "Navigate Back", "Alt+Left"),
+            ("nav_forward", "Navigate Forward", "Alt+Right"),
+            ("focus_search", "Focus Search Bar", "Ctrl+F"),
+            ("toggle_pip", "Toggle Picture-in-Picture", "Ctrl+Shift+P"),
+            ("toggle_miniplayer", "Toggle Mini-Player (I)", "I"),
+            (
+                "toggle_audio_only",
+                "Toggle Audio-Only Mode",
+                "Ctrl+Shift+A",
+            ),
+            (
+                "toggle_always_on_top",
+                "Toggle Always on Top",
+                "Ctrl+Shift+T",
+            ),
+        ];
+        let rows: Vec<(String, String, String)> = raw_rows
+            .iter()
+            .map(|(id, label, combo)| (id.to_string(), label.to_string(), combo.to_string()))
+            .collect();
+        assert_eq!(rows.len(), 28);
+        let conflicts: Vec<(String, String, String)> = vec![(
+            "Play / Pause".to_owned(),
+            "Seek Back 5s".to_owned(),
+            "Space".to_owned(),
+        )];
+        let mut props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
+        props.shortcuts = &rows;
+        props.shortcut_conflicts = &conflicts;
+        let mut form = LibraryFormState::default();
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 5usize));
+        let mut acts = Vec::new();
+
+        let out = run_frame_sized(
+            &ctx,
+            &props,
+            &mut form,
+            &mut thumbs,
+            &mut acts,
+            vec![],
+            2600.0,
+        );
+        let texts = collect_texts(&out);
+        for marker in [
+            "Playback",
+            "Queue and chapters",
+            "Navigation and player modes",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == marker),
+                "shortcut group {marker:?} missing; first texts: {:?}",
+                &texts[..texts.len().min(16)]
+            );
+        }
+        assert!(
+            texts.iter().any(|t| t == "Ctrl") && texts.iter().any(|t| t == "Shift"),
+            "styled keycaps must render modifier tokens separately"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Shortcut conflict on [Space]: Play / Pause and Seek Back 5s")),
+            "conflict warning missing; first texts: {:?}",
+            &texts[..texts.len().min(16)]
+        );
+
+        let rebind = find_label_center(&out, "Rebind Play / Pause").expect("play/pause rebind");
+        let _ = click_at_sized(
+            &ctx,
+            &props,
+            &mut form,
+            &mut thumbs,
+            &mut acts,
+            rebind,
+            2600.0,
+        );
+        assert!(
+            acts.iter().any(|a| matches!(
+                a,
+                UiAction::BeginShortcutRebind(id) if id == "play_pause"
+            )),
+            "expected BeginShortcutRebind(play_pause), got {acts:?}"
+        );
+
+        // Capture state: note with the action label, Press key… button, Cancel dispatch.
+        props.rebinding_action_id = Some("play_pause");
+        acts.clear();
+        let out = run_frame_sized(
+            &ctx,
+            &props,
+            &mut form,
+            &mut thumbs,
+            &mut acts,
+            vec![],
+            2600.0,
+        );
+        let texts = collect_texts(&out);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Listening for Play / Pause. Press Esc to cancel.")),
+            "capture note missing; first texts: {:?}",
+            &texts[..texts.len().min(16)]
+        );
+        assert!(
+            texts.iter().any(|t| t == "Press key…"),
+            "capturing row must show the Press key… state"
+        );
+        let cancel = find_label_center(&out, "Cancel rebinding").expect("cancel rebind button");
+        let _ = click_at_sized(
+            &ctx,
+            &props,
+            &mut form,
+            &mut thumbs,
+            &mut acts,
+            cancel,
+            2600.0,
+        );
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::CancelShortcutRebind)),
+            "expected CancelShortcutRebind, got {acts:?}"
+        );
+
+        props.rebinding_action_id = None;
+        acts.clear();
+        let out = run_frame_sized(
+            &ctx,
+            &props,
+            &mut form,
+            &mut thumbs,
+            &mut acts,
+            vec![],
+            2600.0,
+        );
+        let global =
+            find_label_center(&out, "Enable optional OS global hotkeys").expect("global hotkeys");
+        let _ = click_at_sized(
+            &ctx,
+            &props,
+            &mut form,
+            &mut thumbs,
+            &mut acts,
+            global,
+            2600.0,
+        );
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetGlobalHotkeysEnabled(true))),
+            "expected SetGlobalHotkeysEnabled(true), got {acts:?}"
+        );
+
+        acts.clear();
+        let out = run_frame_sized(
+            &ctx,
+            &props,
+            &mut form,
+            &mut thumbs,
+            &mut acts,
+            vec![],
+            2600.0,
+        );
+        let reset = find_label_center(&out, "Reset shortcuts").expect("reset shortcuts button");
+        let _ = click_at_sized(
+            &ctx,
+            &props,
+            &mut form,
+            &mut thumbs,
+            &mut acts,
+            reset,
+            2600.0,
+        );
+        assert!(
+            acts.iter().any(|a| matches!(a, UiAction::ResetShortcuts)),
+            "expected ResetShortcuts, got {acts:?}"
+        );
+    }
+
+    #[test]
+    fn settings_about_rows_dispatch_and_render_actual_build_info() {
+        let ctx = setup_ctx();
+        let (_rt, mut thumbs) = make_thumbs();
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let mut props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
+        let mut form = LibraryFormState::default();
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 6usize));
+        let mut acts = Vec::new();
+
+        let info = crate::platform::version::BuildInfo::current();
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let texts = collect_texts(&out);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains(&format!("{} v{}", info.name, info.version))),
+            "actual version heading missing; first texts: {:?}",
+            &texts[..texts.len().min(16)]
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains(&about_build_meta_line(info))),
+            "actual build meta line missing; first texts: {:?}",
+            &texts[..texts.len().min(16)]
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Standard (per-user)")),
+            "actual storage mode missing; first texts: {:?}",
+            &texts[..texts.len().min(16)]
+        );
+        assert!(
+            texts.iter().any(|t| {
+                t.contains("Updates: manual/unconfigured (no signed release endpoint configured for this build).")
+            }),
+            "unconfigured update state must be shown honestly; first texts: {:?}",
+            &texts[..texts.len().min(16)]
+        );
+
+        let export = find_label_center(&out, "Export diagnostics").expect("export button");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, export);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::ExportDiagnostics)),
+            "expected ExportDiagnostics, got {acts:?}"
+        );
+
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let check = find_label_center(&out, "Check for updates").expect("check updates button");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, check);
+        assert!(
+            acts.iter().any(|a| matches!(a, UiAction::CheckForUpdates)),
+            "expected CheckForUpdates, got {acts:?}"
+        );
+
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let auto =
+            find_label_center(&out, "Auto-check signed updates on launch").expect("auto-check");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, auto);
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetUpdateAutoCheck(true))),
+            "expected SetUpdateAutoCheck(true), got {acts:?}"
+        );
+
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let anchor = find_label_prefix_center(&out, "Update channel:").expect("channel select");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, anchor);
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let pre = find_label_center(&out, "Prerelease (Alpha/Beta/RC)").expect("prerelease item");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, pre);
+        assert!(
+            acts.iter().any(|a| matches!(
+                a,
+                UiAction::SetUpdateChannel(crate::platform::updater::UpdateChannel::Prerelease)
+            )),
+            "expected SetUpdateChannel(Prerelease), got {acts:?}"
+        );
+
+        // While checking, the button is disabled and dispatches nothing.
+        props.checking_updates = true;
+        acts.clear();
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let checking = find_label_center(&out, "Checking updates…").expect("checking button");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, checking);
+        assert!(
+            !acts.iter().any(|a| matches!(a, UiAction::CheckForUpdates)),
+            "disabled checking button must not dispatch, got {acts:?}"
+        );
+        let texts = collect_texts(&out);
+        assert!(
+            texts.iter().any(|t| t.contains("Checking…")),
+            "checking state must be displayed; first texts: {:?}",
+            &texts[..texts.len().min(16)]
+        );
+    }
+
+    #[test]
+    fn settings_shortcuts_scroll_settles_without_drift() {
+        let rows: Vec<(String, String, String)> = [
+            ("play_pause", "Play / Pause", "Space"),
+            ("seek_back_5", "Seek Back 5s", "Left"),
+            ("seek_forward_5", "Seek Forward 5s", "Right"),
+            ("seek_back_10", "Seek Back 10s", "J"),
+            ("seek_forward_10", "Seek Forward 10s", "L"),
+            ("seek_start", "Jump to Start", "Home"),
+            ("seek_end", "Jump Near End", "End"),
+            ("volume_up", "Volume Up (+5%)", "Up"),
+            ("volume_down", "Volume Down (-5%)", "Down"),
+            ("toggle_mute", "Mute / Unmute", "M"),
+            ("toggle_fullscreen", "Toggle Fullscreen", "F"),
+            ("toggle_captions", "Toggle Captions", "C"),
+            ("speed_down", "Decrease Speed", "["),
+            ("speed_up", "Increase Speed", "]"),
+            ("frame_back", "Previous Frame", ","),
+            ("frame_forward", "Next Frame", "."),
+            ("screenshot", "Capture Screenshot", "S"),
+            ("next_queue", "Next in Queue", "Shift+N"),
+            ("prev_queue", "Previous in Queue", "Shift+P"),
+            ("prev_chapter", "Previous Chapter", "Shift+Left"),
+            ("next_chapter", "Next Chapter", "Shift+Right"),
+            ("nav_back", "Navigate Back", "Alt+Left"),
+            ("nav_forward", "Navigate Forward", "Alt+Right"),
+            ("focus_search", "Focus Search Bar", "Ctrl+F"),
+            ("toggle_pip", "Toggle Picture-in-Picture", "Ctrl+Shift+P"),
+            ("toggle_miniplayer", "Toggle Mini-Player (I)", "I"),
+            (
+                "toggle_audio_only",
+                "Toggle Audio-Only Mode",
+                "Ctrl+Shift+A",
+            ),
+            (
+                "toggle_always_on_top",
+                "Toggle Always on Top",
+                "Ctrl+Shift+T",
+            ),
+        ]
+        .iter()
+        .map(|(id, label, combo)| (id.to_string(), label.to_string(), combo.to_string()))
+        .collect();
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+
+        for screen_w in [1280.0f32, 1000.0, 800.0, 700.0, 600.0] {
+            let ctx = setup_ctx();
+            let (_rt, mut thumbs) = make_thumbs();
+            let mut props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
+            props.shortcuts = &rows;
+            let mut form = LibraryFormState::default();
+            ctx.data_mut(|d| d.insert_temp(settings_section_id(), 5usize));
+            let mut acts = Vec::new();
+            let mut time = 10.0;
+            let hover_x = (screen_w * 0.55).min(700.0);
+            let hover = vec![egui::Event::PointerMoved(egui::pos2(hover_x, 450.0))];
+            for _ in 0..5 {
+                time += 0.016;
+                let _ = run_frame_timed(
+                    &ctx,
+                    &props,
+                    &mut form,
+                    &mut thumbs,
+                    &mut acts,
+                    hover.clone(),
+                    time,
+                    screen_w,
+                );
+            }
+            // Continuous wheeling: an impulse every 5 frames, then idle settle.
+            let mut ys: Vec<Option<f32>> = Vec::new();
+            for i in 0..80 {
+                let events = if i % 5 == 0 && i < 20 {
+                    vec![egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -240.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                } else {
+                    vec![]
+                };
+                time += 0.016;
+                let out = run_frame_timed(
+                    &ctx,
+                    &props,
+                    &mut form,
+                    &mut thumbs,
+                    &mut acts,
+                    events,
+                    time,
+                    screen_w,
+                );
+                ys.push(find_text_y(&out, "Capture Screenshot"));
+            }
+            let settled: Vec<Option<f32>> = ys.iter().rev().take(15).cloned().collect();
+            assert!(
+                settled.windows(2).all(|w| w[0] == w[1] && w[0].is_some()),
+                "width {screen_w}: scroll must settle without drift; ys={ys:?}"
+            );
+            // No upward reversal > 0.5px after the marker starts moving up-screen
+            // (y decreasing = scrolling down) during the idle-settle tail.
+            let tail: Vec<f32> = ys.iter().skip(40).filter_map(|y| *y).collect();
+            for w in tail.windows(2) {
+                assert!(
+                    w[1] <= w[0] + 0.5,
+                    "width {screen_w}: upward reversal {:?} -> {:?} (auto-adjust jerk); ys={ys:?}",
+                    w[0],
+                    w[1]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settings_shortcuts_row_pitches_are_uniform() {
+        let rows: Vec<(String, String, String)> = [
+            ("play_pause", "Play / Pause", "Space"),
+            ("seek_back_5", "Seek Back 5s", "Left"),
+            ("seek_forward_5", "Seek Forward 5s", "Right"),
+            ("seek_back_10", "Seek Back 10s", "J"),
+            ("seek_forward_10", "Seek Forward 10s", "L"),
+            ("seek_start", "Jump to Start", "Home"),
+            ("seek_end", "Jump Near End", "End"),
+            ("volume_up", "Volume Up (+5%)", "Up"),
+            ("volume_down", "Volume Down (-5%)", "Down"),
+            ("toggle_mute", "Mute / Unmute", "M"),
+            ("toggle_fullscreen", "Toggle Fullscreen", "F"),
+            ("toggle_captions", "Toggle Captions", "C"),
+            ("speed_down", "Decrease Speed", "["),
+            ("speed_up", "Increase Speed", "]"),
+            ("frame_back", "Previous Frame", ","),
+            ("frame_forward", "Next Frame", "."),
+            ("screenshot", "Capture Screenshot", "S"),
+            ("next_queue", "Next in Queue", "Shift+N"),
+            ("prev_queue", "Previous in Queue", "Shift+P"),
+            ("prev_chapter", "Previous Chapter", "Shift+Left"),
+            ("next_chapter", "Next Chapter", "Shift+Right"),
+            ("nav_back", "Navigate Back", "Alt+Left"),
+            ("nav_forward", "Navigate Forward", "Alt+Right"),
+            ("focus_search", "Focus Search Bar", "Ctrl+F"),
+            ("toggle_pip", "Toggle Picture-in-Picture", "Ctrl+Shift+P"),
+            ("toggle_miniplayer", "Toggle Mini-Player (I)", "I"),
+            (
+                "toggle_audio_only",
+                "Toggle Audio-Only Mode",
+                "Ctrl+Shift+A",
+            ),
+            (
+                "toggle_always_on_top",
+                "Toggle Always on Top",
+                "Ctrl+Shift+T",
+            ),
+        ]
+        .iter()
+        .map(|(id, label, combo)| (id.to_string(), label.to_string(), combo.to_string()))
+        .collect();
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let ctx = setup_ctx();
+        let (_rt, mut thumbs) = make_thumbs();
+        let mut props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
+        props.shortcuts = &rows;
+        let mut form = LibraryFormState::default();
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 5usize));
+        let mut acts = Vec::new();
+        let out = run_frame_sized(
+            &ctx,
+            &props,
+            &mut form,
+            &mut thumbs,
+            &mut acts,
+            vec![],
+            2600.0,
+        );
+        // Row heights must not change with scroll position: intra-group title
+        // pitch is a uniform 64px (58px row + 6px item spacing); the two
+        // group-boundary pitches include the next group header (121px).
+        let mut prev: Option<(String, f32)> = None;
+        for (_, label, _) in &rows {
+            let y = find_text_y(&out, label).unwrap_or_else(|| panic!("row {label} missing"));
+            if let Some((pl, py)) = &prev {
+                let pitch = y - py;
+                let boundary = matches!(
+                    (pl.as_str(), label.as_str()),
+                    ("Capture Screenshot", "Next in Queue") | ("Next Chapter", "Navigate Back")
+                );
+                let expected = if boundary { 121.0 } else { 64.0 };
+                assert!(
+                    (pitch - expected).abs() < 0.01,
+                    "pitch {pl} -> {label} must be {expected}px, got {pitch}"
+                );
+            }
+            prev = Some((label.clone(), y));
+        }
+    }
+
+    #[test]
     fn settings_nav_click_and_search_switch_sections() {
         let ctx = setup_ctx();
         let (_rt, mut thumbs) = make_thumbs();
@@ -5818,7 +7191,7 @@ mod settings_tests {
         let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
         let texts = collect_texts(&out);
         assert!(
-            texts.iter().any(|t| t.contains("Optional integrations")),
+            texts.iter().any(|t| t.contains("Discord Rich Presence")),
             "search 'discord' must resolve to Integrations, first texts: {:?}",
             &texts[..texts.len().min(12)]
         );

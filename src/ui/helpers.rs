@@ -402,6 +402,7 @@ pub enum UiAction {
     SetSingleInstance(bool),
     SetGlobalHotkeysEnabled(bool),
     BeginShortcutRebind(String),
+    CancelShortcutRebind,
     ResetShortcuts,
     SetNotificationsEnabled(bool),
     SetNotifyNewUploads(bool),

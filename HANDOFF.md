@@ -1112,3 +1112,24 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **User manual verification (2026-12-25):** User manually tested [dist/windows-playlist-thumb-fix/yt-rs.exe](dist/windows-playlist-thumb-fix/yt-rs.exe) (SHA-256 `4B0B6A6461EB5E92D7A82A055D74FEB44A2D9A4A90337C76487E15A336A847E6`) and marked both the playlist thumbnail overlay fix and `WIN-FP4.5D6-001` **PASS** (approved for commit and push).
 
 **VERDICT: PASS** (local Windows gates, `--version` smoke, staged release EXE, and user manual verification passed).
+
+### FP4.5D.8B — Advanced Settings Redesign (2026-12-25)
+- **Base:** D.8A complete (`336 passed` Windows baseline). Only the Notifications, Integrations, Keyboard Shortcuts, and About and Updates panes were redesigned in `src/ui/library_views.rs`, reusing the D.8A settings components/tokens; D.8A categories untouched.
+- **Changed files:** `src/ui/library_views.rs`, `src/ui/helpers.rs` (new `CancelShortcutRebind` action), `src/app/desktop.rs` (its handler arm), `src/platform/version.rs` (removed orphaned `about_summary`), `PROGRESS.md`, `HANDOFF.md`. No deletions, no new dependencies.
+- **Behavior preserved:** notification dependents disable without clearing stored preferences and Private Session suppression stays; startup/protocol toggles reflect actual OS state and minimized-on-autostart stays gated on it; all 28 shortcuts keep their defaults/handlers (Escape cancel unchanged; a Cancel button now dispatches the new action); About shows real build/storage values and the real update status (unconfigured endpoint reported honestly).
+- **Checks:** `cargo fmt --check` clean; `cargo check --locked --all-targets` passed; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings**; `cargo test --locked` **`341 passed; 0 failed; 0 ignored`** (+5 new focused settings tests); `cargo build --release --locked` passed (`4m 41s`); `--version` smoke exit 0 (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)`).
+- **Staged EXE:** [dist/windows-fp45d8b/yt-rs.exe](dist/windows-fp45d8b/yt-rs.exe) (`18,178,048` B, SHA-256 `5A06A981AF4786062128BF39F670F99A9C028ABC406FF39ADB47E25D8F84D600`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Remaining limitations:** signed-update endpoint still unconfigured by default (status line says so); previously recorded issues (incl. `WIN-DESKTOP-003`) unchanged; settings scroll jerk tracked in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+- **Manual verification (2026-12-25):** User tested PASS.
+
+**VERDICT: PASS** (automated gates passed; user manual verification passed).
+
+### FP4.5D.8B follow-up — Settings scroll jerk fix (2026-12-25)
+- **Report:** Settings scrolling (especially Shortcuts) felt jerky, with slight auto-adjust up/down at certain lines.
+- **Cause:** fractional egui scroll offsets made the 1px row divider lines sweep through half-pixel raster phases (fade/shift per line). Row geometry and scroll velocity measured constant — no layout feedback.
+- **Fix:** `settings_scroll_content` in `src/ui/library_views.rs` now snaps the offset to whole pixels per frame via a stored manual offset (`vertical_scroll_offset` + `unclamped_offset().y.round()`), matching the other pages' pattern. One file, no behavior change beyond pixel-stable scrolling.
+- **Checks:** fmt clean; locked check passed; Clippy **0 warnings**; `cargo test --locked` **343 passed** (+2 scroll tests); release build passed; `--version` exit 0. Real-app wheel measurement on the built EXE: steady boundary velocity, no reversals.
+- **Staged EXE:** [dist/windows-fp45d8b-scrollfix/yt-rs.exe](dist/windows-fp45d8b-scrollfix/yt-rs.exe) (`18,178,560` B, SHA-256 `11CEFD9F68985200485A3A0D2315169567796E1C1DF45798F3A722BD69B1BE07`) beside pinned `libmpv-2.dll`. Note: the original `dist/windows-fp45d8b/yt-rs.exe` is locked by the still-running instance, hence the `-scrollfix` folder.
+- **Manual verification:** Deferred by user (2026-12-25); tracked as a known issue in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+
+**VERDICT: PASS** (automated gates passed; manual scroll-feel verification deferred — known issue open).

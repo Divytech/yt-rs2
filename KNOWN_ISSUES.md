@@ -415,3 +415,10 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 | `WIN-FP4.5D6-001` (Add to playlist), signed-in watch history sync | Priority / Medium | **Open (left untouched by scope).** No settings values, defaults, or persistence changed in FP4.5D.8A. |
 
 Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/003`, `WIN-FP4.4-001/002/003`, `WIN-FP4.4.1` items, and section 8 release blockers.
+
+### FP4.5D.8B Settings redesign + scroll jerk status (2026-12-25)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| FP4.5D.8B manual Windows verification | Medium | **CLOSED — user manually verified PASS (2026-12-25)** on `dist/windows-fp45d8b/yt-rs.exe`. Automated gates passed (`341/341` tests incl. 5 new settings tests, Clippy 0 warnings, release build, `--version` smoke). |
+| Settings scroll jerk (`WIN-FP4.5D8B-001`) | Low | **Open — deferred by user (2026-12-25), to revisit later.** Scrolling Settings (especially Shortcuts) feels jerky: after certain lines the content auto-adjusts up/down slightly. Diagnosis: row geometry and scroll velocity measure constant (no layout feedback); fractional egui scroll offsets sweep the 1px divider lines through half-pixel raster phases. An integer-offset snap fix (same manual-offset pattern as other pages) is built in `dist/windows-fp45d8b-scrollfix/yt-rs.exe` (`343/343` tests pass) but manual scroll-feel verification was deferred by the user; do not close until the user retests it. |

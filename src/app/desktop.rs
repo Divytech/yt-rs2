@@ -1497,6 +1497,9 @@ impl YtApp {
             UiAction::BeginShortcutRebind(id) => {
                 self.desktop.rebind_action = ShortcutAction::from_id(&id);
             }
+            UiAction::CancelShortcutRebind => {
+                self.desktop.rebind_action = None;
+            }
             UiAction::ResetShortcuts => {
                 self.desktop.shortcuts.reset_defaults();
                 self.desktop.rebind_action = None;

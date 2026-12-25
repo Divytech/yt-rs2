@@ -43,19 +43,6 @@ impl BuildInfo {
             self.name, self.version, self.channel, self.commit, self.profile, self.target
         )
     }
-
-    pub fn about_summary(self) -> String {
-        format!(
-            "{} v{} [{}] • commit {} • {} • {} • DB schema v{}",
-            self.name,
-            self.version,
-            self.channel,
-            self.commit,
-            self.profile,
-            self.target,
-            self.schema_version
-        )
-    }
 }
 
 /// Strict semantic version supporting `major.minor.patch[-prerelease]`.
