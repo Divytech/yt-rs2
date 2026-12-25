@@ -1923,6 +1923,7 @@ fn draw_filter_chips(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_stat_card(
     ui: &mut Ui,
     rect: Rect,
