@@ -422,3 +422,14 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 | --- | --- | --- |
 | FP4.5D.8B manual Windows verification | Medium | **CLOSED — user manually verified PASS (2026-12-25)** on `dist/windows-fp45d8b/yt-rs.exe`. Automated gates passed (`341/341` tests incl. 5 new settings tests, Clippy 0 warnings, release build, `--version` smoke). |
 | Settings scroll jerk (`WIN-FP4.5D8B-001`) | Low | **Open — deferred by user (2026-12-25), to revisit later.** Scrolling Settings (especially Shortcuts) feels jerky: after certain lines the content auto-adjusts up/down slightly. Diagnosis: row geometry and scroll velocity measure constant (no layout feedback); fractional egui scroll offsets sweep the 1px divider lines through half-pixel raster phases. An integer-offset snap fix (same manual-offset pattern as other pages) is built in `dist/windows-fp45d8b-scrollfix/yt-rs.exe` (`343/343` tests pass) but manual scroll-feel verification was deferred by the user; do not close until the user retests it. |
+
+### FP4.5D.9 Immersive Shorts Player status (2026-12-25)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| FP4.5D.9 manual Windows verification | Medium | **PENDING user manual testing** on CI run `51785814466` artifact (`yt-rs-windows-x64-ci-unsigned.zip`, ID `17849420713`, `7,679,777` B, SHA-256 `223ed4486f66d617e5f831d441da9b2b656a66b1168c0487c53105bcda45e9bb`, code commit `d11652fc4be5781be183c20a21c1d2f13d0e64c7`). Automated Windows CI passed (`358/358` tests, Clippy 0 warnings, release build, `--version` smoke), but live visual framing, playback, and animation smoothness require native Windows verification using the checklist in [HANDOFF.md](HANDOFF.md). |
+| No confirmed Google account subscription-status indicator | Low–Medium | **Pre-existing / inherited limitation (honest fallback).** Shorts reuses the local subscribe flag plus Google account subscribe/unsubscribe actions inside the More menu when signed in; it does not fabricate confirmed upstream subscription status. |
+| Read-only Shorts comments drawer | Low | **By design (inherited from Phase 6).** The Shorts comments drawer reuses the existing read-only `comments_section` / `RepliesView` flow with no comment mutation controls. |
+| No global Shorts recommendation endpoint | Low | **Honest fallback.** Prev/Next navigation traverses the available `is_short` context items in existing order; direct `/shorts/` URLs open as a single-item context rather than calling a fabricated Shorts feed endpoint. |
+| Outgoing slide card uses cached snapshot | Low | **By design (single `mpv` engine).** During the `300 ms` vertical slide transition, the outgoing Short renders its cached thumbnail/metadata snapshot so only one `mpv` playback engine runs at a time. |
+

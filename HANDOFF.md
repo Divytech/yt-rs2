@@ -1145,3 +1145,20 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 
 **VERDICT: PASS** (automated Windows CI green; manual Windows verification pending).
 
+### FP4.5D.9 — Immersive Shorts Player (2026-12-25)
+- **Starting HEAD:** `da2e4fbda0dfed409f00add5dfeec57a9a652f11` (348 Windows tests baseline). **Code commit:** `d11652fc4be5781be183c20a21c1d2f13d0e64c7`. **Windows CI run:** `https://github.com/Divytech/yt-rs2/actions/runs/51785814466` (`success`).
+- **Changed files:** `src/ui/shorts.rs` (new), `src/ui/mod.rs`, `src/ui/helpers.rs`, `src/ui/pages.rs`, `src/app/state.rs`, `src/app/actions.rs`, `src/app/runner.rs`, `src/app/tests.rs`, plus `PROGRESS.md`/`HANDOFF.md`/`KNOWN_ISSUES.md`. Unrelated pages, settings, ABR/HDR, miniplayer/PiP, queue, dependencies, and CI workflows untouched.
+- **Checks:** `Dependency & License Policy Audit` success; `fmt` clean; locked `check` passed; locked `clippy -D warnings` **0 warnings**; `cargo test --locked` **`358 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** in `11.54s` (+10 new Shorts tests: 6 unit in `ui::shorts::tests` + 4 integration in `app::tests::fp45d9_shorts_tests`); release build & `--version` smoke (`yt-rs 0.1.0 (alpha, commit d11652fc4be5, release, x86_64-pc-windows-msvc)`) passed.
+- **Release artifact:** `yt-rs-windows-x64-ci-unsigned.zip` (Artifact ID `17849420713`, `7,679,777` B, SHA-256 `223ed4486f66d617e5f831d441da9b2b656a66b1168c0487c53105bcda45e9bb`) — `https://github.com/Divytech/yt-rs2/actions/runs/51785814466/artifacts/17849420713`.
+- **Windows manual testing checklist (PENDING):**
+  - Open a Short from a feed/search/channel card and via direct `/shorts/` URL: verify header & sidebar stay intact, `8 px` top/bottom margins, dynamic `9:16` player sizing with no max-height cap, `16 px` corners, real aspect ratio preserved on resize, and no Full Watch View button, arrow counter, redundant heading, Remix, or soundtrack UI.
+  - Check right-side circular action dock (`48×48 px`, `14 px` gap, dark translucent circles, hover transition, honest counts/labels, signed-out gates for Like/Dislike/Save) and top `40×40 px` overlay circles (Play/Pause, Mute/Unmute, More options).
+  - Check bottom scrim: `36×36 px` circular channel avatar & name, Subscribe button (local state; account sub/unsub in More menu when signed in), title & expandable description, and `3 px` bottom progress bar.
+  - Navigate Prev/Next via stationary `42×42 px` arrows, mouse wheel (`~64 px` threshold), and `ArrowUp`/`ArrowDown`: verify `300 ms` vertical slide moves player+dock+metadata together while header/sidebar/arrows stay stationary, `420 ms` rapid-step guard holds, reduced motion snaps instantly, and Back returns directly to the originating feed.
+  - Open the dismissible comments drawer and verify `Escape` closes popover → comments drawer → normal dialog/fullscreen; verify independent Shorts EOF loop does not mutate global loop/repeat/autoplay settings.
+  - Regression check: open a normal Watch video and confirm `ArrowDown` still adjusts volume, Watch layout is unchanged, and normal autoplay/repeat still works.
+- **Manual Windows verification:** **PENDING**. Stopped after FP4.5D.9.
+
+**VERDICT: PASS** (automated Windows CI green with 358/358 tests and release artifact; manual Windows verification PENDING).
+
+
