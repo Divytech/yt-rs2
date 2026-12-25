@@ -6976,18 +6976,22 @@ mod fp45d9_shorts_tests {
         };
 
         let mut acts = Vec::new();
-        let _ = ctx.run_ui(key_raw(egui::Key::ArrowDown), |ui| {
+        ctx.run_ui(key_raw(egui::Key::ArrowDown), |ui| {
             app.handle_shortcuts(ui.ctx(), &mut acts);
-        });
+        })
+        .textures_delta
+        .clear();
         assert!(acts.contains(&UiAction::ShortsNext));
         assert!(!acts.iter().any(|a| matches!(a, UiAction::SetVolume(_))));
 
         // Escape closes Shorts comments drawer first.
         app.shorts.comments_open = true;
         acts.clear();
-        let _ = ctx.run_ui(key_raw(egui::Key::Escape), |ui| {
+        ctx.run_ui(key_raw(egui::Key::Escape), |ui| {
             app.handle_shortcuts(ui.ctx(), &mut acts);
-        });
+        })
+        .textures_delta
+        .clear();
         assert!(!app.shorts.comments_open);
 
         // Normal Watch keeps ArrowDown -> volume down.
@@ -6995,9 +6999,11 @@ mod fp45d9_shorts_tests {
         app.watch = Some(mock_watch("vidNORM0001", "Normal Watch"));
         acts.clear();
         let vol_before = app.volume;
-        let _ = ctx.run_ui(key_raw(egui::Key::ArrowDown), |ui| {
+        ctx.run_ui(key_raw(egui::Key::ArrowDown), |ui| {
             app.handle_shortcuts(ui.ctx(), &mut acts);
-        });
+        })
+        .textures_delta
+        .clear();
         assert!(!acts.contains(&UiAction::ShortsNext));
         assert!(
             acts.iter()
