@@ -1133,3 +1133,15 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **Manual verification:** Deferred by user (2026-12-25); tracked as a known issue in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 **VERDICT: PASS** (automated gates passed; manual scroll-feel verification deferred — known issue open).
+
+### FP4.5D.8C + FP4.5D.8D — Storage and Privacy Redesign (2026-12-25)
+- **Starting HEAD:** `6a88c19466cbff96d5c24325cf1c8777ee788934` (343 Windows tests baseline). **Code commit:** `eea69eb5cb851e7dbf247890483ea517bae06e20`. **Windows CI run:** `https://github.com/Divytech/yt-rs2/actions/runs/51758200715` (`success`).
+- **Changed files:** `src/ui/storage.rs` (new), `src/ui/mod.rs`, `src/ui/library_views.rs`, `PROGRESS.md`, `HANDOFF.md`. Desktop Settings (D.8A/D.8B), backend schemas, dependencies, and CI workflows untouched.
+- **Scope delivered:** `LibrarySection::Storage` redesigned with 6 searchable categories (Local profiles, Privacy and playback, Content filters, Storage and cache, Import and export, Backups and recovery), responsive `220/190 px` rail stacking below `760 px`, integer-snapped scroll, private-session banner, active-profile scope labels, separate `Order::Foreground` modal backdrop/card confirmations for delete profile, clear caches, clear profile activity, restore backup (explicitly warning ALL local profiles are replaced), and delete backup, plus inline validation for profile names and blocked filter rules.
+- **Checks:** `cargo fmt --check` clean; `cargo check --locked --all-targets` passed; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings**; `cargo test --locked` **`348 passed; 0 failed; 0 ignored`** (+5 new tests in `src/ui/storage.rs`); `Dependency & License Policy Audit` success; release build passed (`2m 26s`).
+- **Release artifact:** `yt-rs-windows-x64-ci-unsigned.zip` (Artifact ID `17838450217`, `7,634,098` B, SHA-256 `63da92cf05a758951407cb29c399dd25ca40e8bd3111ea0369d8e433c7dc642d`) — `https://github.com/Divytech/yt-rs2/actions/runs/51758200715/artifacts/17838450217`.
+- **Remaining limitations:** all existing issues in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) remain open and unchanged.
+- **Manual Windows verification:** Pending user testing (test profile create/rename/switch/delete protection, private session banner, toggles/dropdowns, content filter chips, cache vs activity cleanup confirmation, export/import, backup create/restore/delete warnings, light/dark/black themes, and narrow/wide resize + scroll).
+
+**VERDICT: PASS** (automated Windows CI green; manual Windows verification pending).
+
