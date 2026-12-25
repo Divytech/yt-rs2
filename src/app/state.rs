@@ -1469,6 +1469,7 @@ impl YtApp {
         };
 
         let playback_ua = s.playback_ua.clone();
+        let loop_file = self.effective_loop_file();
         let result: Result<(String, u64), String> = match plan {
             Ok(planned) => {
                 let Some(mpv) = &mut self.mpv else {
@@ -1486,7 +1487,7 @@ impl YtApp {
                 };
                 mpv.set_user_agent(&playback_ua);
                 mpv.set_buffer_profile(self.buffer_profile);
-                mpv.set_loop_file(self.effective_loop_file());
+                mpv.set_loop_file(loop_file);
                 mpv.set_volume(self.volume);
                 mpv.set_speed(self.speed);
                 mpv.set_loudnorm(self.loudnorm);

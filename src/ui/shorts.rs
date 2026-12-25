@@ -764,8 +764,7 @@ fn paint_outgoing_card(
     snap: &ShortsSnapshot,
     thumbs: &mut ThumbCache,
 ) {
-    let p = ui.painter();
-    p.rect_filled(
+    ui.painter().rect_filled(
         player_rect,
         CornerRadius::same(SHORTS_PLAYER_RADIUS as u8),
         Color32::from_rgb(0x08, 0x08, 0x09),
@@ -773,23 +772,23 @@ fn paint_outgoing_card(
     if !snap.thumb_url.is_empty() {
         thumbs.paint(ui, player_rect, &snap.thumb_url, SHORTS_PLAYER_RADIUS);
     }
-    paint_bottom_scrim(p, player_rect, 190.0);
+    paint_bottom_scrim(ui.painter(), player_rect, 190.0);
     let info_left = player_rect.min.x + SHORTS_BOTTOM_INFO_PAD;
     let info_w = (player_rect.width() - SHORTS_BOTTOM_INFO_PAD * 2.0).max(80.0);
     let mut y = player_rect.max.y - SHORTS_BOTTOM_INFO_PAD - 10.0;
     if !snap.views.is_empty() {
-        let g = p.layout(
+        let g = ui.painter().layout(
             snap.views.clone(),
             FontId::proportional(11.5),
             Color32::from_rgba_unmultiplied(230, 232, 238, 235),
             info_w,
         );
         y -= g.size().y;
-        p.galley(pos2(info_left, y), g, Color32::WHITE);
+        ui.painter().galley(pos2(info_left, y), g, Color32::WHITE);
         y -= 4.0;
     }
     if !snap.title.is_empty() {
-        let g = p.layout(
+        let g = ui.painter().layout(
             snap.title.clone(),
             FontId::proportional(15.0),
             Color32::WHITE,
@@ -797,11 +796,12 @@ fn paint_outgoing_card(
         );
         let title_h = g.size().y.min(44.0);
         y -= title_h;
-        p.with_clip_rect(Rect::from_min_size(
-            pos2(info_left, y),
-            vec2(info_w, title_h),
-        ))
-        .galley(pos2(info_left, y), g, Color32::WHITE);
+        ui.painter()
+            .with_clip_rect(Rect::from_min_size(
+                pos2(info_left, y),
+                vec2(info_w, title_h),
+            ))
+            .galley(pos2(info_left, y), g, Color32::WHITE);
         y -= 10.0;
     }
     let av_rect = Rect::from_min_size(
@@ -810,7 +810,7 @@ fn paint_outgoing_card(
     );
     paint_avatar_circle(ui, av_rect, &snap.channel_avatar, &snap.channel, thumbs);
     if !snap.channel.is_empty() {
-        p.text(
+        ui.painter().text(
             pos2(av_rect.max.x + 10.0, av_rect.center().y),
             Align2::LEFT_CENTER,
             &snap.channel,
@@ -1772,6 +1772,7 @@ pub fn shorts_page(
             player_rect.max.y - SHORTS_BOTTOM_INFO_PAD,
         ),
     );
+    let mut desc_expanded = session.desc_expanded;
     slide_ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(info_rect)
@@ -1795,7 +1796,7 @@ pub fn shorts_page(
                     )),
                 );
             }
-            if session.desc_expanded && !description.is_empty() {
+            if desc_expanded && !description.is_empty() {
                 ScrollArea::vertical()
                     .id_salt("shorts-desc-scroll")
                     .max_height((info_rect.height() * 0.42).clamp(60.0, 140.0))
@@ -1820,14 +1821,10 @@ pub fn shorts_page(
                     if !description.is_empty() {
                         let toggle = ui.add(
                             egui::Button::new(
-                                RichText::new(if session.desc_expanded {
-                                    "Less"
-                                } else {
-                                    "More"
-                                })
-                                .size(11.5)
-                                .strong()
-                                .color(Color32::WHITE),
+                                RichText::new(if desc_expanded { "Less" } else { "More" })
+                                    .size(11.5)
+                                    .strong()
+                                    .color(Color32::WHITE),
                             )
                             .frame(false),
                         );
@@ -1835,7 +1832,7 @@ pub fn shorts_page(
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         if toggle.clicked() && !is_sliding {
-                            session.desc_expanded = !session.desc_expanded;
+                            desc_expanded = !desc_expanded;
                         }
                     }
                 });
@@ -1852,7 +1849,7 @@ pub fn shorts_page(
                 );
                 job.wrap = egui::text::TextWrapping {
                     max_width: info_rect.width().max(60.0),
-                    max_rows: if session.desc_expanded { 4 } else { 2 },
+                    max_rows: if desc_expanded { 4 } else { 2 },
                     break_anywhere: false,
                     overflow_character: Some('…'),
                 };
@@ -1918,6 +1915,7 @@ pub fn shorts_page(
             }
         },
     );
+    session.desc_expanded = desc_expanded;
 
     // 3 px playback progress indicator at bottom of portrait player.
     paint_progress_bar(
