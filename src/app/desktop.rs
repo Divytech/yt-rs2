@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, Key, PointerButton, RichText, Sense, ViewportId, vec2};
+use eframe::egui::{self, Color32, Key, PointerButton, RichText, ViewportId, vec2};
 
 use crate::api::{YouTubeLink, is_video_id, parse_youtube_link};
 use crate::backend::BrowseTab;

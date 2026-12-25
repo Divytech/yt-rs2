@@ -26,8 +26,6 @@ pub const PIP_FADE_SECS: f32 = 0.15;
 pub const PIP_HOVER_SECS: f32 = 0.14;
 /// Breakpoint (logical px) below which controls scale to compact sizing.
 pub const PIP_COMPACT_WIDTH: f32 = 430.0;
-/// Logical corner radius targeted for the PiP window frame.
-pub const PIP_CORNER_RADIUS: f32 = 12.0;
 /// Minimum supported PiP window width (logical px).
 pub const PIP_MIN_WIDTH: f32 = 260.0;
 /// Default fallback aspect ratio when video dimensions are not yet known.

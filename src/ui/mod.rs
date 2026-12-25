@@ -5,7 +5,7 @@ mod shell;
 mod timeline;
 pub use design::{
     MORPH_BACK_CARD_SECS, MORPH_SECS, MORPH_THUMB_XFADE_SECS, appear_on_change,
-    install as install_design, morph_controls_alpha, morph_progress, motion,
+    install as install_design, morph_controls_alpha, morph_progress,
 };
 pub use shell::{NavBarProps, nav_bar};
 mod collections;
@@ -23,7 +23,7 @@ mod subscriptions;
 pub use components::CardViewCtx;
 pub use controls::RepliesView;
 pub use discovery::{QueuePageProps, browse_controls, queue_page, remote_page, search_filter};
-pub use helpers::{LibraryFormState, LibrarySection, UiAction, fit_aspect, fmt_time};
+pub use helpers::{LibraryFormState, LibrarySection, UiAction, fmt_time};
 pub use library_views::{LibraryPageProps, library_page};
 pub use pages::{
     SearchPageProps, ViewportFx, WatchPageProps, account_history_page, account_subscriptions_page,
@@ -41,6 +41,8 @@ pub use shorts::{
 };
 // FP4.4.1: re-exported for the regression tests only (the display gate itself is
 // exercised through `paint_telemetry_line`; the bin target never imports it directly).
+#[cfg(test)]
+pub use design::motion;
 #[cfg(test)]
 pub use pages::audio_loss_indicated;
 
