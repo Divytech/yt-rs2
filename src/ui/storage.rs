@@ -3235,7 +3235,7 @@ mod tests {
         let backups = sample_backups();
         let exports = PathBuf::from("C:/yt-rs/exports");
         let portable = PortableStatus::Standard;
-        let size = vec2(1180.0, 960.0);
+        let size = vec2(1180.0, 1400.0);
 
         // Cache cleanup confirmation vs profile activity confirmation are separate.
         set_category(&ctx, 3);
