@@ -7071,7 +7071,10 @@ mod fp45d9_shorts_tests {
         app.apply_actions(vec![UiAction::TogglePip], &ctx);
         assert!(app.desktop.pip_open);
         let mode_pip = app.presentation_mode(false);
-        assert_eq!(mode_pip, crate::app::desktop::PresentationMode::PictureInPicture);
+        assert_eq!(
+            mode_pip,
+            crate::app::desktop::PresentationMode::PictureInPicture
+        );
         assert!(mode_pip.shows_pip_video() && !mode_pip.shows_main_video());
         assert_eq!(app.watch_gen, gen_before);
         assert_eq!(app.playback.stream_epoch, 42);
