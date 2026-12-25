@@ -33,7 +33,7 @@ pub use pages::{
 };
 pub use pip::{
     PIP_MIN_WIDTH, PipRenderProps, PipUiState, apply_native_rounded_corners, draw_pip_ui,
-    enforce_pip_aspect, pip_aspect_ratio,
+    enforce_pip_aspect, pip_aspect_ratio, sync_pip_aspect_lock,
 };
 pub use shorts::{
     ShortsPageProps, ShortsSession, ShortsSnapshot, close_shorts_popup, shorts_any_popup_open,

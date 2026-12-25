@@ -881,6 +881,59 @@ pub fn skeleton_search(ui: &mut Ui) {
     }
 }
 
+/// Shimmering skeleton rows matching `related_list_scrolled` geometry while Watch loads.
+pub(super) fn skeleton_related(ui: &mut Ui, count: usize) {
+    let avail_w = ui.available_width().max(220.0);
+    let (thumb_w, thumb_h) = if avail_w >= 460.0 {
+        (160.0, 90.0)
+    } else if avail_w >= 305.0 {
+        (128.0, 72.0)
+    } else {
+        (105.0, 59.0)
+    };
+    let row_h = thumb_h + 14.0;
+    let base = ui.visuals().faint_bg_color;
+    let corner = CornerRadius::same(7);
+    for idx in 0..count {
+        let (rect, _) = ui.allocate_exact_size(vec2(avail_w, row_h), Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            continue;
+        }
+        let p = shimmer_color(ui, base, shimmer_phase(ui, idx as f32 * 0.12));
+        let thumb_rect = Rect::from_min_size(rect.min + vec2(4.0, 7.0), vec2(thumb_w, thumb_h));
+        ui.painter().rect_filled(thumb_rect, corner, p);
+        let lx = thumb_rect.right() + 10.0;
+        let lw = (rect.right() - lx - 6.0).max(40.0);
+        ui.painter().rect_filled(
+            Rect::from_min_size(Pos2::new(lx, thumb_rect.top() + 3.0), vec2(lw * 0.92, 12.0)),
+            4,
+            p,
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                Pos2::new(lx, thumb_rect.top() + 20.0),
+                vec2(lw * 0.68, 12.0),
+            ),
+            4,
+            p,
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                Pos2::new(lx, thumb_rect.top() + 40.0),
+                vec2(lw * 0.50, 10.0),
+            ),
+            4,
+            p,
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_size(Pos2::new(lx, thumb_rect.top() + 55.0), vec2(lw * 0.36, 9.0)),
+            4,
+            p,
+        );
+        ui.add_space(5.0);
+    }
+}
+
 fn paint_quick_action_btn(
     ui: &mut Ui,
     rect: Rect,

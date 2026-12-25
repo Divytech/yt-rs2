@@ -18,7 +18,7 @@ use crate::platform::window::{clamp_rect_to_monitors, visible_monitors};
 use crate::storage::{CloseBehavior, DesktopConfig};
 use crate::ui::{
     PIP_MIN_WIDTH, PipRenderProps, PipUiState, UiAction, apply_native_rounded_corners, draw_pip_ui,
-    enforce_pip_aspect, pip_aspect_ratio,
+    enforce_pip_aspect, pip_aspect_ratio, sync_pip_aspect_lock,
 };
 
 use super::shortcuts::{KeyCombo, REBINDABLE_KEYS, ShortcutAction, ShortcutMap};
@@ -1109,7 +1109,19 @@ impl YtApp {
             .as_ref()
             .is_some_and(|w| !w.streams.captions.is_empty());
         let captions_enabled = captions_available && self.caption_track.is_some();
-        let aspect = pip_aspect_ratio(self.status.width, self.status.height);
+        let retained_size = tex_id
+            .is_some()
+            .then(|| self.mpv.as_ref().map(|m| m.retained_video_size()))
+            .flatten()
+            .filter(|&(w, h)| w > 0 && h > 0);
+        let (aspect_w, aspect_h) = if self.status.width > 0 && self.status.height > 0 {
+            (self.status.width, self.status.height)
+        } else if let Some((rw, rh)) = retained_size {
+            (rw, rh)
+        } else {
+            (0, 0)
+        };
+        let aspect = pip_aspect_ratio(aspect_w, aspect_h);
         // Prefer an already-cached thumbnail (morph seed / queue entry) over a
         // fresh `hqdefault.jpg` fetch so the PiP placeholder is instant.
         let pip_placeholder = self
@@ -1152,6 +1164,7 @@ impl YtApp {
                 apply_native_rounded_corners(&title);
                 self.desktop.pip_ui.rounded_applied_for = Some(title.clone());
             }
+            sync_pip_aspect_lock(&title, aspect, PIP_MIN_WIDTH * pip_ctx.pixels_per_point());
             let want_top = self.global_cfg.desktop.pip_always_on_top;
             if self.desktop.last_pip_on_top != Some(want_top) {
                 self.desktop.last_pip_on_top = Some(want_top);
@@ -1183,18 +1196,22 @@ impl YtApp {
                     .is_some_and(|t| (t.x - cur.x).abs() <= 3.0 && (t.y - cur.y).abs() <= 3.0);
                 if matches_pending {
                     self.desktop.pip_ui.pending_resize_target = None;
+                    self.desktop.pip_ui.last_inner_size = Some(cur);
                 } else if aspect_changed || (cur - prev).length() > 1.0 {
                     if let Some(target) = enforce_pip_aspect(prev, cur, aspect, PIP_MIN_WIDTH) {
                         self.desktop.pip_ui.pending_resize_target = Some(target);
                         pip_ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
                         self.global_cfg.desktop.pip_geometry.width = target.x;
                         self.global_cfg.desktop.pip_geometry.height = target.y;
+                        self.desktop.pip_ui.last_inner_size = Some(target);
                     } else {
                         self.global_cfg.desktop.pip_geometry.width = cur.x;
                         self.global_cfg.desktop.pip_geometry.height = cur.y;
+                        self.desktop.pip_ui.last_inner_size = Some(cur);
                     }
+                } else {
+                    self.desktop.pip_ui.last_inner_size = Some(cur);
                 }
-                self.desktop.pip_ui.last_inner_size = Some(cur);
                 self.desktop.pip_ui.last_aspect = aspect;
             }
 
@@ -1203,6 +1220,7 @@ impl YtApp {
                 active_video_id: active_vid.as_deref(),
                 placeholder_url: pip_placeholder.as_deref(),
                 tex_id,
+                retained_size,
                 status: &self.status,
                 is_live,
                 volume: self.volume,

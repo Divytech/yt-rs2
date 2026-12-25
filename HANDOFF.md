@@ -1141,9 +1141,9 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **Checks:** `cargo fmt --check` clean; `cargo check --locked --all-targets` passed; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings**; `cargo test --locked` **`348 passed; 0 failed; 0 ignored`** (+5 new tests in `src/ui/storage.rs`); `Dependency & License Policy Audit` success; release build passed (`2m 26s`).
 - **Release artifact:** `yt-rs-windows-x64-ci-unsigned.zip` (Artifact ID `17838450217`, `7,634,098` B, SHA-256 `63da92cf05a758951407cb29c399dd25ca40e8bd3111ea0369d8e433c7dc642d`) — `https://github.com/Divytech/yt-rs2/actions/runs/51758200715/artifacts/17838450217`.
 - **Remaining limitations:** all existing issues in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) remain open and unchanged.
-- **Manual Windows verification:** Pending user testing (test profile create/rename/switch/delete protection, private session banner, toggles/dropdowns, content filter chips, cache vs activity cleanup confirmation, export/import, backup create/restore/delete warnings, light/dark/black themes, and narrow/wide resize + scroll).
+- **Manual Windows verification (2026-12-25):** **PASS** — user manually tested and verified FP4.5D.8C + FP4.5D.8D on [dist/windows-pip-watch-fixes/yt-rs.exe](dist/windows-pip-watch-fixes/yt-rs.exe) (SHA-256 `8EDDC5D8717C8B746CCC0E549C5A30460FB6B5E54F2A740E04A336FC96150376`).
 
-**VERDICT: PASS** (automated Windows CI green; manual Windows verification pending).
+**VERDICT: PASS** (automated Windows CI green; user manual verification passed).
 
 ### FP4.5D.9 — Immersive Shorts Player (2026-12-25)
 - **Starting HEAD:** `da2e4fbda0dfed409f00add5dfeec57a9a652f11` (348 Windows tests baseline). **Code commit:** `d11652fc4be5781be183c20a21c1d2f13d0e64c7`. **Windows CI run:** `https://github.com/Divytech/yt-rs2/actions/runs/51785814466` (`success`).
@@ -1207,6 +1207,16 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
   - Verify immediate control visibility: hovering in fades controls in (`150 ms`); moving cursor out immediately begins fading out (`150 ms`, no linger timer); no flicker moving between buttons; dragging, resizing, scrubbing, volume drag, and keyboard focus keep controls visible.
   - Resize from all 8 edges/corners down below `430 px` width: verify video aspect ratio holds, compact sizing kicks in cleanly without overlap, and dragging works smoothly from open video area.
   - Test captions on/off (remain visible when controls hidden, lift cleanly when controls appear), live/unseekable streams (`LIVE` badge, seek disabled), mute/unmute restoring prior non-zero volume, keyboard shortcuts (`Space`, `ArrowLeft`/`ArrowRight`, `M`, `C`, `Tab`), Minimize/taskbar restore (audio/video continues), Return to main player (same playback position), and Close.
-- **Manual Windows verification:** **PENDING**. Stopped after FP4.5D.10.
+- **Manual Windows verification (2026-12-25):** **PASS** — user manually tested and verified FP4.5D.10 on [dist/windows-pip-watch-fixes/yt-rs.exe](dist/windows-pip-watch-fixes/yt-rs.exe) (SHA-256 `8EDDC5D8717C8B746CCC0E549C5A30460FB6B5E54F2A740E04A336FC96150376`).
 
-**VERDICT: PASS** (automated Windows CI green with 376/376 tests and unsigned release artifact; manual Windows verification PENDING).
+**VERDICT: PASS** (automated Windows CI green with 376/376 tests and unsigned release artifact; user manual verification passed).
+
+### Selective fix — PiP native aspect-ratio resize lock, Watch loading thumbnail & Up next skeleton (2026-12-25)
+- **Base HEAD:** `2f1c6ce` (uncommitted; do not push before user approval).
+- **Changed files (5 source + docs):** `src/ui/pip.rs`, `src/app/desktop.rs`, `src/ui/mod.rs`, `src/ui/components.rs`, `src/ui/pages.rs`, plus `PROGRESS.md`/`HANDOFF.md`.
+- **Fixes:** (1) Win32 `WM_SIZING` aspect-ratio lock via `sync_pip_aspect_lock` + `clamp_sizing_rect` (all 8 edges/corners, opposite edge/corner pinned, `retained_size` fallback, `last_inner_size = Some(target)`); (2) Watch loading thumbnail upgrades to `maxresdefault.jpg` / `hq720.jpg` via `texture_hq` with immediate frame-0 cached fallback and `cover_uv` trimming baked-in `4:3` `hqdefault.jpg` bars; (3) `skeleton_related(ui, 8)` shimmer rows under `Up next` while Watch loads.
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings**; `cargo test --locked` **`377 passed; 1 failed`** parallel (contended 12k remove `521.62 ms` > `500 ms`; solo `--test-threads=1` passed in `0.10s`); `cargo build --release --locked` passed (`4m 43s`); `--version` smoke `EXIT=0`.
+- **Staged EXE:** [dist/windows-pip-watch-fixes/yt-rs.exe](dist/windows-pip-watch-fixes/yt-rs.exe) (`18,531,328` B, `25-12-2026 20:11:57`, SHA-256 `8EDDC5D8717C8B746CCC0E549C5A30460FB6B5E54F2A740E04A336FC96150376`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-25):** **PASS** — user tested [dist/windows-pip-watch-fixes/yt-rs.exe](dist/windows-pip-watch-fixes/yt-rs.exe) (SHA-256 `8EDDC5D8717C8B746CCC0E549C5A30460FB6B5E54F2A740E04A336FC96150376`) and approved pushing (PiP aspect-ratio lock, Watch loading thumbnail, `Up next` skeleton, FP4.5D.10 PiP Redesign, and FP4.5D.8C + FP4.5D.8D Storage & Privacy Redesign).
+
+**VERDICT: PASS** (release build, smoke check, staged EXE, and user manual verification passed).

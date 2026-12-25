@@ -21,7 +21,7 @@ use super::components::{
     CONTENT_FADE_SECS, CardViewCtx, SearchScrollState, chapters_bar_with_source,
     draw_card_action_menu, draw_search_link_menu, home_grid_scrolled, paint_caption_overlay_styled,
     paint_rich_text_interactive, related_list_scrolled, search_entries_scrolled, skeleton_home,
-    skeleton_search, video_grid_scrolled,
+    skeleton_related, skeleton_search, video_grid_scrolled,
 };
 use super::controls::{RepliesView, comments_section, watch_overlay_controls};
 use super::helpers::{UiAction, WatchControls, fit_aspect, fmt_time};
@@ -153,6 +153,66 @@ pub struct WatchPageProps<'a> {
     pub scroll_wheel_volume: bool,
 }
 
+/// Ordered HTTPS candidates for normal Watch loading posters, preferring clean
+/// `16:9` high-res art (`maxresdefault` / `hq720`) over `4:3` `hqdefault.jpg`.
+pub(crate) fn watch_thumb_candidates(id: &str, card_url: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |u: String| {
+        if !u.is_empty() && !out.contains(&u) {
+            out.push(u);
+        }
+    };
+    let low_res = card_url.is_empty()
+        || card_url.contains("/hqdefault.")
+        || card_url.contains("/mqdefault.")
+        || card_url.contains("/default.")
+        || card_url.contains("/sddefault.");
+    if !low_res {
+        push(card_url.to_owned());
+    }
+    if crate::api::is_video_id(id) {
+        push(format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg"));
+        push(format!("https://i.ytimg.com/vi/{id}/hq720.jpg"));
+        push(format!("https://i.ytimg.com/vi/{id}/sddefault.jpg"));
+        push(format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"));
+        if !card_url.is_empty() {
+            push(card_url.to_owned());
+        }
+        push(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"));
+    } else if !card_url.is_empty() {
+        push(card_url.to_owned());
+    }
+    out
+}
+
+/// Paint a Watch thumbnail placeholder using cover-crop UVs so `4:3` `hqdefault.jpg`
+/// fallbacks never stretch or reveal baked-in horizontal black bars inside a `16:9` stage.
+fn paint_video_placeholder(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    vid: &str,
+    placeholder_url: Option<&str>,
+    rounding: f32,
+    cache: &mut ThumbCache,
+) {
+    let card_url = placeholder_url.filter(|u| !u.is_empty()).unwrap_or("");
+    let candidates = watch_thumb_candidates(vid, card_url);
+    let tex = cache.texture_hq(ui, &candidates).or_else(|| {
+        (!card_url.is_empty())
+            .then(|| cache.texture(ui, rect, card_url))
+            .flatten()
+    });
+    if let Some((tid, tex_size)) = tex {
+        egui::Image::new(egui::load::SizedTexture::new(tid, rect.size()))
+            .uv(super::shorts::cover_uv(tex_size, rect.size()))
+            .corner_radius(rounding)
+            .paint_at(ui, rect);
+    } else {
+        ui.painter()
+            .rect_filled(rect, rounding, ui.visuals().faint_bg_color);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn video_viewport(
     ui: &mut Ui,
@@ -249,30 +309,33 @@ pub fn video_viewport(
             && let Some(cache) = thumbs.as_mut()
             && let Some(vid) = video_id.filter(|v| crate::api::is_video_id(v))
         {
-            let url = fx
-                .and_then(|f| f.placeholder_url)
-                .filter(|u| !u.is_empty())
-                .map_or_else(
-                    || format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
-                    str::to_owned,
-                );
-            cache.paint(ui, rect, &url, 0.0);
+            paint_video_placeholder(
+                ui,
+                rect,
+                vid,
+                fx.and_then(|f| f.placeholder_url),
+                0.0,
+                cache,
+            );
             ui.painter()
                 .image(id, rect, uv, Color32::WHITE.gamma_multiply(thumb_xfade_t));
         } else {
             ui.painter().image(id, rect, uv, Color32::WHITE);
         }
     } else if let Some(vid) = video_id.filter(|v| crate::api::is_video_id(v)) {
-        // Reuse an already-cached thumbnail when one is known (clicked card,
-        // queue entry) instead of fetching `hqdefault.jpg` fresh. During mode
-        // switches/reloads with no retained frame, show the neutral loading surface.
-        let cached_url = fx.and_then(|f| f.placeholder_url).filter(|u| !u.is_empty());
+        // Prefer clean 16:9 high-res art with cover-crop framing (falling back
+        // immediately to the already-cached card thumbnail on frame 0 so baked-in
+        // 4:3 `hqdefault.jpg` black bars never appear). During mode switches/reloads
+        // with no retained frame, show the neutral loading surface.
         if !suppress_thumb && let Some(cache) = thumbs.as_mut() {
-            let url = cached_url.map_or_else(
-                || format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
-                str::to_owned,
+            paint_video_placeholder(
+                ui,
+                rect,
+                vid,
+                fx.and_then(|f| f.placeholder_url),
+                0.0,
+                cache,
             );
-            cache.paint(ui, rect, &url, 0.0);
         } else {
             ui.painter()
                 .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
@@ -333,8 +396,14 @@ pub fn video_viewport(
                         ui.painter()
                             .rect_filled(m_rect, rounding, ui.visuals().faint_bg_color);
                     }
+                } else if let Some((tid, sz)) = cache.texture(ui, m_rect, url) {
+                    egui::Image::new(egui::load::SizedTexture::new(tid, m_rect.size()))
+                        .uv(super::shorts::cover_uv(sz, m_rect.size()))
+                        .corner_radius(rounding)
+                        .paint_at(ui, m_rect);
                 } else {
-                    cache.paint(ui, m_rect, url, f32::from(r_px));
+                    ui.painter()
+                        .rect_filled(m_rect, rounding, ui.visuals().faint_bg_color);
                 }
             } else {
                 ui.painter()
@@ -4458,9 +4527,13 @@ pub fn watch_page(
                 if let Some(w) = props.watch {
                     if !w.details.related.is_empty() || !visible_related.is_empty() {
                         related_list_scrolled(ui, visible_related, card_ctx, Some(thumbs), acts);
+                    } else if props.loading_related {
+                        skeleton_related(ui, 8);
                     }
                     ui.add_space(6.0);
                     related_pager(ui, &w.details, props.loading_related, acts);
+                } else if props.loading_watch || props.loading_related {
+                    skeleton_related(ui, 8);
                 }
             });
     }
@@ -4655,5 +4728,55 @@ mod watch_action_icon_tests {
             "Share popover item must fire click (click_pos={click_pos:?}, item_rect={item_rect:?}, still_open={still_open})"
         );
         assert!(!still_open, "Share popover must close after item click");
+    }
+
+    #[test]
+    fn watch_thumb_candidates_upgrade_4_3_hqdefault_and_cover_crop_trims_bars() {
+        let cands = watch_thumb_candidates(
+            "aqz-KE-bpKQ",
+            "https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg",
+        );
+        assert_eq!(
+            cands[0],
+            "https://i.ytimg.com/vi/aqz-KE-bpKQ/maxresdefault.jpg"
+        );
+        assert_eq!(cands[1], "https://i.ytimg.com/vi/aqz-KE-bpKQ/hq720.jpg");
+        assert!(cands.iter().any(|u| u.ends_with("/mqdefault.jpg")));
+        assert!(cands.iter().any(|u| u.ends_with("/hqdefault.jpg")));
+
+        // Center-cropping 480x360 (4:3 hqdefault with baked-in bars) into 16:9 trims 12.5% top/bottom.
+        let uv = super::super::shorts::cover_uv(vec2(480.0, 360.0), vec2(1280.0, 720.0));
+        assert_eq!(uv.min.x, 0.0);
+        assert_eq!(uv.max.x, 1.0);
+        assert!((uv.min.y - 0.125).abs() < 0.005);
+        assert!((uv.max.y - 0.875).abs() < 0.005);
+    }
+
+    #[test]
+    fn up_next_skeleton_renders_rows_while_watch_loads() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    vec2(360.0, 640.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                skeleton_related(ui, 6);
+            },
+        );
+        out.textures_delta.clear();
+        let rect_count = out
+            .shapes
+            .iter()
+            .filter(|cs| matches!(cs.shape, egui::Shape::Rect(_)))
+            .count();
+        // Each skeleton row paints 1 thumbnail + 4 text placeholder bars = 5 rects.
+        assert!(
+            rect_count >= 20,
+            "expected shimmering skeleton rects under Up next, got {rect_count}"
+        );
     }
 }

@@ -263,6 +263,76 @@ impl PipUiState {
     }
 }
 
+/// Clamp a native resize rectangle (`WM_SIZING` edge codes `1..=8`) to exact `aspect`
+/// while keeping the opposite edge or corner anchored.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn clamp_sizing_rect(edge: usize, rect: [i32; 4], aspect: f32, min_w: i32) -> [i32; 4] {
+    let [mut l, mut t, mut r, mut b] = rect;
+    let a = if aspect.is_finite() && aspect > 0.1 {
+        aspect.clamp(0.4, 3.5)
+    } else {
+        PIP_DEFAULT_ASPECT
+    };
+    let min_w = min_w.max(1);
+    let min_h = ((min_w as f32 / a).round() as i32).max(1);
+    let w = (r - l).max(1);
+    let h = (b - t).max(1);
+    match edge {
+        // WMSZ_LEFT / WMSZ_RIGHT: width drives height.
+        1 => {
+            let nw = w.max(min_w);
+            let nh = ((nw as f32 / a).round() as i32).max(min_h);
+            l = r - nw;
+            b = t + nh;
+        }
+        2 => {
+            let nw = w.max(min_w);
+            let nh = ((nw as f32 / a).round() as i32).max(min_h);
+            r = l + nw;
+            b = t + nh;
+        }
+        // WMSZ_TOP / WMSZ_BOTTOM: height drives width.
+        3 => {
+            let nh = h.max(min_h);
+            let nw = ((nh as f32 * a).round() as i32).max(min_w);
+            t = b - nh;
+            r = l + nw;
+        }
+        6 => {
+            let nh = h.max(min_h);
+            let nw = ((nh as f32 * a).round() as i32).max(min_w);
+            b = t + nh;
+            r = l + nw;
+        }
+        // Corner drags: project onto the aspect diagonal so growing and shrinking track smoothly.
+        4 | 5 | 7 | 8 => {
+            let proj_w = 0.5 * (w as f32 + h as f32 * a);
+            let nw = proj_w.round().max(min_w as f32) as i32;
+            let nh = ((nw as f32 / a).round() as i32).max(min_h);
+            match edge {
+                4 => {
+                    l = r - nw;
+                    t = b - nh;
+                }
+                5 => {
+                    r = l + nw;
+                    t = b - nh;
+                }
+                7 => {
+                    l = r - nw;
+                    b = t + nh;
+                }
+                _ => {
+                    r = l + nw;
+                    b = t + nh;
+                }
+            }
+        }
+        _ => return rect,
+    }
+    [l, t, r, b]
+}
+
 /// Safe video aspect ratio derived from actual decoded video dimensions.
 pub fn pip_aspect_ratio(video_w: i64, video_h: i64) -> f32 {
     if video_w > 0 && video_h > 0 {
@@ -343,6 +413,7 @@ pub struct PipRenderProps<'a> {
     pub active_video_id: Option<&'a str>,
     pub placeholder_url: Option<&'a str>,
     pub tex_id: Option<egui::TextureId>,
+    pub retained_size: Option<(i64, i64)>,
     pub status: &'a PlaybackStatus,
     pub is_live: bool,
     pub volume: f64,
@@ -478,6 +549,137 @@ pub fn apply_native_rounded_corners(window_title: &str) {
 
 #[cfg(not(windows))]
 pub fn apply_native_rounded_corners(_window_title: &str) {}
+
+/// Lock the borderless PiP HWND's interactive resize loop (`WM_SIZING`) to the exact
+/// video aspect ratio so dragging any edge or corner never stretches or letterboxes.
+#[cfg(windows)]
+pub fn sync_pip_aspect_lock(window_title: &str, aspect: f32, min_width_px: f32) {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicU32, Ordering};
+
+    const GWLP_WNDPROC: i32 = -4;
+    const WM_SIZING: u32 = 0x0214;
+    const WM_NCDESTROY: u32 = 0x0082;
+
+    #[repr(C)]
+    struct WinRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(class_name: *const u16, window_name: *const u16) -> *mut c_void;
+        fn IsWindow(hwnd: *mut c_void) -> i32;
+        fn GetWindowLongPtrW(hwnd: *mut c_void, index: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32, new_long: isize) -> isize;
+        fn CallWindowProcW(
+            prev: isize,
+            hwnd: *mut c_void,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+        ) -> isize;
+    }
+
+    static PIP_LOCK_ASPECT_BITS: AtomicU32 = AtomicU32::new(PIP_DEFAULT_ASPECT.to_bits());
+    static PIP_LOCK_MIN_W_PX: AtomicI32 = AtomicI32::new(260);
+    static PIP_LOCKED_HWND: AtomicIsize = AtomicIsize::new(0);
+    static PIP_ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+
+    unsafe extern "system" fn pip_aspect_wndproc(
+        hwnd: *mut c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
+        let orig = PIP_ORIG_WNDPROC.load(Ordering::Acquire);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if msg == WM_SIZING && lparam != 0 {
+                // SAFETY: Win32 guarantees `lparam` points to a mutable `RECT` for `WM_SIZING`.
+                let rect = unsafe { &mut *(lparam as *mut WinRect) };
+                let aspect = f32::from_bits(PIP_LOCK_ASPECT_BITS.load(Ordering::Acquire));
+                let min_w = PIP_LOCK_MIN_W_PX.load(Ordering::Acquire);
+                let [l, t, r, b] = clamp_sizing_rect(
+                    wparam,
+                    [rect.left, rect.top, rect.right, rect.bottom],
+                    aspect,
+                    min_w,
+                );
+                rect.left = l;
+                rect.top = t;
+                rect.right = r;
+                rect.bottom = b;
+                return Some(1);
+            }
+            if msg == WM_NCDESTROY && orig != 0 {
+                // Restore the original wndproc and clear globals so PiP reopen re-installs cleanly.
+                // SAFETY: `hwnd` is valid during `WM_NCDESTROY` and `orig` was returned by `SetWindowLongPtrW`.
+                unsafe {
+                    let _ = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, orig);
+                }
+                PIP_LOCKED_HWND.store(0, Ordering::Release);
+                PIP_ORIG_WNDPROC.store(0, Ordering::Release);
+            }
+            None
+        }));
+        if let Ok(Some(handled)) = res {
+            return handled;
+        }
+        if orig != 0 {
+            // SAFETY: `orig` is the prior valid window procedure for `hwnd`.
+            unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) }
+        } else {
+            0
+        }
+    }
+
+    let safe_aspect = if aspect.is_finite() && aspect > 0.1 {
+        aspect.clamp(0.4, 3.5)
+    } else {
+        PIP_DEFAULT_ASPECT
+    };
+    PIP_LOCK_ASPECT_BITS.store(safe_aspect.to_bits(), Ordering::Release);
+    PIP_LOCK_MIN_W_PX.store(min_width_px.round().max(1.0) as i32, Ordering::Release);
+
+    let prev = PIP_LOCKED_HWND.load(Ordering::Acquire);
+    if prev != 0 {
+        // SAFETY: `IsWindow` safely probes whether the cached handle is still alive.
+        if unsafe { IsWindow(prev as *mut c_void) } != 0 {
+            return;
+        }
+        PIP_LOCKED_HWND.store(0, Ordering::Release);
+        PIP_ORIG_WNDPROC.store(0, Ordering::Release);
+    }
+
+    let wide: Vec<u16> = std::ffi::OsStr::new(window_title)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is NUL-terminated UTF-16; subclass runs on the same UI thread that owns the HWND.
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
+        if hwnd.is_null() {
+            return;
+        }
+        let target_proc = pip_aspect_wndproc as *const () as usize as isize;
+        let current_proc = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+        if current_proc == 0 || current_proc == target_proc {
+            return;
+        }
+        let orig = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, target_proc);
+        if orig != 0 {
+            PIP_ORIG_WNDPROC.store(orig, Ordering::Release);
+            PIP_LOCKED_HWND.store(hwnd as isize, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn sync_pip_aspect_lock(_window_title: &str, _aspect: f32, _min_width_px: f32) {}
 
 /// Vertical alpha gradient rectangle (top-to-bottom) used for top/bottom overlay shades.
 fn paint_vertical_gradient(
@@ -940,7 +1142,15 @@ pub fn draw_pip_ui(
 
     // 1. Video stage filling the entire viewport (letterboxed to actual aspect ratio).
     ui.painter().rect_filled(full_rect, 0.0, bg_color);
-    let draw_size = fit_aspect(full_rect.size(), props.status.width, props.status.height);
+    let (vw, vh) = if props.tex_id.is_some()
+        && (props.status.width <= 0 || props.status.height <= 0)
+        && let Some((rw, rh)) = props.retained_size
+    {
+        (rw, rh)
+    } else {
+        (props.status.width, props.status.height)
+    };
+    let draw_size = fit_aspect(full_rect.size(), vw, vh);
     let video_rect = Rect::from_center_size(full_rect.center(), draw_size);
     let ppp = pip_ctx.pixels_per_point();
     let px = [
@@ -1716,6 +1926,26 @@ mod tests {
             enforce_pip_aspect(vec2(480.0, 270.0), vec2(640.0, 360.0), 16.0 / 9.0, 260.0).is_none()
         );
 
+        // Native WM_SIZING clamp locks all 8 edges/corners for 16:9, 9:16, and 4:3 videos.
+        for ratio in [16.0_f32 / 9.0, 9.0 / 16.0, 4.0 / 3.0] {
+            for edge in 1..=8 {
+                let r = clamp_sizing_rect(edge, [100, 100, 620, 480], ratio, 260);
+                let rw = (r[2] - r[0]) as f32;
+                let rh = (r[3] - r[1]) as f32;
+                assert!(rw >= 260.0, "edge {edge} ratio {ratio}: width {rw} < 260");
+                assert!(
+                    (rw / rh - ratio).abs() < 0.02,
+                    "edge {edge} expected ratio {ratio}, got {} ({rw}x{rh})",
+                    rw / rh
+                );
+            }
+        }
+        // Opposite corners stay anchored during diagonal resize.
+        let tl = clamp_sizing_rect(4, [100, 100, 620, 480], 16.0 / 9.0, 260);
+        assert_eq!((tl[2], tl[3]), (620, 480));
+        let br = clamp_sizing_rect(8, [100, 100, 620, 480], 16.0 / 9.0, 260);
+        assert_eq!((br[0], br[1]), (100, 100));
+
         let reg = PipMetrics::for_size(vec2(720.0, 405.0));
         assert!(!reg.compact);
         assert_eq!(reg.icon_size, 19.0);
@@ -1785,6 +2015,7 @@ mod tests {
             active_video_id: None,
             placeholder_url: None,
             tex_id: None,
+            retained_size: None,
             status: &status,
             is_live: false,
             volume: 80.0,
@@ -1919,6 +2150,7 @@ mod tests {
             active_video_id: None,
             placeholder_url: None,
             tex_id: None,
+            retained_size: None,
             status: &live_status,
             is_live: true,
             volume: 50.0,
@@ -2023,6 +2255,7 @@ mod tests {
             active_video_id: None,
             placeholder_url: None,
             tex_id: None,
+            retained_size: None,
             status: &status,
             is_live: false,
             volume: 80.0,
