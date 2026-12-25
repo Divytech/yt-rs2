@@ -570,7 +570,7 @@ fn draw_styled_button(
 #[allow(clippy::too_many_arguments)]
 fn storage_action_row(
     ui: &mut Ui,
-    id_salt: impl std::hash::Hash,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
     title: &str,
     meta: &str,
     button_label: &str,
