@@ -15,6 +15,7 @@ mod helpers;
 mod history;
 mod library_views;
 mod pages;
+mod storage;
 mod subscriptions;
 
 pub use components::CardViewCtx;

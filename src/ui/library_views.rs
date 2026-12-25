@@ -100,6 +100,7 @@ pub fn library_page(
             | LibrarySection::Subscriptions
             | LibrarySection::WatchLater
             | LibrarySection::Favorites
+            | LibrarySection::Storage
             | LibrarySection::Desktop
     ) {
         ui.horizontal_wrapped(|ui| {
@@ -131,7 +132,7 @@ pub fn library_page(
         LibrarySection::WatchLater | LibrarySection::Favorites => {
             super::collections::draw_local_collection_section(ui, props, form, thumbs, acts);
         }
-        LibrarySection::Storage => draw_storage_section(ui, props, form, acts),
+        LibrarySection::Storage => super::storage::draw_storage_section(ui, props, form, acts),
         LibrarySection::Desktop => draw_desktop_section(ui, props, &mut form.settings_search, acts),
     }
 }
@@ -2001,7 +2002,7 @@ fn draw_playlist_video_row(
     });
 }
 
-fn popup_enter_progress(ctx: &egui::Context, opened_at: f64, now: f64) -> f32 {
+pub(super) fn popup_enter_progress(ctx: &egui::Context, opened_at: f64, now: f64) -> f32 {
     if ctx.global_style().animation_time == 0.0 {
         return 1.0;
     }
@@ -2711,441 +2712,30 @@ fn draw_playlist_dialog(
     }
 }
 
-fn draw_storage_section(
-    ui: &mut Ui,
-    props: &LibraryPageProps<'_>,
-    form: &mut LibraryFormState,
-    acts: &mut Vec<UiAction>,
-) {
-    ScrollArea::vertical()
-        .id_salt("lib-storage-scroll")
-        .show(ui, |ui| {
-            ui.heading(tr!(library_local_profiles));
-            ui.horizontal_wrapped(|ui| {
-                for p in props.profiles {
-                    let is_active = p.id == props.active_profile_id;
-                    if ui.selectable_label(is_active, &p.name).clicked() && !is_active {
-                        acts.push(UiAction::SwitchProfile(p.id));
-                    }
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.new_profile_name)
-                        .desired_width(150.0)
-                        .hint_text(tr!(library_new_profile_name)),
-                );
-                if ui.button(tr!(library_create_profile)).clicked()
-                    && !form.new_profile_name.trim().is_empty()
-                {
-                    acts.push(UiAction::CreateProfile(
-                        form.new_profile_name.trim().to_owned(),
-                    ));
-                    form.new_profile_name.clear();
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.rename_profile_name)
-                        .desired_width(150.0)
-                        .hint_text(tr!(library_rename_active_profile)),
-                );
-                if ui.button(tr!(library_rename)).clicked()
-                    && !form.rename_profile_name.trim().is_empty()
-                {
-                    acts.push(UiAction::RenameProfile {
-                        id: props.active_profile_id,
-                        name: form.rename_profile_name.trim().to_owned(),
-                    });
-                    form.rename_profile_name.clear();
-                }
-                if props.active_profile_id != 1 {
-                    if form.confirm_delete_profile == Some(props.active_profile_id) {
-                        if ui
-                            .button(
-                                RichText::new(tr!(library_confirm_delete_profile))
-                                    .color(ui.visuals().error_fg_color),
-                            )
-                            .clicked()
-                        {
-                            acts.push(UiAction::DeleteProfile(props.active_profile_id));
-                            form.confirm_delete_profile = None;
-                        }
-                        if ui.button(tr!(library_cancel)).clicked() {
-                            form.confirm_delete_profile = None;
-                        }
-                    } else if ui.button(tr!(library_delete_active_profile)).clicked() {
-                        form.confirm_delete_profile = Some(props.active_profile_id);
-                    }
-                }
-            });
-
-            ui.separator();
-            ui.heading(tr!(library_privacy_playback_preferences));
-            let mut priv_mode = props.private_mode;
-            if ui
-                .checkbox(
-                    &mut priv_mode,
-                    tr!(library_private_session_disable_watch_history_search_history_res),
-                )
-                .changed()
-            {
-                acts.push(UiAction::TogglePrivateSession);
-            }
-            let mut rec_watch = props.record_watch_history;
-            if ui
-                .checkbox(&mut rec_watch, tr!(library_record_local_watch_history))
-                .changed()
-            {
-                acts.push(UiAction::SetRecordWatchHistory(rec_watch));
-            }
-            let mut rec_search = props.record_search_history;
-            if ui
-                .checkbox(&mut rec_search, tr!(library_record_local_search_history))
-                .changed()
-            {
-                acts.push(UiAction::SetRecordSearchHistory(rec_search));
-            }
-            let mut resume_on = props.auto_resume;
-            if ui
-                .checkbox(
-                    &mut resume_on,
-                    tr!(library_auto_resume_playback_position_5s),
-                )
-                .changed()
-            {
-                acts.push(UiAction::SetAutoResume(resume_on));
-            }
-            let mut bg_play = props.background_playback;
-            if ui
-                .checkbox(
-                    &mut bg_play,
-                    tr!(library_continue_audio_playback_when_minimized),
-                )
-                .changed()
-            {
-                acts.push(UiAction::SetBackgroundPlayback(bg_play));
-            }
-            ui.horizontal(|ui| {
-                ui.label(tr!(library_watch_history_retention));
-                for (lbl, days) in [
-                    (tr!(library_unlimited), None),
-                    (tr!(library_7d), Some(7)),
-                    (tr!(library_30d), Some(30)),
-                    (tr!(library_90d), Some(90)),
-                    (tr!(library_365d), Some(365)),
-                ] {
-                    if ui
-                        .selectable_label(props.history_retention_days == days, lbl)
-                        .clicked()
-                    {
-                        acts.push(UiAction::SetHistoryRetention(days));
-                    }
-                }
-                ui.separator();
-                ui.label(tr!(library_search_limit));
-                for lim in [25usize, 50, 100, 500] {
-                    if ui
-                        .selectable_label(props.search_history_limit == lim, format!("{lim}"))
-                        .clicked()
-                    {
-                        acts.push(UiAction::SetSearchHistoryLimit(lim));
-                    }
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                let mut persist = props.persist_queue;
-                if ui
-                    .checkbox(&mut persist, "Persist playback queue")
-                    .changed()
-                {
-                    acts.push(UiAction::SetPersistQueue(persist));
-                }
-                egui::ComboBox::from_id_salt("lib-autoplay-policy")
-                    .selected_text(format!("Autoplay: {}", props.autoplay_policy.label()))
-                    .show_ui(ui, |ui| {
-                        for pol in [
-                            AutoplayPolicy::Off,
-                            AutoplayPolicy::QueueOrPlaylist,
-                            AutoplayPolicy::Related,
-                            AutoplayPolicy::QueueThenRelated,
-                        ] {
-                            if ui
-                                .selectable_label(props.autoplay_policy == pol, pol.label())
-                                .clicked()
-                            {
-                                acts.push(UiAction::SetAutoplayPolicy(pol));
-                            }
-                        }
-                    });
-                let mut ryd = props.ryd_enabled;
-                if ui
-                    .checkbox(&mut ryd, "Return YouTube Dislike (opt-in external API)")
-                    .changed()
-                {
-                    acts.push(UiAction::SetRydEnabled(ryd));
-                }
-                let mut da = props.dearrow_enabled;
-                if ui
-                    .checkbox(&mut da, "DeArrow clean titles (opt-in external API)")
-                    .changed()
-                {
-                    acts.push(UiAction::SetDeArrowEnabled(da));
-                }
-            });
-
-            ui.separator();
-            ui.heading("Local Content Filters");
-            ui.horizontal_wrapped(|ui| {
-                let mut hs = props.hide_shorts;
-                if ui.checkbox(&mut hs, "Hide Shorts").changed() {
-                    acts.push(UiAction::SetHideShorts(hs));
-                }
-                let mut hw = props.hide_watched;
-                if ui.checkbox(&mut hw, "Hide Watched Videos").changed() {
-                    acts.push(UiAction::SetHideWatched(hw));
-                }
-                let mut hu = props.hide_upcoming;
-                if ui.checkbox(&mut hu, "Hide Upcoming / Premieres").changed() {
-                    acts.push(UiAction::SetHideUpcoming(hu));
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.blocked_kw_input)
-                        .desired_width(170.0)
-                        .hint_text("Block keyword in titles..."),
-                );
-                if ui.button("Add Keyword").clicked() && !form.blocked_kw_input.trim().is_empty() {
-                    acts.push(UiAction::AddBlockedKeyword(
-                        form.blocked_kw_input.trim().to_owned(),
-                    ));
-                    form.blocked_kw_input.clear();
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.blocked_ch_input)
-                        .desired_width(170.0)
-                        .hint_text("Block channel name or ID..."),
-                );
-                if ui.button("Block Channel").clicked() && !form.blocked_ch_input.trim().is_empty()
-                {
-                    acts.push(UiAction::BlockChannel(
-                        form.blocked_ch_input.trim().to_owned(),
-                    ));
-                    form.blocked_ch_input.clear();
-                }
-            });
-            if !props.blocked_keywords.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.weak("Blocked keywords:");
-                    for kw in props.blocked_keywords {
-                        if ui.small_button(format!("{kw} x")).clicked() {
-                            acts.push(UiAction::RemoveBlockedKeyword(kw.clone()));
-                        }
-                    }
-                });
-            }
-            if !props.blocked_channels.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.weak("Blocked channels:");
-                    for ch in props.blocked_channels {
-                        if ui.small_button(format!("{ch} x")).clicked() {
-                            acts.push(UiAction::UnblockChannel(ch.clone()));
-                        }
-                    }
-                });
-            }
-
-            ui.separator();
-            ui.heading(tr!(library_storage_disposable_caches));
-            let st = props.stats;
-            let mib = 1024.0 * 1024.0;
-            let (mh, mm, dh, dm) = props.thumb_hit_stats;
-            ui.label(format!(
-                tr!(library_library_db_2_mib_history_subs_playlists_cache_db_2_mib_v),
-                st.library_db_bytes as f64 / mib,
-                st.history_count,
-                st.subscription_count,
-                st.playlist_count,
-                st.cache_db_bytes as f64 / mib,
-                st.meta_entry_count,
-                st.thumb_disk_bytes as f64 / mib,
-                st.thumb_disk_count,
-                mh,
-                mm,
-                dh,
-                dm,
-            ));
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr!(library_thumb_disk_budget));
-                for mb in [8u64, 32, 64, 128, 256, 512] {
-                    if ui
-                        .selectable_label(
-                            props.global_cfg.disk_thumb_budget_mb == mb,
-                            format!("{mb} MiB"),
-                        )
-                        .clicked()
-                    {
-                        acts.push(UiAction::SetDiskThumbBudgetMb(mb));
-                    }
-                }
-                let mut meta_on = props.global_cfg.meta_cache_enabled;
-                if ui
-                    .checkbox(&mut meta_on, tr!(library_metadata_cache))
-                    .changed()
-                {
-                    acts.push(UiAction::SetMetaCacheEnabled(meta_on));
-                }
-                let mut offline_on = props.global_cfg.auto_offline_fallback;
-                if ui
-                    .checkbox(&mut offline_on, tr!(library_offline_cache_fallback))
-                    .changed()
-                {
-                    acts.push(UiAction::SetAutoOfflineFallback(offline_on));
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(tr!(library_refresh_stats)).clicked() {
-                    acts.push(UiAction::RefreshStorageStats);
-                }
-                if ui.button(tr!(library_clear_disposable_caches)).clicked() {
-                    acts.push(UiAction::ClearCachesOnly);
-                }
-                if form.confirm_clear_activity {
-                    if ui
-                        .button(
-                            RichText::new(tr!(library_confirm_clear_profile_activity))
-                                .color(ui.visuals().error_fg_color),
-                        )
-                        .clicked()
-                    {
-                        acts.push(UiAction::ClearProfileActivityData);
-                        form.confirm_clear_activity = false;
-                    }
-                    if ui.button(tr!(library_cancel)).clicked() {
-                        form.confirm_clear_activity = false;
-                    }
-                } else if ui
-                    .button(tr!(library_clear_profile_history_resume_searches))
-                    .clicked()
-                {
-                    form.confirm_clear_activity = true;
-                }
-            });
-
-            ui.separator();
-            ui.heading(tr!(library_import_export));
-            if let Some(dir) = props.exports_dir {
-                ui.label(
-                    RichText::new(format!(tr!(library_exports_directory), dir.display()))
-                        .size(11.5)
-                        .color(ui.visuals().weak_text_color()),
-                );
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(tr!(library_export_library_json)).clicked() {
-                    acts.push(UiAction::ExportLibraryJson);
-                }
-                if ui.button(tr!(library_export_subscriptions_csv)).clicked() {
-                    acts.push(UiAction::ExportSubscriptionsCsv);
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut form.import_path_input)
-                        .desired_width(280.0)
-                        .hint_text(tr!(library_path_to_json_csv_yt_rs_ytm_rs_freetube_takeout)),
-                );
-                if ui.button(tr!(library_import_file)).clicked()
-                    && !form.import_path_input.trim().is_empty()
-                {
-                    acts.push(UiAction::ImportLibraryFile(
-                        form.import_path_input.trim().to_owned(),
-                    ));
-                }
-            });
-
-            ui.separator();
-            ui.heading(tr!(library_sqlite_backups_recovery));
-            ui.label(
-                RichText::new(tr!(
-                    library_warning_backup_files_ytdb_contain_your_private_watch_and
-                ))
-                .size(11.5)
-                .color(ui.visuals().warn_fg_color),
-            );
-            ui.horizontal(|ui| {
-                if ui.button(tr!(library_create_backup_now)).clicked() {
-                    acts.push(UiAction::CreateBackupNow);
-                }
-                ui.label(format!(
-                    tr!(library_retention_backups),
-                    props.global_cfg.backup_retention
-                ));
-                for r in [5usize, 10, 20] {
-                    if ui
-                        .selectable_label(props.global_cfg.backup_retention == r, format!("{r}"))
-                        .clicked()
-                    {
-                        acts.push(UiAction::SetBackupRetention(r));
-                    }
-                }
-            });
-            for b in props.backups {
-                ui.horizontal(|ui| {
-                    let kind = if b.auto_created {
-                        tr!(library_auto)
-                    } else {
-                        tr!(library_manual)
-                    };
-                    ui.label(format!(
-                        "{}  |  {:.1} KiB  |  schema v{}  |  [{kind}]",
-                        b.file_name,
-                        b.bytes as f64 / 1024.0,
-                        b.schema_version
-                    ));
-                    if form.confirm_restore_backup.as_ref() == Some(&b.path) {
-                        if ui
-                            .button(tr!(library_replace_all_profiles_from_backup))
-                            .clicked()
-                        {
-                            acts.push(UiAction::RestoreBackupFile(b.path.clone()));
-                            form.confirm_restore_backup = None;
-                        }
-                        if ui.button(tr!(library_cancel)).clicked() {
-                            form.confirm_restore_backup = None;
-                        }
-                    } else if ui.small_button(tr!(library_restore)).clicked() {
-                        form.confirm_restore_backup = Some(b.path.clone());
-                    }
-                    if ui.small_button(tr!(library_delete)).clicked() {
-                        acts.push(UiAction::DeleteBackupFile(b.file_name.clone()));
-                    }
-                });
-            }
-        });
-}
-
 // ---------- FP4.5D.8A Settings navigation, Appearance, Window, Audio and power ----------
 
-const SETTINGS_HEADING_SIZE: f32 = 28.0;
+pub(super) const SETTINGS_HEADING_SIZE: f32 = 28.0;
 const SETTINGS_CATEGORY_SIZE: f32 = 24.0;
 const SETTINGS_GROUP_SIZE: f32 = 16.0;
-const SETTINGS_ROW_TITLE_SIZE: f32 = 14.0;
-const SETTINGS_SUPPORTING_SIZE: f32 = 12.5;
+pub(super) const SETTINGS_ROW_TITLE_SIZE: f32 = 14.0;
+pub(super) const SETTINGS_SUPPORTING_SIZE: f32 = 12.5;
 const SETTINGS_NAV_W: f32 = 220.0;
 const SETTINGS_NAV_COMPACT_W: f32 = 190.0;
-const SETTINGS_NAV_ROW_H: f32 = 44.0;
-const SETTINGS_NAV_ROW_RADIUS: u8 = 9;
-const SETTINGS_ROW_MIN_H: f32 = 72.0;
-const SETTINGS_CARD_RADIUS: u8 = 12;
-const SETTINGS_CARD_PAD: f32 = 16.0;
+pub(super) const SETTINGS_NAV_ROW_H: f32 = 44.0;
+pub(super) const SETTINGS_NAV_ROW_RADIUS: u8 = 9;
+pub(super) const SETTINGS_ROW_MIN_H: f32 = 72.0;
+pub(super) const SETTINGS_CARD_RADIUS: u8 = 12;
+pub(super) const SETTINGS_CARD_PAD: f32 = 16.0;
 const SETTINGS_TOGGLE_W: f32 = 42.0;
 const SETTINGS_TOGGLE_H: f32 = 24.0;
 const SETTINGS_TOGGLE_THUMB: f32 = 18.0;
-const SETTINGS_BUTTON_H: f32 = 36.0;
-const SETTINGS_DROPDOWN_H: f32 = 38.0;
-const SETTINGS_SEARCH_H: f32 = 38.0;
-const SETTINGS_SEARCH_RADIUS: u8 = 19;
+pub(super) const SETTINGS_BUTTON_H: f32 = 36.0;
+pub(super) const SETTINGS_DROPDOWN_H: f32 = 38.0;
+pub(super) const SETTINGS_SEARCH_H: f32 = 38.0;
+pub(super) const SETTINGS_SEARCH_RADIUS: u8 = 19;
 const SETTINGS_MENU_RADIUS: u8 = 11;
 const SETTINGS_TOGGLE_SECS: f32 = 0.16;
-const SETTINGS_APPEAR_SECS: f32 = 0.18;
+pub(super) const SETTINGS_APPEAR_SECS: f32 = 0.18;
 const SETTINGS_SHORTCUT_ROW_MIN_H: f32 = 52.0;
 const SETTINGS_KEYCAP_MIN_H: f32 = 28.0;
 const SETTINGS_KEYCAP_RADIUS: u8 = 6;
@@ -3157,7 +2747,7 @@ fn settings_menu_bg() -> Color32 {
     design::shell_popup_bg()
 }
 
-fn settings_lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(super) fn settings_lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(
         (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t).round() as u8,
         (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t).round() as u8,
@@ -3166,19 +2756,19 @@ fn settings_lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-struct SettingsPalette {
-    text: Color32,
-    muted: Color32,
-    surface: Color32,
-    hover: Color32,
-    border: Color32,
-    control: Color32,
-    selected: Color32,
-    selected_border: Color32,
-    accent: Color32,
+pub(super) struct SettingsPalette {
+    pub(super) text: Color32,
+    pub(super) muted: Color32,
+    pub(super) surface: Color32,
+    pub(super) hover: Color32,
+    pub(super) border: Color32,
+    pub(super) control: Color32,
+    pub(super) selected: Color32,
+    pub(super) selected_border: Color32,
+    pub(super) accent: Color32,
 }
 
-fn settings_palette(ui: &Ui) -> SettingsPalette {
+pub(super) fn settings_palette(ui: &Ui) -> SettingsPalette {
     let v = ui.visuals();
     let accent = if v.dark_mode {
         Color32::from_rgb(0xBF, 0x50, 0x6C)
@@ -3199,7 +2789,7 @@ fn settings_palette(ui: &Ui) -> SettingsPalette {
 }
 
 /// `(nav_width, stacked_above_content, gap)` for a given content width.
-fn settings_layout_metrics(avail_w: f32) -> (f32, bool, f32) {
+pub(super) fn settings_layout_metrics(avail_w: f32) -> (f32, bool, f32) {
     if avail_w < 760.0 {
         (0.0, true, 16.0)
     } else if avail_w <= 1100.0 {
@@ -3508,7 +3098,7 @@ fn draw_settings_search(ui: &mut Ui, search: &mut String, pal: &SettingsPalette,
     }
 }
 
-fn settings_panel_header(ui: &mut Ui, title: &str, desc: &str, pal: &SettingsPalette) {
+pub(super) fn settings_panel_header(ui: &mut Ui, title: &str, desc: &str, pal: &SettingsPalette) {
     ui.label(
         RichText::new(title)
             .size(SETTINGS_CATEGORY_SIZE)
@@ -3524,7 +3114,7 @@ fn settings_panel_header(ui: &mut Ui, title: &str, desc: &str, pal: &SettingsPal
     ui.add_space(22.0);
 }
 
-fn settings_group(
+pub(super) fn settings_group(
     ui: &mut Ui,
     title: &str,
     pal: &SettingsPalette,
@@ -3547,7 +3137,7 @@ fn settings_group(
     ui.add_space(22.0);
 }
 
-fn settings_notice(ui: &mut Ui, text: &str, pal: &SettingsPalette) {
+pub(super) fn settings_notice(ui: &mut Ui, text: &str, pal: &SettingsPalette) {
     egui::Frame::NONE
         .fill(pal.surface)
         .stroke(Stroke::new(1.0, pal.border))
@@ -3568,12 +3158,12 @@ fn settings_notice(ui: &mut Ui, text: &str, pal: &SettingsPalette) {
     ui.add_space(16.0);
 }
 
-struct SettingsRowLayout {
-    control: Rect,
+pub(super) struct SettingsRowLayout {
+    pub(super) control: Rect,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn settings_row_layout(
+pub(super) fn settings_row_layout(
     ui: &mut Ui,
     first: bool,
     title: &str,
@@ -3707,7 +3297,7 @@ fn settings_row_layout(
     SettingsRowLayout { control }
 }
 
-fn settings_toggle_row(
+pub(super) fn settings_toggle_row(
     ui: &mut Ui,
     title: &str,
     meta: &str,
@@ -3866,7 +3456,7 @@ fn settings_button_row(
     enabled && resp.clicked()
 }
 
-fn settings_value_row(
+pub(super) fn settings_value_row(
     ui: &mut Ui,
     title: &str,
     meta: &str,
@@ -4254,10 +3844,10 @@ fn about_update_status_text(checking: bool, status: Option<&str>, configured: bo
     }
 }
 
-struct SettingsSelectItem {
-    label: String,
-    selected: bool,
-    enabled: bool,
+pub(super) struct SettingsSelectItem {
+    pub(super) label: String,
+    pub(super) selected: bool,
+    pub(super) enabled: bool,
 }
 
 #[derive(Clone)]
@@ -4429,7 +4019,7 @@ fn draw_settings_menu(
     (picked, outside || picked.is_some())
 }
 
-fn settings_select_row(
+pub(super) fn settings_select_row(
     ui: &mut Ui,
     title: &str,
     meta: Option<&str>,
