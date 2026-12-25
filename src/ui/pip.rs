@@ -883,7 +883,7 @@ pub fn draw_pip_ui(
         key_c,
     ) = pip_ctx.input(|i| {
         let no_mods = !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command;
-        let left_evt = i.events.iter().any(|e| matches!(e, Event::PointerLeft));
+        let left_evt = i.events.iter().any(|e| matches!(e, Event::PointerGone));
         (
             i.time,
             i.pointer.hover_pos(),
@@ -975,7 +975,10 @@ pub fn draw_pip_ui(
 
     // 3. Enabled captions remain visible even when controls are hidden.
     let active_cue = if props.captions_enabled && !props.caption_cues.is_empty() {
-        crate::api::active_caption(props.caption_cues, props.status.time_pos)
+        crate::api::active_caption(
+            props.caption_cues,
+            (props.status.time_pos.max(0.0) * 1000.0) as u64,
+        )
     } else {
         None
     };
@@ -996,7 +999,7 @@ pub fn draw_pip_ui(
         paint_pip_caption(
             ui,
             full_rect,
-            cue,
+            &cue,
             props.sub_font_scale,
             alpha > 0.05 || controls_target,
         );
@@ -1890,10 +1893,10 @@ mod tests {
         assert!(acts.contains(&UiAction::SeekRelative(10.0)), "{acts:?}");
 
         // Pointer leaves -> controls hide immediately.
-        let left = run(0.20, vec![Event::PointerLeft], &mut acts);
+        let left = run(0.20, vec![Event::PointerGone], &mut acts);
         assert!(
             !left.contains_key("Pause"),
-            "controls must hide on PointerLeft"
+            "controls must hide on PointerGone"
         );
     }
 
@@ -2009,7 +2012,7 @@ mod tests {
         let mut st = PipUiState::default();
         let cues = vec![CaptionCue {
             start_ms: 0,
-            dur_ms: 10_000,
+            end_ms: 10_000,
             text: "Hello PiP".into(),
         }];
         let status = base_status();

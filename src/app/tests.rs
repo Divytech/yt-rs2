@@ -7071,7 +7071,7 @@ mod fp45d9_shorts_tests {
         app.apply_actions(vec![UiAction::TogglePip], &ctx);
         assert!(app.desktop.pip_open);
         let mode_pip = app.presentation_mode(false);
-        assert_eq!(mode_pip, super::desktop::PresentationMode::PictureInPicture);
+        assert_eq!(mode_pip, crate::app::desktop::PresentationMode::PictureInPicture);
         assert!(mode_pip.shows_pip_video() && !mode_pip.shows_main_video());
         assert_eq!(app.watch_gen, gen_before);
         assert_eq!(app.playback.stream_epoch, 42);
@@ -7085,7 +7085,7 @@ mod fp45d9_shorts_tests {
         app.apply_actions(vec![UiAction::ReturnToWatch], &ctx);
         assert!(!app.desktop.pip_open);
         let mode_main = app.presentation_mode(false);
-        assert_eq!(mode_main, super::desktop::PresentationMode::Main);
+        assert_eq!(mode_main, crate::app::desktop::PresentationMode::Main);
         assert!(mode_main.shows_main_video() && !mode_main.shows_pip_video());
         assert_eq!(app.watch_gen, gen_before);
         assert_eq!(app.playback.stream_epoch, 42);
