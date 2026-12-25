@@ -6999,7 +6999,10 @@ mod fp45d9_shorts_tests {
             app.handle_shortcuts(ui.ctx(), &mut acts);
         });
         assert!(!acts.contains(&UiAction::ShortsNext));
-        assert!(acts.iter().any(|a| matches!(a, UiAction::SetVolume(v) if *v < vol_before)));
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::SetVolume(v) if *v < vol_before))
+        );
     }
 
     #[test]
@@ -7013,7 +7016,9 @@ mod fp45d9_shorts_tests {
 
         app.navigate(Route::Shorts("vidSHORT001".into()), &ctx);
         let mut load = mock_watch("vidSHORT001", "Looping Short");
-        load.details.related.push(normal_card("vidNEXT0001", "Next"));
+        load.details
+            .related
+            .push(normal_card("vidNEXT0001", "Next"));
         app.watch = Some(load);
         app.playback.stream_epoch = 7;
         app.last_ended_stream_epoch = 0;
@@ -7033,7 +7038,10 @@ mod fp45d9_shorts_tests {
         // Normal Watch still obeys global autoplay policy.
         app.navigate(Route::Watch("vidNORM0001".into()), &ctx);
         let mut wload = mock_watch("vidNORM0001", "Normal Watch");
-        wload.details.related.push(normal_card("vidNEXT0001", "Next"));
+        wload
+            .details
+            .related
+            .push(normal_card("vidNEXT0001", "Next"));
         app.watch = Some(wload);
         app.playback.stream_epoch = 8;
         app.complete_playback_eof();

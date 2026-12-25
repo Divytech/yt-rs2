@@ -600,7 +600,8 @@ impl YtApp {
                 // Bypass the separate 150 ms route fade when a shared-element morph
                 // drives the transition, on Shorts vertical slides, and keep a stable
                 // key across same-channel tab switches so chrome never blinks.
-                let route_fade = if incoming_morph_active || exit_morph_info.is_some() || on_shorts {
+                let route_fade = if incoming_morph_active || exit_morph_info.is_some() || on_shorts
+                {
                     1.0
                 } else {
                     use std::hash::{Hash, Hasher};

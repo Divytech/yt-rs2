@@ -107,7 +107,12 @@ impl YtApp {
     /// Collect ordered Shorts cards from the active source view if `id` is a Short.
     fn collect_shorts_context(&self, id: &str) -> Option<Vec<crate::api::VideoCard>> {
         let cards: Vec<crate::api::VideoCard> = match self.current_route() {
-            Route::Feed(_) => self.feed_cards.iter().filter(|c| c.is_short).cloned().collect(),
+            Route::Feed(_) => self
+                .feed_cards
+                .iter()
+                .filter(|c| c.is_short)
+                .cloned()
+                .collect(),
             Route::Search(_) => self
                 .discovery
                 .page
@@ -193,8 +198,7 @@ impl YtApp {
                 .as_ref()
                 .filter(|_| self.lib.ryd_enabled)
                 .map(|r| r.dislikes.to_string()),
-            is_saved: self.lib.current_flags.in_favorites
-                || self.lib.current_flags.in_watch_later,
+            is_saved: self.lib.current_flags.in_favorites || self.lib.current_flags.in_watch_later,
         }
     }
 

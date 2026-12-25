@@ -238,7 +238,8 @@ impl ShortsSession {
         self.index = target_idx;
         self.desc_expanded = false;
         self.wheel_accum = 0.0;
-        self.nav_guard_until = Some(now + std::time::Duration::from_secs_f32(SHORTS_NAV_GUARD_SECS));
+        self.nav_guard_until =
+            Some(now + std::time::Duration::from_secs_f32(SHORTS_NAV_GUARD_SECS));
         self.slide = if reduced_motion {
             None
         } else {
@@ -392,7 +393,14 @@ enum ShortsIcon {
     Close,
 }
 
-fn paint_shorts_icon(p: &egui::Painter, c: Pos2, size: f32, icon: ShortsIcon, color: Color32, filled: bool) {
+fn paint_shorts_icon(
+    p: &egui::Painter,
+    c: Pos2,
+    size: f32,
+    icon: ShortsIcon,
+    color: Color32,
+    filled: bool,
+) {
     let s = size / 24.0;
     let pt = |x: f32, y: f32| pos2(c.x + (x - 12.0) * s, c.y + (y - 12.0) * s);
     let sw = (1.8 * s).max(1.3);
@@ -407,7 +415,13 @@ fn paint_shorts_icon(p: &egui::Painter, c: Pos2, size: f32, icon: ShortsIcon, co
     };
     match icon {
         ShortsIcon::Like | ShortsIcon::Dislike => {
-            let fy = |y: f32| if matches!(icon, ShortsIcon::Like) { y } else { 24.0 - y };
+            let fy = |y: f32| {
+                if matches!(icon, ShortsIcon::Like) {
+                    y
+                } else {
+                    24.0 - y
+                }
+            };
             let cuff = Rect::from_two_pos(pt(3.0, fy(10.5)), pt(6.8, fy(20.0)));
             let palm = vec![
                 pt(7.2, fy(10.5)),
@@ -458,7 +472,13 @@ fn paint_shorts_icon(p: &egui::Painter, c: Pos2, size: f32, icon: ShortsIcon, co
             p.line_segment([pt(8.0, 13.1), pt(15.9, 16.9)], stroke);
         }
         ShortsIcon::Save => {
-            let pts = [(6.0, 4.0), (18.0, 4.0), (18.0, 20.0), (12.0, 15.5), (6.0, 20.0)];
+            let pts = [
+                (6.0, 4.0),
+                (18.0, 4.0),
+                (18.0, 20.0),
+                (12.0, 15.5),
+                (6.0, 20.0),
+            ];
             if filled {
                 let mapped: Vec<Pos2> = pts.iter().map(|&(x, y)| pt(x, y)).collect();
                 p.add(egui::Shape::convex_polygon(mapped, color, Stroke::NONE));
@@ -472,7 +492,11 @@ fn paint_shorts_icon(p: &egui::Painter, c: Pos2, size: f32, icon: ShortsIcon, co
         }
         ShortsIcon::Pause => {
             p.rect_filled(Rect::from_two_pos(pt(7.0, 5.0), pt(10.5, 19.0)), 1.0, color);
-            p.rect_filled(Rect::from_two_pos(pt(13.5, 5.0), pt(17.0, 19.0)), 1.0, color);
+            p.rect_filled(
+                Rect::from_two_pos(pt(13.5, 5.0), pt(17.0, 19.0)),
+                1.0,
+                color,
+            );
         }
         ShortsIcon::Volume => {
             let cone = vec![
@@ -557,14 +581,21 @@ pub fn compute_shorts_layout(avail: Vec2, comments_open: bool) -> (Vec2, f32, bo
     let player_h = max_h.min(max_w * (16.0 / 9.0));
     let player_w = player_h * (9.0 / 16.0);
     let drawer_w = if comments_open {
-        (inline_drawer_w - 14.0).max(290.0).min((avail.x - 24.0).max(240.0))
+        (inline_drawer_w - 14.0)
+            .max(290.0)
+            .min((avail.x - 24.0).max(240.0))
     } else {
         0.0
     };
     (vec2(player_w, player_h), drawer_w, overlay_drawer)
 }
 
-fn action_circle_bg(dark_mode: bool, hover_t: f32, active: bool, visuals: &egui::Visuals) -> Color32 {
+fn action_circle_bg(
+    dark_mode: bool,
+    hover_t: f32,
+    active: bool,
+    visuals: &egui::Visuals,
+) -> Color32 {
     if active {
         return visuals.selection.bg_fill;
     }
@@ -588,7 +619,11 @@ fn overlay_circle_button(
     label: &str,
     opacity: f32,
 ) -> egui::Response {
-    let resp = ui.interact(rect, ui.make_persistent_id(("shorts-ov", label)), Sense::click());
+    let resp = ui.interact(
+        rect,
+        ui.make_persistent_id(("shorts-ov", label)),
+        Sense::click(),
+    );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -598,7 +633,8 @@ fn overlay_circle_button(
     let fg_a = (255.0 * opacity).round().clamp(0.0, 255.0) as u8;
     let bg = Color32::from_rgba_unmultiplied(0, 0, 0, bg_a);
     let fg = Color32::from_rgba_unmultiplied(255, 255, 255, fg_a);
-    ui.painter().circle_filled(rect.center(), rect.width() * 0.5, bg);
+    ui.painter()
+        .circle_filled(rect.center(), rect.width() * 0.5, bg);
     paint_shorts_icon(ui.painter(), rect.center(), 20.0, icon, fg, false);
     if resp.has_focus() {
         ui.painter().circle_stroke(
@@ -664,7 +700,10 @@ fn paint_progress_bar(
 ) {
     let inset_x = 12.0;
     let bar_rect = Rect::from_min_max(
-        pos2(player_rect.min.x + inset_x, player_rect.max.y - SHORTS_PROGRESS_H - 6.0),
+        pos2(
+            player_rect.min.x + inset_x,
+            player_rect.max.y - SHORTS_PROGRESS_H - 6.0,
+        ),
         pos2(player_rect.max.x - inset_x, player_rect.max.y - 6.0),
     );
     let track_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 72);
@@ -693,7 +732,9 @@ fn paint_progress_bar(
             ui.make_persistent_id("shorts-progress-seek"),
             Sense::click_and_drag(),
         );
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Playback position"));
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Slider, true, "Playback position")
+        });
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             let knob_x = bar_rect.min.x + bar_rect.width() * frac;
@@ -703,7 +744,8 @@ fn paint_progress_bar(
         if (resp.clicked() || resp.dragged())
             && let Some(ptr) = resp.interact_pointer_pos()
         {
-            let target_frac = ((ptr.x - bar_rect.min.x) / bar_rect.width().max(1.0)).clamp(0.0, 1.0);
+            let target_frac =
+                ((ptr.x - bar_rect.min.x) / bar_rect.width().max(1.0)).clamp(0.0, 1.0);
             let target = target_frac as f64 * duration;
             if resp.dragged() {
                 acts.push(UiAction::ScrubSeek(target));
@@ -755,8 +797,11 @@ fn paint_outgoing_card(
         );
         let title_h = g.size().y.min(44.0);
         y -= title_h;
-        p.with_clip_rect(Rect::from_min_size(pos2(info_left, y), vec2(info_w, title_h)))
-            .galley(pos2(info_left, y), g, Color32::WHITE);
+        p.with_clip_rect(Rect::from_min_size(
+            pos2(info_left, y),
+            vec2(info_w, title_h),
+        ))
+        .galley(pos2(info_left, y), g, Color32::WHITE);
         y -= 10.0;
     }
     let av_rect = Rect::from_min_size(
@@ -782,7 +827,11 @@ fn paint_outgoing_card(
     let specs: [(ShortsIcon, &str, bool); 5] = [
         (
             ShortsIcon::Like,
-            if snap.likes.is_empty() { "Like" } else { &snap.likes },
+            if snap.likes.is_empty() {
+                "Like"
+            } else {
+                &snap.likes
+            },
             snap.is_liked == Some(true),
         ),
         (
@@ -807,7 +856,14 @@ fn paint_outgoing_card(
         };
         ui.painter()
             .circle_filled(c_rect.center(), SHORTS_ACTION_SIZE * 0.5, bg);
-        paint_shorts_icon(ui.painter(), c_rect.center(), SHORTS_ACTION_ICON, icon, fg, active);
+        paint_shorts_icon(
+            ui.painter(),
+            c_rect.center(),
+            SHORTS_ACTION_ICON,
+            icon,
+            fg,
+            active,
+        );
         ui.painter().text(
             pos2(dock_rect.center().x, c_rect.max.y + 9.0),
             Align2::CENTER_CENTER,
@@ -846,20 +902,33 @@ fn draw_action_dock(
     let count = 5.0;
     let label_h = 16.0;
     let avail_h = dock_rect.height().max(240.0);
-    let gap = if avail_h >= count * (SHORTS_ACTION_SIZE + label_h) + (count - 1.0) * SHORTS_ACTION_GAP + 16.0 {
+    let gap = if avail_h
+        >= count * (SHORTS_ACTION_SIZE + label_h) + (count - 1.0) * SHORTS_ACTION_GAP + 16.0
+    {
         SHORTS_ACTION_GAP
     } else {
-        ((avail_h - count * (SHORTS_ACTION_SIZE + label_h)) / (count - 1.0)).clamp(4.0, SHORTS_ACTION_GAP)
+        ((avail_h - count * (SHORTS_ACTION_SIZE + label_h)) / (count - 1.0))
+            .clamp(4.0, SHORTS_ACTION_GAP)
     };
     let step = SHORTS_ACTION_SIZE + label_h + gap;
     let total_h = step * count - gap;
     let mut y = (dock_rect.max.y - total_h - 8.0).max(dock_rect.min.y);
     let dark = ui.visuals().dark_mode;
     let now = ui.input(|i| i.time);
-    let open_pop = ui.ctx().data(|d| d.get_temp::<ShortsPopState>(shorts_pop_id())).map(|s| s.open);
+    let open_pop = ui
+        .ctx()
+        .data(|d| d.get_temp::<ShortsPopState>(shorts_pop_id()))
+        .map(|s| s.open);
 
     let items: [(ShortsIcon, &str, &str, bool, bool, ShortsBtnKind); 5] = [
-        (ShortsIcon::Like, like_label, "Like", is_liked, can_rate, ShortsBtnKind::Like),
+        (
+            ShortsIcon::Like,
+            like_label,
+            "Like",
+            is_liked,
+            can_rate,
+            ShortsBtnKind::Like,
+        ),
         (
             ShortsIcon::Dislike,
             dislike_label,
@@ -899,7 +968,11 @@ fn draw_action_dock(
             pos2(dock_rect.center().x, y + SHORTS_ACTION_SIZE * 0.5),
             vec2(SHORTS_ACTION_SIZE, SHORTS_ACTION_SIZE),
         );
-        let sense = if interactive { Sense::click() } else { Sense::hover() };
+        let sense = if interactive {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
         let resp = ui.interact(c_rect, ui.make_persistent_id(("shorts-dock", a11y)), sense);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, a11y));
         if resp.hovered() && interactive && enabled {
@@ -929,7 +1002,11 @@ fn draw_action_dock(
             SHORTS_ACTION_ICON,
             icon,
             fg,
-            active && matches!(icon, ShortsIcon::Like | ShortsIcon::Dislike | ShortsIcon::Save),
+            active
+                && matches!(
+                    icon,
+                    ShortsIcon::Like | ShortsIcon::Dislike | ShortsIcon::Save
+                ),
         );
         if resp.has_focus() {
             ui.painter().circle_stroke(
@@ -1003,7 +1080,8 @@ fn draw_shorts_popover(
     let pop_w = 240.0;
     let screen = ctx.content_rect();
     let pos = pos2(
-        (anchor_area.max.x - pop_w).clamp(screen.min.x + 8.0, (screen.max.x - pop_w - 8.0).max(8.0)),
+        (anchor_area.max.x - pop_w)
+            .clamp(screen.min.x + 8.0, (screen.max.x - pop_w - 8.0).max(8.0)),
         (anchor_area.min.y + SHORTS_OVERLAY_PAD + SHORTS_OVERLAY_BTN + 8.0)
             .clamp(screen.min.y + 8.0, (screen.max.y - 260.0).max(8.0)),
     );
@@ -1048,11 +1126,8 @@ fn draw_shorts_popover(
                         }
                         ShortsPop::Save => {
                             watch_pop_section(ui, "LOCAL LIBRARY");
-                            if watch_pop_item(
-                                ui,
-                                "Watch Later",
-                                props.library_flags.in_watch_later,
-                            ) {
+                            if watch_pop_item(ui, "Watch Later", props.library_flags.in_watch_later)
+                            {
                                 acts.push(UiAction::ToggleWatchLaterCurrent);
                                 close = true;
                             }
@@ -1206,8 +1281,9 @@ fn draw_comments_drawer(
                         ui.add_space(8.0);
                         let (close_rect, close_resp) =
                             ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-                        close_resp
-                            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close comments"));
+                        close_resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, "Close comments")
+                        });
                         if close_resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             ui.painter().circle_filled(
@@ -1277,8 +1353,16 @@ fn draw_comments_drawer(
 }
 
 fn paint_nav_arrow(ui: &mut Ui, rect: Rect, up: bool, enabled: bool, label: &str) -> bool {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let resp = ui.interact(rect, ui.make_persistent_id(("shorts-nav-arrow", label)), sense);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let resp = ui.interact(
+        rect,
+        ui.make_persistent_id(("shorts-nav-arrow", label)),
+        sense,
+    );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     if resp.hovered() && enabled {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1291,7 +1375,16 @@ fn paint_nav_arrow(ui: &mut Ui, rect: Rect, up: bool, enabled: bool, label: &str
     );
     let visuals = ui.visuals();
     let base_bg = if visuals.dark_mode {
-        Color32::from_rgba_unmultiplied(255, 255, 255, if hov_t > 0.01 { 36 + (22.0 * hov_t) as u8 } else { 30 })
+        Color32::from_rgba_unmultiplied(
+            255,
+            255,
+            255,
+            if hov_t > 0.01 {
+                36 + (22.0 * hov_t) as u8
+            } else {
+                30
+            },
+        )
     } else {
         visuals.widgets.inactive.bg_fill
     };
@@ -1310,13 +1403,23 @@ fn paint_nav_arrow(ui: &mut Ui, rect: Rect, up: bool, enabled: bool, label: &str
     ui.painter().circle_stroke(
         rect.center(),
         rect.width() * 0.5,
-        Stroke::new(1.0, visuals.window_stroke.color.gamma_multiply(if enabled { 0.8 } else { 0.35 })),
+        Stroke::new(
+            1.0,
+            visuals
+                .window_stroke
+                .color
+                .gamma_multiply(if enabled { 0.8 } else { 0.35 }),
+        ),
     );
     paint_shorts_icon(
         ui.painter(),
         rect.center(),
         20.0,
-        if up { ShortsIcon::ArrowUp } else { ShortsIcon::ArrowDown },
+        if up {
+            ShortsIcon::ArrowUp
+        } else {
+            ShortsIcon::ArrowDown
+        },
         fg,
         false,
     );
@@ -1365,7 +1468,10 @@ pub fn shorts_page(
     let player_top = stage_rect.min.y + ((stage_rect.height() - player_size.y) * 0.5).max(0.0);
     let base_player_rect = Rect::from_min_size(pos2(group_left, player_top), player_size);
     let base_dock_rect = Rect::from_min_size(
-        pos2(base_player_rect.max.x + SHORTS_DOCK_GAP, base_player_rect.min.y),
+        pos2(
+            base_player_rect.max.x + SHORTS_DOCK_GAP,
+            base_player_rect.min.y,
+        ),
         vec2(SHORTS_DOCK_W, base_player_rect.height()),
     );
 
@@ -1411,8 +1517,14 @@ pub fn shorts_page(
 
     // Synchronized vertical slide clip region: covers player + dock with 8 px top/bottom margins.
     let slide_clip = Rect::from_min_max(
-        pos2(base_player_rect.min.x - 4.0, stage_rect.min.y - SHORTS_VERTICAL_MARGIN),
-        pos2(base_dock_rect.max.x + 4.0, stage_rect.max.y + SHORTS_VERTICAL_MARGIN),
+        pos2(
+            base_player_rect.min.x - 4.0,
+            stage_rect.min.y - SHORTS_VERTICAL_MARGIN,
+        ),
+        pos2(
+            base_dock_rect.max.x + 4.0,
+            stage_rect.max.y + SHORTS_VERTICAL_MARGIN,
+        ),
     );
     let (outgoing_y, incoming_y, sliding_outgoing) =
         if let (Some((_, eased)), Some(anim)) = (slide_progress, session.slide.as_ref()) {
@@ -1452,7 +1564,10 @@ pub fn shorts_page(
         .map(str::to_owned)
         .unwrap_or_else(|| {
             if is_video_id(props.active_video_id) {
-                format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", props.active_video_id)
+                format!(
+                    "https://i.ytimg.com/vi/{}/hqdefault.jpg",
+                    props.active_video_id
+                )
             } else {
                 String::new()
             }
@@ -1498,7 +1613,11 @@ pub fn shorts_page(
         let draw_rect = Rect::from_center_size(player_rect.center(), draw_size);
         let fills_card = (draw_size.x - player_rect.width()).abs() < 2.0
             && (draw_size.y - player_rect.height()).abs() < 2.0;
-        let corner = if fills_card { SHORTS_PLAYER_RADIUS } else { 0.0 };
+        let corner = if fills_card {
+            SHORTS_PLAYER_RADIUS
+        } else {
+            0.0
+        };
         egui::Image::new((tex, draw_rect.size()))
             .corner_radius(corner)
             .paint_at(&slide_ui, draw_rect);
@@ -1557,7 +1676,10 @@ pub fn shorts_page(
         vec2(SHORTS_OVERLAY_BTN, SHORTS_OVERLAY_BTN),
     );
     let more_rect = Rect::from_min_size(
-        pos2(player_rect.max.x - SHORTS_OVERLAY_PAD - SHORTS_OVERLAY_BTN, top_y),
+        pos2(
+            player_rect.max.x - SHORTS_OVERLAY_PAD - SHORTS_OVERLAY_BTN,
+            top_y,
+        ),
         vec2(SHORTS_OVERLAY_BTN, SHORTS_OVERLAY_BTN),
     );
     let ov_alpha = ov_t.max(if is_sliding { 0.85 } else { 0.65 });
@@ -1585,7 +1707,13 @@ pub fn shorts_page(
         if props.status.muted { "Unmute" } else { "Mute" },
         ov_alpha,
     );
-    let more_resp = overlay_circle_button(&mut slide_ui, more_rect, ShortsIcon::More, "More options", ov_alpha);
+    let more_resp = overlay_circle_button(
+        &mut slide_ui,
+        more_rect,
+        ShortsIcon::More,
+        "More options",
+        ov_alpha,
+    );
     if !is_sliding {
         if play_resp.clicked() {
             acts.push(UiAction::TogglePause);
@@ -1659,7 +1787,12 @@ pub fn shorts_page(
                         fmt_time(props.status.duration)
                     ))
                     .size(11.0)
-                    .color(Color32::from_rgba_unmultiplied(230, 232, 238, (220.0 * ov_t) as u8)),
+                    .color(Color32::from_rgba_unmultiplied(
+                        230,
+                        232,
+                        238,
+                        (220.0 * ov_t) as u8,
+                    )),
                 );
             }
             if session.desc_expanded && !description.is_empty() {
@@ -1687,10 +1820,14 @@ pub fn shorts_page(
                     if !description.is_empty() {
                         let toggle = ui.add(
                             egui::Button::new(
-                                RichText::new(if session.desc_expanded { "Less" } else { "More" })
-                                    .size(11.5)
-                                    .strong()
-                                    .color(Color32::WHITE),
+                                RichText::new(if session.desc_expanded {
+                                    "Less"
+                                } else {
+                                    "More"
+                                })
+                                .size(11.5)
+                                .strong()
+                                .color(Color32::WHITE),
                             )
                             .frame(false),
                         );
@@ -1760,7 +1897,10 @@ pub fn shorts_page(
                             Color32::from_rgba_unmultiplied(255, 255, 255, 88)
                         };
                         let sub_btn = egui::Button::new(
-                            RichText::new(sub_label).size(11.5).strong().color(Color32::WHITE),
+                            RichText::new(sub_label)
+                                .size(11.5)
+                                .strong()
+                                .color(Color32::WHITE),
                         )
                         .fill(sub_fill)
                         .stroke(Stroke::new(1.0, sub_stroke))
@@ -1868,7 +2008,10 @@ mod tests {
         assert_eq!(cubic_bezier_ease(0.0, 0.22, 1.0, 0.36, 1.0), 0.0);
         assert_eq!(cubic_bezier_ease(1.0, 0.22, 1.0, 0.36, 1.0), 1.0);
         let mid = cubic_bezier_ease(0.5, 0.22, 1.0, 0.36, 1.0);
-        assert!(mid > 0.75 && mid < 0.99, "expected fast ease-out at t=0.5, got {mid}");
+        assert!(
+            mid > 0.75 && mid < 0.99,
+            "expected fast ease-out at t=0.5, got {mid}"
+        );
     }
 
     #[test]
@@ -1941,16 +2084,18 @@ mod tests {
         assert!(s.slide.is_some());
         // Within 420 ms guard: rejected!
         assert!(
-            s.step(1, snap.clone(), false, t0 + std::time::Duration::from_millis(200))
-                .is_none()
+            s.step(
+                1,
+                snap.clone(),
+                false,
+                t0 + std::time::Duration::from_millis(200)
+            )
+            .is_none()
         );
         assert_eq!(s.index, 1);
         // After 420 ms guard + reduced motion: instant (no slide anim).
         let t1 = t0 + std::time::Duration::from_millis(450);
-        assert_eq!(
-            s.step(1, snap, true, t1).as_deref(),
-            Some("vidSHORT003")
-        );
+        assert_eq!(s.step(1, snap, true, t1).as_deref(), Some("vidSHORT003"));
         assert!(s.slide.is_none());
         assert!(!s.can_next());
     }

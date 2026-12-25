@@ -693,10 +693,8 @@ impl YtApp {
 
     pub(super) fn go_back(&mut self, ctx: &egui::Context) {
         if self.hist_idx > 0 {
-            let leaving_normal_watch = matches!(
-                self.current_route(),
-                Route::Watch(_) | Route::WatchLink(_)
-            );
+            let leaving_normal_watch =
+                matches!(self.current_route(), Route::Watch(_) | Route::WatchLink(_));
             let leaving_watch_id = leaving_normal_watch
                 .then(|| self.current_route().watch_id().map(str::to_owned))
                 .flatten();
