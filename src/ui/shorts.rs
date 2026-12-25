@@ -19,6 +19,7 @@ use crate::api::{
 use crate::mpv::PlaybackStatus;
 use crate::mpv::state::PlaybackPhase;
 use crate::storage::{CollectionKind, CollectionSummary, VideoLibraryFlags};
+use crate::streams::quality::QualityMode;
 use crate::thumbs::ThumbCache;
 
 use super::controls::{RepliesView, comments_section};
@@ -47,6 +48,11 @@ pub const SHORTS_HOVER_SECS: f32 = 0.140;
 pub const SHORTS_OVERLAY_SECS: f32 = 0.160;
 pub const SHORTS_MENU_SECS: f32 = 0.150;
 pub const SHORTS_WHEEL_THRESHOLD: f32 = 64.0;
+pub const SHORTS_SWIPE_THRESHOLD: f32 = 56.0;
+pub const SHORTS_LEFT_META_MIN_W: f32 = 240.0;
+pub const SHORTS_LEFT_META_MAX_W: f32 = 340.0;
+pub const SHORTS_LEFT_META_GAP: f32 = 20.0;
+pub const SHORTS_LEFT_META_BREAKPOINT: f32 = 760.0;
 const SHORTS_WHEEL_IDLE_RESET_SECS: f64 = 0.18;
 
 /// Snapshot of the outgoing Short painted during the synchronized vertical slide.
@@ -131,6 +137,9 @@ pub struct ShortsSession {
     pub nav_guard_until: Option<Instant>,
     pub wheel_accum: f32,
     pub last_wheel_time: f64,
+    pub drag_accum_x: f32,
+    pub drag_accum_y: f32,
+    pub drag_triggered: bool,
 }
 
 impl Default for ShortsSession {
@@ -145,6 +154,9 @@ impl Default for ShortsSession {
             nav_guard_until: None,
             wheel_accum: 0.0,
             last_wheel_time: 0.0,
+            drag_accum_x: 0.0,
+            drag_accum_y: 0.0,
+            drag_triggered: false,
         }
     }
 }
@@ -283,6 +295,32 @@ impl ShortsSession {
         }
     }
 
+    /// Accumulate a pointer/touch drag delta on the video surface and trigger one
+    /// adjacent Short step when a predominantly vertical swipe crosses the threshold.
+    pub fn feed_swipe_delta(&mut self, dx: f32, dy: f32, now: Instant) -> Option<i8> {
+        if self.drag_triggered || !dx.is_finite() || !dy.is_finite() {
+            return None;
+        }
+        self.drag_accum_x += dx;
+        self.drag_accum_y += dy;
+        if self.drag_accum_y.abs() < SHORTS_SWIPE_THRESHOLD
+            || self.drag_accum_y.abs() <= self.drag_accum_x.abs() * 1.2
+        {
+            return None;
+        }
+        if self.guard_active(now) {
+            return None;
+        }
+        self.drag_triggered = true;
+        Some(if self.drag_accum_y < 0.0 { 1 } else { -1 })
+    }
+
+    pub fn reset_swipe(&mut self) {
+        self.drag_accum_x = 0.0;
+        self.drag_accum_y = 0.0;
+        self.drag_triggered = false;
+    }
+
     /// Drop a finished slide animation so idle frames stop repainting.
     pub fn tick_slide(&mut self, now: Instant, reduced_motion: bool) -> Option<(f32, f32)> {
         if reduced_motion {
@@ -338,6 +376,7 @@ enum ShortsPop {
     Share,
     Save,
     More,
+    Quality,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -356,6 +395,18 @@ pub fn shorts_any_popup_open(ctx: &egui::Context) -> bool {
 
 pub fn close_shorts_popup(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<ShortsPopState>(shorts_pop_id()));
+}
+
+fn open_shorts_pop(ctx: &egui::Context, pop: ShortsPop, now: f64) {
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            shorts_pop_id(),
+            ShortsPopState {
+                open: pop,
+                opened_at: now,
+            },
+        );
+    });
 }
 
 fn toggle_shorts_pop(ctx: &egui::Context, pop: ShortsPop, now: f64) {
@@ -387,6 +438,7 @@ enum ShortsIcon {
     Pause,
     Volume,
     Muted,
+    Quality,
     More,
     ArrowUp,
     ArrowDown,
@@ -524,6 +576,12 @@ fn paint_shorts_icon(
             p.line_segment([pt(16.0, 9.2), pt(21.0, 14.8)], stroke);
             p.line_segment([pt(21.0, 9.2), pt(16.0, 14.8)], stroke);
         }
+        ShortsIcon::Quality => {
+            for (y, kx) in [(7.5, 9.0), (12.0, 15.5), (16.5, 10.5)] {
+                p.line_segment([pt(4.5, y), pt(19.5, y)], stroke);
+                p.circle_filled(pt(kx, y), 2.1 * s, color);
+            }
+        }
         ShortsIcon::More => {
             for y in [6.0, 12.0, 18.0] {
                 p.circle_filled(pt(12.0, y), 1.8 * s, color);
@@ -545,10 +603,15 @@ fn paint_shorts_icon(
 pub struct ShortsPageProps<'a> {
     pub active_video_id: &'a str,
     pub tex_id: Option<egui::TextureId>,
+    pub retained_size: Option<(i64, i64)>,
     pub watch: Option<&'a WatchLoad>,
     pub loading_watch: bool,
     pub status: &'a PlaybackStatus,
     pub phase: PlaybackPhase,
+    pub quality: QualityMode,
+    pub variants: &'a [(u64, Vec<u64>)],
+    pub has_hls: bool,
+    pub maximized: bool,
     pub video_size_px: &'a mut [i32; 2],
     pub library_flags: &'a VideoLibraryFlags,
     pub playlists: &'a [CollectionSummary],
@@ -565,9 +628,19 @@ pub struct ShortsPageProps<'a> {
     pub reduced_motion: bool,
 }
 
-/// Compute `(player_size, drawer_width, is_overlay_drawer)` dynamically from
-/// the available content rect — NO fixed max player height restriction.
-pub fn compute_shorts_layout(avail: Vec2, comments_open: bool) -> (Vec2, f32, bool) {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShortsLayout {
+    pub player_size: Vec2,
+    pub left_meta_w: f32,
+    pub drawer_w: f32,
+    pub overlay_drawer: bool,
+}
+
+/// Compute Shorts geometry dynamically from the available content rect — NO fixed
+/// max player height restriction. When maximized on a sufficiently wide viewport,
+/// channel/title/description metadata moves into a dedicated left column beside the
+/// video instead of overlapping it.
+pub fn compute_shorts_layout(avail: Vec2, comments_open: bool, maximized: bool) -> ShortsLayout {
     let arrow_reserve = SHORTS_NAV_ARROW_SIZE + 18.0;
     let dock_reserve = SHORTS_DOCK_GAP + SHORTS_DOCK_W;
     let overlay_drawer = comments_open && avail.x < 920.0;
@@ -576,8 +649,19 @@ pub fn compute_shorts_layout(avail: Vec2, comments_open: bool) -> (Vec2, f32, bo
     } else {
         0.0
     };
+    let left_meta_w = if maximized && avail.x >= SHORTS_LEFT_META_BREAKPOINT {
+        ((avail.x - inline_drawer_w) * 0.24).clamp(SHORTS_LEFT_META_MIN_W, SHORTS_LEFT_META_MAX_W)
+    } else {
+        0.0
+    };
+    let left_reserve = if left_meta_w > 0.0 {
+        left_meta_w + SHORTS_LEFT_META_GAP
+    } else {
+        0.0
+    };
     let max_h = avail.y.max(120.0);
-    let max_w = (avail.x - dock_reserve - arrow_reserve - inline_drawer_w - 8.0).max(120.0);
+    let max_w =
+        (avail.x - left_reserve - dock_reserve - arrow_reserve - inline_drawer_w - 8.0).max(120.0);
     let player_h = max_h.min(max_w * (16.0 / 9.0));
     let player_w = player_h * (9.0 / 16.0);
     let drawer_w = if comments_open {
@@ -587,7 +671,166 @@ pub fn compute_shorts_layout(avail: Vec2, comments_open: bool) -> (Vec2, f32, bo
     } else {
         0.0
     };
-    (vec2(player_w, player_h), drawer_w, overlay_drawer)
+    ShortsLayout {
+        player_size: vec2(player_w, player_h),
+        left_meta_w,
+        drawer_w,
+        overlay_drawer,
+    }
+}
+
+/// Center-crop UV rect so non-portrait thumbnails (16:9 / 4:3) fill the 9:16 card cleanly.
+pub(crate) fn cover_uv(tex_size: Vec2, target_size: Vec2) -> Rect {
+    if tex_size.x <= 0.0 || tex_size.y <= 0.0 || target_size.x <= 0.0 || target_size.y <= 0.0 {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    }
+    let tex_ratio = tex_size.x / tex_size.y;
+    let target_ratio = target_size.x / target_size.y;
+    let (half_u, half_v) = if tex_ratio > target_ratio {
+        (0.5 * (target_ratio / tex_ratio), 0.5)
+    } else {
+        (0.5, 0.5 * (tex_ratio / target_ratio))
+    };
+    Rect::from_min_max(
+        pos2(0.5 - half_u, 0.5 - half_v),
+        pos2(0.5 + half_u, 0.5 + half_v),
+    )
+}
+
+/// Keep Shorts portrait aspect during reloads/buffering when `status` briefly resets to `0×0`.
+pub(crate) fn fit_shorts_size(
+    avail: Vec2,
+    status_w: i64,
+    status_h: i64,
+    retained_size: Option<(i64, i64)>,
+) -> Vec2 {
+    let (w, h) = if status_w > 0 && status_h > 0 {
+        (status_w, status_h)
+    } else if let Some((rw, rh)) = retained_size.filter(|&(rw, rh)| rw > 0 && rh > 0) {
+        (rw, rh)
+    } else {
+        (9, 16)
+    };
+    fit_aspect(avail, w, h)
+}
+
+/// Normalize wheel deltas across Windows `Line` notches, `Page` steps, and trackpad `Point` events.
+pub(crate) fn wheel_event_dy(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
+    match unit {
+        egui::MouseWheelUnit::Point => delta_y,
+        egui::MouseWheelUnit::Line => delta_y * SHORTS_WHEEL_THRESHOLD,
+        egui::MouseWheelUnit::Page => delta_y * SHORTS_WHEEL_THRESHOLD * 2.0,
+    }
+}
+
+/// White high-contrast unsubscribed Subscribe pill; legible subscribed state across themes.
+pub(crate) fn subscribe_button_colors(
+    subbed: bool,
+    overlaid: bool,
+    dark_mode: bool,
+) -> (Color32, Color32, Stroke) {
+    if !subbed {
+        let stroke = if !overlaid && !dark_mode {
+            Stroke::new(1.0, Color32::from_black_alpha(36))
+        } else {
+            Stroke::NONE
+        };
+        (Color32::WHITE, Color32::from_rgb(0x0F, 0x0F, 0x0F), stroke)
+    } else if overlaid || dark_mode {
+        (
+            Color32::from_rgba_unmultiplied(255, 255, 255, 42),
+            Color32::WHITE,
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 72)),
+        )
+    } else {
+        (
+            Color32::from_rgba_unmultiplied(15, 15, 15, 22),
+            Color32::from_rgb(0x0F, 0x0F, 0x0F),
+            Stroke::new(1.0, Color32::from_black_alpha(32)),
+        )
+    }
+}
+
+/// Ordered HTTPS poster candidates preferring original-resolution vertical Shorts art
+/// over YouTube's `hqdefault`/`mqdefault` low-res fallbacks.
+pub(crate) fn shorts_thumb_candidates(id: &str, card_url: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |u: String| {
+        if !u.is_empty() && !out.contains(&u) {
+            out.push(u);
+        }
+    };
+    let low_res = card_url.is_empty()
+        || card_url.contains("/hqdefault.")
+        || card_url.contains("/mqdefault.")
+        || card_url.contains("/default.");
+    if !low_res {
+        push(card_url.to_owned());
+    }
+    if is_video_id(id) {
+        push(format!("https://i.ytimg.com/vi/{id}/oardefault.jpg"));
+        push(format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg"));
+        push(format!("https://i.ytimg.com/vi/{id}/sddefault.jpg"));
+        if !card_url.is_empty() {
+            push(card_url.to_owned());
+        }
+        push(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"));
+    } else if !card_url.is_empty() {
+        push(card_url.to_owned());
+    }
+    out
+}
+
+fn extract_yt_thumb_id(url: &str) -> &str {
+    url.split("/vi/")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .filter(|id| is_video_id(id))
+        .unwrap_or("")
+}
+
+fn paint_cover_thumb(
+    ui: &mut Ui,
+    rect: Rect,
+    video_id: &str,
+    url: &str,
+    rounding: f32,
+    thumbs: &mut ThumbCache,
+) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(rounding as u8),
+        Color32::from_rgb(0x08, 0x08, 0x09),
+    );
+    let candidates = shorts_thumb_candidates(video_id, url);
+    if !candidates.is_empty()
+        && let Some((tex_id, tex_size)) = thumbs.texture_hq(ui, &candidates)
+    {
+        egui::Image::new((tex_id, rect.size()))
+            .uv(cover_uv(tex_size, rect.size()))
+            .corner_radius(rounding)
+            .paint_at(ui, rect);
+    }
+}
+
+fn paint_shadow_galley(
+    p: &egui::Painter,
+    pos: Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+    color: Color32,
+    shadow: bool,
+) {
+    if shadow {
+        p.galley(
+            pos + vec2(0.0, 1.0),
+            galley.clone(),
+            Color32::from_black_alpha(165),
+        );
+    }
+    p.galley(pos, galley, color);
 }
 
 fn action_circle_bg(
@@ -658,35 +901,6 @@ fn paint_avatar_circle(ui: &mut Ui, rect: Rect, url: &str, name: &str, thumbs: &
         return;
     }
     design::paint_initials_avatar(ui, rect, name);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_bottom_scrim(p: &egui::Painter, player_rect: Rect, scrim_h: f32) {
-    let steps = 8usize;
-    let start_y = (player_rect.max.y - scrim_h).max(player_rect.min.y);
-    let h_step = (player_rect.max.y - start_y) / steps as f32;
-    for i in 0..steps {
-        let t0 = i as f32 / steps as f32;
-        let t1 = (i + 1) as f32 / steps as f32;
-        let alpha = (t1 * t1 * 188.0).round() as u8;
-        let band = Rect::from_min_max(
-            pos2(player_rect.min.x, start_y + i as f32 * h_step),
-            pos2(player_rect.max.x, start_y + (i + 1) as f32 * h_step + 0.5),
-        );
-        let cr = if i + 1 == steps {
-            CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: SHORTS_PLAYER_RADIUS as u8,
-                se: SHORTS_PLAYER_RADIUS as u8,
-            }
-        } else {
-            CornerRadius::ZERO
-        };
-        if t0 >= 0.0 {
-            p.rect_filled(band, cr, Color32::from_rgba_unmultiplied(0, 0, 0, alpha));
-        }
-    }
 }
 
 fn paint_progress_bar(
@@ -762,6 +976,7 @@ fn paint_outgoing_card(
     player_rect: Rect,
     dock_rect: Rect,
     snap: &ShortsSnapshot,
+    show_overlay_meta: bool,
     thumbs: &mut ThumbCache,
 ) {
     ui.painter().rect_filled(
@@ -770,53 +985,68 @@ fn paint_outgoing_card(
         Color32::from_rgb(0x08, 0x08, 0x09),
     );
     if !snap.thumb_url.is_empty() {
-        thumbs.paint(ui, player_rect, &snap.thumb_url, SHORTS_PLAYER_RADIUS);
-    }
-    paint_bottom_scrim(ui.painter(), player_rect, 190.0);
-    let info_left = player_rect.min.x + SHORTS_BOTTOM_INFO_PAD;
-    let info_w = (player_rect.width() - SHORTS_BOTTOM_INFO_PAD * 2.0).max(80.0);
-    let mut y = player_rect.max.y - SHORTS_BOTTOM_INFO_PAD - 10.0;
-    if !snap.views.is_empty() {
-        let g = ui.painter().layout(
-            snap.views.clone(),
-            FontId::proportional(11.5),
-            Color32::from_rgba_unmultiplied(230, 232, 238, 235),
-            info_w,
+        paint_cover_thumb(
+            ui,
+            player_rect,
+            extract_yt_thumb_id(&snap.thumb_url),
+            &snap.thumb_url,
+            SHORTS_PLAYER_RADIUS,
+            thumbs,
         );
-        y -= g.size().y;
-        ui.painter().galley(pos2(info_left, y), g, Color32::WHITE);
-        y -= 4.0;
     }
-    if !snap.title.is_empty() {
-        let g = ui.painter().layout(
-            snap.title.clone(),
-            FontId::proportional(15.0),
-            Color32::WHITE,
-            info_w,
-        );
-        let title_h = g.size().y.min(44.0);
-        y -= title_h;
-        ui.painter()
-            .with_clip_rect(Rect::from_min_size(
+    if show_overlay_meta {
+        let info_left = player_rect.min.x + SHORTS_BOTTOM_INFO_PAD;
+        let info_w = (player_rect.width() - SHORTS_BOTTOM_INFO_PAD * 2.0).max(80.0);
+        let mut y = player_rect.max.y - SHORTS_BOTTOM_INFO_PAD - 10.0;
+        if !snap.views.is_empty() {
+            let g = ui.painter().layout(
+                snap.views.clone(),
+                FontId::proportional(11.5),
+                Color32::from_rgba_unmultiplied(240, 242, 246, 245),
+                info_w,
+            );
+            y -= g.size().y;
+            paint_shadow_galley(ui.painter(), pos2(info_left, y), g, Color32::WHITE, true);
+            y -= 4.0;
+        }
+        if !snap.title.is_empty() {
+            let g = ui.painter().layout(
+                snap.title.clone(),
+                FontId::proportional(15.0),
+                Color32::WHITE,
+                info_w,
+            );
+            let title_h = g.size().y.min(44.0);
+            y -= title_h;
+            let clip_p = ui.painter().with_clip_rect(Rect::from_min_size(
                 pos2(info_left, y),
                 vec2(info_w, title_h),
-            ))
-            .galley(pos2(info_left, y), g, Color32::WHITE);
-        y -= 10.0;
-    }
-    let av_rect = Rect::from_min_size(
-        pos2(info_left, y - SHORTS_AVATAR_SIZE),
-        vec2(SHORTS_AVATAR_SIZE, SHORTS_AVATAR_SIZE),
-    );
-    paint_avatar_circle(ui, av_rect, &snap.channel_avatar, &snap.channel, thumbs);
-    if !snap.channel.is_empty() {
-        ui.painter().text(
-            pos2(av_rect.max.x + 10.0, av_rect.center().y),
-            Align2::LEFT_CENTER,
-            &snap.channel,
-            FontId::proportional(13.5),
-            Color32::WHITE,
+            ));
+            paint_shadow_galley(&clip_p, pos2(info_left, y), g, Color32::WHITE, true);
+            y -= 10.0;
+        }
+        let av_rect = Rect::from_min_size(
+            pos2(info_left, y - SHORTS_AVATAR_SIZE),
+            vec2(SHORTS_AVATAR_SIZE, SHORTS_AVATAR_SIZE),
         );
+        paint_avatar_circle(ui, av_rect, &snap.channel_avatar, &snap.channel, thumbs);
+        if !snap.channel.is_empty() {
+            let ch_pos = pos2(av_rect.max.x + 10.0, av_rect.center().y);
+            ui.painter().text(
+                ch_pos + vec2(0.0, 1.0),
+                Align2::LEFT_CENTER,
+                &snap.channel,
+                FontId::proportional(13.5),
+                Color32::from_black_alpha(165),
+            );
+            ui.painter().text(
+                ch_pos,
+                Align2::LEFT_CENTER,
+                &snap.channel,
+                FontId::proportional(13.5),
+                Color32::WHITE,
+            );
+        }
     }
     paint_progress_bar(ui, player_rect, 0.0, 0.0, false, false, &mut Vec::new());
 
@@ -1169,6 +1399,13 @@ fn draw_shorts_popover(
                                 acts.push(UiAction::ShortsToggleLoop);
                                 close = true;
                             }
+                            if watch_pop_item(
+                                ui,
+                                &format!("Quality · {}", props.quality.label()),
+                                false,
+                            ) {
+                                open_shorts_pop(ctx, ShortsPop::Quality, now);
+                            }
                             if props.status.time_pos >= 2.0
                                 && watch_pop_item(ui, "Restart from 0:00", false)
                             {
@@ -1232,6 +1469,77 @@ fn draw_shorts_popover(
                                     }
                                 }
                             }
+                        }
+                        ShortsPop::Quality => {
+                            ScrollArea::vertical()
+                                .id_salt("shorts-quality-scroll")
+                                .max_height(320.0)
+                                .show(ui, |ui| {
+                                    watch_pop_section(ui, "PLAYBACK PREFERENCE");
+                                    for preset in [
+                                        QualityMode::Auto,
+                                        QualityMode::BestAvailable,
+                                        QualityMode::BatterySaver,
+                                        QualityMode::DataSaver,
+                                    ] {
+                                        if watch_pop_item(
+                                            ui,
+                                            &preset.label(),
+                                            props.quality == preset,
+                                        ) {
+                                            acts.push(UiAction::SelectQuality(preset));
+                                            close = true;
+                                        }
+                                    }
+                                    if !props.variants.is_empty() || props.has_hls {
+                                        watch_pop_divider(ui);
+                                        watch_pop_section(ui, "AVAILABLE RESOLUTIONS");
+                                    }
+                                    for (h, fps_list) in props.variants {
+                                        if fps_list.len() > 1 {
+                                            for &fps in fps_list {
+                                                let opt = QualityMode::Manual {
+                                                    height: *h,
+                                                    fps: Some(fps),
+                                                };
+                                                let label = match *h {
+                                                    2160 => format!("{} · 4K", opt.label()),
+                                                    1440 => format!("{} · 2K", opt.label()),
+                                                    _ => opt.label(),
+                                                };
+                                                if watch_pop_item(ui, &label, props.quality == opt)
+                                                {
+                                                    acts.push(UiAction::SelectQuality(opt));
+                                                    close = true;
+                                                }
+                                            }
+                                        } else {
+                                            let opt = QualityMode::Manual {
+                                                height: *h,
+                                                fps: None,
+                                            };
+                                            let label = match *h {
+                                                2160 => format!("{} · 4K", opt.label()),
+                                                1440 => format!("{} · 2K", opt.label()),
+                                                _ => opt.label(),
+                                            };
+                                            if watch_pop_item(ui, &label, props.quality == opt) {
+                                                acts.push(UiAction::SelectQuality(opt));
+                                                close = true;
+                                            }
+                                        }
+                                    }
+                                    if props.has_hls
+                                        && watch_pop_item(
+                                            ui,
+                                            "HLS",
+                                            props.quality == QualityMode::Hls,
+                                        )
+                                    {
+                                        acts.push(UiAction::SelectQuality(QualityMode::Hls));
+                                        close = true;
+                                    }
+                                });
                         }
                     }
                 });
@@ -1433,6 +1741,196 @@ fn paint_nav_arrow(ui: &mut Ui, rect: Rect, up: bool, enabled: bool, label: &str
     enabled && resp.on_hover_text(label).clicked()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_shorts_metadata(
+    ui: &mut Ui,
+    rect: Rect,
+    title: &str,
+    channel: &str,
+    channel_id: &str,
+    channel_avatar: &str,
+    views: &str,
+    description: &str,
+    status: &PlaybackStatus,
+    ov_t: f32,
+    subbed: bool,
+    overlaid: bool,
+    is_sliding: bool,
+    desc_expanded: &mut bool,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    let dark_mode = ui.visuals().dark_mode;
+    let fg = if overlaid {
+        Color32::WHITE
+    } else {
+        ui.visuals().text_color()
+    };
+    let weak_fg = if overlaid {
+        Color32::from_rgba_unmultiplied(238, 240, 244, 240)
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let max_desc_h = if overlaid {
+        (rect.height() * 0.42).clamp(60.0, 140.0)
+    } else {
+        (rect.height() * 0.38).clamp(80.0, 260.0)
+    };
+    let max_title_rows = match (overlaid, *desc_expanded) {
+        (true, false) => 2,
+        (true, true) => 4,
+        (false, false) => 3,
+        (false, true) => 5,
+    };
+
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::bottom_up(Align::Min)),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            if (!overlaid || ov_t > 0.25) && status.duration > 0.0 {
+                let time_text = format!(
+                    "{} / {}",
+                    fmt_time(status.time_pos),
+                    fmt_time(status.duration)
+                );
+                let time_fg = if overlaid {
+                    Color32::from_rgba_unmultiplied(238, 240, 244, (230.0 * ov_t) as u8)
+                } else {
+                    weak_fg
+                };
+                if overlaid {
+                    let g = ui.painter().layout(
+                        time_text,
+                        FontId::proportional(11.0),
+                        time_fg,
+                        rect.width().max(60.0),
+                    );
+                    let (tr, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                    paint_shadow_galley(ui.painter(), tr.min, g, time_fg, true);
+                } else {
+                    ui.label(RichText::new(time_text).size(11.0).color(time_fg));
+                }
+            }
+            if *desc_expanded && !description.is_empty() {
+                ScrollArea::vertical()
+                    .id_salt("shorts-desc-scroll")
+                    .max_height(max_desc_h)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(description).size(12.5).color(weak_fg));
+                    });
+            }
+            if !views.is_empty() || !description.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if !views.is_empty() {
+                        if overlaid {
+                            let g = ui.painter().layout(
+                                views.to_owned(),
+                                FontId::proportional(11.5),
+                                weak_fg,
+                                rect.width().max(60.0),
+                            );
+                            let (vr, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                            paint_shadow_galley(ui.painter(), vr.min, g, weak_fg, true);
+                        } else {
+                            ui.label(RichText::new(views).size(12.0).color(weak_fg));
+                        }
+                    }
+                    if !description.is_empty() {
+                        let toggle = ui.add(
+                            egui::Button::new(
+                                RichText::new(if *desc_expanded { "Less" } else { "More" })
+                                    .size(if overlaid { 11.5 } else { 12.0 })
+                                    .strong()
+                                    .color(fg),
+                            )
+                            .frame(false),
+                        );
+                        if toggle.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if toggle.clicked() && !is_sliding {
+                            *desc_expanded = !*desc_expanded;
+                        }
+                    }
+                });
+            }
+            if !title.is_empty() {
+                let mut job = egui::text::LayoutJob::single_section(
+                    title.to_owned(),
+                    egui::TextFormat {
+                        font_id: FontId::proportional(if overlaid { 15.0 } else { 16.5 }),
+                        color: fg,
+                        line_height: Some(if overlaid { 20.0 } else { 22.0 }),
+                        ..Default::default()
+                    },
+                );
+                job.wrap = egui::text::TextWrapping {
+                    max_width: rect.width().max(60.0),
+                    max_rows: max_title_rows,
+                    break_anywhere: false,
+                    overflow_character: Some('…'),
+                };
+                if overlaid {
+                    let g = ui.painter().layout_job(job);
+                    let (tr, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                    paint_shadow_galley(ui.painter(), tr.min, g, fg, true);
+                } else {
+                    ui.add(egui::Label::new(job).selectable(false));
+                }
+            }
+            if !channel.is_empty() || !channel_id.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 9.0;
+                    let (av_rect, av_resp) = ui.allocate_exact_size(
+                        vec2(SHORTS_AVATAR_SIZE, SHORTS_AVATAR_SIZE),
+                        Sense::click(),
+                    );
+                    paint_avatar_circle(ui, av_rect, channel_avatar, channel, thumbs);
+                    let ch_resp = ui.add(
+                        egui::Button::new(
+                            RichText::new(channel)
+                                .size(if overlaid { 13.5 } else { 14.0 })
+                                .strong()
+                                .color(fg),
+                        )
+                        .frame(false),
+                    );
+                    if (av_resp.clicked() || ch_resp.clicked())
+                        && !is_sliding
+                        && is_channel_id(channel_id)
+                    {
+                        acts.push(UiAction::OpenRemote(RemoteTarget::Channel(
+                            channel_id.to_owned(),
+                        )));
+                    }
+                    if is_channel_id(channel_id) {
+                        let sub_label = if subbed { "Subscribed" } else { "Subscribe" };
+                        let (sub_fill, sub_fg, sub_stroke) =
+                            subscribe_button_colors(subbed, overlaid, dark_mode);
+                        let sub_btn = egui::Button::new(
+                            RichText::new(sub_label).size(11.5).strong().color(sub_fg),
+                        )
+                        .fill(sub_fill)
+                        .stroke(sub_stroke)
+                        .corner_radius(CornerRadius::same(16))
+                        .min_size(vec2(0.0, 29.0));
+                        let s_resp = ui.add(sub_btn);
+                        if s_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if s_resp.clicked() && !is_sliding {
+                            acts.push(UiAction::ToggleSubscribeCurrent);
+                        }
+                    }
+                });
+            }
+        },
+    );
+}
+
 /// Render the immersive Shorts player page.
 #[allow(clippy::too_many_arguments)]
 pub fn shorts_page(
@@ -1452,21 +1950,35 @@ pub fn shorts_page(
     }
 
     let avail_rect = ui.available_rect_before_wrap();
-    let (player_size, drawer_w, overlay_drawer) =
-        compute_shorts_layout(avail_rect.size(), session.comments_open);
-    let stage_w = if session.comments_open && !overlay_drawer {
-        (avail_rect.width() - drawer_w - 14.0).max(player_size.x + SHORTS_DOCK_GAP + SHORTS_DOCK_W)
+    let layout = compute_shorts_layout(avail_rect.size(), session.comments_open, props.maximized);
+    let show_left_meta = layout.left_meta_w > 0.0;
+    let left_reserve = if show_left_meta {
+        layout.left_meta_w + SHORTS_LEFT_META_GAP
+    } else {
+        0.0
+    };
+    let stage_w = if session.comments_open && !layout.overlay_drawer {
+        (avail_rect.width() - layout.drawer_w - 14.0)
+            .max(left_reserve + layout.player_size.x + SHORTS_DOCK_GAP + SHORTS_DOCK_W)
     } else {
         avail_rect.width()
     };
     let stage_rect = Rect::from_min_size(avail_rect.min, vec2(stage_w, avail_rect.height()));
-    let group_w = player_size.x + SHORTS_DOCK_GAP + SHORTS_DOCK_W;
+    let group_w = left_reserve + layout.player_size.x + SHORTS_DOCK_GAP + SHORTS_DOCK_W;
     let arrow_reserve = SHORTS_NAV_ARROW_SIZE + 18.0;
     let group_left = (stage_rect.min.x
         + ((stage_rect.width() - arrow_reserve - group_w) * 0.5).max(0.0))
     .min((stage_rect.max.x - arrow_reserve - group_w).max(stage_rect.min.x));
-    let player_top = stage_rect.min.y + ((stage_rect.height() - player_size.y) * 0.5).max(0.0);
-    let base_player_rect = Rect::from_min_size(pos2(group_left, player_top), player_size);
+    let player_top =
+        stage_rect.min.y + ((stage_rect.height() - layout.player_size.y) * 0.5).max(0.0);
+    let left_meta_rect = Rect::from_min_size(
+        pos2(group_left, player_top),
+        vec2(layout.left_meta_w, layout.player_size.y),
+    );
+    let base_player_rect = Rect::from_min_size(
+        pos2(group_left + left_reserve, player_top),
+        layout.player_size,
+    );
     let base_dock_rect = Rect::from_min_size(
         pos2(
             base_player_rect.max.x + SHORTS_DOCK_GAP,
@@ -1480,24 +1992,28 @@ pub fn shorts_page(
     let ptr_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
     let in_drawer = session.comments_open
         && ptr_pos.is_some_and(|p| {
-            let dr = if overlay_drawer {
+            let dr = if layout.overlay_drawer {
                 Rect::from_min_max(
-                    pos2(avail_rect.max.x - drawer_w, avail_rect.min.y),
+                    pos2(avail_rect.max.x - layout.drawer_w, avail_rect.min.y),
                     avail_rect.max,
                 )
             } else {
                 Rect::from_min_size(
                     pos2(stage_rect.max.x + 14.0, avail_rect.min.y),
-                    vec2(drawer_w, avail_rect.height()),
+                    vec2(layout.drawer_w, avail_rect.height()),
                 )
             };
             dr.contains(p)
         });
-    if !pop_open && !in_drawer && ptr_pos.is_some_and(|p| stage_rect.contains(p)) {
+    let in_desc_scroll = session.desc_expanded
+        && show_left_meta
+        && ptr_pos.is_some_and(|p| left_meta_rect.contains(p));
+    if !pop_open && !in_drawer && !in_desc_scroll && ptr_pos.is_some_and(|p| stage_rect.contains(p))
+    {
         let dy = ui.input(|i| {
             i.events.iter().fold(0.0f32, |acc, ev| {
-                if let egui::Event::MouseWheel { delta, .. } = ev {
-                    acc + delta.y
+                if let egui::Event::MouseWheel { unit, delta, .. } = ev {
+                    acc + wheel_event_dy(*unit, delta.y)
                 } else {
                     acc
                 }
@@ -1545,7 +2061,14 @@ pub fn shorts_page(
     if let Some(out_snap) = sliding_outgoing {
         let out_player = base_player_rect.translate(vec2(0.0, outgoing_y));
         let out_dock = base_dock_rect.translate(vec2(0.0, outgoing_y));
-        paint_outgoing_card(&mut slide_ui, out_player, out_dock, &out_snap, thumbs);
+        paint_outgoing_card(
+            &mut slide_ui,
+            out_player,
+            out_dock,
+            &out_snap,
+            !show_left_meta,
+            thumbs,
+        );
     }
 
     let player_rect = base_player_rect.translate(vec2(0.0, incoming_y));
@@ -1557,8 +2080,8 @@ pub fn shorts_page(
         CornerRadius::same(SHORTS_PLAYER_RADIUS as u8),
         Color32::from_rgb(0x08, 0x08, 0x09),
     );
-    let fallback_card = session.current_card();
-    let thumb_url = fallback_card
+    let thumb_url = session
+        .current_card()
         .map(|c| c.thumbnail_url.as_str())
         .filter(|u| !u.is_empty())
         .map(str::to_owned)
@@ -1574,8 +2097,15 @@ pub fn shorts_page(
         });
 
     if props.phase == PlaybackPhase::Error {
-        if !thumb_url.is_empty() {
-            thumbs.paint(&mut slide_ui, player_rect, &thumb_url, SHORTS_PLAYER_RADIUS);
+        if !thumb_url.is_empty() || is_video_id(props.active_video_id) {
+            paint_cover_thumb(
+                &mut slide_ui,
+                player_rect,
+                props.active_video_id,
+                &thumb_url,
+                SHORTS_PLAYER_RADIUS,
+                thumbs,
+            );
         }
         slide_ui.painter().rect_filled(
             player_rect,
@@ -1601,7 +2131,12 @@ pub fn shorts_page(
             },
         );
     } else if let Some(tex) = props.tex_id {
-        let draw_size = fit_aspect(player_rect.size(), props.status.width, props.status.height);
+        let draw_size = fit_shorts_size(
+            player_rect.size(),
+            props.status.width,
+            props.status.height,
+            props.retained_size,
+        );
         let ppp = ui.ctx().pixels_per_point();
         let target_px = [
             (draw_size.x * ppp).round() as i32,
@@ -1630,8 +2165,15 @@ pub fn shorts_page(
         if target_px[0] > 0 && target_px[1] > 0 {
             *props.video_size_px = target_px;
         }
-        if !thumb_url.is_empty() {
-            thumbs.paint(&mut slide_ui, player_rect, &thumb_url, SHORTS_PLAYER_RADIUS);
+        if !thumb_url.is_empty() || is_video_id(props.active_video_id) {
+            paint_cover_thumb(
+                &mut slide_ui,
+                player_rect,
+                props.active_video_id,
+                &thumb_url,
+                SHORTS_PLAYER_RADIUS,
+                thumbs,
+            );
         }
         if props.loading_watch || props.phase.is_active() {
             slide_ui.painter().text(
@@ -1644,14 +2186,31 @@ pub fn shorts_page(
         }
     }
 
-    // Click player surface to play/pause.
+    // Click player surface to play/pause, or drag vertically to swipe next/previous Short.
     if !is_sliding {
         let click_resp = slide_ui.interact(
             player_rect,
             slide_ui.make_persistent_id("shorts-video-surface"),
-            Sense::click(),
+            Sense::click_and_drag(),
         );
-        if click_resp.clicked() {
+        if click_resp.drag_started() {
+            session.reset_swipe();
+        }
+        if click_resp.dragged() {
+            let d = click_resp.drag_delta();
+            if let Some(dir) = session.feed_swipe_delta(d.x, d.y, now_instant) {
+                if dir > 0 && session.can_next() {
+                    acts.push(UiAction::ShortsNext);
+                } else if dir < 0 && session.can_prev() {
+                    acts.push(UiAction::ShortsPrev);
+                }
+            }
+        }
+        let was_swipe = session.drag_triggered;
+        if click_resp.drag_stopped() {
+            session.reset_swipe();
+        }
+        if click_resp.clicked() && !was_swipe {
             acts.push(UiAction::TogglePause);
         }
     }
@@ -1682,6 +2241,10 @@ pub fn shorts_page(
         ),
         vec2(SHORTS_OVERLAY_BTN, SHORTS_OVERLAY_BTN),
     );
+    let quality_rect = Rect::from_min_size(
+        pos2(more_rect.min.x - 8.0 - SHORTS_OVERLAY_BTN, top_y),
+        vec2(SHORTS_OVERLAY_BTN, SHORTS_OVERLAY_BTN),
+    );
     let ov_alpha = ov_t.max(if is_sliding { 0.85 } else { 0.65 });
     let play_icon = if props.status.paused {
         ShortsIcon::Play
@@ -1707,6 +2270,13 @@ pub fn shorts_page(
         if props.status.muted { "Unmute" } else { "Mute" },
         ov_alpha,
     );
+    let quality_resp = overlay_circle_button(
+        &mut slide_ui,
+        quality_rect,
+        ShortsIcon::Quality,
+        "Quality",
+        ov_alpha,
+    );
     let more_resp = overlay_circle_button(
         &mut slide_ui,
         more_rect,
@@ -1721,12 +2291,16 @@ pub fn shorts_page(
         if mute_resp.clicked() {
             acts.push(UiAction::ToggleMute);
         }
+        if quality_resp.clicked() {
+            toggle_shorts_pop(ui.ctx(), ShortsPop::Quality, now_time);
+        }
         if more_resp.clicked() {
             toggle_shorts_pop(ui.ctx(), ShortsPop::More, now_time);
         }
     }
 
-    // Bottom scrim + channel avatar/name + Subscribe + title/description (`16 px` bottom pad).
+    // Channel avatar/name + white Subscribe pill + title/views/description.
+    let fallback_card = session.current_card();
     let details = props.watch.map(|w| &w.details);
     let title = details
         .map(|d| d.title.as_str())
@@ -1755,166 +2329,68 @@ pub fn shorts_page(
         .unwrap_or("");
     let description = details.map(|d| d.description.as_str()).unwrap_or("");
 
-    let scrim_h = if session.desc_expanded {
-        (player_rect.height() * 0.56).max(220.0)
-    } else {
-        196.0
-    };
-    paint_bottom_scrim(slide_ui.painter(), player_rect, scrim_h);
-
-    let info_rect = Rect::from_min_max(
-        pos2(
-            player_rect.min.x + SHORTS_BOTTOM_INFO_PAD,
-            (player_rect.max.y - scrim_h + 24.0).max(player_rect.min.y + 60.0),
-        ),
-        pos2(
-            player_rect.max.x - SHORTS_BOTTOM_INFO_PAD,
-            player_rect.max.y - SHORTS_BOTTOM_INFO_PAD,
-        ),
-    );
     let mut desc_expanded = session.desc_expanded;
-    slide_ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(info_rect)
-            .layout(Layout::bottom_up(Align::Min)),
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 6.0;
-            // Subtle time readout when hovered/paused (never a counter between arrows).
-            if ov_t > 0.25 && props.status.duration > 0.0 {
-                ui.label(
-                    RichText::new(format!(
-                        "{} / {}",
-                        fmt_time(props.status.time_pos),
-                        fmt_time(props.status.duration)
-                    ))
-                    .size(11.0)
-                    .color(Color32::from_rgba_unmultiplied(
-                        230,
-                        232,
-                        238,
-                        (220.0 * ov_t) as u8,
-                    )),
-                );
-            }
-            if desc_expanded && !description.is_empty() {
-                ScrollArea::vertical()
-                    .id_salt("shorts-desc-scroll")
-                    .max_height((info_rect.height() * 0.42).clamp(60.0, 140.0))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(description)
-                                .size(12.0)
-                                .color(Color32::from_rgba_unmultiplied(240, 241, 244, 240)),
-                        );
-                    });
-            }
-            if !views.is_empty() || !description.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if !views.is_empty() {
-                        ui.label(
-                            RichText::new(views)
-                                .size(11.5)
-                                .color(Color32::from_rgba_unmultiplied(226, 228, 234, 235)),
-                        );
-                    }
-                    if !description.is_empty() {
-                        let toggle = ui.add(
-                            egui::Button::new(
-                                RichText::new(if desc_expanded { "Less" } else { "More" })
-                                    .size(11.5)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                            )
-                            .frame(false),
-                        );
-                        if toggle.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if toggle.clicked() && !is_sliding {
-                            desc_expanded = !desc_expanded;
-                        }
-                    }
-                });
-            }
-            if !title.is_empty() {
-                let mut job = egui::text::LayoutJob::single_section(
-                    title.to_owned(),
-                    egui::TextFormat {
-                        font_id: FontId::proportional(15.0),
-                        color: Color32::WHITE,
-                        line_height: Some(20.0),
-                        ..Default::default()
-                    },
-                );
-                job.wrap = egui::text::TextWrapping {
-                    max_width: info_rect.width().max(60.0),
-                    max_rows: if desc_expanded { 4 } else { 2 },
-                    break_anywhere: false,
-                    overflow_character: Some('…'),
-                };
-                ui.add(egui::Label::new(job).selectable(false));
-            }
-            if !channel.is_empty() || !channel_id.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 9.0;
-                    let (av_rect, av_resp) = ui.allocate_exact_size(
-                        vec2(SHORTS_AVATAR_SIZE, SHORTS_AVATAR_SIZE),
-                        Sense::click(),
-                    );
-                    paint_avatar_circle(ui, av_rect, channel_avatar, channel, thumbs);
-                    let ch_resp = ui.add(
-                        egui::Button::new(
-                            RichText::new(channel)
-                                .size(13.5)
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .frame(false),
-                    );
-                    if (av_resp.clicked() || ch_resp.clicked())
-                        && !is_sliding
-                        && is_channel_id(channel_id)
-                    {
-                        acts.push(UiAction::OpenRemote(RemoteTarget::Channel(
-                            channel_id.to_owned(),
-                        )));
-                    }
-                    if is_channel_id(channel_id) {
-                        let subbed = props.library_flags.subscribed_channel;
-                        let sub_label = if subbed { "Subscribed" } else { "Subscribe" };
-                        let sub_fill = if subbed {
-                            Color32::from_rgba_unmultiplied(60, 43, 51, 224)
-                        } else {
-                            Color32::from_rgba_unmultiplied(24, 24, 27, 220)
-                        };
-                        let sub_stroke = if subbed {
-                            Color32::from_rgb(0xBF, 0x50, 0x6C)
-                        } else {
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 88)
-                        };
-                        let sub_btn = egui::Button::new(
-                            RichText::new(sub_label)
-                                .size(11.5)
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .fill(sub_fill)
-                        .stroke(Stroke::new(1.0, sub_stroke))
-                        .corner_radius(CornerRadius::same(16))
-                        .min_size(vec2(0.0, 29.0));
-                        let s_resp = ui.add(sub_btn);
-                        if s_resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if s_resp.clicked() && !is_sliding {
-                            acts.push(UiAction::ToggleSubscribeCurrent);
-                        }
-                    }
-                });
-            }
-        },
-    );
+    if show_left_meta {
+        let meta_rect = Rect::from_min_max(
+            pos2(left_meta_rect.min.x, left_meta_rect.min.y + 16.0),
+            pos2(
+                left_meta_rect.max.x,
+                left_meta_rect.max.y - SHORTS_BOTTOM_INFO_PAD,
+            ),
+        );
+        draw_shorts_metadata(
+            ui,
+            meta_rect,
+            title,
+            channel,
+            channel_id,
+            channel_avatar,
+            views,
+            description,
+            props.status,
+            ov_t,
+            props.library_flags.subscribed_channel,
+            false,
+            is_sliding,
+            &mut desc_expanded,
+            thumbs,
+            acts,
+        );
+    } else {
+        let info_h = if desc_expanded {
+            (player_rect.height() * 0.56).max(220.0)
+        } else {
+            196.0
+        };
+        let info_rect = Rect::from_min_max(
+            pos2(
+                player_rect.min.x + SHORTS_BOTTOM_INFO_PAD,
+                (player_rect.max.y - info_h + 24.0).max(player_rect.min.y + 60.0),
+            ),
+            pos2(
+                player_rect.max.x - SHORTS_BOTTOM_INFO_PAD,
+                player_rect.max.y - SHORTS_BOTTOM_INFO_PAD,
+            ),
+        );
+        draw_shorts_metadata(
+            &mut slide_ui,
+            info_rect,
+            title,
+            channel,
+            channel_id,
+            channel_avatar,
+            views,
+            description,
+            props.status,
+            ov_t,
+            props.library_flags.subscribed_channel,
+            true,
+            is_sliding,
+            &mut desc_expanded,
+            thumbs,
+            acts,
+        );
+    }
     session.desc_expanded = desc_expanded;
 
     // 3 px playback progress indicator at bottom of portrait player.
@@ -1959,9 +2435,9 @@ pub fn shorts_page(
 
     // Dismissible comments drawer (inline on wide windows, overlay on narrow).
     if session.comments_open {
-        if overlay_drawer {
+        if layout.overlay_drawer {
             let dr = Rect::from_min_max(
-                pos2(avail_rect.max.x - drawer_w, avail_rect.min.y),
+                pos2(avail_rect.max.x - layout.drawer_w, avail_rect.min.y),
                 avail_rect.max,
             );
             egui::Area::new(egui::Id::unique("shorts-comments-overlay"))
@@ -1973,7 +2449,7 @@ pub fn shorts_page(
         } else {
             let dr = Rect::from_min_size(
                 pos2(stage_rect.max.x + 14.0, avail_rect.min.y),
-                vec2(drawer_w, avail_rect.height()),
+                vec2(layout.drawer_w, avail_rect.height()),
             );
             let mut d_ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -2114,13 +2590,296 @@ mod tests {
     }
 
     #[test]
-    fn layout_keeps_9_16_without_fixed_max_height_cap() {
-        let (tall, _, _) = compute_shorts_layout(vec2(1400.0, 1100.0), false);
-        assert!((tall.y - 1100.0).abs() < 1.0);
-        assert!((tall.x / tall.y - 9.0 / 16.0).abs() < 0.01);
+    fn layout_keeps_9_16_and_moves_metadata_left_when_maximized() {
+        let tall = compute_shorts_layout(vec2(1400.0, 1100.0), false, false);
+        assert_eq!(tall.left_meta_w, 0.0);
+        assert!((tall.player_size.y - 1100.0).abs() < 1.0);
+        assert!((tall.player_size.x / tall.player_size.y - 9.0 / 16.0).abs() < 0.01);
 
-        let (narrow, _, overlay) = compute_shorts_layout(vec2(720.0, 900.0), true);
-        assert!(overlay);
-        assert!((narrow.x / narrow.y - 9.0 / 16.0).abs() < 0.01);
+        let max_layout = compute_shorts_layout(vec2(1730.0, 960.0), false, true);
+        assert!(max_layout.left_meta_w >= SHORTS_LEFT_META_MIN_W);
+        assert!(max_layout.left_meta_w <= SHORTS_LEFT_META_MAX_W);
+        assert!((max_layout.player_size.y - 960.0).abs() < 1.0);
+        assert!((max_layout.player_size.x / max_layout.player_size.y - 9.0 / 16.0).abs() < 0.01);
+
+        let narrow = compute_shorts_layout(vec2(720.0, 900.0), true, false);
+        assert!(narrow.overlay_drawer);
+        assert_eq!(narrow.left_meta_w, 0.0);
+        assert!((narrow.player_size.x / narrow.player_size.y - 9.0 / 16.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn cover_uv_crops_landscape_and_4_3_thumbs_to_9_16() {
+        let target = vec2(360.0, 640.0);
+        let uv_16_9 = cover_uv(vec2(1280.0, 720.0), target);
+        assert_eq!(uv_16_9.min.y, 0.0);
+        assert_eq!(uv_16_9.max.y, 1.0);
+        let cropped_ratio = (uv_16_9.width() * 1280.0) / (uv_16_9.height() * 720.0);
+        assert!(
+            (cropped_ratio - 9.0 / 16.0).abs() < 0.005,
+            "expected 9:16 crop, got {cropped_ratio}"
+        );
+
+        let uv_4_3 = cover_uv(vec2(480.0, 360.0), target);
+        assert!(uv_4_3.min.x > 0.25 && uv_4_3.max.x < 0.75);
+        assert_eq!(uv_4_3.min.y, 0.0);
+        assert_eq!(uv_4_3.max.y, 1.0);
+
+        let uv_portrait = cover_uv(vec2(1080.0, 1920.0), target);
+        assert!((uv_portrait.width() - 1.0).abs() < 0.001);
+        assert!((uv_portrait.height() - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn fit_shorts_size_avoids_16_9_fallback_during_buffering() {
+        let box_sz = vec2(360.0, 640.0);
+        // Zero status and no retained frame -> portrait 9:16, NOT 16:9.
+        let fallback = fit_shorts_size(box_sz, 0, 0, None);
+        assert!((fallback.x - 360.0).abs() < 0.5 && (fallback.y - 640.0).abs() < 0.5);
+        // Zero status with retained portrait dimensions -> keeps retained portrait ratio.
+        let retained = fit_shorts_size(box_sz, 0, 0, Some((1080, 1920)));
+        assert!((retained.x - 360.0).abs() < 0.5 && (retained.y - 640.0).abs() < 0.5);
+        // Actual decoded landscape dimensions take precedence once known.
+        let landscape = fit_shorts_size(box_sz, 1920, 1080, Some((1080, 1920)));
+        assert!((landscape.x / landscape.y - 16.0 / 9.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn subscribe_button_uses_white_fill_and_dark_text() {
+        let (fill, fg, _stroke) = subscribe_button_colors(false, true, true);
+        assert_eq!(fill, Color32::WHITE);
+        assert_eq!(fg, Color32::from_rgb(0x0F, 0x0F, 0x0F));
+
+        let (fill_light, fg_light, stroke_light) = subscribe_button_colors(false, false, false);
+        assert_eq!(fill_light, Color32::WHITE);
+        assert_eq!(fg_light, Color32::from_rgb(0x0F, 0x0F, 0x0F));
+        assert!(stroke_light.width > 0.0);
+
+        let (sub_fill, sub_fg, _) = subscribe_button_colors(true, true, true);
+        assert_ne!(sub_fill, Color32::WHITE);
+        assert_eq!(sub_fg, Color32::WHITE);
+    }
+
+    #[test]
+    fn mouse_wheel_line_unit_steps_shorts_in_one_notch() {
+        let mut s = ShortsSession::default();
+        let t0 = Instant::now();
+        let dy_next = wheel_event_dy(egui::MouseWheelUnit::Line, -1.0);
+        assert_eq!(s.feed_wheel(dy_next, 1.0, t0), Some(1));
+        let dy_prev = wheel_event_dy(egui::MouseWheelUnit::Line, 1.0);
+        assert_eq!(s.feed_wheel(dy_prev, 1.3, t0), Some(-1));
+        let dy_page = wheel_event_dy(egui::MouseWheelUnit::Page, -1.0);
+        assert_eq!(s.feed_wheel(dy_page, 1.6, t0), Some(1));
+    }
+
+    #[test]
+    fn vertical_swipe_triggers_once_and_ignores_horizontal_drag() {
+        let mut s = ShortsSession::default();
+        let t0 = Instant::now();
+        // Horizontal drag must not trigger next/prev.
+        assert_eq!(s.feed_swipe_delta(90.0, 20.0, t0), None);
+        s.reset_swipe();
+        // Small vertical drag below threshold must not trigger.
+        assert_eq!(s.feed_swipe_delta(0.0, -30.0, t0), None);
+        // Crossing threshold triggers next (+1) once until reset.
+        assert_eq!(s.feed_swipe_delta(0.0, -30.0, t0), Some(1));
+        assert_eq!(s.feed_swipe_delta(0.0, -40.0, t0), None);
+        s.reset_swipe();
+        // Downward swipe triggers previous (-1).
+        assert_eq!(s.feed_swipe_delta(4.0, 60.0, t0), Some(-1));
+    }
+
+    #[test]
+    fn shorts_quality_popover_emits_select_quality_and_no_bottom_scrim() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut session = ShortsSession::default();
+        session.load_context(vec![sample_short("vidSHORT001")], "vidSHORT001");
+        let status = PlaybackStatus::default();
+        let flags = VideoLibraryFlags::default();
+        let watched = HashSet::new();
+        let expanded = HashSet::new();
+        let mut video_size_px = [0, 0];
+        let mut comment_heights = Vec::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let variants = [(1920u64, vec![60u64, 30u64]), (1280u64, vec![30u64])];
+        let mut acts = Vec::new();
+
+        open_shorts_pop(&ctx, ShortsPop::Quality, 10.0);
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            time: Some(10.2),
+            ..Default::default()
+        };
+        let mut props = ShortsPageProps {
+            active_video_id: "vidSHORT001",
+            tex_id: None,
+            retained_size: None,
+            watch: None,
+            loading_watch: true,
+            status: &status,
+            phase: PlaybackPhase::Loading,
+            quality: QualityMode::Auto,
+            variants: &variants,
+            has_hls: true,
+            maximized: true,
+            video_size_px: &mut video_size_px,
+            library_flags: &flags,
+            playlists: &[],
+            watched_ids: &watched,
+            signed_in: false,
+            account_liked: None,
+            ryd_enabled: false,
+            ryd_votes: None,
+            comments: &[],
+            expanded_comments: &expanded,
+            loading_comments: false,
+            has_more_comments: false,
+            replies: None,
+            reduced_motion: true,
+        };
+        let mut out = ctx.run_ui(raw.clone(), |ui| {
+            shorts_page(
+                ui,
+                &mut session,
+                &mut props,
+                &mut comment_heights,
+                &mut thumbs,
+                &mut acts,
+            );
+        });
+        out.textures_delta.clear();
+        // Second frame lets egui's foreground Area + ScrollArea settle measured bounds.
+        let raw2 = egui::RawInput {
+            time: Some(10.25),
+            ..raw
+        };
+        let mut out = ctx.run_ui(raw2, |ui| {
+            shorts_page(
+                ui,
+                &mut session,
+                &mut props,
+                &mut comment_heights,
+                &mut thumbs,
+                &mut acts,
+            );
+        });
+        out.textures_delta.clear();
+        // Verify no dark translucent bottom scrim band (alpha 1..=200 pure black rect) was painted.
+        let has_scrim = out.shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Rect(rs) => {
+                rs.fill.r() == 0
+                    && rs.fill.g() == 0
+                    && rs.fill.b() == 0
+                    && rs.fill.a() > 10
+                    && rs.fill.a() < 200
+                    && rs.rect.width() > 200.0
+                    && rs.rect.height() < 60.0
+            }
+            _ => false,
+        });
+        assert!(!has_scrim, "unexpected bottom black translucent scrim band");
+        fn collect_texts(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(ts) => {
+                    out.push((ts.galley.job.text.clone(), ts.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        collect_texts(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for cs in &out.shapes {
+            collect_texts(&cs.shape, &mut texts);
+        }
+        let btn_labels: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
+        assert!(
+            btn_labels.contains(&"Auto"),
+            "missing Auto in {btn_labels:?}"
+        );
+        assert!(
+            btn_labels.contains(&"1920p60"),
+            "missing 1920p60 in {btn_labels:?}"
+        );
+        assert!(
+            btn_labels.contains(&"1280p"),
+            "missing 1280p in {btn_labels:?}"
+        );
+        assert!(btn_labels.contains(&"HLS"), "missing HLS in {btn_labels:?}");
+        // Click `1920p60` and verify `UiAction::SelectQuality` is emitted.
+        let target_pos = texts
+            .iter()
+            .find(|(t, _)| t == "1920p60")
+            .unwrap()
+            .1
+            .center();
+        for (pressed, t) in [(true, 10.3), (false, 10.35)] {
+            let click_raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+                time: Some(t),
+                events: vec![
+                    egui::Event::PointerMoved(target_pos),
+                    egui::Event::PointerButton {
+                        pos: target_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let mut click_out = ctx.run_ui(click_raw, |ui| {
+                shorts_page(
+                    ui,
+                    &mut session,
+                    &mut props,
+                    &mut comment_heights,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            });
+            click_out.textures_delta.clear();
+        }
+        assert!(
+            acts.iter().any(|a| matches!(
+                a,
+                UiAction::SelectQuality(QualityMode::Manual {
+                    height: 1920,
+                    fps: Some(60)
+                })
+            )),
+            "expected SelectQuality(1920p60) in {acts:?}"
+        );
+        close_shorts_popup(&ctx);
+    }
+
+    #[test]
+    fn shorts_thumb_candidates_upgrade_low_res_and_preserve_native_poster() {
+        let upgraded = shorts_thumb_candidates(
+            "vidSHORT001",
+            "https://i.ytimg.com/vi/vidSHORT001/hqdefault.jpg",
+        );
+        assert_eq!(
+            upgraded[0],
+            "https://i.ytimg.com/vi/vidSHORT001/oardefault.jpg"
+        );
+        assert_eq!(
+            upgraded[1],
+            "https://i.ytimg.com/vi/vidSHORT001/maxresdefault.jpg"
+        );
+        assert!(upgraded.iter().any(|u| u.ends_with("/hqdefault.jpg")));
+
+        let native = "https://i.ytimg.com/vi/vidSHORT001/oar2.jpg?sqp=abc";
+        let preserved = shorts_thumb_candidates("vidSHORT001", native);
+        assert_eq!(preserved[0], native);
+        assert_eq!(extract_yt_thumb_id(native), "vidSHORT001");
     }
 }

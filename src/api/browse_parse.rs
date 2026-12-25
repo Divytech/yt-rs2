@@ -37,6 +37,21 @@ pub(super) fn pick_thumbnail(sources: Option<&Vec<Value>>, id: &str) -> String {
         .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"))
 }
 
+/// Prefer the highest-resolution sanitized poster URL for vertical Shorts cards.
+pub(super) fn pick_shorts_thumbnail(sources: Option<&Vec<Value>>, id: &str) -> String {
+    sources
+        .and_then(|arr| {
+            arr.iter()
+                .filter_map(|s| {
+                    let clean = sanitize_image_url(s["url"].as_str()?)?;
+                    Some((s["width"].as_u64().unwrap_or(0), clean))
+                })
+                .max_by_key(|(w, _)| *w)
+                .map(|(_, u)| u)
+        })
+        .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{id}/oardefault.jpg"))
+}
+
 fn extract_avatar_url(sources: Option<&Vec<Value>>) -> String {
     sources
         .and_then(|arr| {
@@ -339,7 +354,10 @@ fn collect_cards(v: &Value, out: &mut Vec<VideoCard>, limit: usize, allow_unavai
                         channel_avatar: String::new(),
                         meta: text_of(&short["overlayMetadata"]["secondaryText"]),
                         duration: String::new(),
-                        thumbnail_url: pick_thumbnail(short["thumbnail"]["sources"].as_array(), id),
+                        thumbnail_url: pick_shorts_thumbnail(
+                            short["thumbnail"]["sources"].as_array(),
+                            id,
+                        ),
                         is_short: true,
                         is_live: false,
                         is_upcoming: false,
@@ -1369,5 +1387,34 @@ mod tests {
         assert_eq!(cards.len(), 2);
         assert_eq!(cards[0].channel_avatar, "https://yt3.ggpht.com/av1=s68");
         assert_eq!(cards[1].channel_avatar, "https://yt3.ggpht.com/av2=s88");
+    }
+
+    #[test]
+    fn shorts_lockup_picks_highest_resolution_thumbnail_url() {
+        let resp = json!({
+            "items": [
+                {"shortsLockupViewModel": {
+                    "onTap": {"innertubeCommand": {"reelWatchEndpoint": {"videoId": "vidSHORT001"}}},
+                    "overlayMetadata": {
+                        "primaryText": {"content": "Tall Short"},
+                        "secondaryText": {"content": "12K views"}
+                    },
+                    "thumbnail": {"sources": [
+                        {"url": "https://i.ytimg.com/vi/vidSHORT001/oar2_360.jpg", "width": 360, "height": 640},
+                        {"url": "https://i.ytimg.com/vi/vidSHORT001/oar2_1080.jpg", "width": 1080, "height": 1920}
+                    ]}
+                }}
+            ]
+        });
+        let cards = parse_cards(&resp, 10);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(
+            cards[0].thumbnail_url,
+            "https://i.ytimg.com/vi/vidSHORT001/oar2_1080.jpg"
+        );
+        assert_eq!(
+            pick_shorts_thumbnail(None, "vidSHORT001"),
+            "https://i.ytimg.com/vi/vidSHORT001/oardefault.jpg"
+        );
     }
 }

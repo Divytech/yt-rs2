@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use crate::error::AppError;
 
 use super::browse_parse::{
-    parse_cards, parse_lockup, parse_playlist_cards, parse_video_renderer, pick_thumbnail, text_of,
+    parse_cards, parse_lockup, parse_playlist_cards, parse_video_renderer, pick_shorts_thumbnail,
+    text_of,
 };
 use super::links::{is_playlist_id, sanitize_external_https_url, sanitize_image_url};
 use super::{
@@ -438,7 +439,10 @@ fn collect_search_entries(value: &Value, out: &mut Vec<SearchEntry>, seen: &mut 
                         channel_avatar: String::new(),
                         meta: text_of(&short["overlayMetadata"]["secondaryText"]),
                         duration: String::new(),
-                        thumbnail_url: pick_thumbnail(short["thumbnail"]["sources"].as_array(), id),
+                        thumbnail_url: pick_shorts_thumbnail(
+                            short["thumbnail"]["sources"].as_array(),
+                            id,
+                        ),
                         is_short: true,
                         is_live: false,
                         is_upcoming: false,

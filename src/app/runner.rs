@@ -934,13 +934,26 @@ impl YtApp {
                         );
                     }
                     Route::Shorts(video_id) => {
+                        let retained_size = tex_id
+                            .is_some()
+                            .then(|| self.mpv.as_ref().map(|m| m.retained_video_size()))
+                            .flatten()
+                            .filter(|&(w, h)| w > 0 && h > 0);
                         let mut shorts_props = ShortsPageProps {
                             active_video_id: video_id,
                             tex_id,
+                            retained_size,
                             watch: self.watch.as_ref(),
                             loading_watch: self.loading_watch,
                             status: &self.status,
                             phase: self.playback.phase,
+                            quality: self.effective_quality,
+                            variants: &self.cached_variants,
+                            has_hls: self
+                                .watch
+                                .as_ref()
+                                .is_some_and(|w| w.streams.hls_manifest_url.is_some()),
+                            maximized: self.global_cfg.window.maximized,
                             video_size_px: &mut self.video_size_px,
                             library_flags: &self.lib.current_flags,
                             playlists: &self.lib.collections,

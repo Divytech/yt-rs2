@@ -1161,4 +1161,37 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 
 **VERDICT: PASS** (automated Windows CI green with 358/358 tests and release artifact; manual Windows verification PENDING).
 
+### FP4.5D.9 follow-up — Selective Shorts Player fixes & Quality selector (2026-12-25)
+- **Base HEAD:** `2711bb8` (uncommitted local edits; awaiting user approval before commit/push).
+- **Changed files (2):** `src/ui/shorts.rs`, `src/app/runner.rs` (+ `PROGRESS.md`/`HANDOFF.md`). Zero changes to `Cargo.toml`/`Cargo.lock`, playback backend, `streams/`, `mpv/`, or unrelated UI.
+- **Fixes delivered:**
+  1. Removed `paint_bottom_scrim` dark translucent overlay from live and outgoing Short cards (subtle 1 px drop shadow only when metadata overlaps in non-maximized mode).
+  2. Subscribe button unsubscribed pill is now white (`Color32::WHITE`) with dark `#0F0F0F` text across both layouts.
+  3. Maximized window (`self.global_cfg.window.maximized`) moves channel avatar/name, Subscribe button, title, views, description, and timestamp to a dedicated left column beside the `9:16` video; non-maximized keeps metadata overlapped on the video.
+  4. Added `cover_uv` / `paint_cover_thumb` so `16:9`/`4:3` loading, error, and outgoing thumbnails center-crop cleanly into `9:16` without squeezing.
+  5. Added `retained_size` prop + `fit_shorts_size` so `0×0` dimensions during buffering/reload keep `retained_size` or portrait `(9, 16)` instead of snapping to `16:9` with top/bottom black bars. Note: shared `ytchunk://`/`libmpv` buffering policy was not altered; lower quality can now be picked in Shorts directly if high-bitrate `1080×1920` buffers slowly.
+  6. Fixed mouse wheel (`MouseWheelUnit::Line` / `Page` scaled to `SHORTS_WHEEL_THRESHOLD`), added vertical drag/swipe navigation on `player_rect` (without triggering pause), and preserved `ArrowUp`/`ArrowDown` shortcuts.
+  7. Added top-right circular **Quality** button + `More -> Quality` entry + scrollable `ShortsPop::Quality` menu reusing `QualityMode`, `cached_variants`, `has_hls`, and `UiAction::SelectQuality`.
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`3.70s`); `cargo test --locked` **`364 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.22s`, +6 new Shorts tests); `cargo build --release --locked` passed (`3m 29s`); `--version` smoke `EXIT=0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)`).
+- **Staged EXE:** [dist/windows-shorts-fixes/yt-rs.exe](dist/windows-shorts-fixes/yt-rs.exe) (`18,437,632` B, `25-12-2026 18:33:48`, SHA-256 `464B430E27EE0B9DD9D1C3DE189A3F54B4D3A70712EFA4EBEF49BCB96FCF7A31`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Manual test checklist (PENDING):**
+  - Open a Short **maximized**: verify metadata (avatar/name, white Subscribe pill, title, views, expandable description) sits cleanly on the **left** outside the video, with zero black bottom scrim on the video.
+  - Restore/un-maximize the window: verify metadata **overlaps** the bottom of the video without a dark translucent black box and text remains readable over bright scenes.
+  - Check loading thumbnail & mid-buffering resize: verify thumbnail fills `9:16` without horizontal squeezing and playback never flashes/switches to `16:9` with top/bottom black bars mid-buffering.
+  - Navigate via **mouse wheel** (1 notch = 1 Short), **vertical drag/swipe** (up = next, down = prev, no pause toggle on swipe), and **Up/Down arrow keys**.
+  - Open the **Quality** button (top-right next to More, and inside `More -> Quality`): switch between `Auto`, `Data Saver`, and listed resolutions and verify playback switches cleanly.
+
+- **User manual verification (2026-12-25):** **PASS** (verified on [dist/windows-shorts-fixes-thumb/yt-rs.exe](dist/windows-shorts-fixes-thumb/yt-rs.exe), SHA-256 `AD0788CBCE4348700E10CDF3BB222CCF8F541230D229754DC99D5D7A917A28DC`). Mid-priority follow-up logged in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) (`I` / Back opens Shorts in mini-player).
+
+**VERDICT: PASS** (automated gates, `364/364` tests, release build, `--version` smoke, staged release EXE, and user manual verification passed).
+
+### FP4.5D.9 follow-up 2 — Original-quality Shorts thumbnails (2026-12-25)
+- **Root causes fixed:** `pick_thumbnail` picked `width ≈ 360` for `shortsLockupViewModel` cards; `quantize_thumb_px` clamped every thumbnail to `(640, 360)` (crushing portrait posters to `202×360`); and `hqdefault`/`mqdefault`/cached small grid textures weren't upgraded to original-resolution `oardefault.jpg`/`maxresdefault.jpg` posters.
+- **Changed files (4):** `src/api/browse_parse.rs`, `src/api/discovery.rs`, `src/thumbs.rs`, `src/ui/shorts.rs` (+ `PROGRESS.md`/`HANDOFF.md`). Landscape grid quantization unchanged.
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`6.20s`); `cargo test --locked` **`366 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.23s`); `cargo build --release --locked` passed (`4m 46s`); `--version` smoke `EXIT=0`.
+- **Staged EXE:** [dist/windows-shorts-fixes-thumb/yt-rs.exe](dist/windows-shorts-fixes-thumb/yt-rs.exe) (`18,471,424` B, `25-12-2026 18:46:18`, SHA-256 `AD0788CBCE4348700E10CDF3BB222CCF8F541230D229754DC99D5D7A917A28DC`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **User manual verification (2026-12-25):** **PASS** — user tested [dist/windows-shorts-fixes-thumb/yt-rs.exe](dist/windows-shorts-fixes-thumb/yt-rs.exe) (SHA-256 `AD0788CBCE4348700E10CDF3BB222CCF8F541230D229754DC99D5D7A917A28DC`) and approved pushing. Mid-priority bug added to [KNOWN_ISSUES.md](KNOWN_ISSUES.md): pressing `I` or Back on a Short plays it in the mini-player.
+
+**VERDICT: PASS** (automated gates, `366/366` tests, release build, `--version` smoke, staged release EXE, and user manual verification passed).
+
 

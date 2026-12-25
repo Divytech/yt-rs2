@@ -21,6 +21,7 @@ const MAX_INFLIGHT: usize = 8;
 const MAX_THUMB_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DECODE_ALLOC_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_THUMB_DIM: u32 = 4096;
+const HQ_THUMB_MAX_DIM: u32 = 1920;
 const FAILED_COOLDOWN: Duration = Duration::from_secs(30);
 
 struct ReadyThumb {
@@ -37,14 +38,26 @@ enum ThumbEntry {
 
 struct DecodedThumb {
     gen_id: u64,
-    url: String,
+    key: String,
     image: Option<ColorImage>,
 }
 
 pub fn quantize_thumb_px(logical_w: f32, logical_h: f32, ppp: f32) -> (u32, u32) {
     let w = (logical_w.max(1.0) * ppp.clamp(1.0, 2.5)).round() as u32;
     let h = (logical_h.max(1.0) * ppp.clamp(1.0, 2.5)).round() as u32;
-    if w <= 320 && h <= 180 {
+    if h > w {
+        // Portrait surfaces (Shorts player): preserve vertical detail instead of
+        // clamping to the 360 px landscape thumbnail ceiling.
+        if w <= 360 && h <= 640 {
+            (360, 640)
+        } else if w <= 540 && h <= 960 {
+            (540, 960)
+        } else if w <= 720 && h <= 1280 {
+            (720, 1280)
+        } else {
+            (1080, 1920)
+        }
+    } else if w <= 320 && h <= 180 {
         (320, 180)
     } else if w <= 480 && h <= 270 {
         (480, 270)
@@ -148,11 +161,11 @@ impl ThumbCache {
             if msg.gen_id != self.gen_id {
                 continue;
             }
-            self.inflight_tasks.remove(&msg.url);
+            self.inflight_tasks.remove(&msg.key);
             let entry = match msg.image {
                 Some(img) => {
                     let bytes = img.size[0] * img.size[1] * 4;
-                    let tex = ctx.load_texture(&msg.url, img, TextureOptions::LINEAR);
+                    let tex = ctx.load_texture(&msg.key, img, TextureOptions::LINEAR);
                     self.total_bytes = self.total_bytes.saturating_add(bytes);
                     ThumbEntry::Ready(ReadyThumb {
                         tex,
@@ -162,7 +175,7 @@ impl ThumbCache {
                 }
                 None => ThumbEntry::Failed(Instant::now()),
             };
-            if let Some(ThumbEntry::Ready(prev)) = self.entries.insert(msg.url, entry) {
+            if let Some(ThumbEntry::Ready(prev)) = self.entries.insert(msg.key, entry) {
                 self.total_bytes = self.total_bytes.saturating_sub(prev.bytes);
             }
         }
@@ -220,12 +233,80 @@ impl ThumbCache {
                         download_thumb(&rt, &http, disk.as_ref(), &url_req, max_w, max_h).await;
                     let _ = tx.send(DecodedThumb {
                         gen_id,
-                        url: url_req,
+                        key: url_req,
                         image,
                     });
                     ctx.request_repaint();
                 });
                 self.inflight_tasks.insert(key, jh.abort_handle());
+                None
+            }
+        }
+    }
+
+    /// Fetch the first reachable HTTPS candidate at original quality (capped at `1920 px`
+    /// longest side) under an `hq:` cache key so small grid thumbnails never cap the Shorts
+    /// player poster, while reusing raw disk-cached bytes without extra network fetches.
+    pub fn texture_hq(
+        &mut self,
+        ui: &mut Ui,
+        urls: &[String],
+    ) -> Option<(egui::TextureId, egui::Vec2)> {
+        let valid: Vec<String> = urls
+            .iter()
+            .filter(|u| u.starts_with("https://"))
+            .cloned()
+            .collect();
+        let primary = valid.first()?;
+        let cache_key = format!("hq:{primary}");
+        let expired_failure = matches!(
+            self.entries.get(&cache_key),
+            Some(ThumbEntry::Failed(at)) if at.elapsed() >= FAILED_COOLDOWN
+        );
+        if expired_failure {
+            self.entries.remove(&cache_key);
+        }
+
+        match self.entries.get_mut(&cache_key) {
+            Some(ThumbEntry::Ready(ready)) => {
+                self.mem_hits.fetch_add(1, Ordering::Relaxed);
+                ready.last_used = self.tick;
+                Some((ready.tex.id(), ready.tex.size_vec2()))
+            }
+            Some(ThumbEntry::Loading | ThumbEntry::Failed(_)) => None,
+            None => {
+                self.mem_misses.fetch_add(1, Ordering::Relaxed);
+                self.entries.insert(cache_key.clone(), ThumbEntry::Loading);
+                let tx = self.tx.clone();
+                let http = self.http.clone();
+                let rt = self.rt.clone();
+                let sem = Arc::clone(&self.sem);
+                let disk = self.disk.clone().filter(|disk| !disk.is_private());
+                let key_task = cache_key.clone();
+                let gen_id = self.gen_id;
+                let ctx = ui.ctx().clone();
+                let jh = self.rt.spawn(async move {
+                    let _permit = match sem.acquire_owned().await {
+                        Ok(p) => p,
+                        Err(_) => return,
+                    };
+                    let image = download_thumb_candidates(
+                        &rt,
+                        &http,
+                        disk.as_ref(),
+                        &valid,
+                        HQ_THUMB_MAX_DIM,
+                        HQ_THUMB_MAX_DIM,
+                    )
+                    .await;
+                    let _ = tx.send(DecodedThumb {
+                        gen_id,
+                        key: key_task,
+                        image,
+                    });
+                    ctx.request_repaint();
+                });
+                self.inflight_tasks.insert(cache_key, jh.abort_handle());
                 None
             }
         }
@@ -271,6 +352,22 @@ fn decode_and_scale_thumb(bytes: &[u8], max_w: u32, max_h: u32) -> Option<ColorI
         [w as usize, h as usize],
         &rgba,
     ))
+}
+
+async fn download_thumb_candidates(
+    rt: &Handle,
+    http: &Client,
+    disk: Option<&DiskThumbBacking>,
+    urls: &[String],
+    max_w: u32,
+    max_h: u32,
+) -> Option<ColorImage> {
+    for url in urls {
+        if let Some(img) = download_thumb(rt, http, disk, url, max_w, max_h).await {
+            return Some(img);
+        }
+    }
+    None
 }
 
 async fn download_thumb(
@@ -371,10 +468,18 @@ mod tests {
     fn quantizes_and_resizes_oversized_thumbnail_cleanly() {
         assert_eq!(quantize_thumb_px(148.0, 83.0, 1.0), (320, 180));
         assert_eq!(quantize_thumb_px(280.0, 158.0, 1.5), (480, 270));
+        // Portrait rects keep vertical detail instead of clamping to 360 px high.
+        assert_eq!(quantize_thumb_px(360.0, 640.0, 1.0), (360, 640));
+        assert_eq!(quantize_thumb_px(450.0, 800.0, 1.2), (540, 960));
+        assert_eq!(quantize_thumb_px(540.0, 960.0, 1.25), (720, 1280));
         let large = encode_test_png(1280, 720);
         let scaled = decode_and_scale_thumb(&large, 320, 180).expect("scaled thumb");
         assert!(scaled.size[0] <= 320 && scaled.size[1] <= 180);
         assert!(scaled.size[0] > 0 && scaled.size[1] > 0);
+        // HQ decode preserves original 1280x720 and 720x1280 dimensions untouched.
+        let hq =
+            decode_and_scale_thumb(&large, HQ_THUMB_MAX_DIM, HQ_THUMB_MAX_DIM).expect("hq thumb");
+        assert_eq!(hq.size, [1280, 720]);
     }
 
     #[test]
