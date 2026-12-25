@@ -242,6 +242,10 @@ fn main() -> eframe::Result {
         } else {
             "yt-rs"
         });
+    #[cfg(windows)]
+    {
+        vp = vp.with_decorations(false);
+    }
     if let Some(icon) = app_icon() {
         vp = vp.with_icon(icon);
     }

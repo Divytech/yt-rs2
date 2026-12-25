@@ -233,14 +233,106 @@ impl TaskbarProgressTracker {
     }
 }
 
+/// Logical hit-test regions synced from the unified main-window header (`(0, 0)` client origin).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MainChromeHitMap {
+    pub fullscreen: bool,
+    pub active: bool,
+    pub drag_rects: [Option<[f32; 4]>; 4],
+    pub max_btn_rect: Option<[f32; 4]>,
+    pub header_height: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromeHit {
+    Client,
+    Caption,
+    MaxButton,
+}
+
+fn rect_contains(rect: [f32; 4], x: f32, y: f32) -> bool {
+    x >= rect[0] && x <= rect[2] && y >= rect[1] && y <= rect[3]
+}
+
+/// Resolves whether a logical client-space point inside the unified header hits
+/// the maximize button (for Windows 11 Snap Layouts), a draggable region, or client UI.
+pub fn resolve_header_hit(lx: f32, ly: f32, map: &MainChromeHitMap) -> ChromeHit {
+    if !map.active || map.fullscreen || ly < 0.0 || ly > map.header_height {
+        return ChromeHit::Client;
+    }
+    if map.max_btn_rect.is_some_and(|r| rect_contains(r, lx, ly)) {
+        return ChromeHit::MaxButton;
+    }
+    if map
+        .drag_rects
+        .iter()
+        .flatten()
+        .any(|&r| rect_contains(r, lx, ly))
+    {
+        return ChromeHit::Caption;
+    }
+    ChromeHit::Client
+}
+
+/// Resolves Windows resize-border `HT*` hit-test codes for all 8 edges and corners.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn resolve_border_hit(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    border_px: i32,
+    corner_px: i32,
+) -> Option<isize> {
+    if w <= 0 || h <= 0 || x < 0 || y < 0 || x >= w || y >= h {
+        return None;
+    }
+    let left_edge = x < border_px;
+    let right_edge = x >= w - border_px;
+    let top_edge = y < border_px;
+    let bottom_edge = y >= h - border_px;
+    let left_corner = x < corner_px;
+    let right_corner = x >= w - corner_px;
+    let top_corner = y < corner_px;
+    let bottom_corner = y >= h - corner_px;
+
+    if (top_edge && left_corner) || (left_edge && top_corner) {
+        Some(13) // HTTOPLEFT
+    } else if (top_edge && right_corner) || (right_edge && top_corner) {
+        Some(14) // HTTOPRIGHT
+    } else if (bottom_edge && left_corner) || (left_edge && bottom_corner) {
+        Some(16) // HTBOTTOMLEFT
+    } else if (bottom_edge && right_corner) || (right_edge && bottom_corner) {
+        Some(17) // HTBOTTOMRIGHT
+    } else if left_edge {
+        Some(10) // HTLEFT
+    } else if right_edge {
+        Some(11) // HTRIGHT
+    } else if top_edge {
+        Some(12) // HTTOP
+    } else if bottom_edge {
+        Some(15) // HTBOTTOM
+    } else {
+        None
+    }
+}
+
 #[cfg(windows)]
 pub use imp::{
-    WinShellHandle, WinTaskbarProgress, init_app_identity, open_url_in_browser,
-    read_clipboard_text, write_clipboard_text,
+    WinShellHandle, WinTaskbarProgress, init_app_identity, max_btn_nc_hovered, open_url_in_browser,
+    read_clipboard_text, sync_main_window_chrome, write_clipboard_text,
 };
 
 #[cfg(not(windows))]
 pub fn init_app_identity() {}
+
+#[cfg(not(windows))]
+pub fn sync_main_window_chrome(_map: MainChromeHitMap) {}
+
+#[cfg(not(windows))]
+pub fn max_btn_nc_hovered() -> bool {
+    false
+}
 
 #[cfg(not(windows))]
 pub struct WinShellHandle;
@@ -300,7 +392,7 @@ mod imp {
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
-    use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Arc, Mutex};
     use std::thread::{self, JoinHandle};
@@ -308,9 +400,10 @@ mod imp {
     use libloading::Library;
 
     use super::{
-        NotificationBackend, ShellCommand, TaskbarProgressTracker, TaskbarState, TaskbarSyncPlan,
-        ToastHealth, compute_taskbar_state, is_main_app_window_title, pick_notification_backend,
-        toast_notification_xml,
+        ChromeHit, MainChromeHitMap, NotificationBackend, ShellCommand, TaskbarProgressTracker,
+        TaskbarState, TaskbarSyncPlan, ToastHealth, compute_taskbar_state,
+        is_main_app_window_title, pick_notification_backend, resolve_border_hit,
+        resolve_header_hit, toast_notification_xml,
     };
     use crate::platform::events::{GlobalHotkeySpec, MediaSnapshot, PlatformEvent};
     use crate::platform::to_wide;
@@ -325,8 +418,17 @@ mod imp {
     type HRESULT = i32;
 
     const WM_DESTROY: u32 = 0x0002;
+    const WM_SIZE: u32 = 0x0005;
+    const WM_GETMINMAXINFO: u32 = 0x0024;
     const WM_DISPLAYCHANGE: u32 = 0x007E;
     const WM_NCDESTROY: u32 = 0x0082;
+    const WM_NCCALCSIZE: u32 = 0x0083;
+    const WM_NCHITTEST: u32 = 0x0084;
+    const WM_NCMOUSEMOVE: u32 = 0x00A0;
+    const WM_NCLBUTTONDOWN: u32 = 0x00A1;
+    const WM_NCLBUTTONUP: u32 = 0x00A2;
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_NCMOUSELEAVE: u32 = 0x02A2;
     const WM_COMMAND: u32 = 0x0111;
     const WM_POWERBROADCAST: u32 = 0x0218;
     const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
@@ -340,6 +442,27 @@ mod imp {
     const WM_LBUTTONDBLCLK: u32 = 0x0203;
     const WM_RBUTTONUP: u32 = 0x0205;
     const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
+
+    const HTCAPTION: isize = 2;
+    const HTMAXBUTTON: isize = 9;
+    const GWL_STYLE: i32 = -16;
+    const WS_SYSMENU: isize = 0x0008_0000;
+    const WS_THICKFRAME: isize = 0x0004_0000;
+    const WS_MINIMIZEBOX: isize = 0x0002_0000;
+    const WS_MAXIMIZEBOX: isize = 0x0001_0000;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+    const SW_MAXIMIZE: i32 = 3;
+    const SW_RESTORE: i32 = 9;
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_DONOTROUND: u32 = 1;
+    const DWMWCP_ROUND: u32 = 2;
+    const TME_LEAVE: u32 = 0x0000_0002;
+    const TME_NONCLIENT: u32 = 0x0000_0010;
 
     const PBT_APMSUSPEND: usize = 0x0004;
     const PBT_APMRESUMESUSPEND: usize = 0x0007;
@@ -564,6 +687,46 @@ mod imp {
     }
 
     #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct WinRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: WinRect,
+        rc_work: WinRect,
+        flags: u32,
+    }
+
+    #[repr(C)]
+    struct MinMaxInfo {
+        pt_reserved: Point,
+        pt_max_size: Point,
+        pt_max_position: Point,
+        pt_min_track_size: Point,
+        pt_max_track_size: Point,
+    }
+
+    #[repr(C)]
+    struct NcCalcSizeParams {
+        rgrc: [WinRect; 3],
+        lppos: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct TrackMouseEventInfo {
+        cb_size: u32,
+        dw_flags: u32,
+        hwnd_track: HWND,
+        dw_hover_time: u32,
+    }
+
+    #[repr(C)]
     struct Msg {
         hwnd: HWND,
         message: u32,
@@ -680,6 +843,23 @@ mod imp {
         ) -> i32;
         fn IsWindowVisible(hwnd: HWND) -> i32;
         fn IsWindow(hwnd: HWND) -> i32;
+        fn IsZoomed(hwnd: HWND) -> i32;
+        fn ShowWindow(hwnd: HWND, cmd_show: i32) -> i32;
+        fn SetWindowPos(
+            hwnd: HWND,
+            insert_after: HWND,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+        fn GetClientRect(hwnd: HWND, rect: *mut WinRect) -> i32;
+        fn ScreenToClient(hwnd: HWND, pt: *mut Point) -> i32;
+        fn GetDpiForWindow(hwnd: HWND) -> u32;
+        fn MonitorFromWindow(hwnd: HWND, flags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(hmon: *mut c_void, info: *mut MonitorInfo) -> i32;
+        fn TrackMouseEvent(event_track: *mut TrackMouseEventInfo) -> i32;
         fn GetParent(hwnd: HWND) -> HWND;
         fn GetWindow(hwnd: HWND, cmd: u32) -> HWND;
         fn GetWindowTextW(hwnd: HWND, buf: *mut u16, max_count: i32) -> i32;
@@ -688,6 +868,16 @@ mod imp {
         fn CloseClipboard() -> i32;
         fn GetClipboardData(format: u32) -> HGLOBAL;
         fn SetClipboardData(format: u32, h: HGLOBAL) -> HGLOBAL;
+    }
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: HWND,
+            attribute: u32,
+            value: *const c_void,
+            size: u32,
+        ) -> HRESULT;
     }
 
     #[link(name = "shell32")]
@@ -1022,6 +1212,147 @@ mod imp {
     static HOOKED_HWND: AtomicIsize = AtomicIsize::new(0);
     static PREV_WND_PROC: AtomicIsize = AtomicIsize::new(0);
     static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+    static CHROME_STATE: Mutex<MainChromeHitMap> = Mutex::new(MainChromeHitMap {
+        fullscreen: false,
+        active: false,
+        drag_rects: [None; 4],
+        max_btn_rect: None,
+        header_height: 0.0,
+    });
+    static CHROME_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+    static CHROME_STYLED_HWND: AtomicIsize = AtomicIsize::new(0);
+    static CHROME_LAST_CORNER_PREF: AtomicU32 = AtomicU32::new(0);
+    static MAX_BTN_NC_HOVER: AtomicBool = AtomicBool::new(false);
+
+    fn monitor_info_for_hwnd(hwnd: HWND) -> Option<MonitorInfo> {
+        // SAFETY: `hwnd` is a valid main window handle; `info.cb_size` is initialized.
+        unsafe {
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if hmon.is_null() {
+                return None;
+            }
+            let mut info = MonitorInfo {
+                cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+                rc_monitor: WinRect::default(),
+                rc_work: WinRect::default(),
+                flags: 0,
+            };
+            (GetMonitorInfoW(hmon, &raw mut info) != 0).then_some(info)
+        }
+    }
+
+    fn dpi_scale_for_hwnd(hwnd: HWND) -> f32 {
+        // SAFETY: `GetDpiForWindow` returns 0 only for invalid windows; fallback to 96 DPI.
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        if dpi == 0 {
+            1.0
+        } else {
+            (dpi as f32 / 96.0).max(0.5)
+        }
+    }
+
+    fn update_window_corner_pref(hwnd: HWND, square: bool) {
+        if hwnd.is_null() {
+            return;
+        }
+        let pref = if square {
+            DWMWCP_DONOTROUND
+        } else {
+            DWMWCP_ROUND
+        };
+        if CHROME_LAST_CORNER_PREF.swap(pref, Ordering::AcqRel) == pref {
+            return;
+        }
+        // SAFETY: `pref` is valid for 4 bytes during `DwmSetWindowAttribute`.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const pref).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+
+    fn ensure_main_wndproc_hooked(hwnd: HWND) {
+        if PREV_WND_PROC.load(Ordering::Acquire) == 0 {
+            // SAFETY: `hwnd` belongs to `GetCurrentThreadId()` and we preserve `GWLP_USERDATA`.
+            let prev = unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, taskbar_wnd_proc as *const () as isize)
+            };
+            if prev != 0 {
+                PREV_WND_PROC.store(prev, Ordering::Release);
+                HOOKED_HWND.store(hwnd as isize, Ordering::Release);
+            }
+        }
+    }
+
+    fn apply_frameless_main_styles(hwnd: HWND) {
+        if hwnd.is_null() || CHROME_STYLED_HWND.load(Ordering::Acquire) == hwnd as isize {
+            return;
+        }
+        if CHROME_FULLSCREEN.load(Ordering::Acquire) {
+            return;
+        }
+        ensure_main_wndproc_hooked(hwnd);
+        // SAFETY: Restores standard resize/snap/min/max/sysmenu style bits on the main
+        // frameless window without `WS_CAPTION` (WM_NCCALCSIZE suppresses the frame).
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let want = style | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
+            if want != style {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, want);
+            }
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            CHROME_STYLED_HWND.store(hwnd as isize, Ordering::Release);
+            let square = IsZoomed(hwnd) != 0 || CHROME_FULLSCREEN.load(Ordering::Acquire);
+            update_window_corner_pref(hwnd, square);
+        }
+    }
+
+    pub fn sync_main_window_chrome(map: MainChromeHitMap) {
+        let prev_fs = CHROME_FULLSCREEN.swap(map.fullscreen, Ordering::AcqRel);
+        if let Ok(mut guard) = CHROME_STATE.try_lock() {
+            *guard = map;
+        }
+        let mut hwnd = CHROME_STYLED_HWND.load(Ordering::Acquire) as HWND;
+        if hwnd.is_null() || unsafe { IsWindow(hwnd) == 0 } {
+            hwnd = find_ui_thread_main_hwnd().unwrap_or(null_mut());
+            if !hwnd.is_null() && !map.fullscreen {
+                apply_frameless_main_styles(hwnd);
+            }
+        }
+        if !hwnd.is_null() {
+            let square = map.fullscreen || unsafe { IsZoomed(hwnd) != 0 };
+            update_window_corner_pref(hwnd, square);
+            if prev_fs && !map.fullscreen {
+                // SAFETY: Re-applies frame geometry after exiting native fullscreen.
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        null_mut(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn max_btn_nc_hovered() -> bool {
+        MAX_BTN_NC_HOVER.load(Ordering::Acquire)
+    }
 
     struct UiTaskbarState {
         hwnd: HWND,
@@ -1149,8 +1480,133 @@ mod imp {
                         }
                     });
                 }));
+            } else if msg == WM_NCCALCSIZE
+                && w_param != 0
+                && !CHROME_FULLSCREEN.load(Ordering::Acquire)
+            {
+                let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // SAFETY: Win32 guarantees `l_param` points to `NCCALCSIZE_PARAMS` when `w_param != 0`.
+                    let params = unsafe { &mut *(l_param as *mut NcCalcSizeParams) };
+                    if unsafe { IsZoomed(hwnd) != 0 }
+                        && let Some(mi) = monitor_info_for_hwnd(hwnd)
+                    {
+                        params.rgrc[0] = mi.rc_work;
+                    }
+                    0isize
+                }));
+                if let Ok(rc) = handled {
+                    return rc;
+                }
+            } else if msg == WM_GETMINMAXINFO
+                && l_param != 0
+                && !CHROME_FULLSCREEN.load(Ordering::Acquire)
+            {
+                let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // SAFETY: Win32 guarantees `l_param` points to `MINMAXINFO` for `WM_GETMINMAXINFO`.
+                    let info = unsafe { &mut *(l_param as *mut MinMaxInfo) };
+                    if let Some(mi) = monitor_info_for_hwnd(hwnd) {
+                        info.pt_max_position = Point {
+                            x: mi.rc_work.left - mi.rc_monitor.left,
+                            y: mi.rc_work.top - mi.rc_monitor.top,
+                        };
+                        info.pt_max_size = Point {
+                            x: mi.rc_work.right - mi.rc_work.left,
+                            y: mi.rc_work.bottom - mi.rc_work.top,
+                        };
+                    }
+                    let scale = dpi_scale_for_hwnd(hwnd);
+                    info.pt_min_track_size = Point {
+                        x: (480.0 * scale).round() as i32,
+                        y: (360.0 * scale).round() as i32,
+                    };
+                    0isize
+                }));
+                if let Ok(rc) = handled {
+                    return rc;
+                }
+            } else if msg == WM_NCHITTEST && !CHROME_FULLSCREEN.load(Ordering::Acquire) {
+                let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let sx = (l_param as i16) as i32;
+                    let sy = ((l_param >> 16) as i16) as i32;
+                    let mut pt = Point { x: sx, y: sy };
+                    let mut rc = WinRect::default();
+                    // SAFETY: `hwnd` is valid; `pt` and `rc` are initialized stack structs.
+                    unsafe {
+                        if ScreenToClient(hwnd, &raw mut pt) == 0
+                            || GetClientRect(hwnd, &raw mut rc) == 0
+                        {
+                            return None;
+                        }
+                    }
+                    let cw = rc.right - rc.left;
+                    let ch = rc.bottom - rc.top;
+                    let scale = dpi_scale_for_hwnd(hwnd);
+                    if unsafe { IsZoomed(hwnd) == 0 } {
+                        let border_px = (6.0 * scale).round().max(5.0) as i32;
+                        let corner_px = (12.0 * scale).round().max(10.0) as i32;
+                        if let Some(ht) =
+                            resolve_border_hit(pt.x, pt.y, cw, ch, border_px, corner_px)
+                        {
+                            return Some(ht);
+                        }
+                    }
+                    if let Ok(guard) = CHROME_STATE.try_lock() {
+                        let lx = pt.x as f32 / scale;
+                        let ly = pt.y as f32 / scale;
+                        match resolve_header_hit(lx, ly, &guard) {
+                            ChromeHit::MaxButton => return Some(HTMAXBUTTON),
+                            ChromeHit::Caption => return Some(HTCAPTION),
+                            ChromeHit::Client => {}
+                        }
+                    }
+                    None
+                }));
+                if let Ok(Some(ht)) = hit {
+                    return ht;
+                }
+            } else if msg == WM_NCMOUSEMOVE {
+                if w_param == HTMAXBUTTON as usize {
+                    MAX_BTN_NC_HOVER.store(true, Ordering::Release);
+                    let mut tme = TrackMouseEventInfo {
+                        cb_size: std::mem::size_of::<TrackMouseEventInfo>() as u32,
+                        dw_flags: TME_LEAVE | TME_NONCLIENT,
+                        hwnd_track: hwnd,
+                        dw_hover_time: 0,
+                    };
+                    // SAFETY: Stack `TrackMouseEventInfo` with initialized `cb_size`.
+                    unsafe {
+                        TrackMouseEvent(&raw mut tme);
+                    }
+                } else {
+                    MAX_BTN_NC_HOVER.store(false, Ordering::Release);
+                }
+            } else if msg == WM_NCMOUSELEAVE || msg == WM_MOUSEMOVE {
+                MAX_BTN_NC_HOVER.store(false, Ordering::Release);
+            } else if msg == WM_NCLBUTTONDOWN && w_param == HTMAXBUTTON as usize {
+                // Suppress Windows drawing the classic non-client caption button; Windows 11
+                // Snap Layouts hover popup still works because `WM_NCHITTEST` returned `HTMAXBUTTON`.
+                return 0;
+            } else if msg == WM_NCLBUTTONUP && w_param == HTMAXBUTTON as usize {
+                MAX_BTN_NC_HOVER.store(false, Ordering::Release);
+                // SAFETY: Valid main window handle on its owning UI thread.
+                unsafe {
+                    let cmd = if IsZoomed(hwnd) != 0 {
+                        SW_RESTORE
+                    } else {
+                        SW_MAXIMIZE
+                    };
+                    ShowWindow(hwnd, cmd);
+                }
+                return 0;
+            } else if msg == WM_SIZE {
+                let square =
+                    CHROME_FULLSCREEN.load(Ordering::Acquire) || unsafe { IsZoomed(hwnd) != 0 };
+                update_window_corner_pref(hwnd, square);
             } else if msg == WM_NCDESTROY {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    CHROME_STYLED_HWND.store(0, Ordering::Release);
+                    CHROME_LAST_CORNER_PREF.store(0, Ordering::Release);
+                    MAX_BTN_NC_HOVER.store(false, Ordering::Release);
                     unhook_taskbar_wndproc(hwnd);
                     UI_TASKBAR.with(|cell| {
                         if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -1287,17 +1743,9 @@ mod imp {
             let mut tracker = TaskbarProgressTracker::new(visible_now);
             tracker.set_desired(desired);
 
-            // Install WndProc hook on the UI thread owning `hwnd`.
-            if PREV_WND_PROC.load(Ordering::Acquire) == 0 {
-                // SAFETY: `hwnd` belongs to `GetCurrentThreadId()` and we preserve `GWLP_USERDATA`.
-                let prev = unsafe {
-                    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, taskbar_wnd_proc as *const () as isize)
-                };
-                if prev != 0 {
-                    PREV_WND_PROC.store(prev, Ordering::Release);
-                    HOOKED_HWND.store(hwnd as isize, Ordering::Release);
-                }
-            }
+            // Install WndProc hook and frameless native styles on the UI thread owning `hwnd`.
+            ensure_main_wndproc_hooked(hwnd);
+            apply_frameless_main_styles(hwnd);
 
             UI_TASKBAR.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -3219,6 +3667,53 @@ mod tests {
         assert_eq!(
             pick_notification_backend(health.usable(), true),
             NotificationBackend::TrayBalloon
+        );
+    }
+
+    #[test]
+    fn resolve_border_hit_maps_all_eight_edges_and_corners() {
+        let (w, h, b, c) = (1000, 700, 6, 12);
+        assert_eq!(resolve_border_hit(1, 1, w, h, b, c), Some(13)); // HTTOPLEFT
+        assert_eq!(resolve_border_hit(998, 1, w, h, b, c), Some(14)); // HTTOPRIGHT
+        assert_eq!(resolve_border_hit(1, 698, w, h, b, c), Some(16)); // HTBOTTOMLEFT
+        assert_eq!(resolve_border_hit(998, 698, w, h, b, c), Some(17)); // HTBOTTOMRIGHT
+        assert_eq!(resolve_border_hit(500, 2, w, h, b, c), Some(12)); // HTTOP
+        assert_eq!(resolve_border_hit(500, 697, w, h, b, c), Some(15)); // HTBOTTOM
+        assert_eq!(resolve_border_hit(2, 350, w, h, b, c), Some(10)); // HTLEFT
+        assert_eq!(resolve_border_hit(997, 350, w, h, b, c), Some(11)); // HTRIGHT
+        assert_eq!(resolve_border_hit(500, 350, w, h, b, c), None);
+        assert_eq!(resolve_border_hit(-1, 5, w, h, b, c), None);
+        assert_eq!(resolve_border_hit(1000, 5, w, h, b, c), None);
+    }
+
+    #[test]
+    fn resolve_header_hit_handles_caption_max_button_fullscreen_and_inactive() {
+        let map = MainChromeHitMap {
+            fullscreen: false,
+            active: true,
+            drag_rects: [Some([100.0, 0.0, 220.0, 56.0]), None, None, None],
+            max_btn_rect: Some([1160.0, 3.0, 1189.0, 32.0]),
+            header_height: 56.0,
+        };
+        assert_eq!(resolve_header_hit(150.0, 28.0, &map), ChromeHit::Caption);
+        assert_eq!(resolve_header_hit(1175.0, 18.0, &map), ChromeHit::MaxButton);
+        assert_eq!(resolve_header_hit(400.0, 28.0, &map), ChromeHit::Client);
+        assert_eq!(resolve_header_hit(150.0, 60.0, &map), ChromeHit::Client);
+
+        let fs_map = MainChromeHitMap {
+            fullscreen: true,
+            ..map
+        };
+        assert_eq!(resolve_header_hit(150.0, 28.0, &fs_map), ChromeHit::Client);
+        assert_eq!(resolve_header_hit(1175.0, 18.0, &fs_map), ChromeHit::Client);
+
+        let inactive_map = MainChromeHitMap {
+            active: false,
+            ..map
+        };
+        assert_eq!(
+            resolve_header_hit(150.0, 28.0, &inactive_map),
+            ChromeHit::Client
         );
     }
 }

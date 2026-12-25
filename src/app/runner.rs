@@ -212,8 +212,23 @@ impl YtApp {
                     Route::Feed(_) | Route::Search(_) | Route::Remote(_, _)
                 ),
                 loading: self.loading_list,
+                maximized: self.global_cfg.window.maximized,
+                window_controls: cfg!(windows),
             };
             nav_bar(ui, &nav, &mut self.search_input, &mut acts);
+        }
+        #[cfg(windows)]
+        {
+            let mut hit_map = ctx
+                .data(|d| {
+                    d.get_temp::<crate::platform::win_shell::MainChromeHitMap>(
+                        crate::ui::last_header_chrome_map_id(),
+                    )
+                })
+                .unwrap_or_default();
+            hit_map.fullscreen = self.fullscreen;
+            hit_map.active = !self.fullscreen && hit_map.active;
+            crate::platform::win_shell::sync_main_window_chrome(hit_map);
         }
 
         // Measure actual browse content bounds on every non-fullscreen frame

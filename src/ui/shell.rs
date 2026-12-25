@@ -1,12 +1,495 @@
+use std::sync::OnceLock;
+
 use super::{LibrarySection, UiAction, design, icons::Icon};
 use crate::{
     backend::BrowseTab,
     storage::{ProfileSummary, SearchHistoryItem},
 };
+
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Key, Margin, Rect, Sense, Shadow, Stroke,
-    StrokeKind, Ui, pos2, vec2,
+    StrokeKind, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
+
+/// Target height (logical px) for the unified native window header (FP4.5D.10.1).
+pub const UNIFIED_HEADER_HEIGHT: f32 = 56.0;
+/// Hover transition for window caption controls (120 ms, within 110–140 ms spec).
+const CAPTION_HOVER_SECS: f32 = 0.12;
+/// Embedded repository application icon (`packaging/windows/yt-rs.ico`).
+const YT_RS_ICO: &[u8] = include_bytes!("../../packaging/windows/yt-rs.ico");
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HeaderMetrics {
+    pad_left: f32,
+    gap: f32,
+    left_gap: f32,
+    nav_gap: f32,
+    btn_w: f32,
+    btn_h: f32,
+    icon_size: f32,
+    brand_font: f32,
+    brand_pad_x: f32,
+    brand_mr: f32,
+    show_brand_text: bool,
+    drag_left_min: f32,
+    drag_left_max: f32,
+    drag_right_min: f32,
+    search_gap: f32,
+    search_min_w: f32,
+    search_max_w: f32,
+    search_h: f32,
+    search_act_w: f32,
+    search_act_r: f32,
+    clear_w: f32,
+    clear_h: f32,
+    pill_h: f32,
+    pill_r_bl: f32,
+    pill_pad_l: f32,
+    pill_pad_r: f32,
+    pill_gap: f32,
+    avatar_size: f32,
+    divider_h: f32,
+    cap_w: f32,
+    cap_h: f32,
+    cap_gap: f32,
+    cap_icon: f32,
+    show_private_text: bool,
+}
+
+impl HeaderMetrics {
+    fn for_width(width: f32, private_mode: bool) -> Self {
+        let mut m = Self {
+            pad_left: 12.0,
+            gap: 8.0,
+            left_gap: 5.0,
+            nav_gap: 4.0,
+            btn_w: 32.0,
+            btn_h: 34.0,
+            icon_size: 19.0,
+            brand_font: 16.0,
+            brand_pad_x: 4.0,
+            brand_mr: 5.0,
+            show_brand_text: true,
+            drag_left_min: 9.0,
+            drag_left_max: 70.0,
+            drag_right_min: 10.0,
+            search_gap: 5.0,
+            search_min_w: 110.0,
+            search_max_w: 690.0,
+            search_h: 36.0,
+            search_act_w: 36.0,
+            search_act_r: 9.0,
+            clear_w: 27.0,
+            clear_h: 31.0,
+            pill_h: 34.0,
+            pill_r_bl: 17.0,
+            pill_pad_l: 4.0,
+            pill_pad_r: 5.0,
+            pill_gap: 4.0,
+            avatar_size: 28.0,
+            divider_h: 18.0,
+            cap_w: 29.0,
+            cap_h: 29.0,
+            cap_gap: 1.0,
+            cap_icon: 13.0,
+            show_private_text: private_mode && width > design::RAIL_BREAKPOINT,
+        };
+        if width <= 940.0 {
+            m.pad_left = 8.0;
+            m.gap = 5.0;
+            m.left_gap = 3.0;
+            m.brand_mr = 2.0;
+            m.brand_pad_x = 2.0;
+            m.nav_gap = 1.0;
+            m.btn_w = 30.0;
+            m.search_gap = 4.0;
+            m.search_act_w = 34.0;
+            m.drag_left_max = 40.0;
+        }
+        if width <= 650.0 {
+            m.pad_left = 5.0;
+            m.gap = 3.0;
+            m.left_gap = 1.0;
+            m.nav_gap = 1.0;
+            m.btn_w = 27.0;
+            m.btn_h = 32.0;
+            m.brand_font = 14.0;
+            m.brand_mr = 0.0;
+            m.brand_pad_x = 2.0;
+            m.icon_size = 17.0;
+            m.search_gap = 3.0;
+            m.search_min_w = 98.0;
+            m.search_h = 32.0;
+            m.search_act_w = 29.0;
+            m.search_act_r = 7.0;
+            m.clear_w = 20.0;
+            m.clear_h = 24.0;
+            m.drag_left_min = 4.0;
+            m.drag_right_min = 5.0;
+            m.pill_h = 31.0;
+            m.pill_r_bl = 16.0;
+            m.pill_pad_l = 3.0;
+            m.pill_pad_r = 4.0;
+            m.pill_gap = 3.0;
+            m.avatar_size = 25.0;
+            m.divider_h = 15.0;
+            m.cap_w = 26.0;
+            m.cap_h = 26.0;
+            m.cap_gap = 0.0;
+            m.cap_icon = 12.0;
+        }
+        if width <= 480.0 {
+            m.show_brand_text = false;
+            m.brand_pad_x = 0.0;
+            m.btn_w = 25.0;
+            m.search_act_w = 27.0;
+            m.search_min_w = 94.0;
+            m.gap = 2.0;
+            m.drag_left_min = 3.0;
+            m.drag_right_min = 3.0;
+            m.pill_pad_r = 3.0;
+            m.pill_gap = 2.0;
+            m.cap_w = 24.0;
+            m.cap_h = 25.0;
+        }
+        m
+    }
+}
+
+/// Pure, testable geometry for the unified `56 px` native header and attached top-right pill.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UnifiedHeaderLayout {
+    pub header: Rect,
+    pub left_zone: Rect,
+    pub menu_btn: Rect,
+    pub brand_rect: Rect,
+    pub show_brand_text: bool,
+    pub back_btn: Rect,
+    pub forward_btn: Rect,
+    pub refresh_btn: Rect,
+    pub left_drag_gap: Rect,
+    pub search_zone: Rect,
+    pub search_field: Rect,
+    pub search_clear_btn: Rect,
+    pub search_submit_btn: Rect,
+    pub search_paste_btn: Rect,
+    pub right_drag_gap: Rect,
+    pub private_badge: Option<Rect>,
+    pub show_private_text: bool,
+    pub pill_rect: Rect,
+    pub pill_radius_bl: f32,
+    pub avatar_btn: Rect,
+    pub pill_divider: Rect,
+    pub min_btn: Rect,
+    pub max_btn: Rect,
+    pub close_btn: Rect,
+    pub below_pill_drag: Rect,
+    metrics: HeaderMetrics,
+}
+
+impl UnifiedHeaderLayout {
+    /// Returns dedicated draggable regions (brand area, left/right gaps, and empty strip below pill).
+    pub fn drag_rects(&self) -> [Rect; 4] {
+        [
+            self.brand_rect,
+            self.left_drag_gap,
+            self.right_drag_gap,
+            self.below_pill_drag,
+        ]
+    }
+
+    /// Returns all interactive header widget rects (must never intersect any drag region).
+    #[cfg(test)]
+    pub fn interactive_rects(&self) -> Vec<(&'static str, Rect)> {
+        let mut out = vec![
+            ("menu", self.menu_btn),
+            ("back", self.back_btn),
+            ("forward", self.forward_btn),
+            ("refresh", self.refresh_btn),
+            ("search_field", self.search_field),
+            ("search_clear", self.search_clear_btn),
+            ("search_submit", self.search_submit_btn),
+            ("search_paste", self.search_paste_btn),
+            ("avatar", self.avatar_btn),
+            ("minimize", self.min_btn),
+            ("maximize", self.max_btn),
+            ("close", self.close_btn),
+        ];
+        if let Some(pb) = self.private_badge {
+            out.push(("private_badge", pb));
+        }
+        out
+    }
+
+    pub fn to_chrome_hit_map(
+        &self,
+        header_origin_y: f32,
+        fullscreen: bool,
+        account_popup_open: bool,
+    ) -> crate::platform::win_shell::MainChromeHitMap {
+        let norm = |r: Rect| -> Option<[f32; 4]> {
+            if r.width() > 0.5 && r.height() > 0.5 {
+                Some([
+                    r.left(),
+                    r.top() - header_origin_y,
+                    r.right(),
+                    r.bottom() - header_origin_y,
+                ])
+            } else {
+                None
+            }
+        };
+        crate::platform::win_shell::MainChromeHitMap {
+            fullscreen,
+            active: true,
+            drag_rects: [
+                norm(self.brand_rect),
+                norm(self.left_drag_gap),
+                norm(self.right_drag_gap),
+                if account_popup_open {
+                    None
+                } else {
+                    norm(self.below_pill_drag)
+                },
+            ],
+            max_btn_rect: norm(self.max_btn),
+            header_height: self.header.height(),
+        }
+    }
+}
+
+/// Computes the exact non-overlapping layout of the FP4.5D.10.1 unified header for any width.
+pub fn compute_unified_header_layout(
+    header: Rect,
+    brand_text_w: f32,
+    private_mode: bool,
+) -> UnifiedHeaderLayout {
+    let m = HeaderMetrics::for_width(header.width(), private_mode);
+    let cy = header.center().y;
+
+    // Attached top-right pill: margin-top 0, margin-right 0, rounded bottom-left only.
+    let cap_total_w = m.cap_w * 3.0 + m.cap_gap * 2.0;
+    let pill_w =
+        m.pill_pad_l + m.avatar_size + m.pill_gap + 1.0 + m.pill_gap + cap_total_w + m.pill_pad_r;
+    let pill_rect = Rect::from_min_max(
+        pos2(header.right() - pill_w, header.top()),
+        pos2(header.right(), header.top() + m.pill_h),
+    );
+    let pill_cy = pill_rect.center().y;
+
+    let mut px = pill_rect.left() + m.pill_pad_l;
+    let avatar_btn = Rect::from_center_size(
+        pos2(px + m.avatar_size * 0.5, pill_cy),
+        vec2(m.avatar_size, m.avatar_size),
+    );
+    px += m.avatar_size + m.pill_gap;
+    let pill_divider = Rect::from_center_size(pos2(px + 0.5, pill_cy), vec2(1.0, m.divider_h));
+    px += 1.0 + m.pill_gap;
+    let min_btn = Rect::from_center_size(pos2(px + m.cap_w * 0.5, pill_cy), vec2(m.cap_w, m.cap_h));
+    px += m.cap_w + m.cap_gap;
+    let max_btn = Rect::from_center_size(pos2(px + m.cap_w * 0.5, pill_cy), vec2(m.cap_w, m.cap_h));
+    px += m.cap_w + m.cap_gap;
+    let close_btn =
+        Rect::from_center_size(pos2(px + m.cap_w * 0.5, pill_cy), vec2(m.cap_w, m.cap_h));
+
+    let below_pill_drag = Rect::from_min_max(
+        pos2(pill_rect.left(), pill_rect.bottom()),
+        pos2(pill_rect.right(), header.bottom()),
+    );
+
+    // Optional private badge sits cleanly to the left of the attached pill.
+    let (private_badge, right_edge) = if private_mode {
+        let badge_w = if m.show_private_text { 74.0 } else { 26.0 };
+        let badge_h = 26.0;
+        let br = Rect::from_min_size(
+            pos2(pill_rect.left() - m.gap - badge_w, cy - badge_h * 0.5),
+            vec2(badge_w, badge_h),
+        );
+        (Some(br), br.left())
+    } else {
+        (None, pill_rect.left())
+    };
+
+    // Left zone: sidebar toggle, draggable brand (real icon + optional text), nav buttons.
+    let mut lx = header.left() + m.pad_left;
+    let menu_btn = Rect::from_min_size(pos2(lx, cy - m.btn_h * 0.5), vec2(m.btn_w, m.btn_h));
+    lx = menu_btn.right() + m.left_gap;
+
+    let brand_inner_w = if m.show_brand_text {
+        m.icon_size + 6.0 + brand_text_w.max(24.0)
+    } else {
+        m.icon_size
+    };
+    let brand_w = m.brand_pad_x * 2.0 + brand_inner_w;
+    let brand_rect = Rect::from_min_size(pos2(lx, header.top() + 8.0), vec2(brand_w, 40.0));
+    lx = brand_rect.right() + m.brand_mr + m.left_gap;
+
+    let back_btn = Rect::from_min_size(pos2(lx, cy - m.btn_h * 0.5), vec2(m.btn_w, m.btn_h));
+    lx = back_btn.right() + m.nav_gap;
+    let forward_btn = Rect::from_min_size(pos2(lx, cy - m.btn_h * 0.5), vec2(m.btn_w, m.btn_h));
+    lx = forward_btn.right() + m.nav_gap;
+    let refresh_btn = Rect::from_min_size(pos2(lx, cy - m.btn_h * 0.5), vec2(m.btn_w, m.btn_h));
+    let left_zone = Rect::from_min_max(
+        pos2(menu_btn.left(), header.top()),
+        pos2(refresh_btn.right(), header.bottom()),
+    );
+
+    // Search zone + balanced draggable gaps between left zone and right cluster.
+    let mid_left = left_zone.right() + m.gap;
+    let mid_right = (right_edge - m.gap).max(mid_left);
+    let mid_avail = mid_right - mid_left;
+    let fixed_gaps = m.drag_left_min + m.drag_right_min + m.gap * 2.0;
+    let search_w = (mid_avail - fixed_gaps)
+        .min(m.search_max_w)
+        .max(m.search_min_w.min((mid_avail - m.gap * 2.0).max(60.0)));
+    let slack = (mid_avail - search_w - m.gap * 2.0).max(0.0);
+    let left_drag_w = (slack * 0.5).clamp(
+        m.drag_left_min.min(slack),
+        m.drag_left_max.max(m.drag_left_min),
+    );
+    let right_drag_w = (slack - left_drag_w).max(0.0);
+
+    let left_drag_gap = Rect::from_min_max(
+        pos2(mid_left, header.top()),
+        pos2(mid_left + left_drag_w, header.bottom()),
+    );
+    let search_x = left_drag_gap.right() + m.gap;
+    let search_zone = Rect::from_min_size(
+        pos2(search_x, cy - m.search_h * 0.5),
+        vec2(search_w.max(60.0), m.search_h),
+    );
+    let right_drag_gap = Rect::from_min_max(
+        pos2(search_zone.right() + m.gap, header.top()),
+        pos2(
+            (search_zone.right() + m.gap + right_drag_w).max(search_zone.right() + m.gap),
+            header.bottom(),
+        ),
+    );
+
+    let field_w = (search_zone.width() - m.search_act_w * 2.0 - m.search_gap * 2.0).max(32.0);
+    let search_field = Rect::from_min_size(search_zone.min, vec2(field_w, m.search_h));
+    let clear_right_pad = if m.search_h <= 32.0 { 2.0 } else { 4.0 };
+    let search_clear_btn = Rect::from_center_size(
+        pos2(
+            search_field.right() - clear_right_pad - m.clear_w * 0.5,
+            search_field.center().y,
+        ),
+        vec2(m.clear_w, m.clear_h),
+    );
+    let search_submit_btn = Rect::from_min_size(
+        pos2(search_field.right() + m.search_gap, search_zone.top()),
+        vec2(m.search_act_w, m.search_h),
+    );
+    let search_paste_btn = Rect::from_min_size(
+        pos2(search_submit_btn.right() + m.search_gap, search_zone.top()),
+        vec2(m.search_act_w, m.search_h),
+    );
+
+    UnifiedHeaderLayout {
+        header,
+        left_zone,
+        menu_btn,
+        brand_rect,
+        show_brand_text: m.show_brand_text,
+        back_btn,
+        forward_btn,
+        refresh_btn,
+        left_drag_gap,
+        search_zone,
+        search_field,
+        search_clear_btn,
+        search_submit_btn,
+        search_paste_btn,
+        right_drag_gap,
+        private_badge,
+        show_private_text: m.show_private_text,
+        pill_rect,
+        pill_radius_bl: m.pill_r_bl,
+        avatar_btn,
+        pill_divider,
+        min_btn,
+        max_btn,
+        close_btn,
+        below_pill_drag,
+        metrics: m,
+    }
+}
+
+fn extract_ico_png_frame(ico_bytes: &[u8], target_px: u16) -> Option<&[u8]> {
+    if ico_bytes.len() < 6 {
+        return None;
+    }
+    let img_type = u16::from_le_bytes([ico_bytes[2], ico_bytes[3]]);
+    let count = u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]) as usize;
+    if img_type != 1 || count == 0 || ico_bytes.len() < 6 + count * 16 {
+        return None;
+    }
+    let mut best: Option<(u32, &[u8])> = None;
+    for idx in 0..count {
+        let base = 6 + idx * 16;
+        let w = match ico_bytes[base] {
+            0 => 256u16,
+            v => u16::from(v),
+        };
+        let size = u32::from_le_bytes([
+            ico_bytes[base + 8],
+            ico_bytes[base + 9],
+            ico_bytes[base + 10],
+            ico_bytes[base + 11],
+        ]) as usize;
+        let offset = u32::from_le_bytes([
+            ico_bytes[base + 12],
+            ico_bytes[base + 13],
+            ico_bytes[base + 14],
+            ico_bytes[base + 15],
+        ]) as usize;
+        if offset
+            .checked_add(size)
+            .is_none_or(|end| end > ico_bytes.len())
+        {
+            continue;
+        }
+        let slice = &ico_bytes[offset..offset + size];
+        if !slice.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+            continue;
+        }
+        let score = if w >= target_px {
+            u32::from(w - target_px)
+        } else {
+            1000 + u32::from(target_px - w)
+        };
+        if best.is_none_or(|(bs, _)| score < bs) {
+            best = Some((score, slice));
+        }
+    }
+    best.map(|(_, s)| s)
+}
+
+fn header_app_icon_texture(ctx: &egui::Context) -> Option<TextureHandle> {
+    static ICON_CACHE: OnceLock<Option<egui::ColorImage>> = OnceLock::new();
+    let key = egui::Id::unique("yt-rs-header-app-icon-tex");
+    if let Some(handle) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
+        return Some(handle);
+    }
+    let img = ICON_CACHE
+        .get_or_init(|| {
+            let png = extract_ico_png_frame(YT_RS_ICO, 48)?;
+            let decoded = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+            let rgba = decoded.to_rgba8();
+            Some(egui::ColorImage::from_rgba_unmultiplied(
+                [rgba.width() as usize, rgba.height() as usize],
+                rgba.as_raw(),
+            ))
+        })
+        .clone()?;
+    let handle = ctx.load_texture("yt-rs-header-app-icon", img, TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, handle.clone()));
+    Some(handle)
+}
+
+pub fn last_header_chrome_map_id() -> egui::Id {
+    egui::Id::unique("fp45d10_1-header-chrome-map")
+}
 
 pub struct NavBarProps<'a> {
     pub recent: &'a [SearchHistoryItem],
@@ -29,6 +512,8 @@ pub struct NavBarProps<'a> {
     pub always_on_top: bool,
     pub can_refresh: bool,
     pub loading: bool,
+    pub maximized: bool,
+    pub window_controls: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -60,6 +545,11 @@ struct ShellPalette {
     text_fg: Color32,
     hint_fg: Color32,
     focus_ring: Color32,
+    pill_bg: Color32,
+    pill_border: Color32,
+    pill_divider: Color32,
+    cap_fg: Color32,
+    cap_hover: Color32,
 }
 
 impl ShellPalette {
@@ -93,6 +583,11 @@ impl ShellPalette {
                 text_fg: v.text_color(),
                 hint_fg: v.weak_text_color(),
                 focus_ring: v.selection.stroke.color,
+                pill_bg: Color32::from_rgba_unmultiplied(0xE6, 0xE9, 0xEF, 0xC8),
+                pill_border: Color32::from_black_alpha(26),
+                pill_divider: Color32::from_black_alpha(36),
+                cap_fg: v.text_color(),
+                cap_hover: Color32::from_black_alpha(18),
             };
         }
         let black = v.panel_fill == Color32::BLACK;
@@ -125,6 +620,11 @@ impl ShellPalette {
                 text_fg: Color32::from_rgb(0xF0, 0xF3, 0xF6),
                 hint_fg: Color32::from_rgb(0x95, 0xA0, 0xAC),
                 focus_ring: Color32::from_rgb(0xA2, 0xCB, 0xFD),
+                pill_bg: Color32::from_rgba_unmultiplied(0x10, 0x13, 0x17, 0xB8),
+                pill_border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x16),
+                pill_divider: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x22),
+                cap_fg: Color32::from_rgb(0xE0, 0xE4, 0xE7),
+                cap_hover: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x16),
             };
         }
         Self {
@@ -155,6 +655,11 @@ impl ShellPalette {
             text_fg: Color32::from_rgb(0xF0, 0xF3, 0xF6),
             hint_fg: Color32::from_rgb(0x9C, 0xA6, 0xB0),
             focus_ring: Color32::from_rgb(0xA2, 0xCB, 0xFD),
+            pill_bg: Color32::from_rgba_unmultiplied(0x10, 0x13, 0x17, 0xA8),
+            pill_border: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x16),
+            pill_divider: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x22),
+            cap_fg: Color32::from_rgb(0xE0, 0xE4, 0xE7),
+            cap_hover: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x16),
         }
     }
 }
@@ -191,16 +696,19 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-fn header_icon_btn(
+fn header_icon_btn_sized(
     ui: &mut Ui,
+    rect: Rect,
     icon: Icon,
     label: &str,
     tooltip: &str,
     enabled: bool,
     pal: ShellPalette,
 ) -> bool {
-    let (r, resp) = ui.allocate_exact_size(
-        vec2(34.0, 34.0),
+    let id = ui.make_persistent_id(label);
+    let resp = ui.interact(
+        rect,
+        id,
         if enabled {
             Sense::click()
         } else {
@@ -208,7 +716,7 @@ fn header_icon_btn(
         },
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
-    if ui.is_rect_visible(r) {
+    if ui.is_rect_visible(rect) {
         let hover_t = design::timed_bool(
             ui,
             resp.id.with("hdr-hover"),
@@ -218,15 +726,15 @@ fn header_icon_btn(
         let p = ui.painter();
         if hover_t > 0.0 {
             p.rect_filled(
-                r,
-                CornerRadius::same(6),
+                rect,
+                CornerRadius::same(7),
                 pal.icon_hover.gamma_multiply(hover_t),
             );
         }
         if resp.has_focus() {
             p.rect_stroke(
-                r,
-                CornerRadius::same(6),
+                rect,
+                CornerRadius::same(7),
                 Stroke::new(1.5, pal.focus_ring),
                 StrokeKind::Inside,
             );
@@ -237,12 +745,67 @@ fn header_icon_btn(
             pal.icon_disabled_fg
         };
         let center = pos2(
-            r.center().x,
-            r.center().y + f32::from(enabled && resp.is_pointer_button_down_on()),
+            rect.center().x,
+            rect.center().y + f32::from(enabled && resp.is_pointer_button_down_on()),
         );
         icon.paint_at(p, center, fg);
     }
     resp.on_hover_text(tooltip).clicked() && enabled
+}
+
+fn header_icon_btn(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    tooltip: &str,
+    enabled: bool,
+    pal: ShellPalette,
+) -> bool {
+    let (r, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
+    header_icon_btn_sized(ui, r, icon, label, tooltip, enabled, pal)
+}
+
+fn action_box_btn_at(
+    ui: &mut Ui,
+    rect: Rect,
+    icon: Icon,
+    label: &str,
+    radius: u8,
+    pal: ShellPalette,
+) -> bool {
+    let resp = ui.interact(rect, ui.make_persistent_id(label), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if ui.is_rect_visible(rect) {
+        let hover_t = design::timed_bool(
+            ui,
+            resp.id.with("box-hover"),
+            resp.hovered() || resp.has_focus(),
+            design::SHELL_HOVER_SECS,
+        );
+        let fill = lerp_color(pal.submit_bg, pal.submit_hover_bg, hover_t);
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(radius), fill);
+        p.rect_stroke(
+            rect,
+            CornerRadius::same(radius),
+            Stroke::new(1.0, pal.submit_border),
+            StrokeKind::Inside,
+        );
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect,
+                CornerRadius::same(radius),
+                Stroke::new(1.5, pal.focus_ring),
+                StrokeKind::Inside,
+            );
+        }
+        let center = pos2(
+            rect.center().x,
+            rect.center().y + f32::from(resp.is_pointer_button_down_on()),
+        );
+        icon.paint_at(p, center, pal.icon_fg);
+    }
+    resp.on_hover_text(label).clicked()
 }
 
 fn action_box_btn(
@@ -252,39 +815,162 @@ fn action_box_btn(
     size: egui::Vec2,
     pal: ShellPalette,
 ) -> bool {
-    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+    action_box_btn_at(ui, r, icon, label, 9, pal)
+}
+
+#[derive(Clone, Copy)]
+enum CaptionIcon {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+fn paint_caption_icon(
+    p: &egui::Painter,
+    center: egui::Pos2,
+    size: f32,
+    kind: CaptionIcon,
+    color: Color32,
+) {
+    let stroke = Stroke::new(1.25, color);
+    let half = size * 0.42;
+    match kind {
+        CaptionIcon::Minimize => {
+            p.line_segment(
+                [
+                    pos2(center.x - half, center.y + 0.5),
+                    pos2(center.x + half, center.y + 0.5),
+                ],
+                stroke,
+            );
+        }
+        CaptionIcon::Maximize => {
+            let r = Rect::from_center_size(center, vec2(half * 1.9, half * 1.9));
+            p.rect_stroke(r, CornerRadius::ZERO, stroke, StrokeKind::Middle);
+        }
+        CaptionIcon::Restore => {
+            let s = half * 1.55;
+            let front = Rect::from_min_size(
+                pos2(center.x - half, center.y - half * 0.55),
+                vec2(s, s),
+            );
+            p.rect_stroke(front, CornerRadius::ZERO, stroke, StrokeKind::Middle);
+            let off = half * 0.45;
+            let bx0 = front.left() + off;
+            let by0 = front.top() - off;
+            let bx1 = front.right() + off;
+            let by1 = front.bottom() - off;
+            p.line_segment([pos2(bx0, front.top()), pos2(bx0, by0)], stroke);
+            p.line_segment([pos2(bx0, by0), pos2(bx1, by0)], stroke);
+            p.line_segment([pos2(bx1, by0), pos2(bx1, by1)], stroke);
+            p.line_segment([pos2(bx1, by1), pos2(front.right(), by1)], stroke);
+        }
+        CaptionIcon::Close => {
+            let c = half * 0.92;
+            p.line_segment(
+                [
+                    pos2(center.x - c, center.y - c),
+                    pos2(center.x + c, center.y + c),
+                ],
+                stroke,
+            );
+            p.line_segment(
+                [
+                    pos2(center.x + c, center.y - c),
+                    pos2(center.x - c, center.y + c),
+                ],
+                stroke,
+            );
+        }
+    }
+}
+
+fn paint_attached_pill_border(p: &egui::Painter, rect: Rect, radius_bl: f32, color: Color32) {
+    let r = radius_bl.clamp(0.0, rect.width().min(rect.height()));
+    let mut pts = Vec::with_capacity(14);
+    pts.push(pos2(rect.left() + 0.5, rect.top()));
+    pts.push(pos2(rect.left() + 0.5, rect.bottom() - r));
+    let cx = rect.left() + 0.5 + r;
+    let cy = rect.bottom() - 0.5 - r;
+    let segs = 10;
+    for i in 1..segs {
+        let a = std::f32::consts::PI - (std::f32::consts::FRAC_PI_2 * (i as f32 / segs as f32));
+        pts.push(pos2(cx + a.cos() * r, cy + a.sin() * r));
+    }
+    pts.push(pos2(rect.left() + r, rect.bottom() - 0.5));
+    pts.push(pos2(rect.right(), rect.bottom() - 0.5));
+    p.add(egui::Shape::line(pts, Stroke::new(1.0, color)));
+}
+
+fn caption_circle_btn(
+    ui: &mut Ui,
+    rect: Rect,
+    kind: CaptionIcon,
+    icon_size: f32,
+    label: &str,
+    close_danger: bool,
+    force_hover: bool,
+    pal: ShellPalette,
+) -> bool {
+    let resp = ui.interact(
+        rect,
+        ui.make_persistent_id(("fp45d10_1-cap", label)),
+        Sense::click(),
+    );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    if ui.is_rect_visible(r) {
+    if ui.is_rect_visible(rect) {
+        let active = force_hover || resp.hovered() || resp.has_focus();
         let hover_t = design::timed_bool(
             ui,
-            resp.id.with("box-hover"),
-            resp.hovered() || resp.has_focus(),
-            design::SHELL_HOVER_SECS,
+            resp.id.with("cap-hover"),
+            active,
+            CAPTION_HOVER_SECS,
         );
-        let fill = lerp_color(pal.submit_bg, pal.submit_hover_bg, hover_t);
         let p = ui.painter();
-        p.rect_filled(r, CornerRadius::same(9), fill);
-        p.rect_stroke(
-            r,
-            CornerRadius::same(9),
-            Stroke::new(1.0, pal.submit_border),
-            StrokeKind::Inside,
-        );
+        let r_pill = (rect.width().min(rect.height()) * 0.5).round() as u8;
+        if hover_t > 0.0 {
+            let bg = if close_danger {
+                Color32::from_rgb(0xBC, 0x34, 0x44).gamma_multiply(hover_t)
+            } else {
+                pal.cap_hover.gamma_multiply(hover_t)
+            };
+            p.rect_filled(rect, CornerRadius::same(r_pill), bg);
+        }
         if resp.has_focus() {
             p.rect_stroke(
-                r,
-                CornerRadius::same(9),
+                rect,
+                CornerRadius::same(r_pill),
                 Stroke::new(1.5, pal.focus_ring),
                 StrokeKind::Inside,
             );
         }
-        let center = pos2(
-            r.center().x,
-            r.center().y + f32::from(resp.is_pointer_button_down_on()),
-        );
-        icon.paint_at(p, center, pal.icon_fg);
+        let fg = if close_danger && hover_t > 0.25 {
+            Color32::WHITE
+        } else {
+            pal.cap_fg
+        };
+        paint_caption_icon(p, rect.center(), icon_size, kind, fg);
     }
     resp.on_hover_text(label).clicked()
+}
+
+fn handle_header_drag_region(
+    ui: &mut Ui,
+    rect: Rect,
+    id_salt: &str,
+    acts: &mut Vec<UiAction>,
+) {
+    if rect.width() <= 0.5 || rect.height() <= 0.5 {
+        return;
+    }
+    let resp = ui.interact(rect, egui::Id::unique(id_salt), Sense::click_and_drag());
+    if resp.double_clicked() {
+        acts.push(UiAction::WindowToggleMaximize);
+    } else if resp.drag_started_by(egui::PointerButton::Primary) {
+        acts.push(UiAction::WindowStartDrag);
+    }
 }
 
 fn popup_enter_progress(ctx: &egui::Context, opened_at: f64) -> f32 {
@@ -323,25 +1009,264 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
     let pal = ShellPalette::from_visuals(ui.visuals());
     let avail_w = ui.available_width();
     let wide = avail_w > design::RAIL_BREAKPOINT;
-    let compact_header = avail_w <= design::HEADER_COMPACT_BREAKPOINT;
-    let header_h = if compact_header {
-        design::HEADER_COMPACT_HEIGHT
-    } else {
-        design::HEADER_HEIGHT
-    };
 
-    let header_resp = egui::Panel::top("nav-bar")
-        .exact_size(header_h)
-        .frame(egui::Frame::NONE.fill(pal.header_bg))
-        .show(ui, |ui| {
-            let full = ui.max_rect();
-            let pad_x = if compact_header {
-                9.0
-            } else if !wide {
-                10.0
-            } else {
-                16.0
-            };
+    let header_resp = if p.window_controls {
+        let account_open = ui
+            .ctx()
+            .data(|d| d.get_temp::<f64>(account_popup_id()))
+            .is_some();
+        egui::Panel::top("nav-bar")
+            .exact_size(UNIFIED_HEADER_HEIGHT)
+            .frame(egui::Frame::NONE.fill(pal.header_bg))
+            .show(ui, |ui| {
+                let full = ui.max_rect();
+                let m0 = HeaderMetrics::for_width(full.width(), p.private_mode);
+                let brand_text_w = if m0.show_brand_text {
+                    ui.painter()
+                        .layout_no_wrap(
+                            "yt-rs".to_owned(),
+                            FontId::proportional(m0.brand_font),
+                            pal.brand_fg,
+                        )
+                        .size()
+                        .x
+                } else {
+                    0.0
+                };
+                let layout = compute_unified_header_layout(full, brand_text_w, p.private_mode);
+
+                // Dedicated draggable header regions (never overlap interactive controls).
+                handle_header_drag_region(ui, layout.brand_rect, "fp45d10_1-drag-brand", acts);
+                handle_header_drag_region(ui, layout.left_drag_gap, "fp45d10_1-drag-left", acts);
+                handle_header_drag_region(ui, layout.right_drag_gap, "fp45d10_1-drag-right", acts);
+                if !account_open {
+                    handle_header_drag_region(
+                        ui,
+                        layout.below_pill_drag,
+                        "fp45d10_1-drag-below-pill",
+                        acts,
+                    );
+                }
+
+                // Store logical hit-map so runner forwards it to Win32 WM_NCHITTEST.
+                let hit_map = layout.to_chrome_hit_map(full.top(), false, account_open);
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(last_header_chrome_map_id(), hit_map));
+
+                // Left controls: sidebar toggle, brand (real icon + text), back, forward, refresh.
+                let toggle_tip = if !wide {
+                    "Navigation is compact at this width"
+                } else if p.expanded {
+                    "Collapse navigation"
+                } else {
+                    "Expand navigation"
+                };
+                if header_icon_btn_sized(
+                    ui,
+                    layout.menu_btn,
+                    Icon::Menu,
+                    "Toggle navigation",
+                    toggle_tip,
+                    true,
+                    pal,
+                ) && wide
+                {
+                    acts.push(UiAction::ToggleSidebar);
+                }
+                let icon_rect = Rect::from_center_size(
+                    pos2(
+                        layout.brand_rect.left()
+                            + layout.metrics.brand_pad_x
+                            + layout.metrics.icon_size * 0.5,
+                        layout.brand_rect.center().y,
+                    ),
+                    vec2(layout.metrics.icon_size, layout.metrics.icon_size),
+                );
+                if let Some(tex) = header_app_icon_texture(ui.ctx()) {
+                    ui.painter().image(
+                        tex.id(),
+                        icon_rect,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                if layout.show_brand_text {
+                    ui.painter().text(
+                        pos2(icon_rect.right() + 6.0, layout.brand_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        "yt-rs",
+                        FontId::proportional(layout.metrics.brand_font),
+                        pal.brand_fg,
+                    );
+                }
+                if header_icon_btn_sized(
+                    ui,
+                    layout.back_btn,
+                    Icon::Back,
+                    "Back",
+                    "Back (Alt+Left)",
+                    p.can_back,
+                    pal,
+                ) {
+                    acts.push(UiAction::Back);
+                }
+                if header_icon_btn_sized(
+                    ui,
+                    layout.forward_btn,
+                    Icon::Next,
+                    "Forward",
+                    "Forward (Alt+Right)",
+                    p.can_forward,
+                    pal,
+                ) {
+                    acts.push(UiAction::Forward);
+                }
+                if header_icon_btn_sized(
+                    ui,
+                    layout.refresh_btn,
+                    Icon::Refresh,
+                    tr!(phase6_refresh),
+                    tr!(phase6_refresh),
+                    p.can_refresh && !p.loading,
+                    pal,
+                ) {
+                    acts.push(UiAction::RefreshBrowse);
+                }
+
+                // Center cluster: rounded search field + clear + submit + paste.
+                search_box_in_rects(
+                    ui,
+                    p,
+                    input,
+                    layout.search_field,
+                    layout.search_clear_btn,
+                    layout.search_submit_btn,
+                    layout.search_paste_btn,
+                    layout.metrics.search_act_r as u8,
+                    pal,
+                    acts,
+                );
+
+                // Optional Private badge left of the attached pill.
+                if let Some(cr) = layout.private_badge {
+                    let cp = ui.painter();
+                    cp.rect_filled(cr, CornerRadius::same(6), pal.private_bg);
+                    cp.rect_stroke(
+                        cr,
+                        CornerRadius::same(6),
+                        Stroke::new(1.0, pal.private_border),
+                        StrokeKind::Inside,
+                    );
+                    if layout.show_private_text {
+                        Icon::Private.paint_at(
+                            cp,
+                            pos2(cr.left() + 13.0, cr.center().y),
+                            pal.private_fg,
+                        );
+                        cp.text(
+                            pos2(cr.left() + 26.0, cr.center().y),
+                            Align2::LEFT_CENTER,
+                            "Private",
+                            FontId::proportional(11.5),
+                            pal.private_fg,
+                        );
+                    } else {
+                        Icon::Private.paint_at(cp, cr.center(), pal.private_fg);
+                    }
+                }
+
+                // Attached top-right account + window-control pill (top: 0, right: 0).
+                let pill_cr = CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: layout.pill_radius_bl.round() as u8,
+                    se: 0,
+                };
+                ui.painter()
+                    .rect_filled(layout.pill_rect, pill_cr, pal.pill_bg);
+                paint_attached_pill_border(
+                    ui.painter(),
+                    layout.pill_rect,
+                    layout.pill_radius_bl,
+                    pal.pill_border,
+                );
+
+                let avatar_rect =
+                    paint_account_avatar_button_at(ui, layout.avatar_btn, p, pal);
+                ui.painter().line_segment(
+                    [
+                        pos2(layout.pill_divider.center().x, layout.pill_divider.top()),
+                        pos2(layout.pill_divider.center().x, layout.pill_divider.bottom()),
+                    ],
+                    Stroke::new(1.0, pal.pill_divider),
+                );
+                if caption_circle_btn(
+                    ui,
+                    layout.min_btn,
+                    CaptionIcon::Minimize,
+                    layout.metrics.cap_icon,
+                    "Minimize",
+                    false,
+                    false,
+                    pal,
+                ) {
+                    acts.push(UiAction::WindowMinimize);
+                }
+                let (max_icon, max_label) = if p.maximized {
+                    (CaptionIcon::Restore, "Restore down")
+                } else {
+                    (CaptionIcon::Maximize, "Maximize")
+                };
+                if caption_circle_btn(
+                    ui,
+                    layout.max_btn,
+                    max_icon,
+                    layout.metrics.cap_icon,
+                    max_label,
+                    false,
+                    crate::platform::win_shell::max_btn_nc_hovered(),
+                    pal,
+                ) {
+                    acts.push(UiAction::WindowToggleMaximize);
+                }
+                if caption_circle_btn(
+                    ui,
+                    layout.close_btn,
+                    CaptionIcon::Close,
+                    layout.metrics.cap_icon,
+                    "Close",
+                    true,
+                    false,
+                    pal,
+                ) {
+                    acts.push(UiAction::WindowClose);
+                }
+
+                account_popup(ui.ctx(), avatar_rect, p, acts);
+            })
+    } else {
+        ui.ctx().data_mut(|d| {
+            d.remove::<crate::platform::win_shell::MainChromeHitMap>(last_header_chrome_map_id())
+        });
+        let compact_header = avail_w <= design::HEADER_COMPACT_BREAKPOINT;
+        let header_h = if compact_header {
+            design::HEADER_COMPACT_HEIGHT
+        } else {
+            design::HEADER_HEIGHT
+        };
+
+        egui::Panel::top("nav-bar")
+            .exact_size(header_h)
+            .frame(egui::Frame::NONE.fill(pal.header_bg))
+            .show(ui, |ui| {
+                let full = ui.max_rect();
+                let pad_x = if compact_header {
+                    9.0
+                } else if !wide {
+                    10.0
+                } else {
+                    16.0
+                };
             let show_private_text = p.private_mode && wide;
             let private_chip_w = if p.private_mode {
                 if show_private_text { 76.0 } else { 28.0 }
@@ -534,8 +1459,9 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
                     Icon::Private.paint_at(cp, cr.center(), pal.private_fg);
                 }
             }
-            account_popup(ui.ctx(), avatar_rect, p, acts);
-        });
+                account_popup(ui.ctx(), avatar_rect, p, acts);
+            })
+    };
     let hr = header_resp.response.rect;
     ui.painter().line_segment(
         [
@@ -737,9 +1663,18 @@ fn nav_item(
     resp.on_hover_text(label).clicked()
 }
 
-fn paint_account_avatar_button(ui: &mut Ui, p: &NavBarProps<'_>, pal: ShellPalette) -> Rect {
-    let size = design::ACCOUNT_AVATAR_SIZE;
-    let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+fn paint_account_avatar_button_at(
+    ui: &mut Ui,
+    r: Rect,
+    p: &NavBarProps<'_>,
+    pal: ShellPalette,
+) -> Rect {
+    let size = r.width().min(r.height());
+    let resp = ui.interact(
+        r,
+        ui.make_persistent_id("fp45d4-account-avatar-btn"),
+        Sense::click(),
+    );
     let tip = if p.private_mode {
         "Private session · account and profile"
     } else {
@@ -763,7 +1698,7 @@ fn paint_account_avatar_button(ui: &mut Ui, p: &NavBarProps<'_>, pal: ShellPalet
             painter.circle_stroke(
                 r.center(),
                 radius + 1.5,
-                Stroke::new(3.0, pal.avatar_ring.gamma_multiply(ring_t)),
+                Stroke::new(2.5, pal.avatar_ring.gamma_multiply(ring_t)),
             );
         }
         if p.private_mode {
@@ -806,6 +1741,12 @@ fn paint_account_avatar_button(ui: &mut Ui, p: &NavBarProps<'_>, pal: ShellPalet
         });
     }
     r
+}
+
+fn paint_account_avatar_button(ui: &mut Ui, p: &NavBarProps<'_>, pal: ShellPalette) -> Rect {
+    let size = design::ACCOUNT_AVATAR_SIZE;
+    let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    paint_account_avatar_button_at(ui, r, p, pal)
 }
 
 fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &mut Vec<UiAction>) {
@@ -1178,10 +2119,47 @@ fn search_box(
     let paste_w = 38.0;
     let field_w = (width - submit_w - paste_w - gap * 2.0).max(90.0);
     let field_h = design::SEARCH_INPUT_HEIGHT;
-    let pill_r = CornerRadius::same(design::SEARCH_INPUT_RADIUS as u8);
-
     ui.spacing_mut().item_spacing.x = gap;
     let (field_rect, _) = ui.allocate_exact_size(vec2(field_w, field_h), Sense::hover());
+    let (submit_rect, _) = ui.allocate_exact_size(vec2(submit_w, field_h), Sense::hover());
+    let (paste_rect, _) = ui.allocate_exact_size(vec2(paste_w, field_h), Sense::hover());
+    let clear_size = 30.0;
+    let clear_rect = Rect::from_center_size(
+        pos2(
+            field_rect.right() - clear_size * 0.5 - 4.0,
+            field_rect.center().y,
+        ),
+        vec2(clear_size, clear_size),
+    );
+    search_box_in_rects(
+        ui,
+        p,
+        input,
+        field_rect,
+        clear_rect,
+        submit_rect,
+        paste_rect,
+        9,
+        pal,
+        acts,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_box_in_rects(
+    ui: &mut Ui,
+    p: &NavBarProps<'_>,
+    input: &mut String,
+    field_rect: Rect,
+    clear_rect: Rect,
+    submit_rect: Rect,
+    paste_rect: Rect,
+    action_radius: u8,
+    pal: ShellPalette,
+    acts: &mut Vec<UiAction>,
+) {
+    let field_h = field_rect.height();
+    let pill_r = CornerRadius::same((field_h * 0.5).round() as u8);
 
     let focus_id = egui::Id::unique("fp45d4-search-pill-focus");
     let prev_focused = ui
@@ -1210,9 +2188,9 @@ fn search_box(
         StrokeKind::Inside,
     );
 
-    let clear_size = 30.0;
-    let edit_left = field_rect.left() + 15.0;
-    let edit_right = field_rect.right() - clear_size - 6.0;
+    let pad_left = if field_h <= 32.0 { 9.0 } else { 15.0 };
+    let edit_left = field_rect.left() + pad_left;
+    let edit_right = clear_rect.left() - 2.0;
     let edit_rect = Rect::from_min_max(
         pos2(edit_left, field_rect.center().y - 10.0),
         pos2(
@@ -1244,13 +2222,6 @@ fn search_box(
     }
 
     // Clear button nested inside the right end of the pill.
-    let clear_rect = Rect::from_center_size(
-        pos2(
-            field_rect.right() - clear_size * 0.5 - 4.0,
-            field_rect.center().y,
-        ),
-        vec2(clear_size, clear_size),
-    );
     let clear_enabled = !input.is_empty();
     let clear_resp = ui.interact(
         clear_rect,
@@ -1273,7 +2244,7 @@ fn search_box(
     if clear_hover > 0.0 {
         ui.painter().circle_filled(
             clear_rect.center(),
-            clear_size * 0.5 - 1.0,
+            clear_rect.width().min(clear_rect.height()) * 0.5 - 1.0,
             pal.icon_hover.gamma_multiply(clear_hover),
         );
     }
@@ -1288,12 +2259,14 @@ fn search_box(
     );
     let clear_clicked = clear_resp.on_hover_text("Clear search").clicked() && clear_enabled;
 
-    let submit_clicked = action_box_btn(ui, Icon::Search, "Search", vec2(submit_w, field_h), pal);
-    let paste_clicked = action_box_btn(
+    let submit_clicked =
+        action_box_btn_at(ui, submit_rect, Icon::Search, "Search", action_radius, pal);
+    let paste_clicked = action_box_btn_at(
         ui,
+        paste_rect,
         Icon::Paste,
         "Paste and open link",
-        vec2(paste_w, field_h),
+        action_radius,
         pal,
     );
     if paste_clicked {
@@ -1556,6 +2529,8 @@ mod tests {
             always_on_top: false,
             can_refresh: true,
             loading: false,
+            maximized: false,
+            window_controls: false,
         }
     }
 
@@ -1798,5 +2773,191 @@ mod tests {
             center_for_label(&o3, "rust desktop").is_none(),
             "recent search must be suppressed in private mode"
         );
+    }
+
+    fn rects_overlap(a: Rect, b: Rect) -> bool {
+        let inter = a.intersect(b);
+        inter.is_positive() && inter.width() * inter.height() > 0.01
+    }
+
+    fn click_label(
+        ctx: &egui::Context,
+        screen: Rect,
+        pos: Pos2,
+        props: &NavBarProps<'_>,
+        input: &mut String,
+        acts: &mut Vec<UiAction>,
+    ) {
+        for events in [
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            vec![Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        ] {
+            let mut o = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| nav_bar(ui, props, input, acts),
+            );
+            o.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn fp45d10_1_header_layout_and_attached_pill_across_widths() {
+        for width in [1920.0, 1247.0, 850.0, 540.0, 480.0] {
+            for private_mode in [false, true] {
+                let header = Rect::from_min_size(Pos2::ZERO, vec2(width, UNIFIED_HEADER_HEIGHT));
+                let l = compute_unified_header_layout(header, 38.0, private_mode);
+                assert!((l.header.height() - 56.0).abs() < 0.01);
+                assert!((l.pill_rect.top() - header.top()).abs() < 0.01);
+                assert!((l.pill_rect.right() - header.right()).abs() < 0.01);
+                let expected_pill_h = if width <= 650.0 { 31.0 } else { 34.0 };
+                let expected_r_bl = if width <= 650.0 { 16.0 } else { 17.0 };
+                assert!((l.pill_rect.height() - expected_pill_h).abs() < 0.01);
+                assert!((l.pill_radius_bl - expected_r_bl).abs() < 0.01);
+                assert_eq!(l.show_brand_text, width > 480.0);
+                assert!(
+                    !rects_overlap(l.left_zone, l.search_zone),
+                    "left/search overlap at w={width}, private={private_mode}"
+                );
+                assert!(
+                    !rects_overlap(l.search_zone, l.pill_rect),
+                    "search/pill overlap at w={width}, private={private_mode}"
+                );
+                if let Some(badge) = l.private_badge {
+                    assert!(
+                        !rects_overlap(l.search_zone, badge),
+                        "search/badge overlap at w={width}"
+                    );
+                    assert!(
+                        !rects_overlap(badge, l.pill_rect),
+                        "badge/pill overlap at w={width}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fp45d10_1_drag_regions_never_overlap_interactive_controls() {
+        for width in [1920.0, 1247.0, 850.0, 540.0, 480.0] {
+            for private_mode in [false, true] {
+                let header = Rect::from_min_size(Pos2::ZERO, vec2(width, UNIFIED_HEADER_HEIGHT));
+                let l = compute_unified_header_layout(header, 38.0, private_mode);
+                for (di, drag) in l.drag_rects().into_iter().enumerate() {
+                    for (name, ctrl) in l.interactive_rects() {
+                        assert!(
+                            !rects_overlap(drag, ctrl),
+                            "drag[{di}] overlaps {name} at w={width}, private={private_mode}"
+                        );
+                    }
+                }
+                let map_open = l.to_chrome_hit_map(0.0, false, true);
+                assert!(map_open.drag_rects[3].is_none());
+                let map_closed = l.to_chrome_hit_map(0.0, false, false);
+                assert!(map_closed.drag_rects[3].is_some());
+                let map_fs = l.to_chrome_hit_map(0.0, true, false);
+                assert_eq!(
+                    crate::platform::win_shell::resolve_header_hit(
+                        l.brand_rect.center().x,
+                        l.brand_rect.center().y,
+                        &map_fs
+                    ),
+                    crate::platform::win_shell::ChromeHit::Client
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fp45d10_1_caption_controls_dispatch_and_account_popup_anchor() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let profiles = sample_profiles();
+        let mut props = sample_props(&profiles, &[], &[]);
+        props.window_controls = true;
+        let mut input = String::new();
+        let mut acts = Vec::new();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1247.0, 760.0));
+
+        let render = |ctx: &egui::Context,
+                      props: &NavBarProps<'_>,
+                      input: &mut String,
+                      acts: &mut Vec<UiAction>| {
+            let mut o = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| nav_bar(ui, props, input, acts),
+            );
+            o.textures_delta.clear();
+            o
+        };
+
+        let out = render(&ctx, &props, &mut input, &mut acts);
+        let min_p = center_for_label(&out, "Minimize").expect("Minimize missing");
+        click_label(&ctx, screen, min_p, &props, &mut input, &mut acts);
+        assert!(acts.contains(&UiAction::WindowMinimize));
+        acts.clear();
+
+        let max_p = center_for_label(&out, "Maximize").expect("Maximize missing");
+        click_label(&ctx, screen, max_p, &props, &mut input, &mut acts);
+        assert!(acts.contains(&UiAction::WindowToggleMaximize));
+        acts.clear();
+
+        props.maximized = true;
+        let max_out = render(&ctx, &props, &mut input, &mut acts);
+        let restore_p = center_for_label(&max_out, "Restore down").expect("Restore down missing");
+        click_label(&ctx, screen, restore_p, &props, &mut input, &mut acts);
+        assert!(acts.contains(&UiAction::WindowToggleMaximize));
+        acts.clear();
+        props.maximized = false;
+
+        let close_p = center_for_label(&out, "Close").expect("Close missing");
+        click_label(&ctx, screen, close_p, &props, &mut input, &mut acts);
+        assert!(acts.contains(&UiAction::WindowClose));
+        acts.clear();
+
+        let av_p = center_for_label(&out, "Account and profile").expect("avatar missing");
+        click_label(&ctx, screen, av_p, &props, &mut input, &mut acts);
+        let pop_out = render(&ctx, &props, &mut input, &mut acts);
+        assert!(center_for_label(&pop_out, "Manage profiles and data").is_some());
+        assert!(!acts.iter().any(|a| matches!(
+            a,
+            UiAction::WindowMinimize
+                | UiAction::WindowToggleMaximize
+                | UiAction::WindowClose
+                | UiAction::WindowStartDrag
+        )));
+        let stored_map = ctx
+            .data(|d| {
+                d.get_temp::<crate::platform::win_shell::MainChromeHitMap>(
+                    last_header_chrome_map_id(),
+                )
+            })
+            .expect("chrome hit map missing");
+        assert!(stored_map.drag_rects[3].is_none());
+    }
+
+    #[test]
+    fn fp45d10_1_embedded_app_icon_decodes_cleanly() {
+        assert!(extract_ico_png_frame(YT_RS_ICO, 48).is_some());
     }
 }

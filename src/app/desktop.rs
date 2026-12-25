@@ -1336,6 +1336,20 @@ impl YtApp {
                 self.global_cfg.desktop.pip_always_on_top = on;
                 self.save_global_config_now();
             }
+            UiAction::WindowMinimize => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+            UiAction::WindowToggleMaximize => {
+                let next = !self.global_cfg.window.maximized;
+                self.global_cfg.window.maximized = next;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(next));
+            }
+            UiAction::WindowClose => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            UiAction::WindowStartDrag => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
             UiAction::FocusSearchBar => {
                 self.desktop.focus_search_requested = true;
             }

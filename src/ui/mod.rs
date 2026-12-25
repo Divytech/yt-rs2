@@ -7,7 +7,7 @@ pub use design::{
     MORPH_BACK_CARD_SECS, MORPH_SECS, MORPH_THUMB_XFADE_SECS, appear_on_change,
     install as install_design, morph_controls_alpha, morph_progress,
 };
-pub use shell::{NavBarProps, nav_bar};
+pub use shell::{NavBarProps, last_header_chrome_map_id, nav_bar};
 mod collections;
 mod controls;
 mod discovery;
