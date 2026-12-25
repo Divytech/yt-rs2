@@ -189,6 +189,7 @@ pub struct UnifiedHeaderLayout {
 
 impl UnifiedHeaderLayout {
     /// Returns dedicated draggable regions (brand area, left/right gaps, and empty strip below pill).
+    #[cfg(test)]
     pub fn drag_rects(&self) -> [Rect; 4] {
         [
             self.brand_rect,
@@ -222,7 +223,7 @@ impl UnifiedHeaderLayout {
     }
 
     pub fn to_chrome_hit_map(
-        &self,
+        self,
         header_origin_y: f32,
         fullscreen: bool,
         account_popup_open: bool,
@@ -808,17 +809,6 @@ fn action_box_btn_at(
     resp.on_hover_text(label).clicked()
 }
 
-fn action_box_btn(
-    ui: &mut Ui,
-    icon: Icon,
-    label: &str,
-    size: egui::Vec2,
-    pal: ShellPalette,
-) -> bool {
-    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-    action_box_btn_at(ui, r, icon, label, 9, pal)
-}
-
 #[derive(Clone, Copy)]
 enum CaptionIcon {
     Minimize,
@@ -908,10 +898,10 @@ fn caption_circle_btn(
     kind: CaptionIcon,
     icon_size: f32,
     label: &str,
-    close_danger: bool,
     force_hover: bool,
     pal: ShellPalette,
 ) -> bool {
+    let close_danger = matches!(kind, CaptionIcon::Close);
     let resp = ui.interact(
         rect,
         ui.make_persistent_id(("fp45d10_1-cap", label)),
@@ -1194,7 +1184,6 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
                     layout.metrics.cap_icon,
                     "Minimize",
                     false,
-                    false,
                     pal,
                 ) {
                     acts.push(UiAction::WindowMinimize);
@@ -1210,7 +1199,6 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
                     max_icon,
                     layout.metrics.cap_icon,
                     max_label,
-                    false,
                     crate::platform::win_shell::max_btn_nc_hovered(),
                     pal,
                 ) {
@@ -1222,7 +1210,6 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
                     CaptionIcon::Close,
                     layout.metrics.cap_icon,
                     "Close",
-                    true,
                     false,
                     pal,
                 ) {
