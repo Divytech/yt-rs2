@@ -2637,10 +2637,9 @@ fn draw_active_dialog(
 
     let mut close = false;
     let mut confirm = false;
-    let mut dialog_rect = Rect::NOTHING;
 
     let backdrop_alpha = (DIALOG_BACKDROP_ALPHA as f32 * enter_t).round() as u8;
-    let _ = egui::Area::new(egui::Id::unique("fp45d8cd-storage-dialog-area"))
+    let _ = egui::Area::new(egui::Id::unique("fp45d8cd-storage-dialog-backdrop"))
         .order(Order::Foreground)
         .fixed_pos(screen.min)
         .show(&ctx, |ui| {
@@ -2650,24 +2649,19 @@ fn draw_active_dialog(
                 CornerRadius::ZERO,
                 Color32::from_black_alpha(backdrop_alpha),
             );
-            let card_x = screen.center().x - card_w * 0.5;
-            let est_h = if is_input { 256.0 } else { 200.0 };
-            let card_y =
-                (screen.center().y - est_h * 0.5 - (1.0 - enter_t) * 6.0).max(screen.top() + 15.0);
-            let card_pos = Pos2::new(card_x, card_y);
-            let card_area = ui.new_child(
-                UiBuilder::new()
-                    .max_rect(Rect::from_min_size(
-                        card_pos,
-                        vec2(card_w, (screen.height() - 30.0).max(160.0)),
-                    ))
-                    .layout(Layout::top_down(Align::LEFT)),
-            );
-            let mut card_ui = card_area;
-            if enter_t < 1.0 {
-                card_ui.multiply_opacity(enter_t);
+            if bg_resp.clicked() {
+                close = true;
             }
-            let frame = egui::Frame::NONE
+        });
+
+    let _ = egui::Area::new(egui::Id::unique("fp45d8cd-storage-dialog-area"))
+        .order(Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, -(1.0 - enter_t) * 6.0))
+        .show(&ctx, |ui| {
+            if enter_t < 1.0 {
+                ui.multiply_opacity(enter_t);
+            }
+            egui::Frame::NONE
                 .fill(pal.surface)
                 .stroke(Stroke::new(1.0, pal.border))
                 .corner_radius(CornerRadius::same(DIALOG_RADIUS))
@@ -2678,7 +2672,7 @@ fn draw_active_dialog(
                     color: Color32::from_black_alpha((136.0 * enter_t).round() as u8),
                 })
                 .inner_margin(Margin::same(20))
-                .show(&mut card_ui, |ui| {
+                .show(ui, |ui| {
                     ui.set_width(card_w - 40.0);
                     ui.label(RichText::new(&title).size(18.0).strong().color(pal.text));
                     ui.add_space(9.0);
@@ -2762,14 +2756,6 @@ fn draw_active_dialog(
                         }
                     });
                 });
-            dialog_rect = frame.response.rect;
-            if bg_resp.clicked()
-                && ctx
-                    .input(|i| i.pointer.interact_pos())
-                    .is_some_and(|p| !dialog_rect.contains(p))
-            {
-                close = true;
-            }
         });
 
     if confirm {
@@ -2955,16 +2941,20 @@ mod tests {
         })
     }
 
-    fn find_label_last(out: &egui::FullOutput, label: &str) -> Option<Pos2> {
+    fn find_label_in_modal(out: &egui::FullOutput, label: &str, size: egui::Vec2) -> Option<Pos2> {
+        let center = Pos2::new(size.x * 0.5, size.y * 0.5);
         out.platform_output.accesskit_update.as_ref().and_then(|u| {
-            u.nodes.iter().rev().find_map(|(_, n)| {
-                (n.label() == Some(label)).then_some(n.bounds()?).map(|b| {
-                    Pos2::new(
-                        (b.x0 as f32 + b.x1 as f32) * 0.5,
-                        (b.y0 as f32 + b.y1 as f32) * 0.5,
-                    )
+            u.nodes
+                .iter()
+                .filter_map(|(_, n)| {
+                    (n.label() == Some(label)).then_some(n.bounds()?).map(|b| {
+                        Pos2::new(
+                            (b.x0 as f32 + b.x1 as f32) * 0.5,
+                            (b.y0 as f32 + b.y1 as f32) * 0.5,
+                        )
+                    })
                 })
-            })
+                .min_by(|a, b| a.distance_sq(center).total_cmp(&b.distance_sq(center)))
         })
     }
 
@@ -3086,6 +3076,7 @@ mod tests {
     fn storage_profile_switch_and_delete_confirmation_dispatch() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
         let profiles = sample_profiles();
         let cfg = GlobalConfig::default();
         let stats = StorageStats::default();
@@ -3146,8 +3137,8 @@ mod tests {
 
         let _ = click_at(&ctx, size, del_pos, &props2, &mut form, &mut acts);
         let open_out = run_frame(&ctx, size, vec![], &props2, &mut form, &mut acts);
-        let confirm_pos =
-            find_label_last(&open_out, "Delete profile").expect("confirm button missing");
+        let confirm_pos = find_label_in_modal(&open_out, "Delete profile", size)
+            .expect("confirm button missing");
         let _ = click_at(&ctx, size, confirm_pos, &props2, &mut form, &mut acts);
         assert_eq!(acts, vec![UiAction::DeleteProfile(2)]);
     }
@@ -3156,12 +3147,13 @@ mod tests {
     fn storage_privacy_and_filter_actions_dispatch() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
         let profiles = sample_profiles();
         let cfg = GlobalConfig::default();
         let stats = StorageStats::default();
         let backups = sample_backups();
         let portable = PortableStatus::Standard;
-        let size = vec2(1180.0, 900.0);
+        let size = vec2(1180.0, 1500.0);
 
         set_category(&ctx, 1);
         let props = base_props(
@@ -3226,6 +3218,7 @@ mod tests {
     fn storage_cleanup_separation_import_export_and_backup_confirmations() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
         let profiles = sample_profiles();
         let cfg = GlobalConfig::default();
         let stats = StorageStats {
@@ -3265,8 +3258,8 @@ mod tests {
         let cc_dlg = click_at(&ctx, size, cc_pos, &props, &mut form, &mut acts);
         assert!(acts.is_empty());
         assert!(has_text(&cc_dlg, "Clear disposable caches?"));
-        let cc_confirm =
-            find_label_last(&cc_dlg, "Clear caches").expect("confirm clear caches missing");
+        let cc_confirm = find_label_in_modal(&cc_dlg, "Clear caches", size)
+            .expect("confirm clear caches missing");
         let _ = click_at(&ctx, size, cc_confirm, &props, &mut form, &mut acts);
         assert_eq!(acts, vec![UiAction::ClearCachesOnly]);
 
@@ -3278,8 +3271,8 @@ mod tests {
             &act_dlg,
             "Subscriptions and playlists remain intact"
         ));
-        let act_confirm =
-            find_label_last(&act_dlg, "Clear activity").expect("confirm clear activity missing");
+        let act_confirm = find_label_in_modal(&act_dlg, "Clear activity", size)
+            .expect("confirm clear activity missing");
         let _ = click_at(&ctx, size, act_confirm, &props, &mut form, &mut acts);
         assert_eq!(acts, vec![UiAction::ClearProfileActivityData]);
 
@@ -3437,6 +3430,7 @@ mod tests {
 
         // Private Session banner and storage_notice render inside Storage & privacy.
         let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
         let mut p = base_props(
             &profiles,
             1,
