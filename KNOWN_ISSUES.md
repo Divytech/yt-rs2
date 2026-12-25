@@ -434,3 +434,11 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 | No global Shorts recommendation endpoint | Low | **Honest fallback.** Prev/Next navigation traverses the available `is_short` context items in existing order; direct `/shorts/` URLs open as a single-item context rather than calling a fabricated Shorts feed endpoint. |
 | Outgoing slide card uses cached snapshot | Low | **By design (single `mpv` engine).** During the `300 ms` vertical slide transition, the outgoing Short renders its cached thumbnail/metadata snapshot so only one `mpv` playback engine runs at a time. |
 
+### FP4.5D.10 Picture-in-Picture (PiP) Redesign status (2026-12-25)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| FP4.5D.10 manual Windows verification | Medium | **PENDING.** Windows CI run `51796143225` (commit `a9bd2b2b951fdbb9a90d8f9358fa46a897efa052`, artifact `17853120953`, `7,718,894` B, SHA-256 `1c50aa41fb62fba5ab7bdf0493a57b78ef9a97a27418b5b38b3d3093b8e06f50`) passed audit, `fmt`, locked `check`, locked `clippy -D warnings`, `376/376` tests (+10 FP4.5D.10 tests), release build, and `--version` smoke. Manual Windows desktop verification checklist is in [HANDOFF.md](HANDOFF.md). |
+| Native PiP corner radius (`DWMWCP_ROUND`) | Low | **Honest platform limitation.** Windows 11 applies `DwmSetWindowAttribute(DWMWCP_ROUND)` (~8 px hardware-antialiased rounded corners + shadow) because the `eframe` glow swapchain is opaque (`alpha = 1.0`), avoiding `with_transparent(true)` WGL black-corner/driver artifacts instead of enforcing exact `12 px` per-pixel alpha corners; Windows 10 falls back to square corners. |
+| Live Windows PiP drag/resize/fade/minimize runtime checks | Low–Medium | **Untested from CI.** Edge/corner resize feel, `150 ms` immediate fade smoothness, cursor-leave events across OS borders, Win11 taskbar minimize/restore behavior, and mixed-DPI scaling require live Windows desktop testing before closing FP4.5D.10. |
+| Previously open issues (unchanged by FP4.5D.10) | Various | Preserved verbatim above: `WIN-FP4.5D9-001` (`I` / Back opens Shorts in mini-player), `WIN-FP4.5D8B-001` (Settings scroll jerk, deferred), `WIN-FP4.5D6-001` (Add to playlist), signed-in watch history sync, missing Google account subscription-status indicator, and earlier FP4/Phase 8 items. |
