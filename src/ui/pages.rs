@@ -3830,10 +3830,6 @@ fn watch_below_grid_id() -> egui::Id {
     egui::Id::unique("watch-below-grid-morph")
 }
 
-fn watch_below_appear_id() -> egui::Id {
-    egui::Id::unique("watch-below-grid-appear")
-}
-
 /// Responsive Up Next grid metrics when stacked below comments (`!wide`):
 /// starts at 3 columns and steps down `3 -> 2 -> 1` as window width shrinks.
 pub(crate) fn watch_below_grid_metrics(avail_w: f32) -> (usize, f32) {
@@ -3856,6 +3852,22 @@ struct WatchBelowGridMorphState {
     from_cols: usize,
     from_w: f32,
     started_at: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct WatchLayoutMorphState {
+    last_side_by_side: bool,
+    from_t: f32,
+    target_t: f32,
+    started_at: Option<f64>,
+    last_right_w: f32,
+    last_gap: f32,
+    last_thumb_w: f32,
+    last_thumb_h: f32,
+}
+
+fn watch_layout_morph_id() -> egui::Id {
+    egui::Id::unique("watch-sidebar-layout-morph")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4056,11 +4068,6 @@ fn draw_watch_related_feed(
     let avail_w = ui.available_width().max(200.0);
     let pal = home_palette(ui);
     if as_grid {
-        let fade =
-            super::design::timed_appear(ui, watch_below_appear_id(), super::design::MORPH_SECS);
-        if fade < 1.0 {
-            ui.multiply_opacity(fade);
-        }
         if !entries.is_empty() {
             let blocks = group_home_entries(entries);
             let mut grid_counter = 0usize;
@@ -4665,35 +4672,141 @@ pub fn watch_page(
     let theater = ui
         .data(|d| d.get_temp::<bool>(theater_id))
         .unwrap_or_default();
-    // Theater transition: animate the player height and the related-rail
-    // geometry over the shared motion duration instead of jumping layouts.
+    // Theater & responsive-width transition: morph the player width, divider,
+    // right-hand Up Next rail, and below-comments grid on one shared 280 ms clock.
     let theater_t = super::design::motion(ui, theater_id.with("theater-anim"), theater);
-    let rail_factor = 1.0 - theater_t; // 1.0 = rail fully visible
     let metrics = watch_layout_metrics(full.width());
-    let wide_geom = metrics.side_by_side && rail_factor > 0.01;
-    let wide = wide_geom && rail_factor > 0.5; // content columns at settled state
+    let now = ui.input(|i| i.time);
+    let reduced_motion = ui.style().animation_time == 0.0;
+    let min_right_w = WATCH_RAIL_PAD_L + WATCH_THUMB_MIN_W + WATCH_META_RESERVE;
+    let min_thumb_h = WATCH_THUMB_MIN_W * (9.0 / 16.0);
+    let morph_id = watch_layout_morph_id();
+    let (wide_t, rail_w_full, rail_gap_full, rail_thumb, layout_remaining) =
+        ui.ctx().data_mut(|d| {
+            let state = d.get_temp_mut_or_insert_with(morph_id, || WatchLayoutMorphState {
+                last_side_by_side: metrics.side_by_side,
+                from_t: f32::from(metrics.side_by_side),
+                target_t: f32::from(metrics.side_by_side),
+                started_at: None,
+                last_right_w: if metrics.side_by_side {
+                    metrics.right_w
+                } else {
+                    min_right_w
+                },
+                last_gap: WATCH_COL_GAP,
+                last_thumb_w: if metrics.side_by_side {
+                    metrics.thumb_w
+                } else {
+                    WATCH_THUMB_MIN_W
+                },
+                last_thumb_h: if metrics.side_by_side {
+                    metrics.thumb_h
+                } else {
+                    min_thumb_h
+                },
+            });
+            if metrics.side_by_side {
+                state.last_right_w = metrics.right_w;
+                state.last_gap = metrics.gap;
+                state.last_thumb_w = metrics.thumb_w;
+                state.last_thumb_h = metrics.thumb_h;
+            }
+            let cur_t = state.started_at.map_or(state.target_t, |start| {
+                let u = ((now - start) as f32 / super::design::MORPH_SECS).clamp(0.0, 1.0);
+                let eased = super::design::smoothstep(u);
+                state.from_t + (state.target_t - state.from_t) * eased
+            });
+            if reduced_motion {
+                let target = f32::from(metrics.side_by_side);
+                state.last_side_by_side = metrics.side_by_side;
+                state.from_t = target;
+                state.target_t = target;
+                state.started_at = None;
+                return (
+                    target,
+                    state.last_right_w,
+                    state.last_gap,
+                    (state.last_thumb_w, state.last_thumb_h),
+                    None,
+                );
+            }
+            if metrics.side_by_side != state.last_side_by_side {
+                state.last_side_by_side = metrics.side_by_side;
+                state.from_t = cur_t;
+                state.target_t = f32::from(metrics.side_by_side);
+                state.started_at = Some(now);
+            }
+            let (out_t, rem) = if let Some(start) = state.started_at {
+                let elapsed = (now - start) as f32;
+                let u = (elapsed / super::design::MORPH_SECS).clamp(0.0, 1.0);
+                if u >= 1.0 {
+                    state.started_at = None;
+                    (state.target_t, None)
+                } else {
+                    let eased = super::design::smoothstep(u);
+                    (
+                        state.from_t + (state.target_t - state.from_t) * eased,
+                        Some((super::design::MORPH_SECS - elapsed).max(0.001)),
+                    )
+                }
+            } else {
+                (state.target_t, None)
+            };
+            (
+                out_t,
+                state.last_right_w,
+                state.last_gap,
+                (state.last_thumb_w, state.last_thumb_h),
+                rem,
+            )
+        });
+    if let Some(remaining) = layout_remaining {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(
+                (1.0_f32 / 60.0).min(remaining) as f64,
+            ));
+    }
+
+    let layout_factor = (1.0 - theater_t) * wide_t;
+    let wide_geom = layout_factor > 0.01;
+    let wide = layout_factor > 0.5;
+    let rail_alpha = super::design::smoothstep(((layout_factor - 0.15) / 0.85).clamp(0.0, 1.0));
+    let below_alpha = super::design::smoothstep(((0.70 - layout_factor) / 0.70).clamp(0.0, 1.0));
+    let below_slide_y = (1.0 - below_alpha) * 20.0;
 
     let mut right_rect = None;
     let main_rect = if wide_geom {
-        let gap = metrics.gap * rail_factor;
-        let rail_w = metrics.right_w * rail_factor;
-        let block_w = metrics.total_w * rail_factor + full.width() * (1.0 - rail_factor);
+        let gap = rail_gap_full * layout_factor;
+        let visible_rail_w = rail_w_full * layout_factor;
+        let target_block_w = if metrics.side_by_side {
+            metrics.total_w
+        } else {
+            full.width()
+        };
+        let block_w = target_block_w * layout_factor + full.width() * (1.0 - layout_factor);
         let origin_x = full.min.x + ((full.width() - block_w) * 0.5).max(0.0);
-        let left_w = (block_w - rail_w - gap).max(160.0);
+        let left_w = (block_w - visible_rail_w - gap).max(160.0);
         let left = egui::Rect::from_min_size(
             egui::pos2(origin_x, full.min.y),
             vec2(left_w, full.height()),
         );
-        let right = egui::Rect::from_min_max(
+        // Keep the exiting/entering rail at its true width and clip to `full` so
+        // cards and labels slide smoothly without horizontal text squishing.
+        let right = egui::Rect::from_min_size(
             egui::pos2(left.max.x + gap, full.min.y),
-            egui::pos2((left.max.x + gap + rail_w).min(full.max.x), full.max.y),
+            vec2(rail_w_full, full.height()),
         );
-        ui.painter().vline(
-            left.max.x + gap * 0.5,
-            full.y_range(),
-            Stroke::new(1.0, ui.visuals().window_stroke.color),
-        );
-        right_rect = Some((right, rail_factor));
+        if rail_alpha > 0.01 {
+            ui.painter().vline(
+                left.max.x + gap * 0.5,
+                full.y_range(),
+                Stroke::new(
+                    1.0,
+                    ui.visuals().window_stroke.color.gamma_multiply(rail_alpha),
+                ),
+            );
+        }
+        right_rect = Some((right, rail_alpha, rail_thumb));
         left
     } else {
         full
@@ -4705,8 +4818,6 @@ pub fn watch_page(
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     main_ui.set_clip_rect(main_rect);
-
-    let now = ui.input(|i| i.time);
     let mut pop_anchors: [Option<egui::Rect>; 3] = [None, None, None];
     let comments_collapsible = !wide;
     let prev_collapsible_id = egui::Id::unique("watch-comments-prev-collapsible");
@@ -5623,55 +5734,58 @@ pub fn watch_page(
                 if !wide && has_below_related {
                     related_vid_main = Some(w.streams.video_id.clone());
                     related_token_main = d.related_token.clone();
-                    ui.add_space(20.0);
-                    let div = ui
-                        .allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover())
-                        .0;
-                    ui.painter().line_segment(
-                        [div.left_center(), div.right_center()],
-                        Stroke::new(1.0, ui.visuals().window_stroke.color),
-                    );
-                    ui.add_space(14.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Up next").size(17.0).strong());
-                        if let Some(qpos) = props.queue_pos {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Queue {}/{}",
-                                            qpos + 1,
-                                            props.queue_len
-                                        ))
-                                        .size(12.0)
-                                        .color(ui.visuals().weak_text_color()),
-                                    );
-                                },
-                            );
+                    ui.scope(|ui| {
+                        if below_alpha < 1.0 {
+                            ui.multiply_opacity(below_alpha);
                         }
+                        ui.add_space(20.0 + below_slide_y);
+                        let div = ui
+                            .allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover())
+                            .0;
+                        ui.painter().line_segment(
+                            [div.left_center(), div.right_center()],
+                            Stroke::new(1.0, ui.visuals().window_stroke.color),
+                        );
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Up next").size(17.0).strong());
+                            if let Some(qpos) = props.queue_pos {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Queue {}/{}",
+                                                qpos + 1,
+                                                props.queue_len
+                                            ))
+                                            .size(12.0)
+                                            .color(ui.visuals().weak_text_color()),
+                                        );
+                                    },
+                                );
+                            }
+                        });
+                        ui.add_space(8.0);
+                        draw_watch_related_feed(
+                            ui,
+                            &d.related_entries,
+                            visible_related,
+                            card_ctx,
+                            props.loading_related,
+                            None,
+                            true,
+                            thumbs,
+                            acts,
+                        );
                     });
-                    ui.add_space(8.0);
-                    draw_watch_related_feed(
-                        ui,
-                        &d.related_entries,
-                        visible_related,
-                        card_ctx,
-                        props.loading_related,
-                        None,
-                        true,
-                        thumbs,
-                        acts,
-                    );
                 }
             }
         });
 
     if wide {
-        // Clear narrow-grid morph/appear state when returning to side-by-side layout so
-        // the next switch below comments plays a fresh morph transition.
+        // Clear narrow-grid column morph state when returning to side-by-side layout.
         ui.ctx().data_mut(|d| {
-            d.remove::<f64>(watch_below_appear_id().with("timed-appear-start"));
             d.remove::<WatchBelowGridMorphState>(watch_below_grid_id().with(0usize));
         });
     }
@@ -5729,13 +5843,13 @@ pub fn watch_page(
         }
     }
 
-    if let Some((right, rail_alpha)) = right_rect {
+    if let Some((right, rail_alpha, rail_thumb)) = right_rect {
         let mut right_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(right)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        right_ui.set_clip_rect(right);
+        right_ui.set_clip_rect(right.intersect(full));
         let controls_alpha = props.fx.as_ref().map_or(1.0, |f| f.controls_alpha);
         let combined = rail_alpha * controls_alpha;
         if combined < 1.0 {
@@ -5772,7 +5886,7 @@ pub fn watch_page(
                                 visible_related,
                                 card_ctx,
                                 props.loading_related,
-                                Some((metrics.thumb_w, metrics.thumb_h)),
+                                Some(rail_thumb),
                                 false,
                                 thumbs,
                                 acts,
@@ -6422,6 +6536,7 @@ mod watch_action_icon_tests {
             .unwrap();
         let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
         let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
         let empty_set = HashSet::new();
         let net = NetTelemetry::default();
         let card_ctx = CardViewCtx::default();
@@ -6810,5 +6925,168 @@ mod watch_action_icon_tests {
         let (x1_1, y1_1, _) = card_bounds(&out1_end, "Up Next 1");
         let (x2_1, y2_1, _) = card_bounds(&out1_end, "Up Next 2");
         assert!((x1_1 - x2_1).abs() < 1.0 && y2_1 > y1_1 + 100.0);
+    }
+
+    #[test]
+    fn watch_sidebar_to_below_morphs_both_directions_and_respects_reduced_motion() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let ctx = egui::Context::default();
+        let empty_set = HashSet::new();
+        let net = NetTelemetry::default();
+        let card_ctx = CardViewCtx::default();
+
+        let mut run_at = |w: f32, time: f64| -> egui::Rect {
+            let status = PlaybackStatus {
+                phase: PlaybackPhase::Playing,
+                width: 1920,
+                height: 1080,
+                duration: 120.0,
+                ..Default::default()
+            };
+            let props = WatchPageProps {
+                tex_id: Some(egui::TextureId::User(9)),
+                fx: None,
+                active_video_id: Some("vid_morph"),
+                watch: None,
+                loading_watch: false,
+                loading_related: false,
+                can_undo_sponsor: false,
+                library_flags: VideoLibraryFlags::default(),
+                playlists: &[],
+                watched_ids: &empty_set,
+                signed_in: false,
+                account_liked: None,
+                account_subscribed: None,
+                offline_notice: None,
+                queue_pos: None,
+                queue_len: 0,
+                comments: &[],
+                expanded_comments: &empty_set,
+                replies: None,
+                loading_comments: false,
+                has_more_comments: false,
+                comments_token: None,
+                caption_cues: &[],
+                caption_track: None,
+                caption_tlang: None,
+                sub_font_scale: 1.0,
+                sub_bottom_margin: 20.0,
+                sub_bg_alpha: 205,
+                sponsor_skip: false,
+                sponsor_segments: &[],
+                sb_categories: "",
+                sb_channel_excluded: false,
+                sponsor_note: None,
+                ryd_enabled: false,
+                ryd_votes: None,
+                dearrow_enabled: false,
+                dearrow_info: None,
+                dearrow_show_original: false,
+                live_chat_open: false,
+                live_chat_messages: &[],
+                has_live_chat: false,
+                quality: QualityMode::Auto,
+                audio_lang: None,
+                status: &status,
+                render_fps: 0.0,
+                ui_fps: 60.0,
+                cpu_gl_ms: 0.0,
+                gpu_gl_ms: None,
+                stream_summary: "",
+                video_bitrate: 0,
+                audio_bitrate: 0,
+                dynamic_range: DynamicRange::Sdr,
+                bit_depth: 8,
+                volume: 100.0,
+                speed: 1.0,
+                loudnorm: false,
+                autoplay_policy: AutoplayPolicy::QueueOrPlaylist,
+                repeat_mode: RepeatMode::Off,
+                tone_mapping: ToneMapping::Hable,
+                safe_mode: false,
+                interpolation: false,
+                audio_devices: &[],
+                selected_audio_device: "auto",
+                show_stats: false,
+                buffer_profile: BufferProfile::Balanced,
+                power_mode: PowerMode::Balanced,
+                video_variants: &[],
+                audio_tracks: &[],
+                net: &net,
+                abr_note: None,
+                recovery_attempts: 0,
+                status_note: None,
+                pip_open: false,
+                audio_only: false,
+                always_on_top: false,
+                scroll_wheel_volume: true,
+            };
+            let mut show_full_desc = false;
+            let mut comment_heights = Vec::new();
+            let mut video_size_px = [0, 0];
+            let mut acts = Vec::new();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(w, 800.0))),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ui, |ui| {
+                            watch_page(
+                                ui,
+                                &props,
+                                &[],
+                                &card_ctx,
+                                &mut show_full_desc,
+                                &mut comment_heights,
+                                &mut video_size_px,
+                                &mut thumbs,
+                                &mut acts,
+                            );
+                        });
+                },
+            );
+            out.textures_delta.clear();
+            ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("last-watch-stage-rect")))
+                .expect("stage rect missing")
+        };
+
+        // Settled side-by-side at 1280 px.
+        let wide_settled = run_at(1280.0, 0.0);
+        // Shrink below breakpoint (960 px): starts morphing over 280 ms.
+        let _ = run_at(960.0, 0.1);
+        let shrink_mid = run_at(960.0, 0.24);
+        let narrow_settled = run_at(960.0, 0.45);
+        assert!(
+            shrink_mid.width() > 400.0 && shrink_mid.width() < narrow_settled.width() - 20.0,
+            "wide->narrow stage width should ease smoothly: start={}, mid={}, end={}",
+            wide_settled.width(),
+            shrink_mid.width(),
+            narrow_settled.width()
+        );
+        assert!((narrow_settled.width() - 952.0).abs() < 0.5);
+
+        // Reverse: grow back above breakpoint (1280 px) eases smoothly from full width back.
+        let _ = run_at(1280.0, 1.0);
+        let grow_mid = run_at(1280.0, 1.14);
+        let wide_again = run_at(1280.0, 1.35);
+        assert!(
+            grow_mid.width() > wide_again.width() + 20.0 && grow_mid.width() < 1260.0,
+            "narrow->wide stage width should ease smoothly: mid={}, end={}",
+            grow_mid.width(),
+            wide_again.width()
+        );
+        assert!((wide_again.width() - wide_settled.width()).abs() < 0.5);
+
+        // Reduced motion snaps instantaneously.
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
+        let snap_narrow = run_at(960.0, 2.0);
+        assert!((snap_narrow.width() - 952.0).abs() < 0.5);
     }
 }

@@ -1590,3 +1590,12 @@ both tasks PENDING).
 
 **VERDICT: PASS** (build/tests/staging and user manual verification passed).
 
+### Watch Sidebar ↔ Below-Comments Morph Animation (2026-12-26)
+- **Changed file:** [src/ui/pages.rs](src/ui/pages.rs) only (base `fdccddf`; uncommitted pending user test).
+- **Behavior:** Crossing the Watch side-by-side breakpoint (`1088 px`) in either direction (`wide -> below` or `below -> wide`) now runs a synchronized `280 ms` (`MORPH_SECS`) smoothstep morph matching the Up Next grid morph — player width eases smoothly, the right rail keeps its true width and slides out/in clipped to `full` with faded divider (zero text squishing), and the below-comments Up Next grid crossfades + slides `20 px` on the same clock. Reverses smoothly mid-flight and snaps instantaneously under reduced motion.
+- **Gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` (`0` warnings); `cargo test --locked` **`483 passed; 0 failed`** (`5.59s`); `cargo build --release --locked` passed (`7m 10s`).
+- **Staged EXE:** [dist/windows-watch-sidebar-morph/yt-rs.exe](dist/windows-watch-sidebar-morph/yt-rs.exe) (`19,040,256` B, SHA-256 `A1F860349A487D677B3AA8E66EFB3D82B05DBFFE2326DB78B75BA0DC7C9C069D`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Manual Windows verification (2026-12-26):** **PASS** — user manually tested and approved [dist/windows-watch-sidebar-morph/yt-rs.exe](dist/windows-watch-sidebar-morph/yt-rs.exe) (SHA-256 `A1F860349A487D677B3AA8E66EFB3D82B05DBFFE2326DB78B75BA0DC7C9C069D`) and approved pushing.
+
+**VERDICT: PASS** (build/tests/staging and user manual verification passed).
+

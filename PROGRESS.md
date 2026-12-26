@@ -1702,3 +1702,17 @@ VERDICT: PASS
 
 **VERDICT: PASS** (`fmt`, strict `clippy`, `482/482` tests, release build, `--version` smoke, staging, and user manual verification passed).
 
+### Watch Sidebar ↔ Below-Comments Morph Animation (2026-12-26)
+- **Baseline HEAD:** `fdccddf` (`main`, after pushing the responsive Watch Up Next grid).
+- **Changed file (`src/ui/pages.rs` only):**
+  - Added `WatchLayoutMorphState` (`watch_layout_morph_id()`) driving a single shared `280 ms` (`design::MORPH_SECS`) smoothstep transition when `metrics.side_by_side` flips in either direction (`side-by-side -> underneath comments` and reverse `underneath comments -> side-by-side`), with seamless mid-flight reversal from `cur_t`.
+  - Combined `layout_factor = (1.0 - theater_t) * wide_t` so Theater and width-resize share one clock.
+  - Kept the sliding right rail at its cached true width (`last_right_w`, `last_thumb_w`/`h`) clipped to `full` so text and thumbnails never squish while gliding out/in; faded the vertical divider with `rail_alpha`; synchronized below-comments Up Next opacity (`below_alpha`) and `20 px` vertical slide (`below_slide_y`), removing the duplicate nested `timed_appear` fade inside `draw_watch_related_feed`.
+  - Instant snap under reduced motion (`ui.style().animation_time == 0.0`); stops repainting immediately once settled.
+  - Set `animation_time = 0.0` in existing settled-geometry test `fp45d11a2d_watch_page_responsive_stage_height_independent_and_drawer_safe` and added `watch_sidebar_to_below_morphs_both_directions_and_respects_reduced_motion`.
+- **Verification gates (Windows):** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` (`0` warnings); `cargo test --locked` **`483 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.59s`); `cargo build --release --locked` passed (`7m 10s`).
+- **Staged artifact:** `dist/windows-watch-sidebar-morph/yt-rs.exe` (`19,040,256` B, SHA-256 `A1F860349A487D677B3AA8E66EFB3D82B05DBFFE2326DB78B75BA0DC7C9C069D`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`). `--version`: `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (cached incremental `build.rs` SHA; source base is `fdccddf` + `src/ui/pages.rs`).
+- **Manual Windows verification (2026-12-26):** **PASS** — user manually tested and approved `dist/windows-watch-sidebar-morph/yt-rs.exe` (SHA-256 `A1F860349A487D677B3AA8E66EFB3D82B05DBFFE2326DB78B75BA0DC7C9C069D`) and approved pushing.
+
+**VERDICT: PASS** (`fmt`, strict `clippy`, `483/483` tests, release build, `--version` smoke, staging, and user manual verification passed).
+
