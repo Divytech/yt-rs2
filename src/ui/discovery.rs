@@ -7613,7 +7613,7 @@ mod fp45d5_tests {
             out.textures_delta.clear();
             out
         };
-        let scrolled_out = run_scrolled(Some(900.0), &mut acts);
+        let scrolled_out = run_scrolled(Some(2200.0), &mut acts);
         let _ = run_scrolled(None, &mut acts);
         assert!(
             scroll_y > 100.0,
@@ -8815,7 +8815,24 @@ mod fp45d5_tests {
             p6.y > p0.y + 100.0,
             "expected Shorts tab to wrap onto a second vertical row ({p0:?} vs {p6:?})"
         );
-        let hit = find_ak_rect(&out, "Short Clip 0").expect("short 0 click target missing");
+        let hit = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|up| {
+                up.nodes.iter().find_map(|(_, node)| {
+                    if node.label() == Some("Short Clip 0") {
+                        let b = node.bounds()?;
+                        Some(Rect::from_min_max(
+                            Pos2::new(b.x0 as f32, b.y0 as f32),
+                            Pos2::new(b.x1 as f32, b.y1 as f32),
+                        ))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .expect("short 0 click target missing");
         out.textures_delta.clear();
         let mut o1 = run_remote_sized(
             &ctx,
