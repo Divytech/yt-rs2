@@ -1535,6 +1535,7 @@ both tasks PENDING).
   3. Added regression test `home_topic_strip_has_no_bottom_divider_and_clips_no_chips_or_cards`.
 - **Gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` `0` warnings; `cargo test --locked` **`459 passed; 0 failed`** (`5.21s`); `cargo build --release --locked` passed (`3m 49s`).
 - **Staged EXE:** [dist/windows-home-chip-fix/yt-rs.exe](dist/windows-home-chip-fix/yt-rs.exe) (`18,891,776` B, SHA-256 `D742343F124568DB89BF0BFD26A2941A533008AF31D1C4E4EE439AE169A3548B`) alongside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`). `D:\series\yt-rs.exe` was left untouched.
-- **Note:** `--version` prints cached incremental `build.rs` SHA `d633aefe9427` (source tree is `7cdc65b` + `src/ui/home.rs`). Re-launching either EXE subsequently redirected Home to signed-out Music Discover (`"Signed-out Home feed is empty on YouTube — showing Music Discover."`), so **manual signed-in Home visual check is PENDING:** verify no divider line appears under the chips, all chip bottom borders/rounded corners are intact and centered with the chevron arrow, and scrolling keeps the video grid strictly below the strip.
+- **Note:** `--version` prints cached incremental `build.rs` SHA `d633aefe9427` (source tree is `7cdc65b` + `src/ui/home.rs`).
+- **Manual verification (2026-12-26):** **PASS** — user tested [dist/windows-home-chip-fix/yt-rs.exe](dist/windows-home-chip-fix/yt-rs.exe) (SHA-256 `D742343F124568DB89BF0BFD26A2941A533008AF31D1C4E4EE439AE169A3548B`) and approved pushing.
 
-**VERDICT: PASS** (build/tests/staging passed; signed-in visual verification PENDING).
+**VERDICT: PASS** (build/tests/staging and user manual verification passed).
