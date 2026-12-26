@@ -511,7 +511,8 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 
 | Item | Severity | Status and evidence |
 | --- | --- | --- |
-| Channel feed rendering (`FP4.5D.11A.2C`) | Low | **Implemented and Windows CI green — manual Windows verification PENDING.** Code SHA `20ad6b388a7d613c91f81f085eb250098d5dbdfc`, CI run `51958255397`, `473/473` tests, artifact `17915832790` (`7,849,450` B, `sha256:bde1c4f93b52d8184a429e64f0feb8059bbd6c177b1d0fa7500d0df750d20c8e`). |
+| Channel feed rendering (`FP4.5D.11A.2C`) | Low | **CLOSED — user manually verified PASS (2026-12-26).** Code SHA `20ad6b388a7d613c91f81f085eb250098d5dbdfc`, CI run `51958255397`, `473/473` tests, artifact `17915832790` (`7,849,450` B, `sha256:bde1c4f93b52d8184a429e64f0feb8059bbd6c177b1d0fa7500d0df750d20c8e`). |
+| Channel loading skeleton does not match new Channel page & tab layouts (`WIN-FP4.5D11A2C-001`) | Low | **Open — logged from user testing (2026-12-26), not fixed.** The loading skeleton rendered while fetching the Channel page and switching tabs does not match the exact new layout of the Channel page and its individual tabs (e.g., 3/2/1 landscape grids, wrapping 6/5/4/3/2/1 portrait Shorts grid, and 3/2/1 stacked Playlist cards). |
 | Legacy `page.videos`/`page.links` fallback | Low | **Known compatibility behavior.** When `discovery.page.entries` is empty on a Channel response, Channel falls back to legacy `page.videos` and `page.links` rendering cleanly. |
 | Remaining mixed-feed UI phase (`FP4.5D.11A.2D`) | Low | **PENDING.** Watch recommendations mixed-content frontend remains outside this Channel-only phase. |
 | Previously open issues (unchanged) | Various | Preserved verbatim above: `WIN-FP4.5D9-001` (`I` / Back opens Shorts in mini-player, Medium Priority), `WIN-FP4.5D8B-001` (Settings scroll jerk, deferred), `WIN-DESKTOP-003` (toast notification retest), and earlier FP4/Phase 8 items. |

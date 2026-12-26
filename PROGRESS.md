@@ -1673,7 +1673,7 @@ VERDICT: PASS
   - `Build, Lint & Test (Windows x64)` (`160645394883`): **success** — `Verify formatting` clean; `Check all targets (--locked)` clean; `Clippy (-D warnings)` 0 warnings; `Unit & integration tests (--locked)`: **`473 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`11.57s`, +7 new tests); `Build release binary (--locked)` passed; `--version` smoke: `yt-rs 0.1.0 (alpha, commit 20ad6b388a7d, release, x86_64-pc-windows-msvc)`; `Upload unsigned CI binary` succeeded.
   - **Artifact:** `yt-rs-windows-x64-ci-unsigned`, ID `17915832790`, size `7,849,450` B, SHA-256 `sha256:bde1c4f93b52d8184a429e64f0feb8059bbd6c177b1d0fa7500d0df750d20c8e`, URL `https://api.github.com/repos/Divytech/yt-rs2/actions/artifacts/17915832790/zip`.
 - **Remaining phases:** FP4.5D.11A.2D (Watch recommendations) remains pending.
-- **Manual Windows verification: PENDING.**
+- **Manual Windows verification (2026-12-26):** **PASS** — user manually tested and approved FP4.5D.11A.2C (code SHA `20ad6b388a7d613c91f81f085eb250098d5dbdfc`, CI run `51958255397`, artifact `17915832790`). Low UI follow-up logged in `KNOWN_ISSUES.md`: loading skeleton does not match the exact new Channel page and tab layouts (not fixed in this pass).
 
- **VERDICT: PASS** (Windows CI gates, `473/473` tests, release build, `--version` smoke, and artifact upload passed; manual Windows verification PENDING).
+**VERDICT: PASS** (Windows CI gates, `473/473` tests, release build, `--version` smoke, artifact upload, and user manual verification passed).
 

@@ -1569,7 +1569,7 @@ both tasks PENDING).
   - Verify Channel **Shorts** tab renders a vertically scrolling wrapping `2:3` `r10` portrait grid (`6/5/4/3/2/1` across widths, NOT a horizontal shelf), HQ covers, 2-line titles, genuine metadata, 3-dot context menu, and clicking a Short opens the immersive Shorts player with ordered channel Shorts context.
   - Verify Channel **Playlists** tab renders 3/2/1 large stacked-cover cards (replacing dense 6-col grid), genuine metadata, existing playlist menu, and `RemoteTarget::Playlist(id)` navigation.
   - Verify banner, avatar, Google/local subscription controls, tab bar, channel search, About dialog, Community/Posts tab, pagination/infinite scroll, scroll restoration, sidebar toggle resize, Home feed, and Search results remain unchanged.
-- **Pending:** FP4.5D.11A.2D (Watch recommendations) remains pending. **Manual Windows verification: PENDING.**
+- **Pending:** FP4.5D.11A.2D (Watch recommendations) remains pending. Low UI issue logged in `KNOWN_ISSUES.md` (loading skeleton does not match the exact new Channel page and tab layouts). **Manual Windows verification (2026-12-26): PASS** — user manually tested and approved FP4.5D.11A.2C (code SHA `20ad6b388a7d613c91f81f085eb250098d5dbdfc`, CI run `51958255397`, artifact `17915832790`).
 
-**VERDICT: PASS** (Windows CI gates, `473/473` tests, release build, smoke check, and artifact upload passed; manual Windows verification PENDING).
+**VERDICT: PASS** (Windows CI gates, `473/473` tests, release build, smoke check, artifact upload, and user manual verification passed).
 
