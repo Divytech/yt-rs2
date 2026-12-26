@@ -2797,7 +2797,7 @@ pub fn search_entries_scrolled(
                             row_h,
                             card_ctx,
                             &mut shelf_seq,
-                            thumbs.as_deref_mut(),
+                            thumbs,
                             acts,
                         );
                         if loading && count > 0 {
