@@ -1510,3 +1510,19 @@ both tasks PENDING).
 - **Manual verification (2026-12-26):** **PASS** — user tested [dist/windows-channel-fixes/yt-rs.exe](dist/windows-channel-fixes/yt-rs.exe) (SHA-256 `070391014FAE30791A606D652AFEE3F1766B3AE9966823425007184457EE61B0`) and approved pushing (channel load speed, direct account Subscribe/Unsubscribe toggle, and browser fallback on failure).
 
 **VERDICT: PASS** (Windows gates, `449/449` tests, release build, smoke check, staged EXE, and user manual verification passed).
+
+### FP4.5D.11A.2A — Clean Mixed-Content Home Feed (2026-12-26)
+- **Baseline SHA:** `194dc1a9c41f817f6f5a93c39a18bab3e15ddc8f` (run `51936188522`).
+- **Final code SHA:** `5e003ebc174534c4e9fa4e388a374f4254349a76` (run `51943343201`, `https://github.com/Divytech/yt-rs2/actions/runs/51943343201`).
+- **Changed files (8 source/test + 3 docs):** `src/ui/home.rs` (new), `src/ui/components.rs`, `src/ui/mod.rs`, `src/app/runner.rs`, `src/app/discovery.rs`, `src/app/state.rs`, `src/app/actions.rs`, `src/app/tests.rs`, plus `PROGRESS.md`/`HANDOFF.md`/`KNOWN_ISSUES.md`.
+- **Windows CI results:** `Dependency & License Policy Audit` **success**; `Build, Lint & Test (Windows x64)` **success** — `fmt` clean, `check --locked --all-targets` clean, `clippy --locked --all-targets -- -D warnings` 0 warnings, `test --locked` **`458 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`18.21s`), release build (`3m 21s`), `--version` smoke (`yt-rs 0.1.0 (alpha, commit 5e003ebc1745, release, x86_64-pc-windows-msvc)`).
+- **CI artifact:** `yt-rs-windows-x64-ci-unsigned`, ID `17909409468`, size `7,836,389` B, SHA-256 `sha256:522bfe06528b2bf8f133ff9842c13f46cc481c2efbce1e3f253848f365be3eea`, URL `https://api.github.com/repos/Divytech/yt-rs2/actions/artifacts/17909409468`.
+- **Windows manual checklist:**
+  - Verify Home omits `Continue Watching Locally`, `Local Subscriptions (Device)`, collapsed `Channels and playlists` links, and top `Load more` button (while History/Local Subs/Watch Later pages still work).
+  - Verify single-line sticky topic chip strip scrolls horizontally with overflow-only arrows, highlights active chip cleanly across Dark/Black/Light themes, and keeps chips visible when switching topics.
+  - Verify mixed-content order: videos/live/playlists/mixes/channels grid (3/2/1 cols across widths), stacked-cover Playlist/Mix cards opening `RemoteTarget::Playlist`, Channel cards opening `RemoteTarget::Channel`, Shorts shelves with `24×24` red/white icon and 5/4/3/2/1 visible cards + overflow arrows, clicking a Short opens immersive Shorts player with ordered shelf context.
+  - Verify bottom-proximity infinite scroll loads next page once, shows spinner while loading, shows **Retry** only on append failure, and displays `"End of feed"` when exhausted.
+  - Verify offline Home fallback renders legacy cards without crashing.
+- **Pending:** FP4.5D.11A.2B / 2C / 2D remain pending. **Manual Windows verification: PENDING.**
+
+**VERDICT: PASS** (Windows CI gates, `458/458` tests, release build, smoke check, and artifact upload passed; manual Windows verification PENDING).

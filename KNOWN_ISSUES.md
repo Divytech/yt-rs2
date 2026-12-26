@@ -485,3 +485,13 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 | Unsupported renderers in mixed feeds | Low | **Honest fallback by design.** Unknown renderers are skipped, never guessed; a shelf whose items are all unsupported is dropped rather than fabricating placeholders; missing metadata stays empty. |
 | rust-lld linker on Linux CI images | Low | **Sandbox-only note (not a product issue).** rustc 1.101 links linux-gnu binaries through its bundled `rust-lld`, which ignores gcc's `LIBRARY_PATH`; the Linux gates in this sandbox passed `-C link-arg=-L<gtk-prefix>` via `RUSTFLAGS` (environment-only; production build config unchanged). Windows builds are unaffected. |
 | Previously open issues (unchanged) | Various | Preserved verbatim above: `WIN-FP4.5D9-001` (`I` / Back opens Shorts in mini-player, Medium Priority), `WIN-FP4.5D8B-001` (Settings scroll jerk, deferred), `WIN-DESKTOP-003` (toast notification retest), and earlier FP4/Phase 8 items. |
+
+### FP4.5D.11A.2A — Clean Mixed-Content Home Feed status (2026-12-26)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| Home mixed-content frontend (`FP4.5D.11A.2A`) | Low | **Implemented and Windows CI green — manual Windows verification PENDING.** Code SHA `5e003ebc174534c4e9fa4e388a374f4254349a76`, CI run `51943343201`, `458/458` tests, artifact `17909409468` (`7,836,389` B, `sha256:522bfe06528b2bf8f133ff9842c13f46cc481c2efbce1e3f253848f365be3eea`). |
+| Offline Home cache stores cards only | Low | **Known limitation (unchanged by design).** Offline disk cache persists legacy `VideoCard` rows; Home renders them via `legacy_cards` grid fallback when `entries` is empty. Typed mixed-content entries appear on live loads. |
+| No watch-progress bar ratio on Home `VideoCard` | Low | **Honest fallback by design.** Upstream `VideoCard` carries no watch-progress ratio; Home shows the `WATCHED` badge via `card_ctx.watched_ids` rather than inventing progress bars. |
+| Remaining mixed-feed UI phases (`FP4.5D.11A.2B/2C/2D`) | Low | **PENDING.** Search, Channel, and Watch related mixed-content frontends were intentionally excluded from this Home-only phase. |
+| Previously open issues (unchanged) | Various | Preserved verbatim above: `WIN-FP4.5D9-001` (`I` / Back opens Shorts in mini-player, Medium Priority), `WIN-FP4.5D8B-001` (Settings scroll jerk, deferred), `WIN-DESKTOP-003` (toast notification retest), and earlier FP4/Phase 8 items. |

@@ -1601,3 +1601,25 @@ VERDICT: PASS
 - **Manual verification (2026-12-26):** **PASS** — user manually tested `dist/windows-channel-fixes/yt-rs.exe` (SHA-256 `070391014FAE30791A606D652AFEE3F1766B3AE9966823425007184457EE61B0`) and marked the Channel-page selective fixes passed/tested (approved to push alongside `WIN-FP4.6C-001` fix and `FP4.5D.11A.1`).
 
 **VERDICT: PASS** (Windows automated gates, `449/449` tests, release build, `--version` smoke, staged EXE, and user manual verification passed).
+
+### FP4.5D.11A.2A — Clean Mixed-Content Home Feed (2026-12-26)
+- **Baseline HEAD:** `194dc1a9c41f817f6f5a93c39a18bab3e15ddc8f` (Windows CI run `51936188522`).
+- **Code commits:** `d618f56defdf3b4784c74aac27b56fb8efd0e812` (initial 8-file push) -> `44d8928a9bda45c43376a09b7778b9e7bbff0dd1` (`rustfmt`) -> `48fc751b8fd9398993f8ddbb0ec1d974c5952063` (shelf cfg-gate, lifetimes, warnings) -> `23992f177a8520080bbd9f47e597550df85e7587` (clippy `needless_option_as_deref`) -> `5e003ebc174534c4e9fa4e388a374f4254349a76` (test `open_discovery` setup).
+- **Changed files (8 source/test files; Home feed ONLY):**
+  - `src/ui/home.rs` (**new**): `HomeFeedProps`, `draw_home_feed_page`, pure `group_home_entries` preserving upstream ordering and shelf boundaries, responsive 3/2/1 video grid (`>=960` / `640–959` / `<640`, `16:9` `r11`, `16 px`/`28 px` gaps, `35 px` avatar, `15 px` 2-line title, duration/`LIVE`/`WATCHED` badges, hover quick actions, 3-dot `"home"` menu), responsive 5/4/3/2/1 Shorts shelf (`2:3` `r11`, visible-only HQ cover loading, horizontal scroll + overflow-only arrows, exact triangulated `24×24` `#FF0033`/`#FFFFFF` Shorts SVG icon with zero background), stacked-cover `Playlist`/`Mix` cards (`RemoteTarget::Playlist(id)`), `Channel` cards (`RemoteTarget::Channel(id)`), recursive non-Shorts `Shelf`, single-line sticky topic chip strip (`36 px` height, `8 px` gap, `r9`, overflow-only arrows), bottom-proximity infinite scroll (`HOME_AUTO_LOAD_PX = 420.0`, spinner, **Retry** only on `pagination_failed`, `"End of feed"` when exhausted), offline `legacy_cards` fallback, and 5 unit tests.
+  - `src/ui/components.rs`: widened `open_search_link_menu` and `search_link_menu_open_for` to `pub(super)` (zero visual/behavioral changes on other routes).
+  - `src/ui/mod.rs`: declared `mod home;` and re-exported `HomeFeedProps`, `home_feed_page`.
+  - `src/app/runner.rs`: added recursive `filter_feed_entries` / `filter_feed_entries_rec` and routed `Route::Feed(BrowseTab::Home)` directly to `home_feed_page`, omitting `browse_controls`, `Continue Watching Locally`, `Local Subscriptions (Device)`, collapsed `Channels and playlists` text links, and top `Load more` on Home ONLY.
+  - `src/app/discovery.rs`: added `BrowseTab::Home` to `auto_page` (single-in-flight + consumed-token dedup + failed-continuation pause); preserved `prev_chips` on Home fragment reloads with empty `topic_chips` and updated selected chip state; checked `added_entries == 0` alongside `added_videos == 0` before clearing `continuation` on append.
+  - `src/app/state.rs`: recorded `failed_continuation` for `BrowseTab::Home` on `BgMessage::Discovery` append error.
+  - `src/app/actions.rs`: updated `collect_shorts_context` on `Route::Feed(_)` to collect ordered `Short` cards recursively from `discovery.page.entries` when non-empty (falling back to `feed_cards`).
+  - `src/app/tests.rs`: added 4 regression tests (`fp45d11a2a_home_infinite_scroll_dedups_tokens_and_pauses_on_failure`, `fp45d11a2a_home_chip_selection_preserves_chips_and_refreshes_entries`, `fp45d11a2a_home_shorts_click_collects_ordered_shelf_context`, `fp45d11a2a_home_draw_omits_legacy_clutter_even_with_history_and_local_subs`).
+- **Scope guard:** Untouched: header, sidebar, Search, Channel, Watch recommendations, Shorts player, Playlist detail, Settings, Account menu, Miniplayer/PiP, playback engine, auth/sub backend, watch history sync, `Cargo.toml`/`Cargo.lock`, `.github/workflows/*`, `reference/`.
+- **Windows CI (`51943343201`, commit `5e003ebc174534c4e9fa4e388a374f4254349a76`):**
+  - `Dependency & License Policy Audit` (`160598693297`): **success**.
+  - `Build, Lint & Test (Windows x64)` (`160598693109`): **success** — `Verify formatting` clean; `Check all targets (--locked)` clean; `Clippy (-D warnings)` 0 warnings; `Unit & integration tests (--locked)`: **`458 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`18.21s`, +9 new tests); `Build release binary (--locked)` passed (`3m 21s`); `--version` smoke: `yt-rs 0.1.0 (alpha, commit 5e003ebc1745, release, x86_64-pc-windows-msvc)`; `Upload unsigned CI binary` succeeded.
+  - **Artifact:** `yt-rs-windows-x64-ci-unsigned`, ID `17909409468`, size `7,836,389` B, SHA-256 `sha256:522bfe06528b2bf8f133ff9842c13f46cc481c2efbce1e3f253848f365be3eea`, URL `https://api.github.com/repos/Divytech/yt-rs2/actions/artifacts/17909409468`.
+- **Remaining phases:** FP4.5D.11A.2B / 2C / 2D remain pending.
+- **Manual Windows verification: PENDING.**
+
+**VERDICT: PASS** (Windows CI gates, `458/458` tests, release build, `--version` smoke, and artifact upload passed; manual Windows verification PENDING).
