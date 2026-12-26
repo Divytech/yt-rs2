@@ -8599,4 +8599,72 @@ mod fp45d11a1_mixed_feed_tests {
             .any(|cs| visit(&cs.shape, "Legacy Cached Result"));
         assert!(found);
     }
+
+    #[test]
+    fn fp45d11a2c_channel_shorts_context_collects_from_entries() {
+        let mut app = YtApp::new_headless();
+        let route = Route::Remote(crate::api::RemoteTarget::Channel("UC_CH_CTX".into()), None);
+        app.history = vec![route.clone()];
+        app.hist_idx = 0;
+        let short = |id: &str| VideoCard {
+            id: id.into(),
+            title: format!("Short {id}"),
+            is_short: true,
+            ..Default::default()
+        };
+        app.discovery.page.entries = vec![
+            FeedEntry::Video(VideoCard {
+                id: "normal_v".into(),
+                ..Default::default()
+            }),
+            FeedEntry::ShortsShelf(crate::api::ShortsShelf {
+                title: "Shorts".into(),
+                videos: vec![short("s1"), short("s2")],
+            }),
+            FeedEntry::Shelf(crate::api::FeedShelf {
+                title: "More".into(),
+                entries: vec![FeedEntry::Short(short("s3"))],
+            }),
+        ];
+        let ctx_list = app
+            .collect_shorts_context("s2")
+            .expect("expected channel shorts context");
+        let ids: Vec<&str> = ctx_list.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["s1", "s2", "s3"]);
+        assert!(app.collect_shorts_context("normal_v").is_none());
+    }
+
+    #[test]
+    fn fp45d11a2c_channel_sort_chip_clears_entries() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        let route = Route::Remote(crate::api::RemoteTarget::Channel("UC_CH_SORT".into()), None);
+        app.history = vec![route.clone()];
+        app.hist_idx = 0;
+        app.discovery.page.entries = vec![FeedEntry::Video(VideoCard {
+            id: "old_vid".into(),
+            ..Default::default()
+        })];
+        app.discovery.page.topic_chips = vec![
+            crate::api::ChipOption {
+                title: "Latest".into(),
+                selected: true,
+                continuation: Some("tok-latest".into()),
+                browse_params: None,
+                search_params: None,
+            },
+            crate::api::ChipOption {
+                title: "Popular".into(),
+                selected: false,
+                continuation: Some("tok-popular".into()),
+                browse_params: None,
+                search_params: None,
+            },
+        ];
+        let popular = app.discovery.page.topic_chips[1].clone();
+        app.apply_discovery_chip(popular, &ctx);
+        assert!(app.discovery.page.entries.is_empty());
+        assert!(app.discovery.page.topic_chips[1].selected);
+        assert!(app.loading_list);
+    }
 }

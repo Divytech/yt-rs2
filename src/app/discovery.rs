@@ -258,6 +258,7 @@ impl YtApp {
                 for c in &mut self.discovery.page.topic_chips {
                     c.selected = c.title == chip.title;
                 }
+                self.discovery.page.entries.clear();
                 self.discovery.page.videos.clear();
                 self.discovery.page.posts.clear();
                 self.discovery.page.links.clear();

@@ -4004,8 +4004,304 @@ fn channel_empty_message(page: &BrowsePage) -> &'static str {
     }
 }
 
-/// The redesigned channel page entry point (FP4.5D.5).
-/// Banner, channel metadata, tabs, sort chips, and videos/posts share one
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChannelTabKind {
+    Home,
+    Videos,
+    Shorts,
+    Live,
+    Playlists,
+    Posts,
+    Other,
+}
+
+fn active_channel_tab_kind(page: &BrowsePage) -> ChannelTabKind {
+    let selected = page
+        .tabs
+        .iter()
+        .find(|t| t.selected)
+        .map(|t| t.title.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if selected.is_empty() || selected == "home" || selected == "featured" {
+        ChannelTabKind::Home
+    } else if selected.contains("short") {
+        ChannelTabKind::Shorts
+    } else if selected.contains("playlist") {
+        ChannelTabKind::Playlists
+    } else if selected.contains("live") || selected.contains("stream") {
+        ChannelTabKind::Live
+    } else if selected.contains("post") || selected.contains("community") {
+        ChannelTabKind::Posts
+    } else if selected.contains("video") {
+        ChannelTabKind::Videos
+    } else {
+        ChannelTabKind::Other
+    }
+}
+
+const CHANNEL_SHORTS_GAP_X: f32 = 12.0;
+const CHANNEL_SHORTS_GAP_Y: f32 = 25.0;
+const CHANNEL_SHORTS_RADIUS: u8 = 10;
+const CHANNEL_SHORTS_META_H: f32 = 66.0;
+
+/// Responsive wrapping portrait grid for the Channel Shorts tab (`2:3` cards).
+fn channel_shorts_grid_metrics(avail_w: f32) -> (usize, f32) {
+    let safe_w = avail_w.max(120.0);
+    let cols = if safe_w > 1250.0 {
+        6
+    } else if safe_w > 1000.0 {
+        5
+    } else if safe_w > 760.0 {
+        4
+    } else if safe_w > 560.0 {
+        3
+    } else if safe_w > 320.0 {
+        2
+    } else {
+        1
+    };
+    let card_w = ((safe_w - CHANNEL_SHORTS_GAP_X * (cols - 1) as f32) / cols as f32).max(100.0);
+    (cols, card_w)
+}
+
+fn collect_channel_short_cards(page: &BrowsePage) -> Vec<&VideoCard> {
+    fn walk<'a>(entries: &'a [crate::api::FeedEntry], out: &mut Vec<&'a VideoCard>) {
+        for entry in entries {
+            match entry {
+                crate::api::FeedEntry::Short(c) => out.push(c),
+                crate::api::FeedEntry::Video(c) if c.is_short => out.push(c),
+                crate::api::FeedEntry::ShortsShelf(s) => out.extend(s.videos.iter()),
+                crate::api::FeedEntry::Shelf(s) => walk(&s.entries, out),
+                _ => {}
+            }
+        }
+    }
+    if !page.entries.is_empty() {
+        let mut out = Vec::new();
+        walk(&page.entries, &mut out);
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    page.videos.iter().collect()
+}
+
+fn collect_channel_landscape_videos(page: &BrowsePage) -> Vec<&VideoCard> {
+    fn walk<'a>(entries: &'a [crate::api::FeedEntry], out: &mut Vec<&'a VideoCard>) {
+        for entry in entries {
+            match entry {
+                crate::api::FeedEntry::Video(c) | crate::api::FeedEntry::Live(c) => out.push(c),
+                crate::api::FeedEntry::Shelf(s) => walk(&s.entries, out),
+                _ => {}
+            }
+        }
+    }
+    if !page.entries.is_empty() {
+        let mut out = Vec::new();
+        walk(&page.entries, &mut out);
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    page.videos.iter().collect()
+}
+
+fn collect_channel_playlists<'a>(
+    page: &'a BrowsePage,
+    fallback_links: &[&'a crate::api::DiscoveryLink],
+) -> Vec<&'a crate::api::DiscoveryLink> {
+    fn walk<'b>(
+        entries: &'b [crate::api::FeedEntry],
+        out: &mut Vec<&'b crate::api::DiscoveryLink>,
+    ) {
+        for entry in entries {
+            match entry {
+                crate::api::FeedEntry::Playlist(l) | crate::api::FeedEntry::Mix(l) => out.push(l),
+                crate::api::FeedEntry::Shelf(s) => walk(&s.entries, out),
+                _ => {}
+            }
+        }
+    }
+    if !page.entries.is_empty() {
+        let mut out = Vec::new();
+        walk(&page.entries, &mut out);
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    fallback_links.to_vec()
+}
+
+fn draw_channel_short_card(
+    ui: &mut egui::Ui,
+    card: &VideoCard,
+    card_w: f32,
+    thumbs: Option<&mut ThumbCache>,
+    acts: &mut Vec<UiAction>,
+) {
+    let thumb_h = (card_w * 1.5).round();
+    let card_h = thumb_h + 8.0 + CHANNEL_SHORTS_META_H;
+    let (card_rect, resp) = ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::click());
+    if !ui.is_rect_visible(card_rect) {
+        return;
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &card.title));
+    let menu_open = super::components::card_menu_open_for(ui.ctx(), "home", &card.id);
+    let pointer_in = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|p| card_rect.contains(p));
+    let hovered = resp.hovered() || pointer_in || resp.has_focus();
+    let hov_t = super::design::timed_bool(
+        ui,
+        resp.id.with("ch-short-hov"),
+        hovered || menu_open,
+        super::components::CARD_HOVER_SECS,
+    );
+    if resp.has_focus() {
+        super::design::scroll_focused_into_view(ui, &resp);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if hov_t > 0.01 {
+        let bg = ui.visuals().window_fill.gamma_multiply(hov_t * 0.65);
+        ui.painter().rect_filled(
+            card_rect.expand(3.0),
+            egui::CornerRadius::same(super::home::HOME_CARD_RADIUS),
+            bg,
+        );
+    }
+
+    let thumb_rect = egui::Rect::from_min_size(card_rect.min, egui::vec2(card_w, thumb_h));
+    let mut painted = false;
+    if !card.unavailable
+        && let Some(cache) = thumbs
+    {
+        let candidates = super::shorts::shorts_thumb_candidates(&card.id, &card.thumbnail_url);
+        let tex = cache.texture_hq(ui, &candidates).or_else(|| {
+            (!card.thumbnail_url.is_empty())
+                .then(|| cache.texture(ui, thumb_rect, &card.thumbnail_url))
+                .flatten()
+        });
+        if let Some((tid, tex_size)) = tex {
+            egui::Image::new(egui::load::SizedTexture::new(tid, thumb_rect.size()))
+                .uv(super::shorts::cover_uv(tex_size, thumb_rect.size()))
+                .corner_radius(egui::CornerRadius::same(CHANNEL_SHORTS_RADIUS))
+                .paint_at(ui, thumb_rect);
+            painted = true;
+        }
+    }
+    if !painted {
+        ui.painter().rect_filled(
+            thumb_rect,
+            egui::CornerRadius::same(CHANNEL_SHORTS_RADIUS),
+            ui.visuals().faint_bg_color,
+        );
+    }
+
+    let info_top = thumb_rect.bottom() + 8.0;
+    let dots_rect = egui::Rect::from_min_size(
+        egui::pos2(thumb_rect.right() - 25.0, info_top - 2.0),
+        egui::vec2(25.0, 25.0),
+    );
+    let dr = super::components::paint_dots_btn(
+        ui,
+        dots_rect,
+        resp.id.with("ch-short-dots"),
+        &card.title,
+        menu_open,
+    );
+    let dots_clicked = if dr.clicked() {
+        super::components::open_card_menu(ui.ctx(), card, dr.rect, None, "home");
+        true
+    } else {
+        false
+    };
+
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(thumb_rect.left(), info_top),
+        egui::pos2(
+            (dots_rect.left() - 2.0).max(thumb_rect.left() + 36.0),
+            card_rect.bottom(),
+        ),
+    );
+    let mut text_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+    text_ui.spacing_mut().item_spacing.y = 3.0;
+    super::components::paint_clamped_title(
+        &mut text_ui,
+        &card.title,
+        13.0,
+        19.0,
+        text_rect.width(),
+        ui.visuals().text_color(),
+    );
+    if !card.meta.is_empty() {
+        text_ui.add(
+            egui::Label::new(
+                RichText::new(&card.meta)
+                    .size(12.0)
+                    .color(ui.visuals().weak_text_color()),
+            )
+            .truncate()
+            .selectable(false),
+        );
+    }
+
+    if !card.unavailable && !card.id.is_empty() && resp.secondary_clicked() {
+        let p = ui.input(|i| i.pointer.interact_pos());
+        super::components::open_card_menu(ui.ctx(), card, card_rect, p, "home");
+        return;
+    }
+    if !dots_clicked && !card.unavailable && resp.clicked() {
+        acts.push(UiAction::OpenWatch(card.id.clone()));
+    }
+}
+
+fn draw_channel_shorts_grid(
+    ui: &mut egui::Ui,
+    cards: &[&VideoCard],
+    avail_w: f32,
+    mut thumbs: Option<&mut ThumbCache>,
+    acts: &mut Vec<UiAction>,
+) {
+    if cards.is_empty() {
+        return;
+    }
+    let (cols, card_w) = channel_shorts_grid_metrics(avail_w);
+    let clip = ui.clip_rect();
+    let est_row_h = (card_w * 1.5).round() + 8.0 + CHANNEL_SHORTS_META_H;
+    let total_rows = cards.len().div_ceil(cols);
+
+    for r in 0..total_rows {
+        let y_top = ui.cursor().top();
+        if y_top + est_row_h < clip.min.y - 80.0 || y_top > clip.max.y + 80.0 {
+            ui.allocate_exact_size(egui::vec2(avail_w, est_row_h), egui::Sense::hover());
+            if r + 1 < total_rows {
+                ui.add_space(CHANNEL_SHORTS_GAP_Y);
+            }
+            continue;
+        }
+        let start = r * cols;
+        let end = (start + cols).min(cards.len());
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = CHANNEL_SHORTS_GAP_X;
+            for card in &cards[start..end] {
+                draw_channel_short_card(ui, card, card_w, thumbs.as_deref_mut(), acts);
+            }
+        });
+        if r + 1 < total_rows {
+            ui.add_space(CHANNEL_SHORTS_GAP_Y);
+        }
+    }
+}
+
+/// The redesigned channel page entry point (FP4.5D.5 / FP4.5D.11A.2C).
+/// Banner, channel metadata, tabs, sort chips, and tab content share one
 /// outer `ScrollArea` and auto-load more items as the user scrolls near the bottom.
 #[allow(clippy::too_many_arguments)]
 fn channel_page(
@@ -4098,11 +4394,13 @@ fn channel_page(
             });
         }
 
+        let tab_kind = active_channel_tab_kind(page);
+        let use_mixed_home = tab_kind == ChannelTabKind::Home && !page.entries.is_empty();
         let (channel_links, playlist_links): (Vec<_>, Vec<_>) = page
             .links
             .iter()
             .partition(|link| matches!(link.target, RemoteTarget::Channel(_)));
-        if !channel_links.is_empty() {
+        if !channel_links.is_empty() && !use_mixed_home {
             ui.add_space(8.0);
             egui::CollapsingHeader::new(tr!(phase6_channels_playlists))
                 .default_open(false)
@@ -4119,12 +4417,11 @@ fn channel_page(
         }
 
         ui.add_space(12.0);
-        if !loading
-            && page.videos.is_empty()
-            && page.links.is_empty()
-            && page.posts.is_empty()
-            && !page.title.is_empty()
-        {
+        let has_any = !page.entries.is_empty()
+            || !page.videos.is_empty()
+            || !page.links.is_empty()
+            || !page.posts.is_empty();
+        if !loading && !has_any && !page.title.is_empty() {
             ui.add_space(18.0);
             ui.vertical_centered(|ui| {
                 ui.label(
@@ -4136,21 +4433,122 @@ fn channel_page(
             ui.add_space(18.0);
         }
 
-        if !page.posts.is_empty() && page.videos.is_empty() {
+        let pal = super::home::home_palette(ui);
+        let mut showing_primary_items = false;
+        if !page.posts.is_empty() && page.videos.is_empty() && page.entries.is_empty() {
+            showing_primary_items = true;
             channel_community_posts(ui, page, card_ctx, narrow, thumbs, acts);
-        } else if loading && page.videos.is_empty() && page.links.is_empty() {
+        } else if loading
+            && page.entries.is_empty()
+            && page.videos.is_empty()
+            && page.links.is_empty()
+        {
             super::components::skeleton_home_inline(ui, false, 2);
-        } else if !page.videos.is_empty() {
-            super::components::home_grid_inline(ui, &page.videos, card_ctx, Some(thumbs), acts);
+        } else {
+            match tab_kind {
+                ChannelTabKind::Home if use_mixed_home => {
+                    showing_primary_items = true;
+                    let blocks = super::home::group_home_entries(&page.entries);
+                    let mut shelf_counter = 0usize;
+                    super::home::draw_home_blocks(
+                        ui,
+                        &blocks,
+                        avail_w,
+                        card_ctx,
+                        Some(thumbs),
+                        &pal,
+                        acts,
+                        &mut shelf_counter,
+                    );
+                }
+                ChannelTabKind::Shorts => {
+                    let shorts = collect_channel_short_cards(page);
+                    if !shorts.is_empty() {
+                        showing_primary_items = true;
+                        draw_channel_shorts_grid(ui, &shorts, avail_w, Some(thumbs), acts);
+                    }
+                }
+                ChannelTabKind::Playlists => {
+                    let playlists = collect_channel_playlists(page, &playlist_links);
+                    if !playlists.is_empty() {
+                        showing_primary_items = true;
+                        channel_playlist_grid(ui, &key, &playlists, thumbs, acts);
+                    }
+                }
+                ChannelTabKind::Videos | ChannelTabKind::Live => {
+                    let videos = collect_channel_landscape_videos(page);
+                    if !videos.is_empty() {
+                        showing_primary_items = true;
+                        let items: Vec<super::home::HomeGridItem<'_>> = videos
+                            .into_iter()
+                            .map(super::home::HomeGridItem::Video)
+                            .collect();
+                        super::home::draw_home_grid_block(
+                            ui,
+                            &items,
+                            avail_w,
+                            card_ctx,
+                            Some(thumbs),
+                            &pal,
+                            acts,
+                        );
+                    }
+                }
+                ChannelTabKind::Home | ChannelTabKind::Posts | ChannelTabKind::Other => {
+                    if !page.posts.is_empty() && tab_kind == ChannelTabKind::Posts {
+                        showing_primary_items = true;
+                        channel_community_posts(ui, page, card_ctx, narrow, thumbs, acts);
+                    } else if !page.videos.is_empty() {
+                        showing_primary_items = true;
+                        let items: Vec<super::home::HomeGridItem<'_>> = page
+                            .videos
+                            .iter()
+                            .map(super::home::HomeGridItem::Video)
+                            .collect();
+                        super::home::draw_home_grid_block(
+                            ui,
+                            &items,
+                            avail_w,
+                            card_ctx,
+                            Some(thumbs),
+                            &pal,
+                            acts,
+                        );
+                    } else if !page.entries.is_empty() {
+                        showing_primary_items = true;
+                        let blocks = super::home::group_home_entries(&page.entries);
+                        let mut shelf_counter = 0usize;
+                        super::home::draw_home_blocks(
+                            ui,
+                            &blocks,
+                            avail_w,
+                            card_ctx,
+                            Some(thumbs),
+                            &pal,
+                            acts,
+                            &mut shelf_counter,
+                        );
+                    }
+                }
+            }
         }
-        if !playlist_links.is_empty() {
-            if !page.videos.is_empty() || !page.posts.is_empty() {
+        if !playlist_links.is_empty()
+            && !use_mixed_home
+            && !matches!(
+                tab_kind,
+                ChannelTabKind::Playlists
+                    | ChannelTabKind::Shorts
+                    | ChannelTabKind::Videos
+                    | ChannelTabKind::Live
+            )
+        {
+            if showing_primary_items || !page.posts.is_empty() {
                 ui.add_space(16.0);
             }
             channel_playlist_grid(ui, &key, &playlist_links, thumbs, acts);
         }
 
-        if loading && !page.videos.is_empty() {
+        if loading && (!page.videos.is_empty() || !page.entries.is_empty()) {
             ui.add_space(12.0);
             super::components::skeleton_home_inline(ui, false, 1);
         } else if loading && (!page.posts.is_empty() || !playlist_links.is_empty()) {
@@ -4165,7 +4563,10 @@ fn channel_page(
     *scroll_y = out.state.clamped_offset().y;
 
     // Infinite scroll: auto-fetch the next page near the bottom instead of showing a Load More button.
-    let has_content = !page.videos.is_empty() || !page.posts.is_empty() || !page.links.is_empty();
+    let has_content = !page.entries.is_empty()
+        || !page.videos.is_empty()
+        || !page.posts.is_empty()
+        || !page.links.is_empty();
     let remaining = out.content_size.y - (out.state.clamped_offset().y + out.inner_rect.height());
     let auto_id = ui.make_persistent_id(("channel-auto-load", &key));
     if let Some(tok) = page.continuation.as_deref() {
@@ -4183,14 +4584,15 @@ fn channel_page(
         ui.ctx().data_mut(|d| d.remove::<(String, f64)>(auto_id));
     }
 
-    // Anchored card 3-dot/context menu, channel playlist menu, and the About dialog.
+    // Anchored card 3-dot/context menu, link menu, channel playlist menu, and the About dialog.
     super::components::draw_card_action_menu(ui.ctx(), "home", card_ctx, acts);
+    super::components::draw_search_link_menu(ui.ctx(), acts);
     channel_playlist_menu(ui, &key, acts);
     channel_about_dialog(ui, target, page, acts);
 }
 
 // ---------------------------------------------------------------------------
-// FP4.5D.6 Part C — Channel playlist thumbnail cards
+// FP4.5D.6 Part C / FP4.5D.11A.2C — Channel playlist thumbnail cards
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
@@ -4205,11 +4607,15 @@ fn channel_playlist_menu_id(channel_key: &str) -> egui::Id {
 }
 
 fn channel_playlist_grid_columns(avail_w: f32) -> (usize, f32) {
-    let gap = super::design::PLAYLIST_CARD_COL_GAP;
+    let gap = super::home::HOME_GRID_GAP_X;
     let safe_w = avail_w.max(150.0);
-    let cols = ((safe_w + gap) / (super::design::PLAYLIST_CARD_MIN_W + gap))
-        .floor()
-        .max(1.0) as usize;
+    let cols = if safe_w >= 960.0 {
+        3
+    } else if safe_w >= 640.0 {
+        2
+    } else {
+        1
+    };
     let card_w = ((safe_w - gap * (cols - 1) as f32) / cols as f32).max(150.0);
     (cols, card_w)
 }
@@ -4244,7 +4650,7 @@ fn channel_playlist_grid(
 
     for row in playlists.chunks(cols) {
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = super::design::PLAYLIST_CARD_COL_GAP;
+            ui.spacing_mut().item_spacing.x = super::home::HOME_GRID_GAP_X;
             for link in row {
                 let menu_open = open_target.as_ref() == Some(&link.target);
                 draw_channel_playlist_card(
@@ -4252,7 +4658,7 @@ fn channel_playlist_grid(
                 );
             }
         });
-        ui.add_space(super::design::PLAYLIST_CARD_ROW_GAP);
+        ui.add_space(super::home::HOME_GRID_GAP_Y);
     }
 }
 
@@ -7769,8 +8175,9 @@ mod fp45d5_tests {
 
     #[test]
     fn fp45d6c_channel_playlist_cards_display_metadata_and_route_to_playlist() {
-        assert_eq!(channel_playlist_grid_columns(980.0).0, 4);
-        assert_eq!(channel_playlist_grid_columns(500.0).0, 2);
+        assert_eq!(channel_playlist_grid_columns(980.0).0, 3);
+        assert_eq!(channel_playlist_grid_columns(720.0).0, 2);
+        assert_eq!(channel_playlist_grid_columns(500.0).0, 1);
         assert_eq!(channel_playlist_grid_columns(300.0).0, 1);
 
         let ctx = egui::Context::default();
@@ -8128,5 +8535,346 @@ mod fp45d5_tests {
             acts.iter().any(|a| matches!(a, UiAction::ClearQueue)),
             "confirming dialog must emit ClearQueue"
         );
+    }
+
+    fn deep_text_pos(out: &egui::FullOutput, needle: &str) -> Option<Pos2> {
+        fn visit(shape: &Shape, needle: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(t) if t.galley.job.text.contains(needle) => Some(t.pos),
+                Shape::Vec(vs) => vs.iter().find_map(|s| visit(s, needle)),
+                _ => None,
+            }
+        }
+        out.shapes.iter().find_map(|s| visit(&s.shape, needle))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_remote_sized(
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+        target: &RemoteTarget,
+        page: &BrowsePage,
+        card_ctx: &CardViewCtx<'_>,
+        query: &mut String,
+        thumbs: &mut ThumbCache,
+        acts: &mut Vec<UiAction>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            events,
+            time: Some(1.0),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                remote_page(
+                    ui,
+                    target,
+                    page,
+                    false,
+                    &[],
+                    query,
+                    None,
+                    card_ctx,
+                    &mut 0.0,
+                    None,
+                    thumbs,
+                    acts,
+                );
+            });
+        })
+    }
+
+    fn tab_with_selected(title: &str) -> Vec<ChannelTab> {
+        vec![ChannelTab {
+            title: title.to_owned(),
+            params: Some(format!("p-{title}")),
+            selected: true,
+        }]
+    }
+
+    fn sample_short(id: &str, title: &str) -> VideoCard {
+        VideoCard {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            channel: "Northbound".to_owned(),
+            channel_id: "UC123456789".to_owned(),
+            meta: "42K views".to_owned(),
+            is_short: true,
+            ..sample_video(id)
+        }
+    }
+
+    #[test]
+    fn fp45d11a2c_channel_tab_kind_and_responsive_metrics() {
+        let mut page = sample_channel_page();
+        page.tabs = tab_with_selected("Home");
+        assert_eq!(active_channel_tab_kind(&page), ChannelTabKind::Home);
+        page.tabs = tab_with_selected("Featured");
+        assert_eq!(active_channel_tab_kind(&page), ChannelTabKind::Home);
+        page.tabs.clear();
+        assert_eq!(active_channel_tab_kind(&page), ChannelTabKind::Home);
+        page.tabs = tab_with_selected("Videos");
+        assert_eq!(active_channel_tab_kind(&page), ChannelTabKind::Videos);
+        page.tabs = tab_with_selected("Shorts");
+        assert_eq!(active_channel_tab_kind(&page), ChannelTabKind::Shorts);
+        page.tabs = tab_with_selected("Live");
+        assert_eq!(active_channel_tab_kind(&page), ChannelTabKind::Live);
+        page.tabs = tab_with_selected("Streams");
+        assert_eq!(active_channel_tab_kind(&page), ChannelTabKind::Live);
+        page.tabs = tab_with_selected("Playlists");
+        assert_eq!(active_channel_tab_kind(&page), ChannelTabKind::Playlists);
+        page.tabs = tab_with_selected("Posts");
+        assert_eq!(active_channel_tab_kind(&page), ChannelTabKind::Posts);
+        page.tabs = tab_with_selected("Community");
+        assert_eq!(active_channel_tab_kind(&page), ChannelTabKind::Posts);
+        page.tabs = tab_with_selected("Releases");
+        assert_eq!(active_channel_tab_kind(&page), ChannelTabKind::Other);
+
+        assert_eq!(channel_shorts_grid_metrics(1300.0).0, 6);
+        assert_eq!(channel_shorts_grid_metrics(1250.0).0, 5);
+        assert_eq!(channel_shorts_grid_metrics(1000.0).0, 4);
+        assert_eq!(channel_shorts_grid_metrics(760.0).0, 3);
+        assert_eq!(channel_shorts_grid_metrics(560.0).0, 2);
+        assert_eq!(channel_shorts_grid_metrics(320.0).0, 1);
+
+        assert_eq!(channel_playlist_grid_columns(960.0).0, 3);
+        assert_eq!(channel_playlist_grid_columns(959.0).0, 2);
+        assert_eq!(channel_playlist_grid_columns(640.0).0, 2);
+        assert_eq!(channel_playlist_grid_columns(639.0).0, 1);
+    }
+
+    #[test]
+    fn fp45d11a2c_channel_home_renders_mixed_entries_in_order() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let mut page = sample_channel_page();
+        page.banner = None;
+        let mut v1 = sample_video("vid_home_1");
+        v1.title = "Home First Video".to_owned();
+        let s1 = sample_short("sh_home_1", "Home Shelf Short");
+        let pl = crate::api::DiscoveryLink {
+            title: "Home Featured Playlist".to_owned(),
+            target: RemoteTarget::Playlist("PL_HOME_1".to_owned()),
+            owner: "Northbound".to_owned(),
+            video_count: "9 videos".to_owned(),
+            thumb_url: String::new(),
+        };
+        let ch = crate::api::DiscoveryLink {
+            title: "Partner Studio".to_owned(),
+            target: RemoteTarget::Channel("UC_PARTNER_00000000000".to_owned()),
+            owner: "@partner".to_owned(),
+            video_count: String::new(),
+            thumb_url: String::new(),
+        };
+        page.entries = vec![
+            crate::api::FeedEntry::Video(v1),
+            crate::api::FeedEntry::ShortsShelf(crate::api::ShortsShelf {
+                title: "Shorts Shelf".to_owned(),
+                videos: vec![s1],
+            }),
+            crate::api::FeedEntry::Playlist(pl),
+            crate::api::FeedEntry::Shelf(crate::api::FeedShelf {
+                title: "Featured Channels".to_owned(),
+                entries: vec![crate::api::FeedEntry::Channel(ch)],
+            }),
+        ];
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+        let mut out = run_remote_sized(
+            &ctx,
+            vec2(1280.0, 2000.0),
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        let y_vid = deep_text_pos(&out, "Home First Video").expect("video missing").y;
+        let y_shorts = deep_text_pos(&out, "Shorts Shelf").expect("shorts shelf missing").y;
+        let y_pl = deep_text_pos(&out, "Home Featured Playlist").expect("playlist missing").y;
+        let y_shelf = deep_text_pos(&out, "Featured Channels").expect("shelf title missing").y;
+        let y_ch = deep_text_pos(&out, "Partner Studio").expect("channel missing").y;
+        assert!(y_vid < y_shorts, "video must precede shorts shelf");
+        assert!(y_shorts < y_pl, "shorts shelf must precede playlist");
+        assert!(y_pl < y_shelf, "playlist must precede shelf");
+        assert!(y_shelf < y_ch, "shelf title must precede inner channel");
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn fp45d11a2c_channel_videos_and_live_tabs_render_landscape_grid_only() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+        let card_ctx = CardViewCtx::default();
+        let (_rt, mut thumbs) = test_cache();
+
+        for tab_name in ["Videos", "Live"] {
+            let mut page = sample_channel_page();
+            page.banner = None;
+            page.tabs = tab_with_selected(tab_name);
+            let mut v = sample_video("vid_tab_1");
+            v.title = format!("{tab_name} Only Item");
+            v.is_live = tab_name == "Live";
+            page.entries = vec![
+                crate::api::FeedEntry::Video(v),
+                crate::api::FeedEntry::ShortsShelf(crate::api::ShortsShelf {
+                    title: "Unexpected Shorts Shelf".to_owned(),
+                    videos: vec![sample_short("sh_x", "Hidden Short")],
+                }),
+                crate::api::FeedEntry::Playlist(crate::api::DiscoveryLink {
+                    title: "Unexpected Playlist".to_owned(),
+                    target: RemoteTarget::Playlist("PL_X".to_owned()),
+                    owner: String::new(),
+                    video_count: String::new(),
+                    thumb_url: String::new(),
+                }),
+            ];
+            let mut query = String::new();
+            let mut acts = Vec::new();
+            let mut out = run_remote_sized(
+                &ctx,
+                vec2(1280.0, 1200.0),
+                Vec::new(),
+                &target,
+                &page,
+                &card_ctx,
+                &mut query,
+                &mut thumbs,
+                &mut acts,
+            );
+            let want = format!("{tab_name} Only Item");
+            assert!(deep_text_pos(&out, &want).is_some(), "{want} missing");
+            assert!(
+                deep_text_pos(&out, "Unexpected Shorts Shelf").is_none(),
+                "{tab_name} tab must not render Home Shorts shelves"
+            );
+            assert!(
+                deep_text_pos(&out, "Unexpected Playlist").is_none(),
+                "{tab_name} tab must not render mixed playlists"
+            );
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn fp45d11a2c_channel_shorts_tab_renders_wrapping_portrait_grid() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let mut page = sample_channel_page();
+        page.banner = None;
+        page.tabs = tab_with_selected("Shorts");
+        page.entries = (0..8)
+            .map(|i| {
+                crate::api::FeedEntry::Short(sample_short(
+                    &format!("ch_sh_{i}"),
+                    &format!("Short Clip {i}"),
+                ))
+            })
+            .collect();
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let mut out = run_remote_sized(
+            &ctx,
+            vec2(1320.0, 1600.0),
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        let p0 = deep_text_pos(&out, "Short Clip 0").expect("short 0 missing");
+        let p6 = deep_text_pos(&out, "Short Clip 6").expect("short 6 missing");
+        assert!(
+            p6.y > p0.y + 100.0,
+            "expected Shorts tab to wrap onto a second vertical row ({p0:?} vs {p6:?})"
+        );
+        let hit = find_ak_rect(&out, "Short Clip 0").expect("short 0 click target missing");
+        out.textures_delta.clear();
+        let mut o1 = run_remote_sized(
+            &ctx,
+            vec2(1320.0, 1600.0),
+            move_and_press(hit.center()),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        o1.textures_delta.clear();
+        let mut o2 = run_remote_sized(
+            &ctx,
+            vec2(1320.0, 1600.0),
+            click_events(hit.center(), false),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        o2.textures_delta.clear();
+        let opened = acts.iter().any(|a| matches!(a, UiAction::OpenWatch(id) if id == "ch_sh_0"));
+        assert!(opened, "clicking channel Short must emit OpenWatch");
+    }
+
+    #[test]
+    fn fp45d11a2c_channel_playlists_tab_renders_entries_in_3_col_grid() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let mut page = sample_channel_page();
+        page.banner = None;
+        page.tabs = tab_with_selected("Playlists");
+        page.entries = (0..4)
+            .map(|i| {
+                crate::api::FeedEntry::Playlist(crate::api::DiscoveryLink {
+                    title: format!("Series {i}"),
+                    target: RemoteTarget::Playlist(format!("PL_TAB_{i}")),
+                    owner: "Northbound".to_owned(),
+                    video_count: format!("{} videos", i + 3),
+                    thumb_url: String::new(),
+                })
+            })
+            .collect();
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+        let card_ctx = CardViewCtx::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let mut out = run_remote_sized(
+            &ctx,
+            vec2(1280.0, 1400.0),
+            Vec::new(),
+            &target,
+            &page,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        let r0 = find_ak_rect(&out, "Open Series 0").expect("Series 0 missing");
+        let r3 = find_ak_rect(&out, "Open Series 3").expect("Series 3 missing");
+        assert!(
+            r3.top() > r0.top() + 80.0,
+            "expected 4th playlist to wrap into row 2 of 3-col grid ({r0:?} vs {r3:?})"
+        );
+        out.textures_delta.clear();
     }
 }

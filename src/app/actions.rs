@@ -142,6 +142,13 @@ impl YtApp {
                 .filter(|c| c.is_short)
                 .cloned()
                 .collect(),
+            Route::Remote(RemoteTarget::Channel(_), _)
+                if !self.discovery.page.entries.is_empty() =>
+            {
+                let mut out = Vec::new();
+                collect(&self.discovery.page.entries, &mut out);
+                out
+            }
             Route::Remote(_, _) => self
                 .discovery
                 .page

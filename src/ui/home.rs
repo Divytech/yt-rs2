@@ -393,7 +393,7 @@ pub(crate) fn paint_shorts_brand_icon(painter: &egui::Painter, rect: Rect) {
 // Palette & shared micro-widgets
 // ---------------------------------------------------------------------------
 
-struct HomePalette {
+pub(super) struct HomePalette {
     chip_bg: Color32,
     chip_hover_bg: Color32,
     chip_stroke: Color32,
@@ -410,7 +410,7 @@ struct HomePalette {
     badge_fg: Color32,
 }
 
-fn home_palette(ui: &Ui) -> HomePalette {
+pub(super) fn home_palette(ui: &Ui) -> HomePalette {
     let v = ui.visuals();
     if v.dark_mode {
         HomePalette {
@@ -686,7 +686,7 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 // Normal video, Playlist, Mix, and Channel cards
 // ---------------------------------------------------------------------------
 
-fn paint_home_video_card(
+pub(super) fn paint_home_video_card(
     ui: &mut Ui,
     card: &VideoCard,
     card_ctx: &CardViewCtx<'_>,
@@ -929,7 +929,7 @@ fn paint_playlist_or_mix_glyph(
     }
 }
 
-fn paint_home_collection_card(
+pub(super) fn paint_home_collection_card(
     ui: &mut Ui,
     link: &DiscoveryLink,
     is_mix: bool,
@@ -1124,7 +1124,7 @@ fn paint_home_collection_card(
     }
 }
 
-fn paint_home_channel_card(
+pub(super) fn paint_home_channel_card(
     ui: &mut Ui,
     link: &DiscoveryLink,
     thumbs: Option<&mut ThumbCache>,
@@ -1259,7 +1259,7 @@ fn paint_home_channel_card(
     }
 }
 
-fn draw_home_grid_block(
+pub(super) fn draw_home_grid_block(
     ui: &mut Ui,
     items: &[HomeGridItem<'_>],
     avail_w: f32,
@@ -1339,7 +1339,7 @@ fn draw_home_grid_block(
 // Horizontal 2:3 Shorts shelf with overflow-only arrows & exact SVG mark
 // ---------------------------------------------------------------------------
 
-fn draw_home_short_card(
+pub(super) fn draw_home_short_card(
     ui: &mut Ui,
     card: &VideoCard,
     card_w: f32,
@@ -1470,7 +1470,7 @@ fn draw_home_short_card(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_home_shorts_shelf(
+pub(super) fn draw_home_shorts_shelf(
     ui: &mut Ui,
     shelf_idx: usize,
     title: &str,
@@ -1595,7 +1595,7 @@ fn draw_home_shorts_shelf(
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
-fn draw_home_blocks(
+pub(super) fn draw_home_blocks(
     ui: &mut Ui,
     blocks: &[HomeBlock<'_>],
     avail_w: f32,
