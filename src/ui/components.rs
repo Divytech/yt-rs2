@@ -2722,7 +2722,10 @@ fn draw_search_blocks(
                     acts,
                 );
             }
-            SearchBlock::Shelf { title, blocks: inner } => {
+            SearchBlock::Shelf {
+                title,
+                blocks: inner,
+            } => {
                 if !title.trim().is_empty() {
                     ui.allocate_ui_with_layout(
                         vec2(row_w, 28.0),
@@ -4254,10 +4257,22 @@ mod fp45d3_tests {
         let (c1, _, _) = super::super::home::home_shorts_shelf_metrics(260.0);
         assert_eq!([c5, c4, c3, c2, c1], [5, 4, 3, 2, 1]);
 
-        assert_eq!(search_shorts_arrow_visibility(0.0, 600.0, 800.0), (false, false));
-        assert_eq!(search_shorts_arrow_visibility(0.0, 1200.0, 800.0), (false, true));
-        assert_eq!(search_shorts_arrow_visibility(200.0, 1200.0, 800.0), (true, true));
-        assert_eq!(search_shorts_arrow_visibility(400.0, 1200.0, 800.0), (true, false));
+        assert_eq!(
+            search_shorts_arrow_visibility(0.0, 600.0, 800.0),
+            (false, false)
+        );
+        assert_eq!(
+            search_shorts_arrow_visibility(0.0, 1200.0, 800.0),
+            (false, true)
+        );
+        assert_eq!(
+            search_shorts_arrow_visibility(200.0, 1200.0, 800.0),
+            (true, true)
+        );
+        assert_eq!(
+            search_shorts_arrow_visibility(400.0, 1200.0, 800.0),
+            (true, false)
+        );
     }
 
     #[test]
