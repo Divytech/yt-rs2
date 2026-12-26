@@ -4141,7 +4141,8 @@ fn draw_channel_short_card(
 ) {
     let thumb_h = (card_w * 1.5).round();
     let card_h = thumb_h + 8.0 + CHANNEL_SHORTS_META_H;
-    let (card_rect, resp) = ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::click());
+    let (card_rect, resp) =
+        ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::click());
     if !ui.is_rect_visible(card_rect) {
         return;
     }
@@ -8697,11 +8698,21 @@ mod fp45d5_tests {
             &mut thumbs,
             &mut acts,
         );
-        let y_vid = deep_text_pos(&out, "Home First Video").expect("video missing").y;
-        let y_shorts = deep_text_pos(&out, "Shorts Shelf").expect("shorts shelf missing").y;
-        let y_pl = deep_text_pos(&out, "Home Featured Playlist").expect("playlist missing").y;
-        let y_shelf = deep_text_pos(&out, "Featured Channels").expect("shelf title missing").y;
-        let y_ch = deep_text_pos(&out, "Partner Studio").expect("channel missing").y;
+        let y_vid = deep_text_pos(&out, "Home First Video")
+            .expect("video missing")
+            .y;
+        let y_shorts = deep_text_pos(&out, "Shorts Shelf")
+            .expect("shorts shelf missing")
+            .y;
+        let y_pl = deep_text_pos(&out, "Home Featured Playlist")
+            .expect("playlist missing")
+            .y;
+        let y_shelf = deep_text_pos(&out, "Featured Channels")
+            .expect("shelf title missing")
+            .y;
+        let y_ch = deep_text_pos(&out, "Partner Studio")
+            .expect("channel missing")
+            .y;
         assert!(y_vid < y_shorts, "video must precede shorts shelf");
         assert!(y_shorts < y_pl, "shorts shelf must precede playlist");
         assert!(y_pl < y_shelf, "playlist must precede shelf");
@@ -8830,7 +8841,9 @@ mod fp45d5_tests {
             &mut acts,
         );
         o2.textures_delta.clear();
-        let opened = acts.iter().any(|a| matches!(a, UiAction::OpenWatch(id) if id == "ch_sh_0"));
+        let opened = acts
+            .iter()
+            .any(|a| matches!(a, UiAction::OpenWatch(id) if id == "ch_sh_0"));
         assert!(opened, "clicking channel Short must emit OpenWatch");
     }
 
