@@ -500,7 +500,7 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 
 | Item | Severity | Status and evidence |
 | --- | --- | --- |
-| Search mixed-content frontend (`FP4.5D.11A.2B`) | Low | **Implemented and Windows CI green — manual Windows verification PENDING.** Code SHA `a7ecd0e59e48669bf63149284e70426291ae3bf9`, CI run `51952145990`, `466/466` tests, artifact `17913836594` (`7,845,626` B, `sha256:061d5257ffcb660517d991cb8ba5eece554dca8a51849ae90ba2fe138e4ecb15`). |
+| Search mixed-content frontend (`FP4.5D.11A.2B`) | Low | **CLOSED — user manually verified PASS (2026-12-26).** Code SHA `a7ecd0e59e48669bf63149284e70426291ae3bf9`, CI run `51952145990`, `466/466` tests, artifact `17913836594` (`7,845,626` B, `sha256:061d5257ffcb660517d991cb8ba5eece554dca8a51849ae90ba2fe138e4ecb15`). |
 | No Shorts-only `SearchFilter` param | Low | **Honest fallback by design.** `src/api/discovery.rs::SearchFilter` only defines `All | Videos | Channels | Playlists | Live` (no verified upstream Shorts filter param); genuine upstream topic chips with `search_params` continue to render unchanged. |
 | No video description on horizontal Search rows | Low | **Honest fallback by design.** `VideoCard` (`src/api/models.rs`) carries no description field, so horizontal Search video rows retain genuine existing fields without fabricating snippets. |
 | Offline Search cache fallback & `search_flat` | Low | **Known compatibility behavior.** When `discovery.page.entries` is empty and `search_cards` is populated, Search maps legacy cards via `FeedEntry::from_card`. `discovery.search_flat` remains maintained for existing FP4.5D.11A.1 backend tests. |

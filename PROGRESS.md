@@ -1653,6 +1653,6 @@ VERDICT: PASS
   - `Build, Lint & Test (Windows x64)` (`160626210858`): **success** — `Verify formatting` clean; `Check all targets (--locked)` clean; `Clippy (-D warnings)` 0 warnings; `Unit & integration tests (--locked)`: **`466 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`12.22s`, +7 new tests); `Build release binary (--locked)` passed (`4m 13s`); `--version` smoke: `yt-rs 0.1.0 (alpha, commit a7ecd0e59e48, release, x86_64-pc-windows-msvc)`; `Upload unsigned CI binary` succeeded.
   - **Artifact:** `yt-rs-windows-x64-ci-unsigned`, ID `17913836594`, size `7,845,626` B, SHA-256 `sha256:061d5257ffcb660517d991cb8ba5eece554dca8a51849ae90ba2fe138e4ecb15`, URL `https://api.github.com/repos/Divytech/yt-rs2/actions/artifacts/17913836594`.
 - **Remaining phases:** FP4.5D.11A.2C and FP4.5D.11A.2D remain pending.
-- **Manual Windows verification: PENDING.**
+- **Manual Windows verification (2026-12-26):** **PASS** — user manually tested and approved FP4.5D.11A.2B (code SHA `a7ecd0e59e48669bf63149284e70426291ae3bf9`, CI run `51952145990`, artifact `17913836594`).
 
-**VERDICT: PASS** (Windows CI gates, `466/466` tests, release build, `--version` smoke, and artifact upload passed; manual Windows verification PENDING).
+**VERDICT: PASS** (Windows CI gates, `466/466` tests, release build, `--version` smoke, artifact upload, and user manual verification passed).

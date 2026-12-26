@@ -1553,6 +1553,6 @@ both tasks PENDING).
   - Verify Playlist/Mix rows show stacked cover lips and distinct `"Playlist"`/`"Mix"` tags and badges, routing to `RemoteTarget::Playlist`; Channel rows route to `RemoteTarget::Channel`.
   - Verify Search pagination appends and deduplicates entries cleanly, shows loading spinner / failure footer cleanly, and offline card-only cache fallback renders without crashing.
   - Verify Home feed (`src/ui/home.rs`) and category chip strip remain unchanged.
-- **Pending:** FP4.5D.11A.2C and FP4.5D.11A.2D remain pending. **Manual Windows verification: PENDING.**
+- **Pending:** FP4.5D.11A.2C and FP4.5D.11A.2D remain pending. **Manual Windows verification (2026-12-26): PASS** — user manually tested and approved FP4.5D.11A.2B (code SHA `a7ecd0e59e48669bf63149284e70426291ae3bf9`, CI run `51952145990`, artifact `17913836594`).
 
-**VERDICT: PASS** (Windows CI gates, `466/466` tests, release build, smoke check, and artifact upload passed; manual Windows verification PENDING).
+**VERDICT: PASS** (Windows CI gates, `466/466` tests, release build, smoke check, artifact upload, and user manual verification passed).
