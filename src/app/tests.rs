@@ -8421,4 +8421,131 @@ mod fp45d11a1_mixed_feed_tests {
         assert!(!labels.iter().any(|l| l == "Load more"));
         assert!(!labels.iter().any(|l| l == "Legacy Link"));
     }
+
+    #[test]
+    fn fp45d11a2b_search_shorts_click_collects_ordered_shelf_context() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.open_discovery(Route::Search("shorts test".into()), &ctx);
+        let page = BrowsePage {
+            entries: vec![
+                video_entry("normal00001"),
+                shorts_shelf_entry("Shorts", &["short_a0001", "short_a0002"]),
+                FeedEntry::Short(VideoCard {
+                    id: "short_b0003".into(),
+                    title: "Loose Short".into(),
+                    is_short: true,
+                    ..Default::default()
+                }),
+            ],
+            ..BrowsePage::default()
+        };
+        app.apply_search_page(page, false);
+        app.apply_actions(vec![UiAction::OpenWatch("short_a0002".into())], &ctx);
+        assert!(matches!(app.current_route(), Route::Shorts(id) if id == "short_a0002"));
+        assert_eq!(
+            app.shorts
+                .context
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            ["short_a0001", "short_a0002", "short_b0003"]
+        );
+    }
+
+    #[test]
+    fn fp45d11a2b_search_continuation_appends_dedups_and_omits_collapsed_links() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.open_discovery(Route::Search("rust".into()), &ctx);
+        let page1 = BrowsePage {
+            entries: vec![
+                video_entry("search_v001"),
+                shorts_shelf_entry("Shorts", &["search_s001", "search_s002"]),
+            ],
+            continuation: Some("tok_page2".into()),
+            ..BrowsePage::default()
+        };
+        app.apply_search_page(page1, false);
+        app.discovery.in_flight = Some("tok_page2".into());
+        let page2 = BrowsePage {
+            entries: vec![
+                // Duplicate video and duplicate shelf must be skipped.
+                video_entry("search_v001"),
+                shorts_shelf_entry("Shorts", &["search_s001", "search_s002"]),
+                video_entry("search_v002"),
+            ],
+            continuation: None,
+            ..BrowsePage::default()
+        };
+        app.apply_search_page(page2, true);
+        assert_eq!(app.discovery.page.entries.len(), 3);
+        assert!(matches!(
+            &app.discovery.page.entries[0],
+            FeedEntry::Video(c) if c.id == "search_v001"
+        ));
+        assert!(matches!(
+            &app.discovery.page.entries[1],
+            FeedEntry::ShortsShelf(_)
+        ));
+        assert!(matches!(
+            &app.discovery.page.entries[2],
+            FeedEntry::Video(c) if c.id == "search_v002"
+        ));
+
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.draw_app(ui, None),
+        );
+        out.textures_delta.clear();
+        let labels: Vec<String> = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|u| {
+                u.nodes
+                    .iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(!labels.iter().any(|l| l.contains("Channels and playlists")));
+    }
+
+    #[test]
+    fn fp45d11a2b_search_legacy_card_fallback_renders_when_entries_empty() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.open_discovery(Route::Search("offline".into()), &ctx);
+        app.discovery.page.entries.clear();
+        app.search_cards = vec![VideoCard {
+            id: "legacy_0001".into(),
+            title: "Legacy Cached Result".into(),
+            channel: "Archive".into(),
+            meta: "10K views".into(),
+            duration: "4:00".into(),
+            ..Default::default()
+        }];
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.draw_app(ui, None),
+        );
+        out.textures_delta.clear();
+        assert!(out.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Text(t) => t.galley.job.text.contains("Legacy Cached Result"),
+            _ => false,
+        }));
+    }
 }

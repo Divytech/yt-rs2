@@ -18,38 +18,6 @@ use super::library::CardFilter;
 use super::shortcuts::ShortcutAction;
 use super::state::{Route, YtApp};
 
-fn filter_search_entries<'a>(
-    filter: &CardFilter<'_>,
-    filters_active: bool,
-    src: &'a [crate::api::FeedEntry],
-) -> (Cow<'a, [crate::api::FeedEntry]>, usize) {
-    if !filters_active {
-        return (Cow::Borrowed(src), 0);
-    }
-    let mut hidden = 0usize;
-    let kept: Vec<crate::api::FeedEntry> = src
-        .iter()
-        .filter(|entry| match entry {
-            crate::api::FeedEntry::Video(card)
-            | crate::api::FeedEntry::Live(card)
-            | crate::api::FeedEntry::Short(card) => {
-                let keep = filter.allows(card);
-                if !keep {
-                    hidden += 1;
-                }
-                keep
-            }
-            crate::api::FeedEntry::Playlist(_)
-            | crate::api::FeedEntry::Mix(_)
-            | crate::api::FeedEntry::Channel(_)
-            | crate::api::FeedEntry::ShortsShelf(_)
-            | crate::api::FeedEntry::Shelf(_) => true,
-        })
-        .cloned()
-        .collect();
-    (Cow::Owned(kept), hidden)
-}
-
 fn filter_cards<'a>(
     filter: &CardFilter<'_>,
     filters_active: bool,
@@ -956,13 +924,23 @@ impl YtApp {
                             &self.discovery.page.topic_chips,
                             &mut acts,
                         );
-                        let (visible_entries, hidden_count) = filter_search_entries(
-                            &card_filter,
-                            filters_active,
-                            // FP4.5D.11A.1: the unchanged Search UI renders the flat
-                            // row projection; `page.entries` keeps the typed shelves.
-                            &self.discovery.search_flat,
-                        );
+                        let legacy_search: Cow<'_, [crate::api::FeedEntry]> =
+                            if !self.discovery.page.entries.is_empty()
+                                || self.search_cards.is_empty()
+                            {
+                                Cow::Borrowed(&self.discovery.page.entries)
+                            } else {
+                                // Legacy fallback when an older offline cache only stored cards.
+                                Cow::Owned(
+                                    self.search_cards
+                                        .iter()
+                                        .cloned()
+                                        .map(crate::api::FeedEntry::from_card)
+                                        .collect(),
+                                )
+                            };
+                        let (visible_entries, hidden_count) =
+                            filter_feed_entries(&card_filter, filters_active, &legacy_search);
                         if hidden_count > 0 {
                             ui.horizontal(|ui| {
                                 ui.label(format!("{hidden_count} hidden by local filters"));

@@ -49,6 +49,13 @@ const HOME_CARD_PAD: f32 = 6.0;
 const HOME_CARD_META: f32 = 96.0;
 const SEARCH_MAX_WIDTH: f32 = 1600.0;
 const SEARCH_ROW_GAP: f32 = 12.0;
+const SEARCH_SHELF_GAP: f32 = 22.0;
+const SEARCH_SHORTS_HEADER_H: f32 = 42.0;
+const SEARCH_SHORTS_META_H: f32 = 66.0;
+const SEARCH_SHORTS_THUMB_RADIUS: u8 = 12;
+const SEARCH_ARROW_W: f32 = 30.0;
+const SEARCH_ARROW_H: f32 = 30.0;
+const SEARCH_STACK_TOP_PAD: f32 = 4.0;
 
 /// FP4.5D.5: shared with the channel community post attachment thumbnail.
 pub(super) fn draw_duration_badge_styled(
@@ -1710,6 +1717,13 @@ fn paint_search_tag(text_ui: &mut Ui, label: &str) {
     );
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchLinkKind {
+    Playlist,
+    Mix,
+    Channel,
+}
+
 fn paint_playlist_bars_icon(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
     let s = Stroke::new((size * 0.14).max(1.2), color);
     let half = size * 0.5;
@@ -1724,38 +1738,99 @@ fn paint_playlist_bars_icon(painter: &egui::Painter, center: Pos2, size: f32, co
     }
 }
 
+fn paint_collection_glyph(
+    painter: &egui::Painter,
+    center: Pos2,
+    size: f32,
+    color: Color32,
+    is_mix: bool,
+) {
+    if is_mix {
+        let s = Stroke::new((size * 0.14).max(1.2), color);
+        let half = size * 0.5;
+        for (idx, h) in [0.45_f32, 0.85, 0.65].iter().enumerate() {
+            let x = center.x + (idx as f32 - 1.0) * (half * 0.68);
+            painter.line_segment(
+                [
+                    Pos2::new(x, center.y - half * h),
+                    Pos2::new(x, center.y + half * h),
+                ],
+                s,
+            );
+        }
+    } else {
+        paint_playlist_bars_icon(painter, center, size, color);
+    }
+}
+
 fn paint_search_playlist_thumb(
     ui: &mut Ui,
     thumb_rect: Rect,
     link: &DiscoveryLink,
+    is_mix: bool,
     thumbs: Option<&mut ThumbCache>,
 ) {
+    // Stacked cover lip inside the existing horizontal thumbnail slot so row stride stays intact.
+    let stack_inset = (thumb_rect.width() * 0.08).round();
+    let stack_rect = Rect::from_min_max(
+        Pos2::new(thumb_rect.left() + stack_inset, thumb_rect.top()),
+        Pos2::new(thumb_rect.right() - stack_inset, thumb_rect.top() + 12.0),
+    );
+    let (stack_bg, stack_stroke) = if ui.visuals().dark_mode {
+        (
+            Color32::from_rgb(0x3B, 0x45, 0x51),
+            Color32::from_rgb(0x4F, 0x5A, 0x67),
+        )
+    } else {
+        (
+            ui.visuals().widgets.inactive.bg_fill,
+            ui.visuals().window_stroke.color,
+        )
+    };
+    ui.painter().rect(
+        stack_rect,
+        CornerRadius::same(6),
+        stack_bg,
+        Stroke::new(1.0, stack_stroke),
+        egui::StrokeKind::Inside,
+    );
+    let cover_rect = Rect::from_min_max(
+        Pos2::new(thumb_rect.left(), thumb_rect.top() + SEARCH_STACK_TOP_PAD),
+        thumb_rect.max,
+    );
     if !link.thumb_url.is_empty()
         && let Some(cache) = thumbs
     {
-        cache.paint(ui, thumb_rect, &link.thumb_url, HOME_THUMB_RADIUS);
+        cache.paint(ui, cover_rect, &link.thumb_url, HOME_THUMB_RADIUS);
     } else {
         ui.painter().rect_filled(
-            thumb_rect,
+            cover_rect,
             CornerRadius::same(HOME_THUMB_RADIUS as u8),
             ui.visuals().faint_bg_color,
         );
-        paint_playlist_bars_icon(
+        paint_collection_glyph(
             ui.painter(),
-            thumb_rect.center(),
-            (thumb_rect.height() * 0.24).clamp(16.0, 28.0),
+            cover_rect.center(),
+            (cover_rect.height() * 0.24).clamp(16.0, 28.0),
             ui.visuals().weak_text_color(),
+            is_mix,
         );
     }
-    let badge_text = if link.video_count.trim().is_empty() {
-        tr!(phase6_playlist)
+    let badge_text = if is_mix {
+        if link.video_count.trim().is_empty() {
+            "Mix".to_owned()
+        } else {
+            format!("Mix · {}", link.video_count.trim())
+        }
+    } else if link.video_count.trim().is_empty() {
+        tr!(phase6_playlist).to_owned()
     } else {
-        link.video_count.trim()
+        link.video_count.trim().to_owned()
     };
     let fg = Color32::WHITE;
     let gal = ui
         .painter()
-        .layout_no_wrap(badge_text.to_owned(), FontId::proportional(11.0), fg);
+        .layout_no_wrap(badge_text, FontId::proportional(11.0), fg);
     let icon_w = 11.0;
     let pad = vec2(6.0, 3.0);
     let pill_sz = vec2(
@@ -1764,8 +1839,8 @@ fn paint_search_playlist_thumb(
     );
     let pill_rect = Rect::from_min_size(
         Pos2::new(
-            thumb_rect.right() - 7.0 - pill_sz.x,
-            thumb_rect.bottom() - 7.0 - pill_sz.y,
+            cover_rect.right() - 7.0 - pill_sz.x,
+            cover_rect.bottom() - 7.0 - pill_sz.y,
         ),
         pill_sz,
     );
@@ -1774,7 +1849,7 @@ fn paint_search_playlist_thumb(
         CornerRadius::same(5),
         Color32::from_rgba_unmultiplied(0, 0, 0, 205),
     );
-    paint_playlist_bars_icon(
+    paint_collection_glyph(
         ui.painter(),
         Pos2::new(
             pill_rect.left() + pad.x + icon_w * 0.5,
@@ -1782,6 +1857,7 @@ fn paint_search_playlist_thumb(
         ),
         9.0,
         fg,
+        is_mix,
     );
     ui.painter().galley(
         Pos2::new(
@@ -1818,7 +1894,7 @@ fn paint_search_channel_avatar(
 fn paint_search_link_row(
     ui: &mut Ui,
     link: &DiscoveryLink,
-    is_playlist: bool,
+    kind: SearchLinkKind,
     thumbs: Option<&mut ThumbCache>,
     row_w: f32,
 ) -> Option<UiAction> {
@@ -1863,10 +1939,12 @@ fn paint_search_link_row(
     }
 
     let thumb_rect = Rect::from_min_size(card_rect.min + vec2(pad, pad), vec2(thumb_w, thumb_h));
-    if is_playlist {
-        paint_search_playlist_thumb(ui, thumb_rect, link, thumbs);
-    } else {
-        paint_search_channel_avatar(ui, thumb_rect, link, thumbs);
+    match kind {
+        SearchLinkKind::Playlist => {
+            paint_search_playlist_thumb(ui, thumb_rect, link, false, thumbs)
+        }
+        SearchLinkKind::Mix => paint_search_playlist_thumb(ui, thumb_rect, link, true, thumbs),
+        SearchLinkKind::Channel => paint_search_channel_avatar(ui, thumb_rect, link, thumbs),
     }
 
     let dots_sz = if narrow { 25.0 } else { 29.0 };
@@ -1932,10 +2010,10 @@ fn paint_search_link_row(
     }
     paint_search_tag(
         &mut text_ui,
-        if is_playlist {
-            tr!(phase6_playlist)
-        } else {
-            tr!(phase6_channel)
+        match kind {
+            SearchLinkKind::Playlist => tr!(phase6_playlist),
+            SearchLinkKind::Mix => "Mix",
+            SearchLinkKind::Channel => tr!(phase6_channel),
         },
     );
 
@@ -2162,6 +2240,518 @@ fn paint_search_card(
     None
 }
 
+#[derive(Debug)]
+enum SearchBlock<'a> {
+    Row(&'a FeedEntry),
+    ShortsShelf {
+        title: &'a str,
+        videos: Vec<&'a VideoCard>,
+    },
+    Shelf {
+        title: &'a str,
+        blocks: Vec<SearchBlock<'a>>,
+    },
+}
+
+/// Groups ordered Search `FeedEntry` items into layout blocks while strictly
+/// preserving upstream ordering and explicit shelf boundaries. Consecutive
+/// standalone `Short` items form a single portrait Shorts shelf without crossing
+/// any intervening content type or explicit shelf boundary.
+fn group_search_entries(entries: &[FeedEntry]) -> Vec<SearchBlock<'_>> {
+    fn flush_shorts<'a>(shorts: &mut Vec<&'a VideoCard>, out: &mut Vec<SearchBlock<'a>>) {
+        if !shorts.is_empty() {
+            out.push(SearchBlock::ShortsShelf {
+                title: "Shorts",
+                videos: std::mem::take(shorts),
+            });
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut loose_shorts: Vec<&VideoCard> = Vec::new();
+    for entry in entries {
+        match entry {
+            FeedEntry::Short(card) => loose_shorts.push(card),
+            FeedEntry::ShortsShelf(shelf) => {
+                flush_shorts(&mut loose_shorts, &mut out);
+                if !shelf.videos.is_empty() {
+                    out.push(SearchBlock::ShortsShelf {
+                        title: shelf.title.as_str(),
+                        videos: shelf.videos.iter().collect(),
+                    });
+                }
+            }
+            FeedEntry::Shelf(shelf) => {
+                flush_shorts(&mut loose_shorts, &mut out);
+                let inner = group_search_entries(&shelf.entries);
+                if !inner.is_empty() {
+                    out.push(SearchBlock::Shelf {
+                        title: shelf.title.as_str(),
+                        blocks: inner,
+                    });
+                }
+            }
+            FeedEntry::Video(_)
+            | FeedEntry::Live(_)
+            | FeedEntry::Playlist(_)
+            | FeedEntry::Mix(_)
+            | FeedEntry::Channel(_) => {
+                flush_shorts(&mut loose_shorts, &mut out);
+                out.push(SearchBlock::Row(entry));
+            }
+        }
+    }
+    flush_shorts(&mut loose_shorts, &mut out);
+    out
+}
+
+fn search_shorts_arrow_visibility(scroll_x: f32, content_w: f32, avail_w: f32) -> (bool, bool) {
+    if content_w <= avail_w + 1.0 {
+        return (false, false);
+    }
+    let max_scroll = (content_w - avail_w).max(0.0);
+    (scroll_x > 1.0, scroll_x < max_scroll - 1.0)
+}
+
+fn search_block_gap(prev: &SearchBlock<'_>, next: &SearchBlock<'_>) -> f32 {
+    if matches!(prev, SearchBlock::Row(_)) && matches!(next, SearchBlock::Row(_)) {
+        SEARCH_ROW_GAP
+    } else {
+        SEARCH_SHELF_GAP
+    }
+}
+
+fn search_shorts_shelf_height(avail_w: f32) -> f32 {
+    let (_, _, card_w) = super::home::home_shorts_shelf_metrics(avail_w);
+    let thumb_h = (card_w * 1.5).round();
+    SEARCH_SHORTS_HEADER_H + thumb_h + 10.0 + SEARCH_SHORTS_META_H
+}
+
+fn search_block_height(block: &SearchBlock<'_>, row_w: f32, row_h: f32) -> f32 {
+    match block {
+        SearchBlock::Row(_) => row_h,
+        SearchBlock::ShortsShelf { .. } => search_shorts_shelf_height(row_w),
+        SearchBlock::Shelf { title, blocks } => {
+            let hdr = if title.trim().is_empty() { 0.0 } else { 28.0 };
+            let mut body = 0.0;
+            for (i, child) in blocks.iter().enumerate() {
+                if i > 0 {
+                    body += search_block_gap(&blocks[i - 1], child);
+                }
+                body += search_block_height(child, row_w, row_h);
+            }
+            hdr + body
+        }
+    }
+}
+
+fn paint_search_arrow_btn(
+    ui: &mut Ui,
+    id: egui::Id,
+    rect: Rect,
+    right: bool,
+    tooltip: &str,
+) -> bool {
+    let resp = ui.interact(rect, id, Sense::click()).on_hover_text(tooltip);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let fill = if resp.hovered() || resp.has_focus() {
+        ui.visuals().widgets.hovered.bg_fill
+    } else {
+        ui.visuals().window_fill
+    };
+    let stroke = Stroke::new(
+        if resp.has_focus() { 1.5 } else { 1.0 },
+        if resp.has_focus() {
+            ui.visuals().selection.stroke.color
+        } else {
+            ui.visuals().window_stroke.color
+        },
+    );
+    let p = ui.painter();
+    p.rect(
+        rect,
+        CornerRadius::same(8),
+        fill,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    let c = rect.center();
+    let dir = if right { 1.0 } else { -1.0 };
+    let st = Stroke::new(1.7, ui.visuals().text_color());
+    p.line_segment([c + vec2(-2.5 * dir, -4.5), c + vec2(2.5 * dir, 0.0)], st);
+    p.line_segment([c + vec2(2.5 * dir, 0.0), c + vec2(-2.5 * dir, 4.5)], st);
+    resp.clicked()
+}
+
+fn draw_search_short_card(
+    ui: &mut Ui,
+    card: &VideoCard,
+    card_w: f32,
+    narrow: bool,
+    thumbs: Option<&mut ThumbCache>,
+    acts: &mut Vec<UiAction>,
+) {
+    let thumb_h = (card_w * 1.5).round();
+    let card_h = thumb_h + 10.0 + SEARCH_SHORTS_META_H;
+    let (card_rect, resp) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
+    if !ui.is_rect_visible(card_rect) {
+        return;
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &card.title));
+    let menu_open = card_menu_open_for(ui.ctx(), "search", &card.id);
+    let pointer_in = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|p| card_rect.contains(p));
+    let hovered = !card.unavailable && (resp.hovered() || pointer_in || resp.has_focus());
+    let hov_t = super::design::timed_bool(
+        ui,
+        resp.id.with("sshort-hov"),
+        hovered || menu_open,
+        CARD_HOVER_SECS,
+    );
+    if resp.has_focus() {
+        super::design::scroll_focused_into_view(ui, &resp);
+    }
+    if resp.hovered() && !card.unavailable {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if hov_t > 0.01 {
+        let bg = ui.visuals().window_fill.gamma_multiply(hov_t * 0.65);
+        ui.painter().rect_filled(
+            card_rect.expand(3.0),
+            CornerRadius::same(HOME_CARD_RADIUS as u8),
+            bg,
+        );
+    }
+
+    let thumb_rect = Rect::from_min_size(card_rect.min, vec2(card_w, thumb_h));
+    let mut painted = false;
+    if !card.unavailable
+        && let Some(cache) = thumbs
+    {
+        let candidates = super::shorts::shorts_thumb_candidates(&card.id, &card.thumbnail_url);
+        let tex = cache.texture_hq(ui, &candidates).or_else(|| {
+            (!card.thumbnail_url.is_empty())
+                .then(|| cache.texture(ui, thumb_rect, &card.thumbnail_url))
+                .flatten()
+        });
+        if let Some((tid, tex_size)) = tex {
+            egui::Image::new(egui::load::SizedTexture::new(tid, thumb_rect.size()))
+                .uv(super::shorts::cover_uv(tex_size, thumb_rect.size()))
+                .corner_radius(CornerRadius::same(SEARCH_SHORTS_THUMB_RADIUS))
+                .paint_at(ui, thumb_rect);
+            painted = true;
+        }
+    }
+    if !painted {
+        ui.painter().rect_filled(
+            thumb_rect,
+            CornerRadius::same(SEARCH_SHORTS_THUMB_RADIUS),
+            ui.visuals().faint_bg_color,
+        );
+    }
+
+    let info_top = thumb_rect.bottom() + 10.0;
+    let dots_rect = Rect::from_min_size(
+        Pos2::new(thumb_rect.right() - 27.0, info_top - 2.0),
+        vec2(27.0, 28.0),
+    );
+    let dr = paint_dots_btn(
+        ui,
+        dots_rect,
+        resp.id.with("sshort-dots"),
+        &card.title,
+        menu_open,
+    );
+    let dots_clicked = if dr.clicked() {
+        open_card_menu(ui.ctx(), card, dr.rect, None, "search");
+        true
+    } else {
+        false
+    };
+
+    let text_rect = Rect::from_min_max(
+        Pos2::new(thumb_rect.left(), info_top),
+        Pos2::new(
+            (dots_rect.left() - 2.0).max(thumb_rect.left() + 40.0),
+            card_rect.bottom(),
+        ),
+    );
+    let mut text_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+    text_ui.spacing_mut().item_spacing.y = 3.0;
+    let (title_sz, title_lh, meta_sz) = if narrow {
+        (13.0, 17.5, 11.0)
+    } else {
+        (14.0, 19.0, 12.0)
+    };
+    paint_clamped_title(
+        &mut text_ui,
+        &card.title,
+        title_sz,
+        title_lh,
+        text_rect.width(),
+        if card.unavailable {
+            ui.visuals().weak_text_color()
+        } else {
+            ui.visuals().text_color()
+        },
+    );
+    if !card.meta.is_empty() {
+        text_ui.add(
+            egui::Label::new(
+                RichText::new(&card.meta)
+                    .size(meta_sz)
+                    .color(ui.visuals().weak_text_color()),
+            )
+            .truncate()
+            .selectable(false),
+        );
+    }
+
+    if !card.unavailable && !card.id.is_empty() && resp.secondary_clicked() {
+        let p = ui.input(|i| i.pointer.interact_pos());
+        open_card_menu(ui.ctx(), card, card_rect, p, "search");
+        return;
+    }
+    if !dots_clicked && !card.unavailable && resp.clicked() {
+        acts.push(UiAction::OpenWatch(card.id.clone()));
+    }
+}
+
+fn draw_search_shorts_shelf(
+    ui: &mut Ui,
+    shelf_id: usize,
+    title: &str,
+    videos: &[&VideoCard],
+    row_w: f32,
+    mut thumbs: Option<&mut ThumbCache>,
+    acts: &mut Vec<UiAction>,
+) {
+    if videos.is_empty() {
+        return;
+    }
+    let narrow = row_w < 560.0;
+    let (visible, gap, card_w) = super::home::home_shorts_shelf_metrics(row_w);
+    let content_w = videos.len() as f32 * card_w + videos.len().saturating_sub(1) as f32 * gap;
+    let max_scroll = (content_w - row_w).max(0.0);
+
+    let scroll_key = videos
+        .first()
+        .map(|v| v.id.as_str())
+        .unwrap_or(title)
+        .to_owned();
+    let scroll_id = egui::Id::unique(("search-shorts-scroll-x", shelf_id, scroll_key.clone()));
+    let mut scroll_x = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(scroll_id))
+        .unwrap_or(0.0)
+        .clamp(0.0, max_scroll);
+    let mut jumped_x: Option<f32> = None;
+
+    ui.allocate_ui_with_layout(
+        vec2(row_w, SEARCH_ARROW_H),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_width(row_w);
+            let (icon_rect, _) = ui.allocate_exact_size(
+                vec2(
+                    super::home::HOME_SHORTS_ICON_SIZE,
+                    super::home::HOME_SHORTS_ICON_SIZE,
+                ),
+                Sense::hover(),
+            );
+            super::home::paint_shorts_brand_icon(ui.painter(), icon_rect);
+            ui.add_space(4.0);
+            let heading = if title.trim().is_empty() {
+                "Shorts"
+            } else {
+                title
+            };
+            ui.label(
+                RichText::new(heading)
+                    .size(18.0)
+                    .strong()
+                    .color(ui.visuals().text_color()),
+            );
+            let (show_left, show_right) =
+                search_shorts_arrow_visibility(scroll_x, content_w, row_w);
+            if show_left || show_right {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let step = (card_w + gap) * visible.saturating_sub(1).max(1) as f32;
+                    if show_right {
+                        let (rr, _) = ui.allocate_exact_size(
+                            vec2(SEARCH_ARROW_W, SEARCH_ARROW_H),
+                            Sense::hover(),
+                        );
+                        if paint_search_arrow_btn(
+                            ui,
+                            egui::Id::unique(("search-shorts-next", shelf_id, scroll_key.clone())),
+                            rr,
+                            true,
+                            "Next Shorts",
+                        ) {
+                            let target = (scroll_x + step).min(max_scroll);
+                            scroll_x = target;
+                            jumped_x = Some(target);
+                        }
+                    }
+                    if show_left {
+                        let (lr, _) = ui.allocate_exact_size(
+                            vec2(SEARCH_ARROW_W, SEARCH_ARROW_H),
+                            Sense::hover(),
+                        );
+                        if paint_search_arrow_btn(
+                            ui,
+                            egui::Id::unique(("search-shorts-prev", shelf_id, scroll_key.clone())),
+                            lr,
+                            false,
+                            "Previous Shorts",
+                        ) {
+                            let target = (scroll_x - step).max(0.0);
+                            scroll_x = target;
+                            jumped_x = Some(target);
+                        }
+                    }
+                });
+            }
+        },
+    );
+    ui.allocate_exact_size(vec2(row_w, 12.0), Sense::hover());
+
+    let mut hscroll = egui::ScrollArea::horizontal()
+        .id_salt(("search-shorts-hscroll", shelf_id, scroll_key))
+        .max_width(row_w)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(tx) = jumped_x {
+        hscroll = hscroll.horizontal_scroll_offset(tx);
+    }
+    let out = hscroll.show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for card in videos {
+                draw_search_short_card(ui, card, card_w, narrow, thumbs.as_deref_mut(), acts);
+            }
+        });
+    });
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            scroll_id,
+            out.state.clamped_offset().x.clamp(0.0, max_scroll),
+        );
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_search_blocks(
+    ui: &mut Ui,
+    blocks: &[SearchBlock<'_>],
+    row_w: f32,
+    row_h: f32,
+    card_ctx: &CardViewCtx<'_>,
+    shelf_seq: &mut usize,
+    mut thumbs: Option<&mut ThumbCache>,
+    acts: &mut Vec<UiAction>,
+) {
+    for (idx, block) in blocks.iter().enumerate() {
+        if idx > 0 {
+            let gap = search_block_gap(&blocks[idx - 1], block);
+            ui.allocate_exact_size(vec2(row_w, gap), Sense::hover());
+        }
+        let h = search_block_height(block, row_w, row_h);
+        let y_top = ui.cursor().top();
+        let clip = ui.clip_rect();
+        if y_top + h < clip.min.y - 80.0 || y_top > clip.max.y + 80.0 {
+            if matches!(block, SearchBlock::ShortsShelf { .. }) {
+                *shelf_seq += 1;
+            }
+            ui.allocate_exact_size(vec2(row_w, h), Sense::hover());
+            continue;
+        }
+        match block {
+            SearchBlock::Row(entry) => {
+                let act = match entry {
+                    FeedEntry::Video(card) | FeedEntry::Live(card) | FeedEntry::Short(card) => {
+                        paint_search_card(ui, card, card_ctx, thumbs.as_deref_mut(), row_w, acts)
+                    }
+                    FeedEntry::Playlist(link) => paint_search_link_row(
+                        ui,
+                        link,
+                        SearchLinkKind::Playlist,
+                        thumbs.as_deref_mut(),
+                        row_w,
+                    ),
+                    FeedEntry::Mix(link) => paint_search_link_row(
+                        ui,
+                        link,
+                        SearchLinkKind::Mix,
+                        thumbs.as_deref_mut(),
+                        row_w,
+                    ),
+                    FeedEntry::Channel(link) => paint_search_link_row(
+                        ui,
+                        link,
+                        SearchLinkKind::Channel,
+                        thumbs.as_deref_mut(),
+                        row_w,
+                    ),
+                    FeedEntry::ShortsShelf(_) | FeedEntry::Shelf(_) => None,
+                };
+                if let Some(act) = act {
+                    acts.push(act);
+                }
+            }
+            SearchBlock::ShortsShelf { title, videos } => {
+                let sid = *shelf_seq;
+                *shelf_seq += 1;
+                draw_search_shorts_shelf(
+                    ui,
+                    sid,
+                    title,
+                    videos,
+                    row_w,
+                    thumbs.as_deref_mut(),
+                    acts,
+                );
+            }
+            SearchBlock::Shelf { title, blocks: inner } => {
+                if !title.trim().is_empty() {
+                    ui.allocate_ui_with_layout(
+                        vec2(row_w, 28.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new(*title)
+                                    .size(18.0)
+                                    .strong()
+                                    .color(ui.visuals().text_color()),
+                            );
+                        },
+                    );
+                }
+                draw_search_blocks(
+                    ui,
+                    inner,
+                    row_w,
+                    row_h,
+                    card_ctx,
+                    shelf_seq,
+                    thumbs.as_deref_mut(),
+                    acts,
+                );
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn search_entries_scrolled(
     ui: &mut Ui,
@@ -2178,7 +2768,7 @@ pub fn search_entries_scrolled(
     let full_w = ui.available_width().max(240.0);
     let (row_w, _, _, _, _, _, row_h) = search_row_metrics(full_w);
     let left_pad = ((full_w - row_w) * 0.5).max(0.0);
-    let stride = row_h + SEARCH_ROW_GAP;
+    let blocks = group_search_entries(entries);
     let count = entries.len();
     let mut scroll = egui::ScrollArea::vertical().id_salt(id_salt);
     if let Some(y) = pending_scroll_y {
@@ -2187,7 +2777,7 @@ pub fn search_entries_scrolled(
     let out = ui
         .scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            scroll.show_viewport(ui, |ui, viewport| {
+            scroll.show_viewport(ui, |ui, _viewport| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     if left_pad > 0.0 {
@@ -2196,140 +2786,17 @@ pub fn search_entries_scrolled(
                     ui.vertical(|ui| {
                         ui.set_width(row_w);
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        let first = if count == 0 {
-                            0
-                        } else {
-                            ((viewport.min.y / stride).floor().max(0.0) as usize).min(count)
-                        };
-                        let end = if count == 0 {
-                            0
-                        } else {
-                            (((viewport.max.y / stride).ceil() as usize).saturating_add(1))
-                                .min(count)
-                        };
-                        if first > 0 {
-                            let top_h = if first == count {
-                                (count as f32 * stride - SEARCH_ROW_GAP).max(0.0)
-                            } else {
-                                first as f32 * stride
-                            };
-                            ui.allocate_exact_size(vec2(row_w, top_h), Sense::hover());
-                        }
-                        for (offset, entry) in entries[first..end].iter().enumerate() {
-                            let idx = first + offset;
-                            // FP4.5D.11A.1 compat arms: the unchanged Search UI keeps
-                            // rendering every entry as a flat row (Shorts like videos,
-                            // Mixes like playlists) until the mixed-content layout lands.
-                            let act = match entry {
-                                FeedEntry::Video(card)
-                                | FeedEntry::Live(card)
-                                | FeedEntry::Short(card) => paint_search_card(
-                                    ui,
-                                    card,
-                                    card_ctx,
-                                    thumbs.as_deref_mut(),
-                                    row_w,
-                                    acts,
-                                ),
-                                FeedEntry::Playlist(link) | FeedEntry::Mix(link) => {
-                                    paint_search_link_row(
-                                        ui,
-                                        link,
-                                        true,
-                                        thumbs.as_deref_mut(),
-                                        row_w,
-                                    )
-                                }
-                                FeedEntry::Channel(link) => paint_search_link_row(
-                                    ui,
-                                    link,
-                                    false,
-                                    thumbs.as_deref_mut(),
-                                    row_w,
-                                ),
-                                // Shelves arrive pre-flattened from the Search route's
-                                // projection; these defensive arms render their leaves
-                                // as the same rows so no content is ever dropped.
-                                FeedEntry::ShortsShelf(shelf) => {
-                                    for card in &shelf.videos {
-                                        if let Some(act) = paint_search_card(
-                                            ui,
-                                            card,
-                                            card_ctx,
-                                            thumbs.as_deref_mut(),
-                                            row_w,
-                                            acts,
-                                        ) {
-                                            acts.push(act);
-                                        }
-                                    }
-                                    None
-                                }
-                                FeedEntry::Shelf(shelf) => {
-                                    for leaf in &shelf.entries {
-                                        if let Some(act) = match leaf {
-                                            FeedEntry::Video(card)
-                                            | FeedEntry::Live(card)
-                                            | FeedEntry::Short(card) => paint_search_card(
-                                                ui,
-                                                card,
-                                                card_ctx,
-                                                thumbs.as_deref_mut(),
-                                                row_w,
-                                                acts,
-                                            ),
-                                            FeedEntry::Playlist(link) | FeedEntry::Mix(link) => {
-                                                paint_search_link_row(
-                                                    ui,
-                                                    link,
-                                                    true,
-                                                    thumbs.as_deref_mut(),
-                                                    row_w,
-                                                )
-                                            }
-                                            FeedEntry::Channel(link) => paint_search_link_row(
-                                                ui,
-                                                link,
-                                                false,
-                                                thumbs.as_deref_mut(),
-                                                row_w,
-                                            ),
-                                            FeedEntry::ShortsShelf(shelf) => {
-                                                for card in &shelf.videos {
-                                                    if let Some(act) = paint_search_card(
-                                                        ui,
-                                                        card,
-                                                        card_ctx,
-                                                        thumbs.as_deref_mut(),
-                                                        row_w,
-                                                        acts,
-                                                    ) {
-                                                        acts.push(act);
-                                                    }
-                                                }
-                                                None
-                                            }
-                                            FeedEntry::Shelf(_) => None,
-                                        } {
-                                            acts.push(act);
-                                        }
-                                    }
-                                    None
-                                }
-                            };
-                            if let Some(act) = act {
-                                acts.push(act);
-                            }
-                            if idx + 1 < count {
-                                ui.allocate_exact_size(vec2(row_w, SEARCH_ROW_GAP), Sense::hover());
-                            }
-                        }
-                        if end < count {
-                            let rem_h = (count - end) as f32 * stride - SEARCH_ROW_GAP;
-                            if rem_h > 0.0 {
-                                ui.allocate_exact_size(vec2(row_w, rem_h), Sense::hover());
-                            }
-                        }
+                        let mut shelf_seq = 0usize;
+                        draw_search_blocks(
+                            ui,
+                            &blocks,
+                            row_w,
+                            row_h,
+                            card_ctx,
+                            &mut shelf_seq,
+                            thumbs.as_deref_mut(),
+                            acts,
+                        );
                         if loading && count > 0 {
                             ui.allocate_exact_size(vec2(row_w, 8.0), Sense::hover());
                             let (foot_rect, _) =
@@ -3672,6 +4139,296 @@ mod fp45d3_tests {
         assert!(
             acts.contains(&UiAction::LoadMoreBrowse),
             "near bottom must trigger LoadMoreBrowse: {acts:?}"
+        );
+    }
+
+    #[test]
+    fn fp45d11a2b_search_groups_preserve_order_multiple_shelves_and_loose_shorts() {
+        let vid = |id: &str| {
+            FeedEntry::Video(VideoCard {
+                id: id.into(),
+                title: format!("Video {id}"),
+                ..Default::default()
+            })
+        };
+        let short = |id: &str| {
+            FeedEntry::Short(VideoCard {
+                id: id.into(),
+                title: format!("Short {id}"),
+                is_short: true,
+                ..Default::default()
+            })
+        };
+        let pl = |id: &str| {
+            FeedEntry::Playlist(DiscoveryLink {
+                title: format!("Playlist {id}"),
+                target: RemoteTarget::Playlist(id.into()),
+                owner: "Owner".into(),
+                video_count: "12 videos".into(),
+                thumb_url: String::new(),
+            })
+        };
+        let mix = |id: &str| {
+            FeedEntry::Mix(DiscoveryLink {
+                title: format!("Mix {id}"),
+                target: RemoteTarget::Playlist(id.into()),
+                owner: String::new(),
+                video_count: String::new(),
+                thumb_url: String::new(),
+            })
+        };
+        let ch = |id: &str| {
+            FeedEntry::Channel(DiscoveryLink {
+                title: format!("Channel {id}"),
+                target: RemoteTarget::Channel(id.into()),
+                owner: "@chan".into(),
+                video_count: "50K subscribers".into(),
+                thumb_url: String::new(),
+            })
+        };
+        let shelf = |title: &str, ids: &[&str]| {
+            FeedEntry::ShortsShelf(crate::api::ShortsShelf {
+                title: title.into(),
+                videos: ids
+                    .iter()
+                    .map(|id| VideoCard {
+                        id: (*id).into(),
+                        title: format!("Shelf Short {id}"),
+                        is_short: true,
+                        ..Default::default()
+                    })
+                    .collect(),
+            })
+        };
+
+        // Interleaved order with two explicit Shorts shelves and two separate loose Short runs.
+        let entries = vec![
+            vid("v1"),
+            shelf("Shorts", &["s1", "s2"]),
+            pl("PL001"),
+            vid("v2"),
+            mix("RD001"),
+            short("ls1"),
+            short("ls2"),
+            ch("UC001"),
+            short("ls3"),
+            shelf("More Shorts", &["s3"]),
+        ];
+        let blocks = group_search_entries(&entries);
+        assert_eq!(blocks.len(), 9);
+        assert!(matches!(blocks[0], SearchBlock::Row(FeedEntry::Video(_))));
+        assert!(matches!(
+            &blocks[1],
+            SearchBlock::ShortsShelf { title: "Shorts", videos } if videos.len() == 2
+        ));
+        assert!(matches!(
+            blocks[2],
+            SearchBlock::Row(FeedEntry::Playlist(_))
+        ));
+        assert!(matches!(blocks[3], SearchBlock::Row(FeedEntry::Video(_))));
+        assert!(matches!(blocks[4], SearchBlock::Row(FeedEntry::Mix(_))));
+        assert!(matches!(
+            &blocks[5],
+            SearchBlock::ShortsShelf { title: "Shorts", videos }
+                if videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>() == ["ls1", "ls2"]
+        ));
+        assert!(matches!(blocks[6], SearchBlock::Row(FeedEntry::Channel(_))));
+        assert!(matches!(
+            &blocks[7],
+            SearchBlock::ShortsShelf { title: "Shorts", videos }
+                if videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>() == ["ls3"]
+        ));
+        assert!(matches!(
+            &blocks[8],
+            SearchBlock::ShortsShelf { title: "More Shorts", videos }
+                if videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>() == ["s3"]
+        ));
+    }
+
+    #[test]
+    fn fp45d11a2b_search_shorts_arrows_and_breakpoints_match_spec() {
+        let (c5, _, _) = super::super::home::home_shorts_shelf_metrics(1300.0);
+        let (c4, _, _) = super::super::home::home_shorts_shelf_metrics(1000.0);
+        let (c3, _, _) = super::super::home::home_shorts_shelf_metrics(700.0);
+        let (c2, _, _) = super::super::home::home_shorts_shelf_metrics(400.0);
+        let (c1, _, _) = super::super::home::home_shorts_shelf_metrics(260.0);
+        assert_eq!([c5, c4, c3, c2, c1], [5, 4, 3, 2, 1]);
+
+        assert_eq!(search_shorts_arrow_visibility(0.0, 600.0, 800.0), (false, false));
+        assert_eq!(search_shorts_arrow_visibility(0.0, 1200.0, 800.0), (false, true));
+        assert_eq!(search_shorts_arrow_visibility(200.0, 1200.0, 800.0), (true, true));
+        assert_eq!(search_shorts_arrow_visibility(400.0, 1200.0, 800.0), (true, false));
+    }
+
+    #[test]
+    fn fp45d11a2b_search_renders_shorts_shelf_mix_playlist_and_channel_in_order() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let entries = vec![
+            FeedEntry::Video(VideoCard {
+                id: "vid_1".into(),
+                title: "First Normal Video".into(),
+                channel: "Alpha Channel".into(),
+                meta: "50K views · 2 days ago".into(),
+                duration: "8:10".into(),
+                ..Default::default()
+            }),
+            FeedEntry::ShortsShelf(crate::api::ShortsShelf {
+                title: "Shorts".into(),
+                videos: (0..6)
+                    .map(|i| VideoCard {
+                        id: format!("sh_{i}"),
+                        title: format!("Portrait Short {i}"),
+                        meta: format!("{}K views", i + 1),
+                        is_short: true,
+                        ..Default::default()
+                    })
+                    .collect(),
+            }),
+            FeedEntry::Mix(DiscoveryLink {
+                title: "Radio Mix One".into(),
+                target: RemoteTarget::Playlist("RDmix001".into()),
+                owner: String::new(),
+                video_count: String::new(),
+                thumb_url: String::new(),
+            }),
+            FeedEntry::Playlist(DiscoveryLink {
+                title: "Study Playlist One".into(),
+                target: RemoteTarget::Playlist("PLstudy01".into()),
+                owner: "Tutor".into(),
+                video_count: "18 videos".into(),
+                thumb_url: String::new(),
+            }),
+            FeedEntry::Channel(DiscoveryLink {
+                title: "Creator Channel One".into(),
+                target: RemoteTarget::Channel("UCcreator01".into()),
+                owner: "@creator".into(),
+                video_count: "120K subscribers".into(),
+                thumb_url: String::new(),
+            }),
+        ];
+        let card_ctx = CardViewCtx::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 1400.0));
+        let mut scroll_y = 0.0;
+        let mut acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                search_entries_scrolled(
+                    ui,
+                    "t-fp45d11a2b-mixed",
+                    &entries,
+                    &card_ctx,
+                    false,
+                    false,
+                    &mut scroll_y,
+                    None,
+                    None,
+                    &mut acts,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let y_of = |needle: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text.contains(needle) => Some(t.pos.y),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing text {needle}"))
+        };
+        let y_vid = y_of("First Normal Video");
+        let y_shorts_hdr = y_of("Shorts");
+        let y_short_0 = y_of("Portrait Short 0");
+        let y_mix = y_of("Radio Mix One");
+        let y_pl = y_of("Study Playlist One");
+        let y_ch = y_of("Creator Channel One");
+        assert!(
+            y_vid < y_shorts_hdr
+                && y_shorts_hdr < y_short_0
+                && y_short_0 < y_mix
+                && y_mix < y_pl
+                && y_pl < y_ch,
+            "mixed order wrong: vid={y_vid} hdr={y_shorts_hdr} sh0={y_short_0} mix={y_mix} pl={y_pl} ch={y_ch}"
+        );
+        // 6 shorts in a 4-column shelf overflow horizontally: right arrow shown, left arrow hidden.
+        assert!(find_ak_rect(&out, "Next Shorts").is_some());
+        assert!(find_ak_rect(&out, "Previous Shorts").is_none());
+
+        // Clicking a Mix routes to RemoteTarget::Playlist, never enqueued as a video.
+        let click_mix = find_ak_rect(&out, "Radio Mix One").expect("mix row missing");
+        let mut click = |pos: Pos2| {
+            for events in [
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ] {
+                let mut o = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        search_entries_scrolled(
+                            ui,
+                            "t-fp45d11a2b-mixed",
+                            &entries,
+                            &card_ctx,
+                            false,
+                            false,
+                            &mut scroll_y,
+                            None,
+                            None,
+                            &mut acts,
+                        );
+                    },
+                );
+                o.textures_delta.clear();
+            }
+        };
+        click(click_mix.center());
+        assert!(
+            acts.contains(&UiAction::OpenRemote(RemoteTarget::Playlist(
+                "RDmix001".into()
+            ))),
+            "mix click must open playlist target: {acts:?}"
+        );
+        acts.clear();
+
+        // Clicking a Short card emits OpenWatch(id) for the Shorts context handler.
+        let sh_rect = find_ak_rect(&out, "Portrait Short 0").expect("short card missing");
+        click(sh_rect.center());
+        assert!(
+            acts.contains(&UiAction::OpenWatch("sh_0".into())),
+            "short click must emit OpenWatch: {acts:?}"
+        );
+    }
+
+    #[test]
+    fn fp45d11a2b_search_honest_filters_omit_fake_shorts_filter() {
+        assert!(
+            !crate::api::SearchFilter::ALL
+                .iter()
+                .any(|f| format!("{f:?}").eq_ignore_ascii_case("shorts")),
+            "backend SearchFilter must not invent an unverified Shorts filter"
         );
     }
 }

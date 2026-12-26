@@ -106,23 +106,21 @@ impl YtApp {
 
     /// Collect ordered Shorts cards from the active source view if `id` is a Short.
     fn collect_shorts_context(&self, id: &str) -> Option<Vec<crate::api::VideoCard>> {
+        fn collect(entries: &[crate::api::FeedEntry], out: &mut Vec<crate::api::VideoCard>) {
+            for e in entries {
+                match e {
+                    crate::api::FeedEntry::Short(c) => out.push(c.clone()),
+                    crate::api::FeedEntry::Video(c) if c.is_short => out.push(c.clone()),
+                    crate::api::FeedEntry::ShortsShelf(s) => {
+                        out.extend(s.videos.iter().cloned());
+                    }
+                    crate::api::FeedEntry::Shelf(s) => collect(&s.entries, out),
+                    _ => {}
+                }
+            }
+        }
         let cards: Vec<crate::api::VideoCard> = match self.current_route() {
             Route::Feed(_) if !self.discovery.page.entries.is_empty() => {
-                fn collect(
-                    entries: &[crate::api::FeedEntry],
-                    out: &mut Vec<crate::api::VideoCard>,
-                ) {
-                    for e in entries {
-                        match e {
-                            crate::api::FeedEntry::Short(c) => out.push(c.clone()),
-                            crate::api::FeedEntry::ShortsShelf(s) => {
-                                out.extend(s.videos.iter().cloned());
-                            }
-                            crate::api::FeedEntry::Shelf(s) => collect(&s.entries, out),
-                            _ => {}
-                        }
-                    }
-                }
                 let mut out = Vec::new();
                 collect(&self.discovery.page.entries, &mut out);
                 out
@@ -133,15 +131,16 @@ impl YtApp {
                 .filter(|c| c.is_short)
                 .cloned()
                 .collect(),
+            Route::Search(_) if !self.discovery.page.entries.is_empty() => {
+                let mut out = Vec::new();
+                collect(&self.discovery.page.entries, &mut out);
+                out
+            }
             Route::Search(_) => self
-                .discovery
-                .page
-                .entries
+                .search_cards
                 .iter()
-                .filter_map(|e| match e {
-                    crate::api::FeedEntry::Video(c) if c.is_short => Some(c.clone()),
-                    _ => None,
-                })
+                .filter(|c| c.is_short)
+                .cloned()
                 .collect(),
             Route::Remote(_, _) => self
                 .discovery
