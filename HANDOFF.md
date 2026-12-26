@@ -1526,3 +1526,15 @@ both tasks PENDING).
 - **Pending:** FP4.5D.11A.2B / 2C / 2D remain pending. **Manual Windows verification: PENDING.**
 
 **VERDICT: PASS** (Windows CI gates, `458/458` tests, release build, smoke check, and artifact upload passed; manual Windows verification PENDING).
+
+### Home Category Strip Selective Fix — Divider Line & Bottom Chip Clipping (2026-12-26)
+- **Changed file:** [src/ui/home.rs](src/ui/home.rs) only (base `7cdc65b`; no commit/push yet).
+- **Fixes:**
+  1. Removed the full-width 1 px `pal.divider` horizontal line under the Home category chip strip (and the unused `HomePalette::divider` field).
+  2. Set `ui.spacing_mut().interact_size.y = HOME_CHIP_HEIGHT` inside `home-topic-chips-hscroll` so 36 px chips no longer shift down and clip their bottom border/corners at `scroll_view_rect.bottom()`, aligning them vertically with the overflow chevron buttons.
+  3. Added regression test `home_topic_strip_has_no_bottom_divider_and_clips_no_chips_or_cards`.
+- **Gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` `0` warnings; `cargo test --locked` **`459 passed; 0 failed`** (`5.21s`); `cargo build --release --locked` passed (`3m 49s`).
+- **Staged EXE:** [dist/windows-home-chip-fix/yt-rs.exe](dist/windows-home-chip-fix/yt-rs.exe) (`18,891,776` B, SHA-256 `D742343F124568DB89BF0BFD26A2941A533008AF31D1C4E4EE439AE169A3548B`) alongside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`). `D:\series\yt-rs.exe` was left untouched.
+- **Note:** `--version` prints cached incremental `build.rs` SHA `d633aefe9427` (source tree is `7cdc65b` + `src/ui/home.rs`). Re-launching either EXE subsequently redirected Home to signed-out Music Discover (`"Signed-out Home feed is empty on YouTube — showing Music Discover."`), so **manual signed-in Home visual check is PENDING:** verify no divider line appears under the chips, all chip bottom borders/rounded corners are intact and centered with the chevron arrow, and scrolling keeps the video grid strictly below the strip.
+
+**VERDICT: PASS** (build/tests/staging passed; signed-in visual verification PENDING).

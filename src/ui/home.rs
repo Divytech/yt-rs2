@@ -408,7 +408,6 @@ struct HomePalette {
     stack_stroke: Color32,
     badge_bg: Color32,
     badge_fg: Color32,
-    divider: Color32,
 }
 
 fn home_palette(ui: &Ui) -> HomePalette {
@@ -429,7 +428,6 @@ fn home_palette(ui: &Ui) -> HomePalette {
             stack_stroke: Color32::from_rgb(0x4F, 0x5A, 0x67),
             badge_bg: Color32::from_rgba_unmultiplied(10, 14, 19, 224),
             badge_fg: Color32::from_rgb(0xF5, 0xF7, 0xF9),
-            divider: v.window_stroke.color,
         }
     } else {
         HomePalette {
@@ -447,7 +445,6 @@ fn home_palette(ui: &Ui) -> HomePalette {
             stack_stroke: v.window_stroke.color,
             badge_bg: Color32::from_rgba_unmultiplied(16, 20, 26, 220),
             badge_fg: Color32::WHITE,
-            divider: v.window_stroke.color,
         }
     }
 }
@@ -530,13 +527,6 @@ fn draw_home_topic_strip(
     let show_right = overflow && stored_x < max_scroll - 1.0;
 
     let (strip_rect, _) = ui.allocate_exact_size(vec2(avail_w, HOME_STRIP_MIN_H), Sense::hover());
-    ui.painter().line_segment(
-        [
-            pos2(strip_rect.left(), strip_rect.bottom() - 0.5),
-            pos2(strip_rect.right(), strip_rect.bottom() - 0.5),
-        ],
-        Stroke::new(1.0, pal.divider),
-    );
 
     let row_left = strip_rect.left() + pad_l;
     let row_right = row_left + inner_w;
@@ -600,6 +590,9 @@ fn draw_home_topic_strip(
     }
     let out = hscroll.show(&mut chip_ui, |ui| {
         ui.spacing_mut().item_spacing.x = HOME_CHIP_GAP;
+        // Keep the horizontal chip row tall enough for HOME_CHIP_HEIGHT so
+        // ScrollArea's centered layout does not push chips below clip_rect.
+        ui.spacing_mut().interact_size.y = HOME_CHIP_HEIGHT;
         ui.horizontal(|ui| {
             for (idx, chip) in chips.iter().enumerate() {
                 let font = FontId::proportional(13.5);
@@ -2307,5 +2300,115 @@ mod tests {
         assert!(!ok_labels.iter().any(|l| l == "Retry"));
         let (fail_labels, _) = run(true, &mut thumbs);
         assert!(fail_labels.iter().any(|l| l == "Retry"));
+    }
+
+    #[test]
+    fn home_topic_strip_has_no_bottom_divider_and_clips_no_chips_or_cards() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut thumbs =
+            crate::thumbs::ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let card_ctx = CardViewCtx::default();
+        let chips: Vec<ChipOption> = [
+            "All",
+            "Bhavya Gandhi",
+            "Music",
+            "Live",
+            "Mixes",
+            "Johny Lever",
+            "Rajpal Yadav",
+            "Akshay Kumar",
+            "ACP Pradyuman",
+            "Satsang",
+            "Ajay Devgn",
+            "Variety shows",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, title)| ChipOption {
+            title: title.into(),
+            selected: i == 0,
+            continuation: Some(format!("tok-{i}")),
+            browse_params: None,
+            search_params: None,
+        })
+        .collect();
+        let entries = vec![FeedEntry::Video(vid("vid00000003"))];
+        let mut scroll_y = 0.0;
+        let props = HomeFeedProps {
+            feed_note: None,
+            loading: false,
+            entries: &entries,
+            legacy_cards: &[],
+            topic_chips: &chips,
+            continuation: None,
+            in_flight: false,
+            pagination_failed: false,
+            card_ctx: &card_ctx,
+        };
+        let raw = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))),
+            ..Default::default()
+        };
+        // Two frames so the strip measures chip overflow and paints the chevron arrow.
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let mut acts = Vec::new();
+            draw_home_feed_page(ui, &props, &mut scroll_y, None, &mut thumbs, &mut acts);
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let mut acts = Vec::new();
+            draw_home_feed_page(ui, &props, &mut scroll_y, None, &mut thumbs, &mut acts);
+        });
+        out.textures_delta.clear();
+
+        // No full-width horizontal divider line under the category chip strip.
+        let has_strip_divider = out.shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::LineSegment { points, .. } => {
+                (points[0].y - points[1].y).abs() < 0.5 && (points[1].x - points[0].x).abs() > 500.0
+            }
+            _ => false,
+        });
+        assert!(
+            !has_strip_divider,
+            "unexpected horizontal divider line under Home category strip"
+        );
+
+        let bounds_of = |label: &str| {
+            out.platform_output.accesskit_update.as_ref().and_then(|u| {
+                u.nodes.iter().find_map(|(_, n)| {
+                    (n.label() == Some(label))
+                        .then_some(n.bounds()?)
+                        .map(|b| (b.y0 as f32, b.y1 as f32))
+                })
+            })
+        };
+        let (chip_y0, chip_y1) = bounds_of("All").expect("All chip missing");
+        let (arrow_y0, arrow_y1) =
+            bounds_of("Scroll categories right").expect("overflow chevron arrow missing");
+        let (card_y0, _) = bounds_of("Video vid00000003").expect("video card missing");
+
+        assert!(
+            (chip_y1 - chip_y0 - HOME_CHIP_HEIGHT).abs() < 0.5,
+            "chip height mismatch: {chip_y0}..{chip_y1}"
+        );
+        let chip_cy = (chip_y0 + chip_y1) * 0.5;
+        let arrow_cy = (arrow_y0 + arrow_y1) * 0.5;
+        assert!(
+            (chip_cy - arrow_cy).abs() < 1.0,
+            "chip center ({chip_cy}) misaligned with chevron center ({arrow_cy})"
+        );
+        assert!(
+            chip_y0 >= 0.0 && chip_y1 <= HOME_STRIP_MIN_H,
+            "chip ({chip_y0}..{chip_y1}) escapes strip (0..{HOME_STRIP_MIN_H})"
+        );
+        assert!(
+            card_y0 > HOME_STRIP_MIN_H,
+            "video card top ({card_y0}) overlaps strip bottom ({HOME_STRIP_MIN_H})"
+        );
     }
 }

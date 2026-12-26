@@ -1623,3 +1623,18 @@ VERDICT: PASS
 - **Manual Windows verification: PENDING.**
 
 **VERDICT: PASS** (Windows CI gates, `458/458` tests, release build, `--version` smoke, and artifact upload passed; manual Windows verification PENDING).
+
+### Home Category Strip Selective Fix — Divider Line & Bottom Chip Clipping (2026-12-26)
+- **Baseline HEAD:** `7cdc65b` (`main`), inspecting `D:\series\yt-rs.exe` (`18,846,208` B, built from `5e003ebc1745`).
+- **Root causes observed in `PrintWindow` capture (`home_printwin.png` / `home_strip_zoom.png`, `1245×760`):**
+  1. `draw_home_topic_strip` painted a full-width 1 px `pal.divider` horizontal line at `strip_rect.bottom() - 0.5` (`y=73` in crop) between the category strip and the video grid.
+  2. Inside the `40 px` `scroll_view_rect` (`left_to_right(Align::Center)`), `ui.horizontal(...)` defaulted to `spacing.interact_size.y` (`27 px` under `src/ui/design.rs`), centering a `27 px` row at `cy` and starting each `36 px` chip at `y=34` (`+6 px` downward shift) — slicing off the bottom border and rounded corners at `scroll_view_rect.bottom()` (`y=66`) and misaligning chips below the chevron arrow (`y=31..62`).
+- **Changed file (`src/ui/home.rs` only):**
+  - Removed the `ui.painter().line_segment(..., Stroke::new(1.0, pal.divider))` divider under the category strip and removed the now-unused `HomePalette::divider` field.
+  - Set `ui.spacing_mut().interact_size.y = HOME_CHIP_HEIGHT;` inside `home-topic-chips-hscroll` so chips sit vertically centered at full `36 px` height with `2 px` clip margin above/below and align with the overflow chevron buttons.
+  - Added regression test `home_topic_strip_has_no_bottom_divider_and_clips_no_chips_or_cards` asserting no full-width horizontal divider `LineSegment`, exact `HOME_CHIP_HEIGHT` bounds, center alignment with the chevron arrow, chip containment inside `0..HOME_STRIP_MIN_H`, and `card_y0 > HOME_STRIP_MIN_H`.
+- **Verification gates (Windows):** `cargo fmt` + `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` (`0` warnings); `cargo test --locked` **`459 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.21s`); `cargo build --release --locked` passed (`3m 49s`).
+- **Staged artifact (untouched `D:\series\yt-rs.exe`):** `dist/windows-home-chip-fix/yt-rs.exe` (`18,891,776` B, SHA-256 `D742343F124568DB89BF0BFD26A2941A533008AF31D1C4E4EE439AE169A3548B`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`). `--version` reported `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (cached incremental `build.rs` SHA; source base is `7cdc65b` + `src/ui/home.rs`).
+- **Runtime screenshot note:** Live re-capture of both `dist/windows-home-chip-fix/yt-rs.exe` and `D:\series\yt-rs.exe` subsequently fell back to `"Signed-out Home feed is empty on YouTube — showing Music Discover."`, so live signed-in Home chip strip visual verification remains **PENDING** user confirmation.
+
+**VERDICT: PASS** (code fix, unit/layout regression test, `fmt`, strict `clippy`, `459/459` tests, release build, and staging passed; signed-in live visual verification PENDING).
