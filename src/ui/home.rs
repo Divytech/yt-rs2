@@ -1350,7 +1350,7 @@ fn draw_home_short_card(
     ui: &mut Ui,
     card: &VideoCard,
     card_w: f32,
-    mut thumbs: Option<&mut ThumbCache>,
+    thumbs: Option<&mut ThumbCache>,
     acts: &mut Vec<UiAction>,
 ) {
     let thumb_h = (card_w * 1.5).round();
@@ -1389,7 +1389,7 @@ fn draw_home_short_card(
     let thumb_rect = Rect::from_min_size(card_rect.min, vec2(card_w, thumb_h));
     let mut painted = false;
     if !card.unavailable
-        && let Some(cache) = thumbs.as_deref_mut()
+        && let Some(cache) = thumbs
     {
         let candidates = shorts::shorts_thumb_candidates(&card.id, &card.thumbnail_url);
         let tex = cache.texture_hq(ui, &candidates).or_else(|| {
