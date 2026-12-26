@@ -8209,4 +8209,216 @@ mod fp45d11a1_mixed_feed_tests {
             Some("42 videos")
         );
     }
+
+    #[test]
+    fn fp45d11a2a_home_infinite_scroll_dedups_tokens_and_pauses_on_failure() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Feed(BrowseTab::Home), &ctx);
+        app.loading_list = false;
+
+        let first = BrowsePage {
+            entries: vec![video_entry("aaaaaaaaaaa")],
+            videos: vec![VideoCard {
+                id: "aaaaaaaaaaa".into(),
+                title: "First".into(),
+                ..Default::default()
+            }],
+            continuation: Some("home-tok-1".into()),
+            ..BrowsePage::default()
+        };
+        app.apply_discovery_page(first, false, 0);
+
+        // Trigger auto-pagination once: marks token in-flight and prevents duplicate calls.
+        app.load_next_browse_page(&ctx);
+        assert!(app.loading_list);
+        assert_eq!(app.discovery.in_flight.as_deref(), Some("home-tok-1"));
+        app.load_next_browse_page(&ctx);
+        assert_eq!(app.discovery.in_flight.as_deref(), Some("home-tok-1"));
+
+        // Failed append records failed_continuation and preserves existing items.
+        app.backend.send_test(BgMessage::Discovery {
+            epoch: app.account_epoch,
+            gen_id: app.list_gen,
+            append: true,
+            sub_seq: 0,
+            result: Err(crate::error::AppError::Network("timeout".into())),
+        });
+        app.drain_messages(&ctx);
+        assert_eq!(
+            app.discovery.failed_continuation.as_deref(),
+            Some("home-tok-1")
+        );
+        assert_eq!(app.discovery.page.entries.len(), 1);
+        assert!(!app.loading_list);
+
+        // Subsequent automatic call with same failed token is blocked.
+        app.load_next_browse_page(&ctx);
+        assert!(!app.loading_list);
+        assert!(app.discovery.in_flight.is_none());
+
+        // Fresh token succeeds and marks previous consumed token deduplicated.
+        app.discovery.failed_continuation = None;
+        app.load_next_browse_page(&ctx);
+        assert_eq!(app.discovery.in_flight.as_deref(), Some("home-tok-1"));
+        let next = BrowsePage {
+            entries: vec![
+                video_entry("aaaaaaaaaaa"),
+                shorts_shelf_entry("Shorts", &["bbbbbbbbbb1", "bbbbbbbbbb2"]),
+            ],
+            continuation: Some("home-tok-1".into()), // loops back -> cleared!
+            ..BrowsePage::default()
+        };
+        app.apply_discovery_page(next, true, 0);
+        assert_eq!(app.discovery.page.entries.len(), 2);
+        assert!(
+            app.discovery.page.continuation.is_none(),
+            "already-consumed continuation token must stop pagination"
+        );
+    }
+
+    #[test]
+    fn fp45d11a2a_home_chip_selection_preserves_chips_and_refreshes_entries() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Feed(BrowseTab::Home), &ctx);
+        let initial = BrowsePage {
+            entries: vec![video_entry("aaaaaaaaaaa")],
+            topic_chips: vec![
+                crate::api::ChipOption {
+                    title: "All".into(),
+                    selected: true,
+                    continuation: Some("chip-all".into()),
+                    browse_params: None,
+                    search_params: None,
+                },
+                crate::api::ChipOption {
+                    title: "Music".into(),
+                    selected: false,
+                    continuation: Some("chip-music".into()),
+                    browse_params: None,
+                    search_params: None,
+                },
+            ],
+            ..BrowsePage::default()
+        };
+        app.apply_discovery_page(initial, false, 0);
+
+        let music_chip = app.discovery.page.topic_chips[1].clone();
+        app.apply_discovery_chip(music_chip, &ctx);
+        assert!(app.loading_list);
+        assert!(app.discovery.page.topic_chips[1].selected);
+        assert!(!app.discovery.page.topic_chips[0].selected);
+
+        // Fragment reload without topic_chips must preserve existing chip bar & selection.
+        let fragment = BrowsePage {
+            entries: vec![video_entry("ccccccccccc")],
+            ..BrowsePage::default()
+        };
+        app.apply_discovery_page(fragment, false, 0);
+        assert_eq!(app.discovery.page.topic_chips.len(), 2);
+        assert!(app.discovery.page.topic_chips[1].selected);
+        assert!(matches!(
+            &app.discovery.page.entries[0],
+            FeedEntry::Video(c) if c.id == "ccccccccccc"
+        ));
+    }
+
+    #[test]
+    fn fp45d11a2a_home_shorts_click_collects_ordered_shelf_context() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Feed(BrowseTab::Home), &ctx);
+        let page = BrowsePage {
+            entries: vec![
+                video_entry("aaaaaaaaaaa"),
+                shorts_shelf_entry("Shorts", &["bbbbbbbbbb1", "bbbbbbbbbb2"]),
+                FeedEntry::Short(VideoCard {
+                    id: "bbbbbbbbbb3".into(),
+                    title: "Loose Short".into(),
+                    is_short: true,
+                    ..Default::default()
+                }),
+            ],
+            ..BrowsePage::default()
+        };
+        app.apply_discovery_page(page, false, 0);
+        app.apply_actions(vec![UiAction::OpenWatch("bbbbbbbbbb2".into())], &ctx);
+        assert_eq!(*app.current_route(), Route::Shorts("bbbbbbbbbb2".into()));
+        let ids: Vec<&str> = app.shorts.context.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["bbbbbbbbbb1", "bbbbbbbbbb2", "bbbbbbbbbb3"]);
+    }
+
+    #[test]
+    fn fp45d11a2a_home_draw_omits_legacy_clutter_even_with_history_and_local_subs() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Feed(BrowseTab::Home), &ctx);
+        app.loading_list = false;
+        app.lib.auto_resume = true;
+        app.lib.history_items.push(crate::storage::HistoryEntry {
+            video_id: "hist0000001".into(),
+            channel_id: String::new(),
+            title: "Resume Me".into(),
+            channel_name: String::new(),
+            thumb_url: String::new(),
+            duration_secs: 120.0,
+            position_secs: 45.0,
+            progress: 0.375,
+            completed: false,
+            last_watched_at: 1,
+            watch_count: 1,
+        });
+        app.lib.sub_feed.push(crate::storage::SubFeedItem {
+            video_id: "sub00000001".into(),
+            channel_id: "UC0123456789012345678901".into(),
+            title: "Local Upload".into(),
+            channel_name: "Local Chan".into(),
+            meta: String::new(),
+            duration: String::new(),
+            thumb_url: String::new(),
+            discovered_at: 1,
+        });
+        let page = BrowsePage {
+            entries: vec![video_entry("home0000001")],
+            links: vec![crate::api::DiscoveryLink {
+                title: "Legacy Link".into(),
+                target: RemoteTarget::Playlist("PL_LEGACY".into()),
+                owner: String::new(),
+                video_count: String::new(),
+                thumb_url: String::new(),
+            }],
+            continuation: Some("more-tok".into()),
+            ..BrowsePage::default()
+        };
+        app.apply_discovery_page(page, false, 0);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.draw_app(ui, None),
+        );
+        out.textures_delta.clear();
+        let labels: Vec<String> = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|u| {
+                u.nodes
+                    .iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(!labels.iter().any(|l| l.contains("Continue Watching")));
+        assert!(!labels.iter().any(|l| l.contains("Local Subscriptions")));
+        assert!(!labels.iter().any(|l| l.contains("Channels and playlists")));
+        assert!(!labels.iter().any(|l| l == "Load more"));
+        assert!(!labels.iter().any(|l| l == "Legacy Link"));
+    }
 }

@@ -262,6 +262,13 @@ impl YtApp {
                 self.discovery.page.posts.clear();
                 self.discovery.page.links.clear();
                 self.discovery.page.continuation = None;
+            } else if matches!(
+                self.current_route(),
+                Route::Feed(crate::backend::BrowseTab::Home)
+            ) {
+                for c in &mut self.discovery.page.topic_chips {
+                    c.selected = c.title == chip.title;
+                }
             }
             self.discovery.in_flight = None;
             self.discovery.failed_continuation = None;
@@ -322,7 +329,8 @@ impl YtApp {
             || matches!(
                 self.current_route(),
                 Route::Feed(
-                    crate::backend::BrowseTab::History
+                    crate::backend::BrowseTab::Home
+                        | crate::backend::BrowseTab::History
                         | crate::backend::BrowseTab::Subscriptions
                         | crate::backend::BrowseTab::WatchLater
                 )
@@ -458,6 +466,7 @@ impl YtApp {
         } else {
             Vec::new()
         };
+        let prev_entries = entries.len();
         let mut entry_seen: HashSet<String> = entries.iter().map(FeedEntry::dedup_key).collect();
         let entry_remaining = MAX_BROWSE_ITEMS.saturating_sub(entries.len());
         entries.extend(
@@ -466,6 +475,7 @@ impl YtApp {
                 .filter(|entry| entry_seen.insert(entry.dedup_key()))
                 .take(entry_remaining),
         );
+        let added_entries = entries.len().saturating_sub(prev_entries);
         // FP4.6C: a fresh channel page states the authenticated account's
         // subscription to that channel — confirm it into the shared state (the
         // caller already dropped stale-epoch responses; the optimistic in-flight
@@ -545,6 +555,14 @@ impl YtApp {
             {
                 // Preserve already-fetched About metadata across same-channel tab switches.
                 self.discovery.page.about = prev_about;
+            } else if self.discovery.page.topic_chips.is_empty()
+                && !prev_chips.is_empty()
+                && matches!(
+                    self.current_route(),
+                    Route::Feed(crate::backend::BrowseTab::Home)
+                )
+            {
+                self.discovery.page.topic_chips = prev_chips;
             }
         } else {
             if let Some(token) = self.discovery.in_flight.take() {
@@ -575,7 +593,7 @@ impl YtApp {
         // fresh-load branch above replaced the struct with the drained page).
         self.discovery.page.entries = entries;
         self.discovery.loaded = true;
-        if (append && added_videos == 0 && (playlist || added_extras == 0))
+        if (append && added_videos == 0 && added_entries == 0 && (playlist || added_extras == 0))
             || videos.len() >= MAX_BROWSE_ITEMS
             || self.discovery.consumed.len() >= 64
             || self

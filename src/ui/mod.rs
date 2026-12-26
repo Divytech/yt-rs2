@@ -13,6 +13,7 @@ mod controls;
 mod discovery;
 mod helpers;
 mod history;
+mod home;
 mod library_views;
 mod pages;
 mod pip;
@@ -24,6 +25,7 @@ pub use components::CardViewCtx;
 pub use controls::RepliesView;
 pub use discovery::{QueuePageProps, browse_controls, queue_page, remote_page, search_filter};
 pub use helpers::{LibraryFormState, LibrarySection, UiAction, fmt_time};
+pub use home::{HomeFeedProps, draw_home_feed_page as home_feed_page};
 pub use library_views::{LibraryPageProps, library_page};
 pub use pages::{
     SearchPageProps, ViewportFx, WatchPageProps, account_history_page, account_subscriptions_page,

@@ -1516,7 +1516,7 @@ fn search_link_menu_id() -> egui::Id {
     egui::Id::unique("fp45d6b2-search-link-menu")
 }
 
-fn open_search_link_menu(
+pub(super) fn open_search_link_menu(
     ctx: &egui::Context,
     target: &RemoteTarget,
     anchor: Rect,
@@ -1536,7 +1536,7 @@ fn open_search_link_menu(
     });
 }
 
-fn search_link_menu_open_for(ctx: &egui::Context, target: &RemoteTarget) -> bool {
+pub(super) fn search_link_menu_open_for(ctx: &egui::Context, target: &RemoteTarget) -> bool {
     ctx.data(|d| d.get_temp::<SearchLinkMenuState>(search_link_menu_id()))
         .is_some_and(|s| s.target == *target)
 }

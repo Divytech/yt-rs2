@@ -2405,7 +2405,8 @@ impl YtApp {
                                         self.current_route(),
                                         Route::Search(_)
                                             | Route::Feed(
-                                                crate::backend::BrowseTab::Subscriptions
+                                                crate::backend::BrowseTab::Home
+                                                    | crate::backend::BrowseTab::Subscriptions
                                                     | crate::backend::BrowseTab::WatchLater
                                             )
                                     )
