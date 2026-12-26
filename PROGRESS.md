@@ -1691,3 +1691,14 @@ VERDICT: PASS
 
 **VERDICT: PASS** (`fmt`, strict `clippy`, all `481/481` parallel tests, release build, `--version` smoke, staging, and user manual verification passed).
 
+### Watch Stacked Up Next Responsive Grid with Morph Animation (2026-12-26)
+- **Baseline HEAD:** `87e2944` (`main`, after pushing FP4.5D.11A.2D PASS).
+- **Changed files (strictly Watch below-comments Up Next only):**
+  - `src/ui/home.rs`: widened `HOME_CARD_TEXT_GAP` and `HOME_GRID_META_H` to `pub(super)` (zero visual/behavioral changes to Home).
+  - `src/ui/pages.rs`: added `watch_below_grid_metrics` (`>=760`: 3 cols, `>=480`: 2 cols, `<480`: 1 col, `HOME_GRID_GAP_X = 16 px` / `HOME_GRID_GAP_Y = 28 px`), `draw_watch_below_grid_block` (smooth `MORPH_SECS = 280 ms` smoothstep position/width/height morph on column count transitions, `reduced_motion` instant snap, stops repainting when settled, clip culling, reuses `paint_home_{video,collection,channel}_card`), `draw_watch_below_blocks` (reuses `draw_home_shorts_shelf` and recursive shelves), `as_grid: bool` parameter on `draw_watch_related_feed` (`true` when `!wide`, `false` for side-by-side rail — untouched), `timed_appear` opacity morph on entering stacked layout (cleared when returning to `wide`), and regression test `watch_below_grid_scales_3_2_1_and_morphs_card_positions`.
+- **Verification gates (Windows):** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` (`0` warnings); `cargo test --locked` **`482 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.42s`); `cargo build --release --locked` passed (`6m 55s`).
+- **Staged artifact:** `dist/windows-watch-below-grid/yt-rs.exe` (`19,036,160` B, SHA-256 `C4EBD1A8406A34B9868C31C1ABA5C38AC0B42D54EACAAFC5DF0C1A97D30FD519`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`). `--version`: `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (cached incremental `build.rs` SHA; source base is `87e2944` + `src/ui/{home,pages}.rs`).
+- **Manual Windows verification (2026-12-26):** **PASS** — user manually tested and approved `dist/windows-watch-below-grid/yt-rs.exe` (SHA-256 `C4EBD1A8406A34B9868C31C1ABA5C38AC0B42D54EACAAFC5DF0C1A97D30FD519`) and requested pushing before adding the same `280 ms` smoothstep morph animation to the sidebar ↔ below-comments layout transition.
+
+**VERDICT: PASS** (`fmt`, strict `clippy`, `482/482` tests, release build, `--version` smoke, staging, and user manual verification passed).
+

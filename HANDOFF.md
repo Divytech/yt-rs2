@@ -1581,3 +1581,12 @@ both tasks PENDING).
 
 **VERDICT: PASS** (`fmt`, strict `clippy`, `481/481` tests, release build, staging, and user manual verification passed).
 
+### Watch Stacked Up Next Responsive Grid with Morph Animation (2026-12-26)
+- **Changed files:** [src/ui/home.rs](src/ui/home.rs) (`pub(super)` on 2 layout constants only) and [src/ui/pages.rs](src/ui/pages.rs) (base `87e2944`; uncommitted pending user test).
+- **Behavior:** When Watch switches below comments (`!wide`, including narrow windows and Theater mode), Up Next renders as a responsive `3 -> 2 -> 1` card grid (`>=760`, `>=480`, `<480`), shrinking smoothly with window width, reusing `paint_home_*` cards and `draw_home_shorts_shelf`, with a `280 ms` (`MORPH_SECS`) smoothstep morph when column count changes plus an appear fade when entering stacked layout (instant under reduced motion). Wide side-by-side Up Next rail is untouched.
+- **Gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` (`0` warnings); `cargo test --locked` **`482 passed; 0 failed`** (`5.42s`); `cargo build --release --locked` passed (`6m 55s`).
+- **Staged EXE:** [dist/windows-watch-below-grid/yt-rs.exe](dist/windows-watch-below-grid/yt-rs.exe) (`19,036,160` B, SHA-256 `C4EBD1A8406A34B9868C31C1ABA5C38AC0B42D54EACAAFC5DF0C1A97D30FD519`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Manual Windows verification (2026-12-26):** **PASS** — user manually tested and approved [dist/windows-watch-below-grid/yt-rs.exe](dist/windows-watch-below-grid/yt-rs.exe) (SHA-256 `C4EBD1A8406A34B9868C31C1ABA5C38AC0B42D54EACAAFC5DF0C1A97D30FD519`) and approved pushing.
+
+**VERDICT: PASS** (build/tests/staging and user manual verification passed).
+

@@ -28,8 +28,11 @@ use super::components::{
 use super::controls::{RepliesView, watch_comments_section, watch_overlay_controls};
 use super::helpers::{UiAction, WatchControls, fit_aspect, fmt_time};
 use super::home::{
-    HOME_SHORTS_ICON_SIZE, HomeBlock, HomeGridItem, HomePalette, group_home_entries, home_palette,
-    paint_chevron_arrow, paint_playlist_or_mix_glyph, paint_shorts_brand_icon,
+    HOME_CARD_TEXT_GAP, HOME_GRID_GAP_X, HOME_GRID_GAP_Y, HOME_GRID_META_H, HOME_SHORTS_ICON_SIZE,
+    HOME_STREAM_GAP, HomeBlock, HomeGridItem, HomePalette, draw_home_shorts_shelf,
+    group_home_entries, home_palette, paint_chevron_arrow, paint_home_channel_card,
+    paint_home_collection_card, paint_home_video_card, paint_playlist_or_mix_glyph,
+    paint_shorts_brand_icon,
 };
 use super::shorts;
 
@@ -3823,6 +3826,221 @@ fn draw_watch_blocks(
     }
 }
 
+fn watch_below_grid_id() -> egui::Id {
+    egui::Id::unique("watch-below-grid-morph")
+}
+
+fn watch_below_appear_id() -> egui::Id {
+    egui::Id::unique("watch-below-grid-appear")
+}
+
+/// Responsive Up Next grid metrics when stacked below comments (`!wide`):
+/// starts at 3 columns and steps down `3 -> 2 -> 1` as window width shrinks.
+pub(crate) fn watch_below_grid_metrics(avail_w: f32) -> (usize, f32) {
+    let safe_w = avail_w.max(160.0);
+    let cols = if safe_w >= 760.0 {
+        3
+    } else if safe_w >= 480.0 {
+        2
+    } else {
+        1
+    };
+    let card_w = ((safe_w - HOME_GRID_GAP_X * (cols - 1) as f32) / cols as f32).max(160.0);
+    (cols, card_w)
+}
+
+#[derive(Clone, Copy)]
+struct WatchBelowGridMorphState {
+    last_cols: usize,
+    last_w: f32,
+    from_cols: usize,
+    from_w: f32,
+    started_at: Option<f64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_watch_below_grid_block(
+    ui: &mut Ui,
+    grid_idx: usize,
+    items: &[HomeGridItem<'_>],
+    avail_w: f32,
+    card_ctx: &CardViewCtx<'_>,
+    thumbs: &mut ThumbCache,
+    pal: &HomePalette,
+    acts: &mut Vec<UiAction>,
+) {
+    if items.is_empty() {
+        return;
+    }
+    let (cols, card_w) = watch_below_grid_metrics(avail_w);
+    let target_card_h = (card_w * 9.0 / 16.0).round() + HOME_CARD_TEXT_GAP + HOME_GRID_META_H;
+    let total_rows = items.len().div_ceil(cols);
+    let total_h =
+        total_rows as f32 * target_card_h + total_rows.saturating_sub(1) as f32 * HOME_GRID_GAP_Y;
+
+    let morph_id = watch_below_grid_id().with(grid_idx);
+    let reduced_motion = ui.style().animation_time == 0.0;
+    let now = ui.input(|i| i.time);
+    let (from_cols, from_w, t) = ui.ctx().data_mut(|d| {
+        let state = d.get_temp_mut_or_insert_with(morph_id, || WatchBelowGridMorphState {
+            last_cols: cols,
+            last_w: card_w,
+            from_cols: cols,
+            from_w: card_w,
+            started_at: None,
+        });
+        if reduced_motion {
+            state.last_cols = cols;
+            state.last_w = card_w;
+            state.from_cols = cols;
+            state.from_w = card_w;
+            state.started_at = None;
+            return (cols, card_w, 1.0);
+        }
+        if cols != state.last_cols {
+            let cur_w = state.started_at.map_or(state.last_w, |start| {
+                let u = ((now - start) as f32 / super::design::MORPH_SECS).clamp(0.0, 1.0);
+                let eased = super::design::smoothstep(u);
+                state.from_w + (state.last_w - state.from_w) * eased
+            });
+            state.from_cols = state.last_cols;
+            state.from_w = cur_w;
+            state.last_cols = cols;
+            state.last_w = card_w;
+            state.started_at = Some(now);
+        } else if state.started_at.is_none() {
+            state.last_w = card_w;
+        }
+        if let Some(start) = state.started_at {
+            let u = ((now - start) as f32 / super::design::MORPH_SECS).clamp(0.0, 1.0);
+            if u >= 1.0 {
+                state.started_at = None;
+                state.last_w = card_w;
+                (cols, card_w, 1.0)
+            } else {
+                (state.from_cols, state.from_w, super::design::smoothstep(u))
+            }
+        } else {
+            (cols, card_w, 1.0)
+        }
+    });
+    if t < 1.0 {
+        let elapsed = (now
+            - ui.ctx()
+                .data(|d| {
+                    d.get_temp::<WatchBelowGridMorphState>(morph_id)
+                        .and_then(|s| s.started_at)
+                })
+                .unwrap_or(now)) as f32;
+        let remaining = (super::design::MORPH_SECS - elapsed).max(0.001);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(
+                (1.0_f32 / 60.0).min(remaining) as f64,
+            ));
+    }
+
+    let (block_rect, _) = ui.allocate_exact_size(vec2(avail_w, total_h), Sense::hover());
+    let origin = block_rect.min;
+    let clip = ui.clip_rect().expand(80.0);
+    let from_card_h = (from_w * 9.0 / 16.0).round() + HOME_CARD_TEXT_GAP + HOME_GRID_META_H;
+
+    for (idx, item) in items.iter().enumerate() {
+        let target_x = origin.x + (idx % cols) as f32 * (card_w + HOME_GRID_GAP_X);
+        let target_y = origin.y + (idx / cols) as f32 * (target_card_h + HOME_GRID_GAP_Y);
+        let (x, y, w) = if t < 1.0 {
+            let from_x = origin.x + (idx % from_cols) as f32 * (from_w + HOME_GRID_GAP_X);
+            let from_y = origin.y + (idx / from_cols) as f32 * (from_card_h + HOME_GRID_GAP_Y);
+            (
+                from_x + (target_x - from_x) * t,
+                from_y + (target_y - from_y) * t,
+                from_w + (card_w - from_w) * t,
+            )
+        } else {
+            (target_x, target_y, card_w)
+        };
+        let h = (w * 9.0 / 16.0).round() + HOME_CARD_TEXT_GAP + HOME_GRID_META_H;
+        let item_rect = egui::Rect::from_min_size(egui::pos2(x, y), vec2(w, h));
+        if !clip.intersects(item_rect) {
+            continue;
+        }
+        let mut cell = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(item_rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        match item {
+            HomeGridItem::Video(card) => {
+                paint_home_video_card(&mut cell, card, card_ctx, Some(thumbs), w, acts);
+            }
+            HomeGridItem::Playlist(link) => {
+                paint_home_collection_card(&mut cell, link, false, Some(thumbs), w, pal, acts);
+            }
+            HomeGridItem::Mix(link) => {
+                paint_home_collection_card(&mut cell, link, true, Some(thumbs), w, pal, acts);
+            }
+            HomeGridItem::Channel(link) => {
+                paint_home_channel_card(&mut cell, link, Some(thumbs), w, acts);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_watch_below_blocks(
+    ui: &mut Ui,
+    blocks: &[HomeBlock<'_>],
+    grid_counter: &mut usize,
+    shelf_counter: &mut usize,
+    card_ctx: &CardViewCtx<'_>,
+    avail_w: f32,
+    pal: &HomePalette,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    for (idx, block) in blocks.iter().enumerate() {
+        if idx > 0 {
+            ui.add_space(HOME_STREAM_GAP);
+        }
+        match block {
+            HomeBlock::Grid(items) => {
+                let gidx = *grid_counter;
+                *grid_counter += 1;
+                draw_watch_below_grid_block(ui, gidx, items, avail_w, card_ctx, thumbs, pal, acts);
+            }
+            HomeBlock::ShortsShelf { title, videos } => {
+                let sidx = *shelf_counter;
+                *shelf_counter += 1;
+                draw_home_shorts_shelf(ui, sidx, title, videos, avail_w, Some(thumbs), pal, acts);
+            }
+            HomeBlock::Shelf {
+                title,
+                blocks: inner,
+            } => {
+                if !title.trim().is_empty() {
+                    ui.label(
+                        RichText::new(title.trim())
+                            .size(16.0)
+                            .strong()
+                            .color(ui.visuals().text_color()),
+                    );
+                    ui.add_space(10.0);
+                }
+                draw_watch_below_blocks(
+                    ui,
+                    inner,
+                    grid_counter,
+                    shelf_counter,
+                    card_ctx,
+                    avail_w,
+                    pal,
+                    thumbs,
+                    acts,
+                );
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_watch_related_feed(
     ui: &mut Ui,
@@ -3831,39 +4049,71 @@ fn draw_watch_related_feed(
     card_ctx: &CardViewCtx<'_>,
     loading: bool,
     thumb_override: Option<(f32, f32)>,
+    as_grid: bool,
     thumbs: &mut ThumbCache,
     acts: &mut Vec<UiAction>,
 ) {
     let avail_w = ui.available_width().max(200.0);
-    let (thumb_w, thumb_h) = thumb_override.unwrap_or_else(|| watch_thumb_size(avail_w));
     let pal = home_palette(ui);
-    if !entries.is_empty() {
-        let blocks = group_home_entries(entries);
-        let mut shelf_counter = 0usize;
-        draw_watch_blocks(
-            ui,
-            &blocks,
-            &mut shelf_counter,
-            card_ctx,
-            thumb_w,
-            thumb_h,
-            avail_w,
-            &pal,
-            thumbs,
-            acts,
-        );
-    } else if !legacy_related.is_empty() {
-        ui.spacing_mut().item_spacing.y = 5.0;
-        for card in legacy_related {
-            if let Some(act) =
-                paint_related_row(ui, card, card_ctx, Some(thumbs), thumb_w, thumb_h, acts)
-            {
-                acts.push(act);
-            }
+    if as_grid {
+        let fade =
+            super::design::timed_appear(ui, watch_below_appear_id(), super::design::MORPH_SECS);
+        if fade < 1.0 {
+            ui.multiply_opacity(fade);
         }
-    } else if loading {
-        skeleton_related(ui, 8);
-        return;
+        if !entries.is_empty() {
+            let blocks = group_home_entries(entries);
+            let mut grid_counter = 0usize;
+            let mut shelf_counter = 0usize;
+            draw_watch_below_blocks(
+                ui,
+                &blocks,
+                &mut grid_counter,
+                &mut shelf_counter,
+                card_ctx,
+                avail_w,
+                &pal,
+                thumbs,
+                acts,
+            );
+        } else if !legacy_related.is_empty() {
+            let items: Vec<HomeGridItem<'_>> =
+                legacy_related.iter().map(HomeGridItem::Video).collect();
+            draw_watch_below_grid_block(ui, 0, &items, avail_w, card_ctx, thumbs, &pal, acts);
+        } else if loading {
+            skeleton_related(ui, 8);
+            return;
+        }
+    } else {
+        let (thumb_w, thumb_h) = thumb_override.unwrap_or_else(|| watch_thumb_size(avail_w));
+        if !entries.is_empty() {
+            let blocks = group_home_entries(entries);
+            let mut shelf_counter = 0usize;
+            draw_watch_blocks(
+                ui,
+                &blocks,
+                &mut shelf_counter,
+                card_ctx,
+                thumb_w,
+                thumb_h,
+                avail_w,
+                &pal,
+                thumbs,
+                acts,
+            );
+        } else if !legacy_related.is_empty() {
+            ui.spacing_mut().item_spacing.y = 5.0;
+            for card in legacy_related {
+                if let Some(act) =
+                    paint_related_row(ui, card, card_ctx, Some(thumbs), thumb_w, thumb_h, acts)
+                {
+                    acts.push(act);
+                }
+            }
+        } else if loading {
+            skeleton_related(ui, 8);
+            return;
+        }
     }
     if loading {
         ui.add_space(8.0);
@@ -5409,12 +5659,22 @@ pub fn watch_page(
                         card_ctx,
                         props.loading_related,
                         None,
+                        true,
                         thumbs,
                         acts,
                     );
                 }
             }
         });
+
+    if wide {
+        // Clear narrow-grid morph/appear state when returning to side-by-side layout so
+        // the next switch below comments plays a fresh morph transition.
+        ui.ctx().data_mut(|d| {
+            d.remove::<f64>(watch_below_appear_id().with("timed-appear-start"));
+            d.remove::<WatchBelowGridMorphState>(watch_below_grid_id().with(0usize));
+        });
+    }
 
     ui.ctx().data_mut(|d| {
         d.insert_temp(comments_open_id, comments_section_expanded);
@@ -5513,6 +5773,7 @@ pub fn watch_page(
                                 card_ctx,
                                 props.loading_related,
                                 Some((metrics.thumb_w, metrics.thumb_h)),
+                                false,
                                 thumbs,
                                 acts,
                             );
@@ -5904,6 +6165,7 @@ mod watch_action_icon_tests {
                     &card_ctx,
                     false,
                     None,
+                    false,
                     &mut thumbs,
                     &mut acts,
                 );
@@ -6325,5 +6587,228 @@ mod watch_action_icon_tests {
             !restored_col,
             "returning wide must restore expanded comments"
         );
+    }
+
+    #[test]
+    fn watch_below_grid_scales_3_2_1_and_morphs_card_positions() {
+        let (c3_hi, w3_hi) = watch_below_grid_metrics(1060.0);
+        let (c3_lo, w3_lo) = watch_below_grid_metrics(760.0);
+        assert_eq!((c3_hi, c3_lo), (3, 3));
+        assert!(w3_hi > w3_lo && w3_lo >= 240.0);
+
+        let (c2_hi, w2_hi) = watch_below_grid_metrics(759.0);
+        let (c2_lo, w2_lo) = watch_below_grid_metrics(480.0);
+        assert_eq!((c2_hi, c2_lo), (2, 2));
+        assert!(w2_hi > w2_lo && w2_lo >= 230.0);
+
+        let (c1_hi, w1_hi) = watch_below_grid_metrics(479.0);
+        let (c1_lo, w1_lo) = watch_below_grid_metrics(320.0);
+        assert_eq!((c1_hi, c1_lo), (1, 1));
+        assert!(w1_hi > w1_lo);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let card_ctx = CardViewCtx::default();
+        let cards: Vec<VideoCard> = (1..=4)
+            .map(|i| VideoCard {
+                id: format!("rel{i}"),
+                title: format!("Up Next {i}"),
+                channel: "Chan".into(),
+                ..Default::default()
+            })
+            .collect();
+
+        let card_bounds = |out: &egui::FullOutput, label: &str| {
+            out.platform_output
+                .accesskit_update
+                .as_ref()
+                .and_then(|u| {
+                    u.nodes.iter().find_map(|(_, n)| {
+                        (n.label() == Some(label))
+                            .then_some(n.bounds()?)
+                            .map(|b| (b.x0 as f32, b.y0 as f32, (b.x1 - b.x0) as f32))
+                    })
+                })
+                .expect("card bounds missing")
+        };
+
+        // Settled 3-column layout: cards 1, 2, 3 share one row; card 4 starts row 2.
+        let mut acts = Vec::new();
+        let mut out3 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(960.0, 900.0),
+                )),
+                time: Some(0.0),
+                ..Default::default()
+            },
+            |ui| {
+                draw_watch_related_feed(
+                    ui,
+                    &[],
+                    &cards,
+                    &card_ctx,
+                    false,
+                    None,
+                    true,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out3.textures_delta.clear();
+        let (x1_3, y1_3, w1_3) = card_bounds(&out3, "Up Next 1");
+        let (x3_3, y3_3, _) = card_bounds(&out3, "Up Next 3");
+        let (_, y4_3, _) = card_bounds(&out3, "Up Next 4");
+        assert!((y1_3 - y3_3).abs() < 1.0 && x3_3 > x1_3 + w1_3);
+        assert!(y4_3 > y1_3 + 100.0);
+
+        // Shrink to 2-column layout (700 px): frame at t = 0 starts morphing card 3
+        // from row 1 col 3 instead of snapping instantaneously to row 2 col 1.
+        let mut out_morph = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(700.0, 900.0),
+                )),
+                time: Some(0.1),
+                ..Default::default()
+            },
+            |ui| {
+                draw_watch_related_feed(
+                    ui,
+                    &[],
+                    &cards,
+                    &card_ctx,
+                    false,
+                    None,
+                    true,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out_morph.textures_delta.clear();
+        // Mid-morph at +140 ms (half of MORPH_SECS = 280 ms): strictly between 3-col and 2-col.
+        let mut out_mid = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(700.0, 900.0),
+                )),
+                time: Some(0.24),
+                ..Default::default()
+            },
+            |ui| {
+                draw_watch_related_feed(
+                    ui,
+                    &[],
+                    &cards,
+                    &card_ctx,
+                    false,
+                    None,
+                    true,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out_mid.textures_delta.clear();
+        let (x3_mid, y3_mid, _) = card_bounds(&out_mid, "Up Next 3");
+        // Settled 2-column frame at +350 ms: card 3 lands on row 2 col 1.
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(700.0, 900.0),
+                )),
+                time: Some(0.45),
+                ..Default::default()
+            },
+            |ui| {
+                draw_watch_related_feed(
+                    ui,
+                    &[],
+                    &cards,
+                    &card_ctx,
+                    false,
+                    None,
+                    true,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out2.textures_delta.clear();
+        let (x1_2, y1_2, w1_2) = card_bounds(&out2, "Up Next 1");
+        let (x3_2, y3_2, _) = card_bounds(&out2, "Up Next 3");
+        assert!((x3_2 - x1_2).abs() < 1.0 && y3_2 > y1_2 + 100.0);
+        assert!(w1_2 > w1_3);
+        assert!(
+            x3_mid > x3_2 + 20.0 && x3_mid < x3_3 - 20.0,
+            "card 3 x should morph smoothly: start={x3_3}, mid={x3_mid}, end={x3_2}"
+        );
+        assert!(
+            y3_mid > y3_3 + 20.0 && y3_mid < y3_2 - 20.0,
+            "card 3 y should morph smoothly: start={y3_3}, mid={y3_mid}, end={y3_2}"
+        );
+
+        // Shrink to 1-column layout (420 px) and settle: cards stack vertically.
+        let mut out1 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(420.0, 1200.0),
+                )),
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ui| {
+                draw_watch_related_feed(
+                    ui,
+                    &[],
+                    &cards,
+                    &card_ctx,
+                    false,
+                    None,
+                    true,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out1.textures_delta.clear();
+        let mut out1_end = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(420.0, 1200.0),
+                )),
+                time: Some(1.4),
+                ..Default::default()
+            },
+            |ui| {
+                draw_watch_related_feed(
+                    ui,
+                    &[],
+                    &cards,
+                    &card_ctx,
+                    false,
+                    None,
+                    true,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out1_end.textures_delta.clear();
+        let (x1_1, y1_1, _) = card_bounds(&out1_end, "Up Next 1");
+        let (x2_1, y2_1, _) = card_bounds(&out1_end, "Up Next 2");
+        assert!((x1_1 - x2_1).abs() < 1.0 && y2_1 > y1_1 + 100.0);
     }
 }

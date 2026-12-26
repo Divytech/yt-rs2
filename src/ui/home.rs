@@ -44,11 +44,11 @@ pub const HOME_SHORTS_ICON_SIZE: f32 = 24.0;
 pub const HOME_SHORTS_RED: Color32 = Color32::from_rgb(0xFF, 0x00, 0x33);
 
 const HOME_STACK_TOP_PAD: f32 = 5.0;
-const HOME_CARD_TEXT_GAP: f32 = 12.0;
+pub(super) const HOME_CARD_TEXT_GAP: f32 = 12.0;
 const HOME_ARROW_W: f32 = 30.0;
 const HOME_ARROW_H: f32 = 32.0;
 const HOME_SHORTS_META_H: f32 = 72.0;
-const HOME_GRID_META_H: f32 = 96.0;
+pub(super) const HOME_GRID_META_H: f32 = 96.0;
 
 pub struct HomeFeedProps<'a> {
     pub feed_note: Option<&'a str>,
