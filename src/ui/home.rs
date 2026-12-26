@@ -333,10 +333,7 @@ fn shorts_red_mesh() -> &'static ShortsIconMesh {
                     continue;
                 }
                 let blocked = idx.iter().copied().any(|k| {
-                    k != a
-                        && k != b
-                        && k != c
-                        && point_in_tri(pts[k], pts[a], pts[b], pts[c])
+                    k != a && k != b && k != c && point_in_tri(pts[k], pts[a], pts[b], pts[c])
                 });
                 if !blocked {
                     tris.push([a, b, c]);
@@ -615,9 +612,7 @@ fn draw_home_topic_strip(
                 } else {
                     pal.chip_fg
                 };
-                let gal = ui
-                    .painter()
-                    .layout_no_wrap(chip.title.clone(), font, fg);
+                let gal = ui.painter().layout_no_wrap(chip.title.clone(), font, fg);
                 let w = (gal.size().x + 28.0).max(48.0);
                 let sense = if loading {
                     Sense::hover()
@@ -745,8 +740,11 @@ fn paint_home_video_card(
     let thumb_rect = Rect::from_min_size(card_rect.min, vec2(card_w, thumb_h));
     if hov_t > 0.01 {
         let bg = ui.visuals().window_fill.gamma_multiply(hov_t * 0.65);
-        ui.painter()
-            .rect_filled(card_rect.expand(4.0), CornerRadius::same(HOME_CARD_RADIUS), bg);
+        ui.painter().rect_filled(
+            card_rect.expand(4.0),
+            CornerRadius::same(HOME_CARD_RADIUS),
+            bg,
+        );
     }
     let hide_thumb = ui
         .ctx()
@@ -924,7 +922,10 @@ fn paint_playlist_or_mix_glyph(
         // Simple radio/mix bars + dot.
         for (idx, h) in [0.45_f32, 0.85, 0.65].iter().enumerate() {
             let x = center.x + (idx as f32 - 1.0) * (half * 0.68);
-            p.line_segment([pos2(x, center.y - half * h), pos2(x, center.y + half * h)], st);
+            p.line_segment(
+                [pos2(x, center.y - half * h), pos2(x, center.y + half * h)],
+                st,
+            );
         }
     } else {
         for row in 0..3 {
@@ -974,8 +975,11 @@ fn paint_home_collection_card(
     }
     if hov_t > 0.01 {
         let bg = ui.visuals().window_fill.gamma_multiply(hov_t * 0.65);
-        ui.painter()
-            .rect_filled(card_rect.expand(4.0), CornerRadius::same(HOME_CARD_RADIUS), bg);
+        ui.painter().rect_filled(
+            card_rect.expand(4.0),
+            CornerRadius::same(HOME_CARD_RADIUS),
+            bg,
+        );
     }
 
     // Stacked cover treatment (inset 8% left/right, peeking 5 px above main cover).
@@ -1085,7 +1089,10 @@ fn paint_home_collection_card(
 
     let text_rect = Rect::from_min_max(
         pos2(thumb_rect.left(), info_top),
-        pos2((dots_rect.left() - 4.0).max(thumb_rect.left() + 40.0), card_rect.bottom() - 2.0),
+        pos2(
+            (dots_rect.left() - 4.0).max(thumb_rect.left() + 40.0),
+            card_rect.bottom() - 2.0,
+        ),
     );
     let mut text_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1211,7 +1218,10 @@ fn paint_home_channel_card(
 
     let text_rect = Rect::from_min_max(
         pos2(art_rect.left(), info_top),
-        pos2((dots_rect.left() - 4.0).max(art_rect.left() + 40.0), card_rect.bottom() - 2.0),
+        pos2(
+            (dots_rect.left() - 4.0).max(art_rect.left() + 40.0),
+            card_rect.bottom() - 2.0,
+        ),
     );
     let mut text_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1373,8 +1383,11 @@ fn draw_home_short_card(
     }
     if hov_t > 0.01 {
         let bg = ui.visuals().window_fill.gamma_multiply(hov_t * 0.65);
-        ui.painter()
-            .rect_filled(card_rect.expand(3.0), CornerRadius::same(HOME_CARD_RADIUS), bg);
+        ui.painter().rect_filled(
+            card_rect.expand(3.0),
+            CornerRadius::same(HOME_CARD_RADIUS),
+            bg,
+        );
     }
 
     let thumb_rect = Rect::from_min_size(card_rect.min, vec2(card_w, thumb_h));
@@ -1425,7 +1438,10 @@ fn draw_home_short_card(
 
     let text_rect = Rect::from_min_max(
         pos2(thumb_rect.left(), info_top),
-        pos2((dots_rect.left() - 2.0).max(thumb_rect.left() + 40.0), card_rect.bottom()),
+        pos2(
+            (dots_rect.left() - 2.0).max(thumb_rect.left() + 40.0),
+            card_rect.bottom(),
+        ),
     );
     let mut text_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1524,10 +1540,8 @@ fn draw_home_shorts_shelf(
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let step = (card_w + gap) * visible.saturating_sub(1).max(1) as f32;
                     if show_right {
-                        let (rr, _) = ui.allocate_exact_size(
-                            vec2(HOME_ARROW_W, HOME_ARROW_H),
-                            Sense::hover(),
-                        );
+                        let (rr, _) = ui
+                            .allocate_exact_size(vec2(HOME_ARROW_W, HOME_ARROW_H), Sense::hover());
                         if paint_chevron_arrow(
                             ui,
                             egui::Id::unique(("home-shorts-next", shelf_idx, scroll_key.clone())),
@@ -1542,10 +1556,8 @@ fn draw_home_shorts_shelf(
                         }
                     }
                     if show_left {
-                        let (lr, _) = ui.allocate_exact_size(
-                            vec2(HOME_ARROW_W, HOME_ARROW_H),
-                            Sense::hover(),
-                        );
+                        let (lr, _) = ui
+                            .allocate_exact_size(vec2(HOME_ARROW_W, HOME_ARROW_H), Sense::hover());
                         if paint_chevron_arrow(
                             ui,
                             egui::Id::unique(("home-shorts-prev", shelf_idx, scroll_key.clone())),
@@ -1582,7 +1594,10 @@ fn draw_home_shorts_shelf(
     });
 
     ui.ctx().data_mut(|d| {
-        d.insert_temp(scroll_id, out.state.clamped_offset().x.clamp(0.0, max_scroll));
+        d.insert_temp(
+            scroll_id,
+            out.state.clamped_offset().x.clamp(0.0, max_scroll),
+        );
     });
 }
 
@@ -1678,7 +1693,8 @@ fn skeleton_home_mixed(ui: &mut Ui, avail_w: f32) {
                     pos2(thumb.left(), thumb.bottom() + HOME_CARD_TEXT_GAP),
                     vec2(HOME_AVATAR_SIZE, HOME_AVATAR_SIZE),
                 );
-                ui.painter().circle_filled(av.center(), HOME_AVATAR_SIZE * 0.5, p);
+                ui.painter()
+                    .circle_filled(av.center(), HOME_AVATAR_SIZE * 0.5, p);
                 let lx = av.right() + 11.0;
                 let lw = (card_w - HOME_AVATAR_SIZE - 11.0).max(40.0);
                 ui.painter().rect_filled(
@@ -1738,115 +1754,112 @@ pub fn draw_home_feed_page(
                 ui.set_max_width(inner_w);
                 ui.add_space(18.0);
 
-                    if let Some(note) = props.feed_note {
-                        ui.label(
-                            RichText::new(note)
-                                .size(12.0)
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                        ui.add_space(10.0);
-                    }
+                if let Some(note) = props.feed_note {
+                    ui.label(
+                        RichText::new(note)
+                            .size(12.0)
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                    ui.add_space(10.0);
+                }
 
-                    if props.loading && !has_items {
-                        skeleton_home_mixed(ui, inner_w);
-                    } else if !has_items {
-                        egui::Frame::NONE
-                            .fill(ui.visuals().faint_bg_color)
-                            .stroke(ui.visuals().window_stroke)
-                            .corner_radius(CornerRadius::same(12))
-                            .inner_margin(egui::Margin::symmetric(20, 18))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new("No videos to show").size(16.0).strong());
-                                ui.add_space(3.0);
-                                ui.weak("Check your filters or refresh this feed.");
-                            });
-                    } else {
-                        let fade = design::timed_appear(
+                if props.loading && !has_items {
+                    skeleton_home_mixed(ui, inner_w);
+                } else if !has_items {
+                    egui::Frame::NONE
+                        .fill(ui.visuals().faint_bg_color)
+                        .stroke(ui.visuals().window_stroke)
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(egui::Margin::symmetric(20, 18))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("No videos to show").size(16.0).strong());
+                            ui.add_space(3.0);
+                            ui.weak("Check your filters or refresh this feed.");
+                        });
+                } else {
+                    let fade = design::timed_appear(
+                        ui,
+                        egui::Id::unique("home-mixed-content-appear"),
+                        CONTENT_FADE_SECS,
+                    );
+                    if fade < 1.0 {
+                        ui.multiply_opacity(fade);
+                    }
+                    let mut shelf_counter = 0usize;
+                    if use_mixed {
+                        let blocks = group_home_entries(props.entries);
+                        draw_home_blocks(
                             ui,
-                            egui::Id::unique("home-mixed-content-appear"),
-                            CONTENT_FADE_SECS,
+                            &blocks,
+                            inner_w,
+                            props.card_ctx,
+                            Some(thumbs),
+                            &pal,
+                            acts,
+                            &mut shelf_counter,
                         );
-                        if fade < 1.0 {
-                            ui.multiply_opacity(fade);
-                        }
-                        let mut shelf_counter = 0usize;
-                        if use_mixed {
-                            let blocks = group_home_entries(props.entries);
-                            draw_home_blocks(
-                                ui,
-                                &blocks,
-                                inner_w,
-                                props.card_ctx,
-                                Some(thumbs),
-                                &pal,
-                                acts,
-                                &mut shelf_counter,
-                            );
-                        } else {
-                            // Offline cache fallback: render legacy video cards in grid.
-                            let legacy_items: Vec<HomeGridItem<'_>> = props
-                                .legacy_cards
-                                .iter()
-                                .map(HomeGridItem::Video)
-                                .collect();
-                            draw_home_grid_block(
-                                ui,
-                                &legacy_items,
-                                inner_w,
-                                props.card_ctx,
-                                Some(thumbs),
-                                &pal,
-                                acts,
-                            );
-                        }
+                    } else {
+                        // Offline cache fallback: render legacy video cards in grid.
+                        let legacy_items: Vec<HomeGridItem<'_>> =
+                            props.legacy_cards.iter().map(HomeGridItem::Video).collect();
+                        draw_home_grid_block(
+                            ui,
+                            &legacy_items,
+                            inner_w,
+                            props.card_ctx,
+                            Some(thumbs),
+                            &pal,
+                            acts,
+                        );
+                    }
 
-                        // Footer: spinner while loading, Retry ONLY on failure, subtle end label.
-                        ui.add_space(20.0);
-                        let (fr, _) = ui.allocate_exact_size(vec2(inner_w, 44.0), Sense::hover());
-                        if ui.is_rect_visible(fr) {
-                            let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(fr).layout(
-                                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                            ));
-                            if props.loading || props.in_flight {
-                                fui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new("Loading more…")
-                                            .size(12.5)
-                                            .color(ui.visuals().weak_text_color()),
-                                    );
-                                });
-                            } else if props.pagination_failed {
-                                fui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("Couldn't load more videos.")
-                                            .size(12.5)
-                                            .color(ui.visuals().weak_text_color()),
-                                    );
-                                    ui.add_space(8.0);
-                                    if ui
-                                        .add(
-                                            egui::Button::new(RichText::new("Retry").size(12.5))
-                                                .corner_radius(CornerRadius::same(8))
-                                                .min_size(vec2(64.0, 28.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        acts.push(UiAction::LoadMoreBrowse);
-                                    }
-                                });
-                            } else if props.continuation.is_none() {
-                                fui.painter().text(
-                                    fr.center(),
-                                    Align2::CENTER_CENTER,
-                                    "End of feed",
-                                    FontId::proportional(12.0),
-                                    ui.visuals().weak_text_color(),
+                    // Footer: spinner while loading, Retry ONLY on failure, subtle end label.
+                    ui.add_space(20.0);
+                    let (fr, _) = ui.allocate_exact_size(vec2(inner_w, 44.0), Sense::hover());
+                    if ui.is_rect_visible(fr) {
+                        let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(fr).layout(
+                            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        ));
+                        if props.loading || props.in_flight {
+                            fui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("Loading more…")
+                                        .size(12.5)
+                                        .color(ui.visuals().weak_text_color()),
                                 );
-                            }
+                            });
+                        } else if props.pagination_failed {
+                            fui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Couldn't load more videos.")
+                                        .size(12.5)
+                                        .color(ui.visuals().weak_text_color()),
+                                );
+                                ui.add_space(8.0);
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("Retry").size(12.5))
+                                            .corner_radius(CornerRadius::same(8))
+                                            .min_size(vec2(64.0, 28.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    acts.push(UiAction::LoadMoreBrowse);
+                                }
+                            });
+                        } else if props.continuation.is_none() {
+                            fui.painter().text(
+                                fr.center(),
+                                Align2::CENTER_CENTER,
+                                "End of feed",
+                                FontId::proportional(12.0),
+                                ui.visuals().weak_text_color(),
+                            );
                         }
                     }
+                }
 
                 ui.add_space(24.0);
             });
@@ -2111,12 +2124,14 @@ mod tests {
             .as_ref()
             .and_then(|u| {
                 u.nodes.iter().find_map(|(_, n)| {
-                    (n.label() == Some("Music")).then_some(n.bounds()?).map(|b| {
-                        pos2(
-                            (b.x0 as f32 + b.x1 as f32) * 0.5,
-                            (b.y0 as f32 + b.y1 as f32) * 0.5,
-                        )
-                    })
+                    (n.label() == Some("Music"))
+                        .then_some(n.bounds()?)
+                        .map(|b| {
+                            pos2(
+                                (b.x0 as f32 + b.x1 as f32) * 0.5,
+                                (b.y0 as f32 + b.y1 as f32) * 0.5,
+                            )
+                        })
                 })
             })
             .expect("Music chip missing");

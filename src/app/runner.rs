@@ -904,7 +904,7 @@ impl YtApp {
                                     &mut self.thumbs,
                                     &mut acts,
                                 );
-                                } else {
+                            } else {
                                 feed_page(
                                     ui,
                                     tab,
