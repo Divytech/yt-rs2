@@ -991,12 +991,7 @@ fn watch_nav_drawer_id() -> egui::Id {
     egui::Id::unique("watch-overlay-nav-open")
 }
 
-fn paint_hamburger_morph(
-    p: &egui::Painter,
-    center: egui::Pos2,
-    t: f32,
-    color: Color32,
-) {
+fn paint_hamburger_morph(p: &egui::Painter, center: egui::Pos2, t: f32, color: Color32) {
     let half = 8.0_f32;
     let st = Stroke::new(1.7, color);
     let angle = t * std::f32::consts::FRAC_PI_4;
@@ -1034,12 +1029,7 @@ fn paint_hamburger_morph(
     );
 }
 
-fn watch_menu_btn_sized(
-    ui: &mut Ui,
-    rect: Rect,
-    open: bool,
-    pal: ShellPalette,
-) -> bool {
+fn watch_menu_btn_sized(ui: &mut Ui, rect: Rect, open: bool, pal: ShellPalette) -> bool {
     let label = if open {
         "Close navigation"
     } else {
@@ -1050,12 +1040,7 @@ fn watch_menu_btn_sized(
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, true, open, "Toggle navigation")
     });
-    let morph_t = design::timed_bool(
-        ui,
-        id.with("watch-menu-morph"),
-        open,
-        WATCH_MENU_MORPH_SECS,
-    );
+    let morph_t = design::timed_bool(ui, id.with("watch-menu-morph"), open, WATCH_MENU_MORPH_SECS);
     if ui.is_rect_visible(rect) {
         let hover_t = design::timed_bool(
             ui,
@@ -1094,12 +1079,18 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
     let wide = avail_w > design::RAIL_BREAKPOINT;
     let drawer_id = watch_nav_drawer_id();
     let mut drawer_open = if p.watch_mode {
-        ui.ctx().data(|d| d.get_temp::<bool>(drawer_id)).unwrap_or(false)
+        ui.ctx()
+            .data(|d| d.get_temp::<bool>(drawer_id))
+            .unwrap_or(false)
     } else {
         ui.ctx().data_mut(|d| d.remove::<bool>(drawer_id));
         false
     };
-    if drawer_open && ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+    if drawer_open
+        && ui
+            .ctx()
+            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+    {
         drawer_open = false;
         ui.ctx().data_mut(|d| d.insert_temp(drawer_id, false));
     }

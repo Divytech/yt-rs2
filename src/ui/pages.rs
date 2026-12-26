@@ -3275,9 +3275,9 @@ fn paint_watch_collection_row(
     } else {
         link.video_count.trim().to_owned()
     };
-    let gal = ui
-        .painter()
-        .layout_no_wrap(badge_text, egui::FontId::proportional(10.0), pal.badge_fg);
+    let gal =
+        ui.painter()
+            .layout_no_wrap(badge_text, egui::FontId::proportional(10.0), pal.badge_fg);
     let pad = vec2(5.0, 2.0);
     let pill_sz = gal.size() + pad * 2.0;
     let pill_rect = egui::Rect::from_min_size(
@@ -3605,9 +3605,7 @@ fn draw_watch_shorts_shelf(
     }
     let div_col = ui.visuals().window_stroke.color;
     ui.add_space(12.0);
-    let top_rule = ui
-        .allocate_exact_size(vec2(avail_w, 1.0), Sense::hover())
-        .0;
+    let top_rule = ui.allocate_exact_size(vec2(avail_w, 1.0), Sense::hover()).0;
     ui.painter().line_segment(
         [top_rule.left_center(), top_rule.right_center()],
         Stroke::new(1.0, div_col),
@@ -3714,13 +3712,13 @@ fn draw_watch_shorts_shelf(
             }
         });
     });
-    let final_x = jumped_x.unwrap_or(out.state.offset.x).clamp(0.0, max_scroll);
+    let final_x = jumped_x
+        .unwrap_or(out.state.offset.x)
+        .clamp(0.0, max_scroll);
     ui.ctx().data_mut(|d| d.insert_temp(scroll_id, final_x));
 
     ui.add_space(10.0);
-    let bot_rule = ui
-        .allocate_exact_size(vec2(avail_w, 1.0), Sense::hover())
-        .0;
+    let bot_rule = ui.allocate_exact_size(vec2(avail_w, 1.0), Sense::hover()).0;
     ui.painter().line_segment(
         [bot_rule.left_center(), bot_rule.right_center()],
         Stroke::new(1.0, div_col),
@@ -3785,14 +3783,7 @@ fn draw_watch_blocks(
                             );
                         }
                         HomeGridItem::Channel(link) => {
-                            paint_watch_channel_row(
-                                ui,
-                                link,
-                                thumb_w,
-                                thumb_h,
-                                Some(thumbs),
-                                acts,
-                            );
+                            paint_watch_channel_row(ui, link, thumb_w, thumb_h, Some(thumbs), acts);
                         }
                     }
                 }
@@ -3800,16 +3791,7 @@ fn draw_watch_blocks(
             HomeBlock::ShortsShelf { title, videos } => {
                 let idx = *shelf_counter;
                 *shelf_counter += 1;
-                draw_watch_shorts_shelf(
-                    ui,
-                    idx,
-                    title,
-                    videos,
-                    avail_w,
-                    Some(thumbs),
-                    pal,
-                    acts,
-                );
+                draw_watch_shorts_shelf(ui, idx, title, videos, avail_w, Some(thumbs), pal, acts);
             }
             HomeBlock::Shelf {
                 title,
@@ -6318,10 +6300,16 @@ mod watch_action_icon_tests {
         let (max_rect, _) = run(vec2(2200.0, 900.0), 1920, 1080);
         assert!((max_rect.width() - 1337.0).abs() < 0.1);
         assert!((max_rect.height() - 1337.0 * 9.0 / 16.0).abs() < 0.2);
-        assert!(max_rect.left() > 100.0, "max layout should center horizontally");
+        assert!(
+            max_rect.left() > 100.0,
+            "max layout should center horizontally"
+        );
 
         let (narrow_rect, narrow_col) = run(vec2(900.0, 800.0), 1920, 1080);
-        assert!(narrow_col, "narrow single-column must default comments collapsed");
+        assert!(
+            narrow_col,
+            "narrow single-column must default comments collapsed"
+        );
         assert!((narrow_rect.width() - 892.0).abs() < 0.1);
 
         let (tiny_rect, tiny_col) = run(vec2(500.0, 800.0), 1920, 1080);
@@ -6329,6 +6317,9 @@ mod watch_action_icon_tests {
         assert!((tiny_rect.width() - 492.0).abs() < 0.1);
 
         let (_restored_rect, restored_col) = run(vec2(1400.0, 800.0), 1920, 1080);
-        assert!(!restored_col, "returning wide must restore expanded comments");
+        assert!(
+            !restored_col,
+            "returning wide must restore expanded comments"
+        );
     }
 }
