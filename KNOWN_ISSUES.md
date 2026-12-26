@@ -495,3 +495,14 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 | No watch-progress bar ratio on Home `VideoCard` | Low | **Honest fallback by design.** Upstream `VideoCard` carries no watch-progress ratio; Home shows the `WATCHED` badge via `card_ctx.watched_ids` rather than inventing progress bars. |
 | Remaining mixed-feed UI phases (`FP4.5D.11A.2B/2C/2D`) | Low | **PENDING.** Search, Channel, and Watch related mixed-content frontends were intentionally excluded from this Home-only phase. |
 | Previously open issues (unchanged) | Various | Preserved verbatim above: `WIN-FP4.5D9-001` (`I` / Back opens Shorts in mini-player, Medium Priority), `WIN-FP4.5D8B-001` (Settings scroll jerk, deferred), `WIN-DESKTOP-003` (toast notification retest), and earlier FP4/Phase 8 items. |
+
+### FP4.5D.11A.2B — Mixed Search Results Frontend status (2026-12-26)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| Search mixed-content frontend (`FP4.5D.11A.2B`) | Low | **Implemented and Windows CI green — manual Windows verification PENDING.** Code SHA `a7ecd0e59e48669bf63149284e70426291ae3bf9`, CI run `51952145990`, `466/466` tests, artifact `17913836594` (`7,845,626` B, `sha256:061d5257ffcb660517d991cb8ba5eece554dca8a51849ae90ba2fe138e4ecb15`). |
+| No Shorts-only `SearchFilter` param | Low | **Honest fallback by design.** `src/api/discovery.rs::SearchFilter` only defines `All | Videos | Channels | Playlists | Live` (no verified upstream Shorts filter param); genuine upstream topic chips with `search_params` continue to render unchanged. |
+| No video description on horizontal Search rows | Low | **Honest fallback by design.** `VideoCard` (`src/api/models.rs`) carries no description field, so horizontal Search video rows retain genuine existing fields without fabricating snippets. |
+| Offline Search cache fallback & `search_flat` | Low | **Known compatibility behavior.** When `discovery.page.entries` is empty and `search_cards` is populated, Search maps legacy cards via `FeedEntry::from_card`. `discovery.search_flat` remains maintained for existing FP4.5D.11A.1 backend tests. |
+| Remaining mixed-feed UI phases (`FP4.5D.11A.2C/2D`) | Low | **PENDING.** Channel and Watch related mixed-content frontends remain outside this Search-only phase. |
+| Previously open issues (unchanged) | Various | Preserved verbatim above: `WIN-FP4.5D9-001` (`I` / Back opens Shorts in mini-player, Medium Priority), `WIN-FP4.5D8B-001` (Settings scroll jerk, deferred), `WIN-DESKTOP-003` (toast notification retest), and earlier FP4/Phase 8 items. |

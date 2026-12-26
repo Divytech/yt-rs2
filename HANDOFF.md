@@ -1539,3 +1539,20 @@ both tasks PENDING).
 - **Manual verification (2026-12-26):** **PASS** — user tested [dist/windows-home-chip-fix/yt-rs.exe](dist/windows-home-chip-fix/yt-rs.exe) (SHA-256 `D742343F124568DB89BF0BFD26A2941A533008AF31D1C4E4EE439AE169A3548B`) and approved pushing.
 
 **VERDICT: PASS** (build/tests/staging and user manual verification passed).
+
+### FP4.5D.11A.2B — Mixed Search Results Frontend (2026-12-26)
+- **Baseline SHA:** `a5b15e09a45f3f905ce0d51f3976a4efcdb2804a` (run `51948454452`).
+- **Final code SHA:** `a7ecd0e59e48669bf63149284e70426291ae3bf9` (run `51952145990`, `https://github.com/Divytech/yt-rs2/actions/runs/51952145990`).
+- **Changed files (4 source/test + 3 docs):** `src/ui/components.rs`, `src/app/runner.rs`, `src/app/actions.rs`, `src/app/tests.rs`, plus `PROGRESS.md`/`HANDOFF.md`/`KNOWN_ISSUES.md`.
+- **Windows CI results:** `Dependency & License Policy Audit` **success**; `Build, Lint & Test (Windows x64)` **success** — `fmt` clean, `check --locked --all-targets` clean, `clippy --locked --all-targets -- -D warnings` 0 warnings, `test --locked` **`466 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`12.22s`), release build (`4m 13s`), `--version` smoke (`yt-rs 0.1.0 (alpha, commit a7ecd0e59e48, release, x86_64-pc-windows-msvc)`).
+- **CI artifact:** `yt-rs-windows-x64-ci-unsigned`, ID `17913836594`, size `7,845,626` B, SHA-256 `sha256:061d5257ffcb660517d991cb8ba5eece554dca8a51849ae90ba2fe138e4ecb15`, URL `https://api.github.com/repos/Divytech/yt-rs2/actions/artifacts/17913836594`.
+- **Honest limitations:** No verified upstream Shorts-only `SearchFilter` param exists (filter bar keeps `All | Videos | Channels | Playlists | Live` plus genuine upstream topic chips); `VideoCard` carries no description field (horizontal video rows retain genuine existing fields); offline cache fallback renders card-only rows when `entries` is empty; `discovery.search_flat` remains maintained for FP4.5D.11A.1 backend tests.
+- **Windows manual checklist:**
+  - Verify Search results preserve upstream order across Video, Live, Shorts shelf, standalone Shorts, Shelf, Mix, Playlist, and Channel rows without collapsed `"Channels and playlists"` links.
+  - Verify Shorts appear in portrait 2:3 `r12` shelf cards with the `24×24` red/white Shorts icon, overflow-only `30×30` prev/next arrows, 3-dot `"search"` menu, and clicking a Short opens the Shorts player with ordered shelf context.
+  - Verify Playlist/Mix rows show stacked cover lips and distinct `"Playlist"`/`"Mix"` tags and badges, routing to `RemoteTarget::Playlist`; Channel rows route to `RemoteTarget::Channel`.
+  - Verify Search pagination appends and deduplicates entries cleanly, shows loading spinner / failure footer cleanly, and offline card-only cache fallback renders without crashing.
+  - Verify Home feed (`src/ui/home.rs`) and category chip strip remain unchanged.
+- **Pending:** FP4.5D.11A.2C and FP4.5D.11A.2D remain pending. **Manual Windows verification: PENDING.**
+
+**VERDICT: PASS** (Windows CI gates, `466/466` tests, release build, smoke check, and artifact upload passed; manual Windows verification PENDING).
