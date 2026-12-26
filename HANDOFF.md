@@ -1573,3 +1573,11 @@ both tasks PENDING).
 
 **VERDICT: PASS** (Windows CI gates, `473/473` tests, release build, smoke check, artifact upload, and user manual verification passed).
 
+### FP4.5D.11A.2D — Watch Page Design & Build/Test Fix (2026-12-26)
+- **Baseline SHA:** `2fa6d6b` (plus `src/ui/pages.rs` `textures_delta.clear()` double-panic fix and `src/ui/shell.rs` Watch drawer stroke width + `Area` sizing-pass test fixes).
+- **Windows gates:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` (`0` warnings); `cargo test --locked` **`481 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.38s`); `cargo build --release --locked` passed (`4m 54s`).
+- **Staged EXE:** [dist/windows-fp45d11a2d/yt-rs.exe](dist/windows-fp45d11a2d/yt-rs.exe) (`19,030,016` B, SHA-256 `24DE92363817103CD8FF9E1A49ED0F74C5C42A6B1BB5C479B382E47B70346D32`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Manual Windows verification (2026-12-26):** **PASS** — user manually tested and approved FP4.5D.11A.2D and approved pushing before implementing the stacked narrow-layout Up Next responsive grid follow-up.
+
+**VERDICT: PASS** (`fmt`, strict `clippy`, `481/481` tests, release build, staging, and user manual verification passed).
+

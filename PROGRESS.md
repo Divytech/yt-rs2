@@ -1677,3 +1677,17 @@ VERDICT: PASS
 
 **VERDICT: PASS** (Windows CI gates, `473/473` tests, release build, `--version` smoke, artifact upload, and user manual verification passed).
 
+### FP4.5D.11A.2D Build/Test Fix — `0xc0000409` Double-Panic & Watch Drawer Test (2026-12-26)
+- **Baseline HEAD:** `2fa6d6b` (temporary CI diagnostic serial run for `0xc0000409`).
+- **Root causes fixed:**
+  1. `src/ui/pages.rs` (`fp45d11a2d_collapsible_comments_toggle_and_auto_load_guard`): two `ctx.run_ui(...)` calls dropped `egui::FullOutput` without calling `.textures_delta.clear()`, triggering a double-panic in `epaint`'s `TexturesDelta::drop` (`__fastfail` → `0xc0000409 STATUS_STACK_BUFFER_OVERRUN`).
+  2. `src/ui/shell.rs` (`draw_watch_overlay_drawer` + `fp45d11a2d_watch_drawer_matches_gear_bg_and_reserves_no_space`):
+     - `Frame::stroke(1.0)` adds `2 px` total margin, so `item_w = drawer_w - 16.0` / `max_h = drawer_h - 20.0` painted a `226 px` drawer instead of `WATCH_DRAWER_W = 224.0`; adjusted to `- 18.0` / `- 22.0`.
+     - Added the warm-up frame for `egui::Area`'s invisible first-frame `sizing_pass`, cleared remaining `textures_delta`s, and settled 1 open frame + split press/release frames for the outside-click assertion.
+- **Changed files:** `src/ui/pages.rs`, `src/ui/shell.rs` (plus `PROGRESS.md`). Temporary CI diagnostic commit `2fa6d6b` (`.github/workflows/windows-build.yml`) left untouched for user decision/revert.
+- **Verification gates (Windows):** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` (`0` warnings); `cargo test --locked` **`481 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.38s`); `cargo build --release --locked` passed (`4m 54s`).
+- **Staged artifact:** `dist/windows-fp45d11a2d/yt-rs.exe` (`19,030,016` B, SHA-256 `24DE92363817103CD8FF9E1A49ED0F74C5C42A6B1BB5C479B382E47B70346D32`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`). `--version`: `yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` (cached incremental `build.rs` SHA; source tree is `2fa6d6b` + `src/ui/{pages,shell}.rs`).
+- **Manual Windows verification (2026-12-26):** **PASS** — user manually tested and approved FP4.5D.11A.2D (Watch page design & overlay drawer) on `dist/windows-fp45d11a2d/yt-rs.exe` (SHA-256 `24DE92363817103CD8FF9E1A49ED0F74C5C42A6B1BB5C479B382E47B70346D32`) and requested pushing before implementing the narrow-layout Up Next responsive grid follow-up.
+
+**VERDICT: PASS** (`fmt`, strict `clippy`, all `481/481` parallel tests, release build, `--version` smoke, staging, and user manual verification passed).
+

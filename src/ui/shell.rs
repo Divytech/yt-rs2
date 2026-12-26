@@ -1660,8 +1660,10 @@ fn draw_watch_overlay_drawer(
                 .stroke(Stroke::new(1.0, pal.border))
                 .inner_margin(Margin::symmetric(8, 10))
                 .show(ui, |ui| {
-                    let item_w = (drawer_w - 16.0).max(120.0);
-                    let max_h = (drawer_h - 20.0).max(0.0);
+                    // Subtract inner_margin (8/10 per side) and 1px Frame stroke per side
+                    // so the painted drawer matches WATCH_DRAWER_W x drawer_h exactly.
+                    let item_w = (drawer_w - 18.0).max(120.0);
+                    let max_h = (drawer_h - 22.0).max(0.0);
                     ui.set_width(item_w);
                     ui.set_min_height(max_h);
                     egui::ScrollArea::vertical()
@@ -3190,9 +3192,21 @@ mod tests {
         );
 
         // Open drawer: content width must remain unchanged at 1280px, fill == gear menu_bg().
+        // Frame 1 is egui::Area's invisible sizing_pass (state.is_none()); frame 2 paints.
         ctx.data_mut(|d| d.insert_temp(watch_nav_drawer_id(), true));
         ctx.global_style_mut(|s| s.animation_time = 0.0);
         let mut avail_open = Rect::NOTHING;
+        let mut out_sizing = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.99),
+                ..Default::default()
+            },
+            |ui| {
+                nav_bar(ui, &props, &mut input, &mut acts);
+            },
+        );
+        out_sizing.textures_delta.clear();
         let mut out_open = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
@@ -3226,7 +3240,7 @@ mod tests {
         assert!(has_drawer_bg, "drawer must paint exact gear menu_bg()");
 
         // Escape closes drawer.
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
                 time: Some(1.1),
@@ -3242,20 +3256,23 @@ mod tests {
             |ui| {
                 nav_bar(ui, &props, &mut input, &mut acts);
             },
-        );
+        )
+        .textures_delta
+        .clear();
         assert!(
             !ctx.data(|d| d.get_temp::<bool>(watch_nav_drawer_id()).unwrap_or(false)),
             "Escape must close Watch overlay drawer"
         );
 
-        // Outside click closes drawer.
+        // Outside click closes drawer: let the reopened overlay render one frame
+        // so egui's hit-testing sees the catcher layer, then press & release.
         ctx.data_mut(|d| d.insert_temp(watch_nav_drawer_id(), true));
         let outside = pos2(700.0, 320.0);
-        let _ = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                time: Some(1.2),
-                events: vec![
+        for (time, events) in [
+            (1.15, Vec::new()),
+            (
+                1.2,
+                vec![
                     egui::Event::PointerMoved(outside),
                     egui::Event::PointerButton {
                         pos: outside,
@@ -3263,19 +3280,32 @@ mod tests {
                         pressed: true,
                         modifiers: egui::Modifiers::NONE,
                     },
-                    egui::Event::PointerButton {
-                        pos: outside,
-                        button: egui::PointerButton::Primary,
-                        pressed: false,
-                        modifiers: egui::Modifiers::NONE,
-                    },
                 ],
-                ..Default::default()
-            },
-            |ui| {
-                nav_bar(ui, &props, &mut input, &mut acts);
-            },
-        );
+            ),
+            (
+                1.22,
+                vec![egui::Event::PointerButton {
+                    pos: outside,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ),
+        ] {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    nav_bar(ui, &props, &mut input, &mut acts);
+                },
+            )
+            .textures_delta
+            .clear();
+        }
         assert!(
             !ctx.data(|d| d.get_temp::<bool>(watch_nav_drawer_id()).unwrap_or(false)),
             "clicking outside must close Watch overlay drawer"
@@ -3285,7 +3315,7 @@ mod tests {
         ctx.data_mut(|d| d.insert_temp(watch_nav_drawer_id(), true));
         props.watch_mode = false;
         let mut avail_home = Rect::NOTHING;
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
                 time: Some(1.3),
@@ -3295,7 +3325,9 @@ mod tests {
                 nav_bar(ui, &props, &mut input, &mut acts);
                 avail_home = ui.available_rect_before_wrap();
             },
-        );
+        )
+        .textures_delta
+        .clear();
         assert!(
             avail_home.width() < 1120.0,
             "non-Watch pages must keep permanent sidebar, got {}",

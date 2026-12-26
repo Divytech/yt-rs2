@@ -5958,7 +5958,7 @@ mod watch_action_icon_tests {
         let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
         let mut acts = Vec::new();
         let mut open = false;
-        let out = ctx.run_ui(
+        let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -5984,6 +5984,7 @@ mod watch_action_icon_tests {
                 assert!(bot.is_none(), "collapsed comments must not report bottom Y");
             },
         );
+        out.textures_delta.clear();
         let hdr_center = out
             .platform_output
             .accesskit_update
@@ -6016,7 +6017,7 @@ mod watch_action_icon_tests {
                 modifiers: egui::Modifiers::NONE,
             },
         ];
-        let _ = ctx.run_ui(
+        let mut out2 = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -6043,6 +6044,7 @@ mod watch_action_icon_tests {
                 assert!(bot.is_some(), "expanded comments must report bottom Y");
             },
         );
+        out2.textures_delta.clear();
         assert!(open);
 
         let key = egui::Id::unique("fp45d11a2d-tok-guard");

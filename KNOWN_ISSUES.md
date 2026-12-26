@@ -517,3 +517,10 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 | Remaining mixed-feed UI phase (`FP4.5D.11A.2D`) | Low | **PENDING.** Watch recommendations mixed-content frontend remains outside this Channel-only phase. |
 | Previously open issues (unchanged) | Various | Preserved verbatim above: `WIN-FP4.5D9-001` (`I` / Back opens Shorts in mini-player, Medium Priority), `WIN-FP4.5D8B-001` (Settings scroll jerk, deferred), `WIN-DESKTOP-003` (toast notification retest), and earlier FP4/Phase 8 items. |
 
+### FP4.5D.11A.2D — Watch Page Design status (2026-12-26)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| Watch page design & build/test fix (`FP4.5D.11A.2D`) | Low | **CLOSED — user manually verified PASS (2026-12-26)** on `dist/windows-fp45d11a2d/yt-rs.exe` (SHA-256 `24DE92363817103CD8FF9E1A49ED0F74C5C42A6B1BB5C479B382E47B70346D32`, `481/481` tests). Fixed `0xc0000409` double-panic (`textures_delta.clear()` in `src/ui/pages.rs`) and Watch drawer stroke width / `Area` sizing-pass test (`src/ui/shell.rs`). |
+| Previously open issues (unchanged) | Various | Preserved verbatim above: `WIN-FP4.5D9-001` (`I` / Back opens Shorts in mini-player, Medium Priority), `WIN-FP4.5D11A2C-001` (Channel loading skeleton layout mismatch), `WIN-FP4.5D8B-001` (Settings scroll jerk, deferred), `WIN-DESKTOP-003` (toast notification retest), and earlier FP4/Phase 8 items. |
+
