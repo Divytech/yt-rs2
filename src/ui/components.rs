@@ -1454,56 +1454,6 @@ pub fn home_grid_scrolled(
     *scroll_y = out.state.clamped_offset().y;
 }
 
-/// Renders the Home-style responsive card grid directly inside an outer `ScrollArea`,
-/// virtualizing offscreen rows against `ui.clip_rect()`.
-pub(super) fn home_grid_inline(
-    ui: &mut Ui,
-    cards: &[VideoCard],
-    card_ctx: &CardViewCtx<'_>,
-    mut thumbs: Option<&mut ThumbCache>,
-    acts: &mut Vec<UiAction>,
-) {
-    if cards.is_empty() {
-        return;
-    }
-    let avail_w = ui.available_width().max(260.0);
-    let (cols, card_w) = home_grid_layout(ui);
-    let thumb_w = (card_w - HOME_CARD_PAD * 2.0).max(80.0);
-    let thumb_h = (thumb_w * 9.0 / 16.0).round();
-    let card_h = thumb_h + HOME_CARD_META + HOME_CARD_PAD * 2.0;
-    let total_rows = cards.len().div_ceil(cols);
-    let clip = ui.clip_rect();
-
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = HOME_GAP_Y;
-        for r in 0..total_rows {
-            let y_top = ui.cursor().top();
-            if y_top + card_h < clip.min.y - 60.0 || y_top > clip.max.y + 60.0 {
-                ui.allocate_space(vec2(avail_w, card_h));
-                continue;
-            }
-            let start = r * cols;
-            let end = (start + cols).min(cards.len());
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = HOME_GAP_X;
-                for card in &cards[start..end] {
-                    if let Some(act) = paint_home_card(
-                        ui,
-                        card,
-                        card_ctx,
-                        thumbs.as_deref_mut(),
-                        card_w,
-                        false,
-                        acts,
-                    ) {
-                        acts.push(act);
-                    }
-                }
-            });
-        }
-    });
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SearchScrollState {
     pub content_h: f32,
