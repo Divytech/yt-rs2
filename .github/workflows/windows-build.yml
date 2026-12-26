@@ -35,7 +35,9 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Unit & integration tests (--locked)
-        run: cargo test --locked
+        env:
+          RUST_BACKTRACE: "1"
+        run: cargo test --locked -- --test-threads=1 --nocapture
 
       - name: Build release binary (--locked)
         run: cargo build --release --locked
