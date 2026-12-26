@@ -8214,7 +8214,7 @@ mod fp45d11a1_mixed_feed_tests {
     fn fp45d11a2a_home_infinite_scroll_dedups_tokens_and_pauses_on_failure() {
         let ctx = egui::Context::default();
         let mut app = YtApp::new_headless();
-        app.navigate(Route::Feed(BrowseTab::Home), &ctx);
+        app.open_discovery(Route::Feed(BrowseTab::Home), &ctx);
         app.loading_list = false;
 
         let first = BrowsePage {
