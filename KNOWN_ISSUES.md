@@ -506,3 +506,13 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 | Offline Search cache fallback & `search_flat` | Low | **Known compatibility behavior.** When `discovery.page.entries` is empty and `search_cards` is populated, Search maps legacy cards via `FeedEntry::from_card`. `discovery.search_flat` remains maintained for existing FP4.5D.11A.1 backend tests. |
 | Remaining mixed-feed UI phases (`FP4.5D.11A.2C/2D`) | Low | **PENDING.** Channel and Watch related mixed-content frontends remain outside this Search-only phase. |
 | Previously open issues (unchanged) | Various | Preserved verbatim above: `WIN-FP4.5D9-001` (`I` / Back opens Shorts in mini-player, Medium Priority), `WIN-FP4.5D8B-001` (Settings scroll jerk, deferred), `WIN-DESKTOP-003` (toast notification retest), and earlier FP4/Phase 8 items. |
+
+### FP4.5D.11A.2C — Channel Feed Rendering status (2026-12-26)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| Channel feed rendering (`FP4.5D.11A.2C`) | Low | **Implemented and Windows CI green — manual Windows verification PENDING.** Code SHA `20ad6b388a7d613c91f81f085eb250098d5dbdfc`, CI run `51958255397`, `473/473` tests, artifact `17915832790` (`7,849,450` B, `sha256:bde1c4f93b52d8184a429e64f0feb8059bbd6c177b1d0fa7500d0df750d20c8e`). |
+| Legacy `page.videos`/`page.links` fallback | Low | **Known compatibility behavior.** When `discovery.page.entries` is empty on a Channel response, Channel falls back to legacy `page.videos` and `page.links` rendering cleanly. |
+| Remaining mixed-feed UI phase (`FP4.5D.11A.2D`) | Low | **PENDING.** Watch recommendations mixed-content frontend remains outside this Channel-only phase. |
+| Previously open issues (unchanged) | Various | Preserved verbatim above: `WIN-FP4.5D9-001` (`I` / Back opens Shorts in mini-player, Medium Priority), `WIN-FP4.5D8B-001` (Settings scroll jerk, deferred), `WIN-DESKTOP-003` (toast notification retest), and earlier FP4/Phase 8 items. |
+

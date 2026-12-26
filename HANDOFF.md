@@ -1556,3 +1556,20 @@ both tasks PENDING).
 - **Pending:** FP4.5D.11A.2C and FP4.5D.11A.2D remain pending. **Manual Windows verification (2026-12-26): PASS** — user manually tested and approved FP4.5D.11A.2B (code SHA `a7ecd0e59e48669bf63149284e70426291ae3bf9`, CI run `51952145990`, artifact `17913836594`).
 
 **VERDICT: PASS** (Windows CI gates, `466/466` tests, release build, smoke check, artifact upload, and user manual verification passed).
+
+### FP4.5D.11A.2C — Channel Feed Rendering (2026-12-26)
+- **Baseline SHA:** `cb5dc19be8b335d2a0375e67a64f757a2ad1f0a8`.
+- **Final code SHA:** `20ad6b388a7d613c91f81f085eb250098d5dbdfc` (run `51958255397`, `https://github.com/Divytech/yt-rs2/actions/runs/51958255397`).
+- **Changed files (6 source/test + 3 docs):** `src/ui/home.rs`, `src/ui/discovery.rs`, `src/ui/components.rs`, `src/app/actions.rs`, `src/app/discovery.rs`, `src/app/tests.rs`, plus `PROGRESS.md`/`HANDOFF.md`/`KNOWN_ISSUES.md`.
+- **Windows CI results:** `Dependency & License Policy Audit` **success**; `Build, Lint & Test (Windows x64)` **success** — `fmt` clean, `check --locked --all-targets` clean, `clippy --locked --all-targets -- -D warnings` 0 warnings, `test --locked` **`473 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`11.57s`), release build passed, `--version` smoke (`yt-rs 0.1.0 (alpha, commit 20ad6b388a7d, release, x86_64-pc-windows-msvc)`).
+- **CI artifact:** `yt-rs-windows-x64-ci-unsigned`, ID `17915832790`, size `7,849,450` B, SHA-256 `sha256:bde1c4f93b52d8184a429e64f0feb8059bbd6c177b1d0fa7500d0df750d20c8e`, URL `https://api.github.com/repos/Divytech/yt-rs2/actions/artifacts/17915832790/zip`.
+- **Windows manual checklist:**
+  - Verify Channel **Home** tab renders mixed `Video`, `Live`, `Short`, `ShortsShelf`, `Shelf`, `Playlist`, `Mix`, and `Channel` items in upstream order with explicit shelf boundaries, `24×24` red/white Shorts icon, 3/2/1 landscape grid, and 5/4/3/2/1 horizontal Shorts shelf.
+  - Verify Channel **Videos** and **Live** tabs render dedicated 3/2/1 responsive landscape grids with NO mixed Home shelves; verify LIVE/upcoming/replay badges and Latest/Popular/Oldest sort chips (stale cards clear immediately while reloading).
+  - Verify Channel **Shorts** tab renders a vertically scrolling wrapping `2:3` `r10` portrait grid (`6/5/4/3/2/1` across widths, NOT a horizontal shelf), HQ covers, 2-line titles, genuine metadata, 3-dot context menu, and clicking a Short opens the immersive Shorts player with ordered channel Shorts context.
+  - Verify Channel **Playlists** tab renders 3/2/1 large stacked-cover cards (replacing dense 6-col grid), genuine metadata, existing playlist menu, and `RemoteTarget::Playlist(id)` navigation.
+  - Verify banner, avatar, Google/local subscription controls, tab bar, channel search, About dialog, Community/Posts tab, pagination/infinite scroll, scroll restoration, sidebar toggle resize, Home feed, and Search results remain unchanged.
+- **Pending:** FP4.5D.11A.2D (Watch recommendations) remains pending. **Manual Windows verification: PENDING.**
+
+**VERDICT: PASS** (Windows CI gates, `473/473` tests, release build, smoke check, and artifact upload passed; manual Windows verification PENDING).
+
