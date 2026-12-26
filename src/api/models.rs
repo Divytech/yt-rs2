@@ -1,3 +1,5 @@
+use super::discovery::FeedEntry;
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct VideoCard {
@@ -68,6 +70,13 @@ pub struct WatchDetails {
     /// cache is only written while signed out, where this is always `None`.
     #[serde(default)]
     pub account_subscribed: Option<bool>,
+    /// FP4.5D.11A.1: the Watch page's related recommendations as typed, ordered
+    /// mixed-content entries (videos, live, shorts, Shorts shelves, playlists,
+    /// mixes, channels) in exact upstream order; the legacy `related` list is a
+    /// video-only projection. Rows cached before this field deserialize with an
+    /// empty list (the legacy projection still renders them exactly as before).
+    #[serde(default)]
+    pub related_entries: Vec<FeedEntry>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

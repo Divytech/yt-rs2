@@ -1,7 +1,7 @@
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
 
 use crate::api::{
-    CaptionCue, CaptionTrack, Chapter, DynamicRange, MediaFormat, PlayerStreams, SearchEntry,
+    CaptionCue, CaptionTrack, Chapter, DynamicRange, FeedEntry, MediaFormat, PlayerStreams,
     SkipSegment, VISIONOS_UA, VideoCard, WatchDetails, WatchLoad,
 };
 use crate::auth::Session;
@@ -205,6 +205,7 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(load)),
     });
     let out = run_app(&ctx, raw.clone(), &mut app);
@@ -274,7 +275,7 @@ fn miniplayer_toggle_round_trip_preserves_playback_and_browse_state() {
         gen_id: app.list_gen,
         query: "rust".into(),
         cards: Ok(crate::api::BrowsePage {
-            entries: vec![crate::api::SearchEntry::from_card(VideoCard {
+            entries: vec![crate::api::FeedEntry::from_card(VideoCard {
                 id: "5C_HPTJg5ek".into(),
                 title: "Rust in 100 Seconds".into(),
                 channel: "Fireship".into(),
@@ -295,6 +296,7 @@ fn miniplayer_toggle_round_trip_preserves_playback_and_browse_state() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Mini Watch"))),
     });
     app.drain_messages(&ctx);
@@ -336,6 +338,7 @@ fn miniplayer_enter_skips_intermediate_watch_entries() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "BBBBBBBBBBB".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("BBBBBBBBBBB", "Video B"))),
     });
     app.drain_messages(&ctx);
@@ -361,6 +364,7 @@ fn miniplayer_enter_without_browse_history_falls_back_to_home() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Deep Link"))),
     });
     app.drain_messages(&ctx);
@@ -378,6 +382,7 @@ fn miniplayer_toggle_from_fullscreen_exits_fullscreen_and_browses() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Fullscreen Mini"))),
     });
     app.drain_messages(&ctx);
@@ -418,6 +423,7 @@ fn miniplayer_shortcut_ignores_typing_focus_and_close_stops_playback() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Typing Guard"))),
     });
     let _ = run(&mut app, raw.clone());
@@ -541,6 +547,7 @@ fn stale_async_generations_a_b_a_and_signout_epoch_are_dropped() {
         epoch: app.account_epoch,
         gen_id: first_a_gen,
         video_id: "AAAAAAAAAAA".into(),
+        sub_seq: 0,
         res: Err(AppError::Network(
             "stale failure for url (https://example.invalid/?sig=SECRET_LEAK)".into(),
         )),
@@ -554,6 +561,7 @@ fn stale_async_generations_a_b_a_and_signout_epoch_are_dropped() {
         epoch: app.account_epoch,
         gen_id: third_a_gen,
         video_id: "AAAAAAAAAAA".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("AAAAAAAAAAA", "Fresh A"))),
     });
     app.drain_messages(&ctx);
@@ -631,6 +639,7 @@ fn stale_async_generations_a_b_a_and_signout_epoch_are_dropped() {
         epoch: app.account_epoch,
         gen_id: b_gen,
         video_id: "BBBBBBBBBBB".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("BBBBBBBBBBB", "Video B"))),
     });
     app.drain_messages(&ctx);
@@ -677,6 +686,7 @@ fn playback_controls_stats_audio_hdr_and_autoplay_advance() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "AAAAAAAAAAA".into(),
+        sub_seq: 0,
         res: Ok(Box::new(load)),
     });
     ctx.run_ui(raw.clone(), |ui| app.draw_app(ui, None))
@@ -835,6 +845,7 @@ fn buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(load)),
     });
     app.drain_messages(&ctx);
@@ -973,6 +984,7 @@ fn stops_quick_recovery_loop_after_brief_restarts() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Recovery Cap Test"))),
     });
     app.drain_messages(&ctx);
@@ -1070,6 +1082,7 @@ fn expiring_stream_url_triggers_immediate_recovery_instead_of_stale_load() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(load)),
     });
     app.drain_messages(&ctx);
@@ -1101,6 +1114,7 @@ fn sign_out_and_login_reset_watch_playback_and_reject_stale_account_watch() {
         epoch: old_epoch,
         gen_id: old_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Signed-in Watch"))),
     });
     app.drain_messages(&ctx);
@@ -1120,6 +1134,7 @@ fn sign_out_and_login_reset_watch_playback_and_reject_stale_account_watch() {
         epoch: old_epoch,
         gen_id: old_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Stale Watch"))),
     });
     app.drain_messages(&ctx);
@@ -1130,6 +1145,7 @@ fn sign_out_and_login_reset_watch_playback_and_reject_stale_account_watch() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Mini Watch"))),
     });
     app.drain_messages(&ctx);
@@ -1147,6 +1163,7 @@ fn sign_out_and_login_reset_watch_playback_and_reject_stale_account_watch() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Anon Watch"))),
     });
     app.drain_messages(&ctx);
@@ -1230,6 +1247,7 @@ fn virtualized_large_feed_and_comments_cull_offscreen_items() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Large Comments"))),
     });
     app.drain_messages(&ctx);
@@ -1303,6 +1321,7 @@ fn persists_settings_history_and_resume_across_headless_restart() {
             epoch: app.account_epoch,
             gen_id: app.watch_gen,
             video_id: "5C_HPTJg5ek".into(),
+            sub_seq: 0,
             res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Persistent Video"))),
         });
         app.drain_messages(&ctx);
@@ -1551,6 +1570,7 @@ fn retry_failed_watch_keeps_route_and_rejects_stale_completion() {
         epoch: app.account_epoch,
         gen_id: generation,
         video_id: id.into(),
+        sub_seq: 0,
         res: Err(unavailable),
     });
     let mut out = ctx.run_ui(
@@ -1574,6 +1594,7 @@ fn retry_failed_watch_keeps_route_and_rejects_stale_completion() {
         epoch: app.account_epoch,
         gen_id: generation,
         video_id: id.into(),
+        sub_seq: 0,
         res: Err(AppError::Network("old request".into())),
     });
     app.drain_messages(&ctx);
@@ -1664,14 +1685,14 @@ fn fp45d6b1_search_mixed_entries_accumulate_and_continuations_append_without_dup
         thumbnail_url: String::new(),
         ..Default::default()
     };
-    let playlist = SearchEntry::Playlist(DiscoveryLink {
+    let playlist = FeedEntry::Playlist(DiscoveryLink {
         title: "Playlist B".into(),
         target: RemoteTarget::Playlist("PLbbbbbbbb1".into()),
         owner: "Owner B".into(),
         video_count: "12 videos".into(),
         thumb_url: "https://i.ytimg.com/vi/a/hqdefault.jpg".into(),
     });
-    let channel = SearchEntry::Channel(DiscoveryLink {
+    let channel = FeedEntry::Channel(DiscoveryLink {
         title: "Channel D".into(),
         target: RemoteTarget::Channel("UC0123456789012345678901".into()),
         owner: String::new(),
@@ -1687,9 +1708,9 @@ fn fp45d6b1_search_mixed_entries_accumulate_and_continuations_append_without_dup
         query: "mixed query".into(),
         cards: Ok(BrowsePage {
             entries: vec![
-                SearchEntry::from_card(make("aaaaaaaaaaa")),
+                FeedEntry::from_card(make("aaaaaaaaaaa")),
                 playlist,
-                SearchEntry::from_card(make("ccccccccccc")),
+                FeedEntry::from_card(make("ccccccccccc")),
                 channel,
             ],
             continuation: Some("p2".into()),
@@ -1697,11 +1718,15 @@ fn fp45d6b1_search_mixed_entries_accumulate_and_continuations_append_without_dup
         }),
     });
     app.drain_messages(&ctx);
-    let kind = |entry: &SearchEntry| match entry {
-        SearchEntry::Video(_) => "video",
-        SearchEntry::Live(_) => "live",
-        SearchEntry::Playlist(_) => "playlist",
-        SearchEntry::Channel(_) => "channel",
+    let kind = |entry: &FeedEntry| match entry {
+        FeedEntry::Video(_) => "video",
+        FeedEntry::Live(_) => "live",
+        FeedEntry::Short(_) => "short",
+        FeedEntry::ShortsShelf(_) => "shorts-shelf",
+        FeedEntry::Shelf(_) => "shelf",
+        FeedEntry::Playlist(_) => "playlist",
+        FeedEntry::Mix(_) => "mix",
+        FeedEntry::Channel(_) => "channel",
     };
     assert_eq!(
         app.discovery
@@ -1732,16 +1757,17 @@ fn fp45d6b1_search_mixed_entries_accumulate_and_continuations_append_without_dup
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: true,
+        sub_seq: 0,
         result: Ok(BrowsePage {
             entries: vec![
-                SearchEntry::from_card(make("ccccccccccc")),
-                SearchEntry::from_card(VideoCard {
+                FeedEntry::from_card(make("ccccccccccc")),
+                FeedEntry::from_card(VideoCard {
                     id: "ddddddddddd".into(),
                     title: "Live D".into(),
                     is_live: true,
                     ..Default::default()
                 }),
-                SearchEntry::from_card(make("eeeeeeeeeee")),
+                FeedEntry::from_card(make("eeeeeeeeeee")),
             ],
             continuation: None,
             ..Default::default()
@@ -1767,7 +1793,7 @@ fn fp45d6b1_search_mixed_entries_accumulate_and_continuations_append_without_dup
     assert_eq!(app.search_cards.len(), 4);
     assert!(matches!(
         &app.discovery.page.entries[4],
-        SearchEntry::Live(c) if c.id == "ddddddddddd"
+        FeedEntry::Live(c) if c.id == "ddddddddddd"
     ));
     assert!(app.discovery.page.continuation.is_none());
 
@@ -1791,7 +1817,7 @@ fn fp45d6b2_search_continuation_guards_in_flight_failure_and_filter_reset() {
         gen_id: app.list_gen,
         query: "guard query".into(),
         cards: Ok(BrowsePage {
-            entries: vec![SearchEntry::Playlist(DiscoveryLink {
+            entries: vec![FeedEntry::Playlist(DiscoveryLink {
                 title: "PL One".into(),
                 target: RemoteTarget::Playlist("PL00001".into()),
                 owner: "Owner".into(),
@@ -1818,6 +1844,7 @@ fn fp45d6b2_search_continuation_guards_in_flight_failure_and_filter_reset() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: true,
+        sub_seq: 0,
         result: Err(AppError::Network("timeout".into())),
     });
     app.drain_messages(&ctx);
@@ -1860,7 +1887,7 @@ fn discovery_preserves_order_on_append_and_rejects_stale_pages() {
         gen_id: app.list_gen,
         query: "test results".into(),
         cards: Ok(BrowsePage {
-            entries: vec![SearchEntry::from_card(make("aaaaaaaaaaa"))],
+            entries: vec![FeedEntry::from_card(make("aaaaaaaaaaa"))],
             continuation: Some("more".into()),
             ..Default::default()
         }),
@@ -1871,10 +1898,11 @@ fn discovery_preserves_order_on_append_and_rejects_stale_pages() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: true,
+        sub_seq: 0,
         result: Ok(BrowsePage {
             entries: vec![
-                SearchEntry::from_card(make("aaaaaaaaaaa")),
-                SearchEntry::from_card(make("bbbbbbbbbbb")),
+                FeedEntry::from_card(make("aaaaaaaaaaa")),
+                FeedEntry::from_card(make("bbbbbbbbbbb")),
             ],
             continuation: Some("more".into()),
             ..Default::default()
@@ -1895,6 +1923,7 @@ fn discovery_preserves_order_on_append_and_rejects_stale_pages() {
         epoch: app.account_epoch,
         gen_id: old_generation,
         append: true,
+        sub_seq: 0,
         result: Ok(BrowsePage {
             videos: vec![make("ccccccccccc")],
             ..Default::default()
@@ -2268,7 +2297,7 @@ fn discovery_snapshot_scroll_refresh_error_and_offline_search_fallback() {
         gen_id: app.list_gen,
         query: "rustlang".into(),
         cards: Ok(BrowsePage {
-            entries: vec![SearchEntry::from_card(make("aaaaaaaaaaa"))],
+            entries: vec![FeedEntry::from_card(make("aaaaaaaaaaa"))],
             continuation: Some("p2".into()),
             ..Default::default()
         }),
@@ -2303,7 +2332,7 @@ fn discovery_snapshot_scroll_refresh_error_and_offline_search_fallback() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         query: "cached query".into(),
-        entries: vec![crate::api::SearchEntry::from_card(make("bbbbbbbbbbb"))],
+        entries: vec![crate::api::FeedEntry::from_card(make("bbbbbbbbbbb"))],
         is_stale: true,
     });
     app.drain_messages(&ctx);
@@ -2414,6 +2443,7 @@ fn private_session_account_actions_content_filters_and_remote_playlist_play() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: false,
+        sub_seq: 0,
         result: Ok(BrowsePage {
             videos: vec![
                 VideoCard {
@@ -2798,6 +2828,7 @@ fn discovery_load_more_error_preserves_cards_and_allows_retry_until_empty() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: false,
+        sub_seq: 0,
         result: Ok(BrowsePage {
             title: "Essence".into(),
             videos: vec![make("aaaaaaaaaaa"), make("bbbbbbbbbbb")],
@@ -2815,6 +2846,7 @@ fn discovery_load_more_error_preserves_cards_and_allows_retry_until_empty() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: true,
+        sub_seq: 0,
         result: Err(crate::error::AppError::Network("timeout".into())),
     });
     app.drain_messages(&ctx);
@@ -2828,6 +2860,7 @@ fn discovery_load_more_error_preserves_cards_and_allows_retry_until_empty() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: true,
+        sub_seq: 0,
         result: Ok(BrowsePage {
             videos: vec![make("ccccccccccc")],
             continuation: Some("tok-trailing".into()),
@@ -2846,6 +2879,7 @@ fn discovery_load_more_error_preserves_cards_and_allows_retry_until_empty() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: true,
+        sub_seq: 0,
         result: Ok(BrowsePage {
             videos: Vec::new(),
             continuation: Some("tok-bogus-loop".into()),
@@ -3068,6 +3102,7 @@ fn profile_isolation_delete_and_private_session_unlatch() {
             ..Default::default()
         },
         false,
+        0,
     );
     app.desktop.seen_sub_videos.insert("sub_seen_p1".into());
     app.ryd_votes = Some(RydVotes {
@@ -3116,7 +3151,7 @@ fn profile_isolation_delete_and_private_session_unlatch() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         query: "secret private query".into(),
-        entries: vec![crate::api::SearchEntry::from_card(VideoCard {
+        entries: vec![crate::api::FeedEntry::from_card(VideoCard {
             id: "cached00001".into(),
             title: "Should Be Ignored".into(),
             ..Default::default()
@@ -3227,6 +3262,7 @@ fn eof_seek_interruption_triggers_recovery_preserving_target_and_pause() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Seek Recovery Test"))),
     });
     app.drain_messages(&ctx);
@@ -3360,6 +3396,7 @@ fn rapid_consecutive_seeks_track_latest_target_and_ignore_stale_completion() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "aqz-KE-bpKQ".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("aqz-KE-bpKQ", "Rapid Seek Test"))),
     });
     app.drain_messages(&ctx);
@@ -3424,6 +3461,7 @@ fn paused_rapid_seek_keeps_pause_intent_while_latest_target_settles() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "aqz-KE-bpKQ".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("aqz-KE-bpKQ", "Paused Seek Test"))),
     });
     app.drain_messages(&ctx);
@@ -3524,7 +3562,7 @@ fn startup_search_waits_for_snapshot_to_enable_offline_cache_unless_private() {
             epoch: app.account_epoch,
             gen_id: app.list_gen,
             query: "offline rust".into(),
-            entries: vec![crate::api::SearchEntry::from_card(VideoCard {
+            entries: vec![crate::api::FeedEntry::from_card(VideoCard {
                 id: "offlinesrch".into(),
                 title: "Cached Offline Result".into(),
                 ..Default::default()
@@ -3572,7 +3610,7 @@ fn startup_search_waits_for_snapshot_to_enable_offline_cache_unless_private() {
             epoch: app2.account_epoch,
             gen_id: app2.list_gen,
             query: "private startup".into(),
-            entries: vec![crate::api::SearchEntry::from_card(VideoCard {
+            entries: vec![crate::api::FeedEntry::from_card(VideoCard {
                 id: "privcached1".into(),
                 title: "Should Stay Blocked".into(),
                 ..Default::default()
@@ -3629,6 +3667,7 @@ fn quality_switch_failure_preserves_active_playback_and_previous_quality() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(load)),
     });
     app.drain_messages(&ctx);
@@ -3723,6 +3762,7 @@ fn stale_4k_preference_falls_back_on_lower_max_video_and_restores_on_4k_video() 
             epoch: app.account_epoch,
             gen_id: app.watch_gen,
             video_id: id.into(),
+            sub_seq: 0,
             res: Ok(Box::new(load_with(id, id, videos))),
         });
         app.drain_messages(ctx);
@@ -3872,6 +3912,7 @@ fn queue_transition_applies_quality_fallback_for_next_video() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "AAAAAAAAAAA".into(),
+        sub_seq: 0,
         res: Ok(Box::new(load_a)),
     });
     app.drain_messages(&ctx);
@@ -3900,6 +3941,7 @@ fn queue_transition_applies_quality_fallback_for_next_video() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "BBBBBBBBBBB".into(),
+        sub_seq: 0,
         res: Ok(Box::new(load_b)),
     });
     app.drain_messages(&ctx);
@@ -3957,6 +3999,7 @@ fn recovery_backoff_spaces_transient_io_outages_and_stops_at_max_recoveries() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Recovery Backoff"))),
     });
     app.drain_messages(&ctx);
@@ -4023,6 +4066,7 @@ fn near_end_seek_at_genuine_eof_completes_without_recovery() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Near End Completion"))),
     });
     app.drain_messages(&ctx);
@@ -4078,6 +4122,7 @@ fn near_end_recovery_reload_terminates_at_ended_not_recovery_loop() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Near End Reload"))),
     });
     app.drain_messages(&ctx);
@@ -4163,6 +4208,7 @@ fn cdn_probe_transport_refusal_keeps_outage_retry_spacing() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "aqz-KE-bpKQ".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("aqz-KE-bpKQ", "Fast Refusal Outage"))),
     });
     app.drain_messages(&ctx);
@@ -4233,6 +4279,7 @@ fn expired_url_403_recovery_keeps_fast_refresh_cadence() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "aqz-KE-bpKQ".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("aqz-KE-bpKQ", "Expired URL"))),
     });
     app.drain_messages(&ctx);
@@ -4290,6 +4337,7 @@ fn taskbar_shows_indeterminate_while_buffering_and_restores_progress_on_resume()
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "aqz-KE-bpKQ".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch(
             "aqz-KE-bpKQ",
             "Taskbar Buffering Test",
@@ -4369,6 +4417,7 @@ fn taskbar_clears_indicator_at_genuine_ended_eof() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "jNQXAC9IVRw".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("jNQXAC9IVRw", "Taskbar Ended Test"))),
     });
     app.drain_messages(&ctx);
@@ -4445,6 +4494,7 @@ fn lock_unlock_cycles_keep_phase_smtc_and_pause_intent_in_sync() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "aqz-KE-bpKQ".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("aqz-KE-bpKQ", "Lock Unlock Sync Test"))),
     });
     app.drain_messages(&ctx);
@@ -4578,6 +4628,7 @@ fn modern_standby_suspend_pauses_with_user_intent_and_wake_stays_paused_until_pl
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "aqz-KE-bpKQ".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch(
             "aqz-KE-bpKQ",
             "Modern Standby Pause Test",
@@ -4710,6 +4761,7 @@ fn recovery_reload_preserves_presentation_gate_and_intent_until_target_lands() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Frame Hold Test"))),
     });
     app.drain_messages(&ctx);
@@ -4865,6 +4917,7 @@ fn quality_switch_restore_skips_redundant_confirm_seek_and_keeps_recovery_target
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(load)),
     });
     app.drain_messages(&ctx);
@@ -4976,6 +5029,7 @@ fn quality_switch_retains_presentation_until_the_new_quality_lands() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Switch Hold Test"))),
     });
     app.drain_messages(&ctx);
@@ -5095,6 +5149,7 @@ fn abr_starvation_window_survives_recovery_and_downgrades_after_reload_completes
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(load)),
     });
     app.drain_messages(&ctx);
@@ -5209,6 +5264,7 @@ fn auto_downgrade_reload_window_reports_no_false_audio_loss() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(load)),
     });
     app.drain_messages(&ctx);
@@ -5339,6 +5395,7 @@ fn audio_only_toggle_preserves_timeline_position_and_records_load_start() {
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_av_watch("5C_HPTJg5ek", "Audio Toggle Test"))),
     });
     app.drain_messages(&ctx);
@@ -5387,6 +5444,7 @@ fn recovered_streams_apply_while_browsing_and_audio_only_toggle_reverts_on_failu
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_av_watch("5C_HPTJg5ek", "Mini Audio Test"))),
     });
     app.drain_messages(&ctx);
@@ -5450,6 +5508,7 @@ fn stats_phase_reconciles_from_paused_when_mpv_reports_unpaused_without_signals(
         epoch: app.account_epoch,
         gen_id: app.watch_gen,
         video_id: "5C_HPTJg5ek".into(),
+        sub_seq: 0,
         res: Ok(Box::new(mock_watch("5C_HPTJg5ek", "Paused Resume Race"))),
     });
     app.drain_messages(&ctx);
@@ -5821,6 +5880,7 @@ fn fp45d7b_account_subs_continuation_guards_in_flight_dedups_and_stops_on_error(
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: false,
+        sub_seq: 0,
         result: Ok(initial),
     });
     app.drain_messages(&ctx);
@@ -5857,6 +5917,7 @@ fn fp45d7b_account_subs_continuation_guards_in_flight_dedups_and_stops_on_error(
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: true,
+        sub_seq: 0,
         result: Ok(next_page),
     });
     app.drain_messages(&ctx);
@@ -5881,6 +5942,7 @@ fn fp45d7b_account_subs_continuation_guards_in_flight_dedups_and_stops_on_error(
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: true,
+        sub_seq: 0,
         result: Err(AppError::Network("timeout".into())),
     });
     app.drain_messages(&ctx);
@@ -6532,6 +6594,7 @@ fn fp45d7c_collection_error_stops_retry_and_account_wl_stays_isolated() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: false,
+        sub_seq: 0,
         result: Ok(initial),
     });
     app.drain_messages(&ctx);
@@ -6567,6 +6630,7 @@ fn fp45d7c_collection_error_stops_retry_and_account_wl_stays_isolated() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: true,
+        sub_seq: 0,
         result: Ok(next_page),
     });
     app.drain_messages(&ctx);
@@ -6580,6 +6644,7 @@ fn fp45d7c_collection_error_stops_retry_and_account_wl_stays_isolated() {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
         append: true,
+        sub_seq: 0,
         result: Err(AppError::Network("timeout".into())),
     });
     app.drain_messages(&ctx);
@@ -6668,6 +6733,7 @@ mod win_fp4_live_tests {
             epoch: app.account_epoch,
             gen_id: app.watch_gen,
             video_id: VID.into(),
+            sub_seq: 0,
             res: Ok(Box::new(load)),
         });
         app.drain_messages(&ctx);
@@ -6939,6 +7005,7 @@ mod fp45d9_shorts_tests {
             epoch: app.account_epoch,
             gen_id: gen1,
             video_id: "vidSHORT001".into(),
+            sub_seq: 0,
             res: Ok(Box::new(mock_watch("vidSHORT001", "Stale Short 1"))),
         });
         app.drain_messages(&ctx);
@@ -7417,14 +7484,14 @@ mod fp46c_subscription_status_tests {
             &ctx,
         );
 
-        app.apply_discovery_page(channel_page(CID, Some(true)), false);
+        app.apply_discovery_page(channel_page(CID, Some(true)), false, 0);
         assert_eq!(app.account_subs.shown(CID), Some(true));
 
-        app.apply_discovery_page(channel_page(CID, Some(false)), false);
+        app.apply_discovery_page(channel_page(CID, Some(false)), false, 0);
         assert_eq!(app.account_subs.shown(CID), Some(false));
 
         // Missing/unavailable metadata (None) never fabricates a state.
-        app.apply_discovery_page(channel_page(OTHER_CID, None), false);
+        app.apply_discovery_page(channel_page(OTHER_CID, None), false, 0);
         assert_eq!(app.account_subs.shown(OTHER_CID), None);
 
         // Local library subscriptions stay completely independent.
@@ -7444,6 +7511,7 @@ mod fp46c_subscription_status_tests {
             epoch: app.account_epoch,
             gen_id: app.watch_gen,
             video_id: "aqz-KE-bpKQ".into(),
+            sub_seq: 0,
             res: Ok(Box::new(watch_load(CID, Some(true)))),
         });
         tick(&mut app);
@@ -7454,6 +7522,7 @@ mod fp46c_subscription_status_tests {
             epoch: app.account_epoch,
             gen_id: app.watch_gen,
             video_id: "aqz-KE-bpKQ".into(),
+            sub_seq: 0,
             res: Ok(Box::new(watch_load("UCshort", Some(true)))),
         });
         tick(&mut app);
@@ -7548,6 +7617,7 @@ mod fp46c_subscription_status_tests {
             epoch: app.account_epoch + 1,
             channel_id: CID.to_owned(),
             subscribed: false,
+            sub_seq: 0,
         });
         tick(&mut app);
         assert_eq!(app.account_subs.shown(CID), Some(true));
@@ -7561,6 +7631,7 @@ mod fp46c_subscription_status_tests {
             epoch: 0,
             channel_id: CID.to_owned(),
             subscribed: true,
+            sub_seq: 0,
         });
         tick(&mut app);
         assert_eq!(app.account_subs.shown(CID), None);
@@ -7604,6 +7675,7 @@ mod fp46c_subscription_status_tests {
             epoch: app.account_epoch,
             gen_id: app.watch_gen,
             video_id: "aqz-KE-bpKQ".into(),
+            sub_seq: 0,
             res: Ok(Box::new(watch_load(CID, Some(false)))),
         });
         tick(&mut app);
@@ -7633,7 +7705,508 @@ mod fp46c_subscription_status_tests {
         );
 
         // A channel page answered signed-out (None) never creates an entry.
-        app.apply_discovery_page(channel_page(CID, None), false);
+        app.apply_discovery_page(channel_page(CID, None), false, 0);
         assert_eq!(app.account_subs.shown(CID), None);
+    }
+
+    /// FP4.6C fix: navigating between videos (Watch/Shorts) must NOT wipe the
+    /// shared account-subscription map — the state is account-scoped and survives
+    /// until logout / account switch (regression for the per-navigation clear).
+    #[test]
+    fn fp46c_video_navigation_keeps_confirmed_states() {
+        let ctx = egui::Context::default();
+        let mut app = signed_in_headless();
+        app.account_subs.confirm(CID, true);
+        app.account_subs.confirm(OTHER_CID, false);
+
+        // Navigate to a watch page and then to another video.
+        app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+        app.navigate(Route::Watch("dQw4w9WgXcQ".into()), &ctx);
+        // A shorts route must not wipe it either.
+        app.navigate(Route::Shorts("dQw4w9WgXcQ".into()), &ctx);
+
+        assert_eq!(
+            app.account_subs.shown(CID),
+            Some(true),
+            "video navigation must keep the verified account state"
+        );
+        assert_eq!(app.account_subs.shown(OTHER_CID), Some(false));
+    }
+
+    /// FP4.6C fix: opening an already subscribed channel shows Subscribed without
+    /// any mutation — the initial passive browse answer confirms the state, and the
+    /// unknown-status watch fallback never fires when the watch answer already
+    /// carried it.
+    #[test]
+    fn fp46c_initial_channel_page_answer_confirmed_without_mutation() {
+        let ctx = egui::Context::default();
+        let mut app = signed_in_headless();
+        app.navigate(
+            Route::Remote(RemoteTarget::Channel(CID.to_owned()), None),
+            &ctx,
+        );
+        app.apply_discovery_page(channel_page(CID, Some(true)), false, 0);
+        assert_eq!(app.account_subs.shown(CID), Some(true));
+    }
+
+    /// FP4.6C fix: an older initial fetch must not overwrite a newer confirmed
+    /// subscription mutation — the backend's confirmed-mutation counter is bumped
+    /// by the real mutation path, and late answers carrying the pre-mutation
+    /// snapshot are dropped.
+    #[test]
+    fn fp46c_older_fetch_never_overwrites_newer_confirmed_mutation() {
+        let ctx = egui::Context::default();
+        let mut app = MockSubActionOrigin::app_with_signed_in_session(true);
+        let seq_before = app.backend.account_sub_seq();
+
+        // A status fetch that started before the mutation (snapshot = seq_before).
+        // The user then subscribes through the real action path, which succeeds.
+        app.apply_actions(
+            vec![UiAction::AccountPerform(
+                crate::api::AccountActionKind::SubscribeChannel(CID.to_owned()),
+            )],
+            &ctx,
+        );
+        assert!(
+            wait_until(|| {
+                tick(&mut app);
+                app.account_subs.shown(CID) == Some(true) && !app.account_subs.has_pending(CID)
+            }),
+            "confirmed subscribe must settle"
+        );
+        let seq_after = app.backend.account_sub_seq();
+        assert!(
+            seq_after > seq_before,
+            "a confirmed mutation bumps the counter"
+        );
+
+        // A late AccountSub answer carrying the pre-mutation snapshot describes
+        // the upstream state BEFORE the mutation and must be dropped.
+        app.backend.send_test(BgMessage::AccountSub {
+            epoch: app.account_epoch,
+            channel_id: CID.to_owned(),
+            subscribed: false,
+            sub_seq: seq_before,
+        });
+        tick(&mut app);
+        assert_eq!(
+            app.account_subs.shown(CID),
+            Some(true),
+            "an older initial fetch must not overwrite the newer confirmed mutation"
+        );
+
+        // A late watch answer with the same stale snapshot is dropped as well.
+        app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: "aqz-KE-bpKQ".into(),
+            sub_seq: seq_before,
+            res: Ok(Box::new(watch_load(CID, Some(false)))),
+        });
+        tick(&mut app);
+        assert_eq!(app.account_subs.shown(CID), Some(true));
+
+        // A fresh answer (post-mutation snapshot) reconciles normally.
+        app.backend.send_test(BgMessage::AccountSub {
+            epoch: app.account_epoch,
+            channel_id: CID.to_owned(),
+            subscribed: false,
+            sub_seq: app.backend.account_sub_seq(),
+        });
+        tick(&mut app);
+        assert_eq!(
+            app.account_subs.shown(CID),
+            Some(false),
+            "a fresh verified answer reconciles external changes"
+        );
+    }
+
+    /// FP4.6C fix: when a watch response carries no verifiable state (Unknown),
+    /// the watch handler asks once through the dedicated credentialed channel
+    /// browse — a loopback origin serving the verified subscribed header must
+    /// settle the state without any mutation.
+    #[test]
+    fn fp46c_watch_without_state_asks_dedicated_refresh() {
+        struct MockChannelOrigin;
+        impl MockChannelOrigin {
+            fn spawn() -> std::net::SocketAddr {
+                // Live-verified modern channel header shape: `actions` is a single
+                // object carrying the signed-in subscribeButtonViewModel.
+                let body = serde_json::json!({
+                    "responseContext": {"serviceTrackingParams": [
+                        {"params": [{"key": "logged_in", "value": "1"}]}
+                    ]},
+                    "header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+                        "actions": {"flexibleActionsViewModel": {"actionsRows": [
+                            {"actions": [{"subscribeButtonViewModel": {
+                                "channelId": "UCSMOQeBJ2RAnuFungnQOxLg",
+                                "subscribeButtonContent": {
+                                    "subscribeState": {"subscribed": true}
+                                }
+                            }}]}
+                        ]}}
+                    }}}}
+                })
+                .to_string();
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = listener.local_addr().unwrap();
+                std::thread::spawn(move || {
+                    for stream in listener.incoming() {
+                        let Ok(mut stream) = stream else { break };
+                        let body = body.clone();
+                        std::thread::spawn(move || {
+                            use std::io::{Read, Write};
+                            loop {
+                                let mut buf = [0u8; 16384];
+                                let Ok(n) = stream.read(&mut buf) else { return };
+                                if n == 0 {
+                                    return;
+                                }
+                                let _ = write!(
+                                    stream,
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                            }
+                        });
+                    }
+                });
+                addr
+            }
+
+            fn app() -> YtApp {
+                let addr = Self::spawn();
+                let api = std::sync::Arc::new(crate::api::InnerTubeSession::with_base_url(
+                    format!("http://{addr}"),
+                    Some(Session::new("SAPISID=s1; SIDCC=orig".into(), None)),
+                ));
+                let mut app = YtApp::new_headless();
+                app.backend = crate::backend::Backend::with_api(std::sync::Arc::clone(&api));
+                app.account_epoch = app.backend.api.epoch();
+                app
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = MockChannelOrigin::app();
+        app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+
+        // The watch response itself carries no verifiable account state.
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: "aqz-KE-bpKQ".into(),
+            sub_seq: app.backend.account_sub_seq(),
+            res: Ok(Box::new(watch_load(CID, None))),
+        });
+
+        // The dedicated credentialed channel browse settles the verified state.
+        assert!(
+            wait_until(|| {
+                tick(&mut app);
+                app.account_subs.shown(CID) == Some(true)
+            }),
+            "the watch fallback must establish the verified state without a mutation"
+        );
+    }
+}
+
+/// ---- FP4.5D.11A.1: mixed-content feed app-layer regressions ----
+/// Deterministic fixtures only; no test claims live Windows verification.
+mod fp45d11a1_mixed_feed_tests {
+    use super::*;
+    use crate::api::{BrowsePage, FeedEntry, FeedShelf, RemoteTarget, ShortsShelf};
+
+    fn video_entry(id: &str) -> FeedEntry {
+        FeedEntry::Video(crate::api::VideoCard {
+            id: id.to_owned(),
+            title: format!("Video {id}"),
+            ..Default::default()
+        })
+    }
+
+    fn shorts_shelf_entry(title: &str, ids: &[&str]) -> FeedEntry {
+        FeedEntry::ShortsShelf(ShortsShelf {
+            title: title.to_owned(),
+            videos: ids
+                .iter()
+                .map(|id| crate::api::VideoCard {
+                    id: (*id).to_owned(),
+                    title: format!("Short {id}"),
+                    is_short: true,
+                    ..Default::default()
+                })
+                .collect(),
+        })
+    }
+
+    /// One egui frame so queued `BgMessage`s are applied the same way the live
+    /// runner applies them (same shape as the FP4.6C module's helper).
+    fn tick(app: &mut YtApp) {
+        let ctx = egui::Context::default();
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240.0, 1200.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| app.draw_app(ui, None));
+        out.textures_delta.clear();
+    }
+
+    /// Channel-route pages accumulate their typed ordered entries with the same
+    /// dedup + bounds the Search route has used since FP4.5D.6B.1, and the legacy
+    /// video projection keeps feeding the unchanged UI.
+    #[test]
+    fn channel_pages_accumulate_ordered_entries_with_dedup() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(
+            Route::Remote(
+                RemoteTarget::Channel("UC0123456789012345678901".into()),
+                None,
+            ),
+            &ctx,
+        );
+
+        let mut first = BrowsePage {
+            channel_id: Some("UC0123456789012345678901".into()),
+            ..Default::default()
+        };
+        first.entries = vec![
+            video_entry("aaaaaaaaaaa"),
+            shorts_shelf_entry("Shorts", &["bbbbbbbbbb1", "bbbbbbbbbb2"]),
+        ];
+        first.videos = first
+            .entries
+            .iter()
+            .filter_map(FeedEntry::video_card)
+            .cloned()
+            .collect();
+        app.apply_discovery_page(first, false, 0);
+        assert_eq!(app.discovery.page.entries.len(), 2);
+        assert!(matches!(
+            &app.discovery.page.entries[1],
+            FeedEntry::ShortsShelf(s) if s.videos.len() == 2
+        ));
+
+        // Continuation: a duplicate of the shelf anchor plus one new video.
+        let mut next = BrowsePage::default();
+        next.entries = vec![
+            shorts_shelf_entry("Shorts", &["bbbbbbbbbb1", "bbbbbbbbbb3"]),
+            video_entry("ccccccccccc"),
+        ];
+        next.videos = next
+            .entries
+            .iter()
+            .filter_map(FeedEntry::video_card)
+            .cloned()
+            .collect();
+        app.apply_discovery_page(next, true, 0);
+        let ids: Vec<String> = app
+            .discovery
+            .page
+            .entries
+            .iter()
+            .map(FeedEntry::dedup_key)
+            .collect();
+        assert_eq!(ids.len(), 3, "stable identities dedup across pages");
+        assert_eq!(ids[0], "v:aaaaaaaaaaa");
+        assert!(ids[1].starts_with("s:"));
+        assert_eq!(ids[2], "v:ccccccccccc");
+        // The unchanged Channel UI keeps reading the legacy video list.
+        assert!(!app.discovery.page.videos.is_empty());
+    }
+
+    /// The Search route keeps a flat row projection for the unchanged Search UI
+    /// (shelves expanded to their leaves in order); `page.entries` stays typed.
+    #[test]
+    fn search_route_keeps_flat_projection_for_unchanged_ui() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Search("mixed".into()), &ctx);
+
+        let page = BrowsePage {
+            entries: vec![
+                video_entry("aaaaaaaaaaa"),
+                shorts_shelf_entry("Shorts", &["bbbbbbbbbb1", "bbbbbbbbbb2"]),
+                video_entry("ccccccccccc"),
+            ],
+            ..BrowsePage::default()
+        };
+        app.apply_search_page(page, false);
+        assert_eq!(app.discovery.page.entries.len(), 3);
+        assert_eq!(
+            app.discovery.search_flat.len(),
+            4,
+            "the shelf expands to its two leaf rows"
+        );
+        assert!(matches!(
+            &app.discovery.search_flat[1],
+            FeedEntry::Short(c) if c.id == "bbbbbbbbbb1"
+        ));
+        assert!(matches!(
+            &app.discovery.search_flat[2],
+            FeedEntry::Short(c) if c.id == "bbbbbbbbbb2"
+        ));
+        // The video-card projection includes individual shorts, as before.
+        assert_eq!(
+            app.search_cards
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            ["aaaaaaaaaaa", "bbbbbbbbbb1", "bbbbbbbbbb2", "ccccccccccc"]
+        );
+    }
+
+    /// Watch related continuations append typed ordered entries (shelves included)
+    /// alongside the legacy related list, de-duplicated by stable identity and
+    /// never enqueuing the playing video.
+    #[test]
+    fn related_continuation_appends_ordered_entries() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+        let mut load = mock_watch("aqz-KE-bpKQ", "Initial");
+        load.details.related_entries = vec![video_entry("aaaaaaaaaaa")];
+        load.details.related = load
+            .details
+            .related_entries
+            .iter()
+            .filter_map(FeedEntry::video_card)
+            .cloned()
+            .collect();
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: "aqz-KE-bpKQ".into(),
+            sub_seq: 0,
+            res: Ok(Box::new(load)),
+        });
+        tick(&mut app);
+
+        let related_page_entries = vec![
+            video_entry("aaaaaaaaaaa"), // duplicate -> dropped
+            shorts_shelf_entry("Shorts", &["bbbbbbbbbb1"]),
+            video_entry("aqz-KE-bpKQ"), // the playing video -> dropped
+            video_entry("ccccccccccc"),
+        ];
+        let related_page = BrowsePage {
+            entries: related_page_entries,
+            ..BrowsePage::default()
+        };
+        app.backend.send_test(BgMessage::Related {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            token: "related-tok".into(),
+            result: Ok(related_page),
+        });
+        tick(&mut app);
+
+        let watch = app.watch.as_ref().expect("watch loaded");
+        assert_eq!(watch.details.related_entries.len(), 3);
+        assert!(
+            matches!(&watch.details.related_entries[0], FeedEntry::Video(c) if c.id == "aaaaaaaaaaa")
+        );
+        assert!(
+            matches!(&watch.details.related_entries[1], FeedEntry::ShortsShelf(s) if s.videos.len() == 1)
+        );
+        assert!(
+            matches!(&watch.details.related_entries[2], FeedEntry::Video(c) if c.id == "ccccccccccc")
+        );
+    }
+
+    /// A generic shelf keeps its title and leaf order for the frontend handoff.
+    #[test]
+    fn generic_shelves_carry_titles_and_leaf_order() {
+        let page = BrowsePage {
+            entries: vec![FeedEntry::Shelf(FeedShelf {
+                title: "Holiday shelf".into(),
+                entries: vec![video_entry("aaaaaaaaaaa"), video_entry("bbbbbbbbbbb")],
+            })],
+            ..BrowsePage::default()
+        };
+        assert_eq!(page.entries.len(), 1);
+        let FeedEntry::Shelf(shelf) = &page.entries[0] else {
+            panic!("shelf entry");
+        };
+        assert_eq!(shelf.title, "Holiday shelf");
+        assert_eq!(shelf.entries.len(), 2);
+    }
+
+    #[test]
+    fn failed_account_sub_mutation_opens_channel_in_browser() {
+        let mut app = YtApp::new_headless();
+        let ctx = egui::Context::default();
+        let cid = "UC1234567890123456789012";
+        app.account_subs.confirm(cid, false);
+        app.account_subs.mark_pending(cid, true);
+        app.backend.send_test(BgMessage::AccountActionDone {
+            epoch: app.account_epoch,
+            video_id: None,
+            action: crate::api::AccountActionKind::SubscribeChannel(cid.to_owned()),
+            res: Err(crate::error::AppError::Network("failed".into())),
+        });
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_ui| {
+            app.drain_messages(&ctx);
+        });
+        out.textures_delta.clear();
+        assert_eq!(app.account_subs.shown(cid), Some(false));
+        assert!(
+            app.status_note
+                .as_deref()
+                .is_some_and(|n| n.contains("opened channel in browser")),
+            "expected browser fallback note, got {:?}",
+            app.status_note
+        );
+        let expected_url = format!("https://www.youtube.com/channel/{cid}");
+        assert!(
+            out.platform_output.commands.iter().any(|cmd| matches!(
+                cmd,
+                egui::OutputCommand::OpenUrl(open) if open.url == expected_url
+            )),
+            "expected OpenUrl({expected_url}), got {:?}",
+            out.platform_output.commands
+        );
+    }
+
+    #[test]
+    fn deferred_channel_about_updates_matching_channel_only() {
+        let mut app = YtApp::new_headless();
+        let ctx = egui::Context::default();
+        let cid = "UC1234567890123456789012";
+        app.discovery.page.channel_id = Some(cid.to_owned());
+        app.discovery.page.about = None;
+
+        // Mismatched channel id is ignored.
+        app.backend.send_test(BgMessage::ChannelAbout {
+            epoch: app.account_epoch,
+            channel_id: "UC9999999999999999999999".to_owned(),
+            about: crate::api::ChannelAbout {
+                video_count: "1 video".to_owned(),
+                ..Default::default()
+            },
+        });
+        app.drain_messages(&ctx);
+        assert!(app.discovery.page.about.is_none());
+
+        // Matching channel id & epoch populates About.
+        app.backend.send_test(BgMessage::ChannelAbout {
+            epoch: app.account_epoch,
+            channel_id: cid.to_owned(),
+            about: crate::api::ChannelAbout {
+                video_count: "42 videos".to_owned(),
+                ..Default::default()
+            },
+        });
+        app.drain_messages(&ctx);
+        assert_eq!(
+            app.discovery
+                .page
+                .about
+                .as_ref()
+                .map(|a| a.video_count.as_str()),
+            Some("42 videos")
+        );
     }
 }

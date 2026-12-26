@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use eframe::egui;
 use rusqlite::Connection;
 
-use crate::api::{SearchEntry, VideoCard, WatchDetails};
+use crate::api::{FeedEntry, VideoCard, WatchDetails};
 use crate::error::AppError;
 
 use super::backup::{self, BackupSummary};
@@ -256,7 +256,7 @@ pub enum StorageCmd {
     },
     StoreSearchCache {
         cache_key: String,
-        entries: Vec<SearchEntry>,
+        entries: Vec<FeedEntry>,
     },
     LookupSearchCache {
         cache_key: String,

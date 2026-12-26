@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -8,9 +8,9 @@ use tokio::sync::Semaphore;
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::api::{
-    AccountActionKind, BrowsePage, CaptionCue, Comment, DeArrowInfo, InnerTubeSession,
-    LiveChatMessage, PlayerStreams, PlaylistAction, RemoteTarget, RydVotes, SearchEntry,
-    SearchFilter, SkipSegment, VideoCard, WatchDetails, WatchLoad,
+    AccountActionKind, BrowsePage, CaptionCue, Comment, DeArrowInfo, FeedEntry, InnerTubeSession,
+    LiveChatMessage, PlayerStreams, PlaylistAction, RemoteTarget, RydVotes, SearchFilter,
+    SkipSegment, VideoCard, WatchDetails, WatchLoad,
 };
 use crate::auth::{self, Session};
 use crate::error::AppError;
@@ -98,7 +98,7 @@ pub enum BgMessage {
         epoch: u64,
         gen_id: u64,
         query: String,
-        entries: Vec<SearchEntry>,
+        entries: Vec<FeedEntry>,
         is_stale: bool,
     },
     Suggestions {
@@ -117,12 +117,16 @@ pub enum BgMessage {
         epoch: u64,
         gen_id: u64,
         append: bool,
+        /// FP4.6C fix: confirmed-subscription-mutation count at request time; a
+        /// channel-page answer may only confirm while no newer mutation settled.
+        sub_seq: u64,
         result: Result<BrowsePage, AppError>,
     },
     Watch {
         epoch: u64,
         gen_id: u64,
         video_id: String,
+        sub_seq: u64,
         res: Result<Box<WatchLoad>, AppError>,
     },
     WatchCachedMeta {
@@ -199,12 +203,20 @@ pub enum BgMessage {
     },
     /// FP4.6C: verified authenticated subscription state for a channel, from a
     /// dedicated channel `browse` refresh (channel revisit / sign-in while a channel
-    /// page is open). Only sent when YouTube answered the credentialed request
-    /// logged-in and stated the state.
+    /// page is open, or a watch page whose own response carried no state). Only sent
+    /// when YouTube answered the credentialed request logged-in and stated the state;
+    /// `sub_seq` is the confirmed-mutation count at request time so an older initial
+    /// fetch can never overwrite a newer confirmed mutation.
     AccountSub {
         epoch: u64,
         channel_id: String,
         subscribed: bool,
+        sub_seq: u64,
+    },
+    ChannelAbout {
+        epoch: u64,
+        channel_id: String,
+        about: crate::api::ChannelAbout,
     },
     LoginResult(Result<Session, AppError>),
     AccountName {
@@ -234,6 +246,7 @@ struct TaskSlots {
     subs: Option<AbortHandle>,
     watch_stats: Option<AbortHandle>,
     account_sub: Option<AbortHandle>,
+    channel_about: Option<AbortHandle>,
 }
 
 fn replace_slot(slot: &mut Option<AbortHandle>, handle: JoinHandle<()>) {
@@ -258,6 +271,11 @@ pub struct Backend {
     private_mode: Arc<AtomicBool>,
     meta_cache_enabled: Arc<AtomicBool>,
     offline_fallback: Arc<AtomicBool>,
+    /// FP4.6C fix: monotonically increasing count of confirmed Google-account
+    /// subscription mutations. Status fetches snapshot it at request time; answers
+    /// whose snapshot no longer matches are older than a newer confirmed mutation
+    /// and must never overwrite it.
+    sub_seq: Arc<AtomicU64>,
 }
 
 impl Backend {
@@ -281,6 +299,7 @@ impl Backend {
             private_mode: Arc::new(AtomicBool::new(false)),
             meta_cache_enabled: Arc::new(AtomicBool::new(true)),
             offline_fallback: Arc::new(AtomicBool::new(true)),
+            sub_seq: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -316,6 +335,7 @@ impl Backend {
             private_mode: Arc::new(AtomicBool::new(false)),
             meta_cache_enabled: Arc::new(AtomicBool::new(true)),
             offline_fallback: Arc::new(AtomicBool::new(true)),
+            sub_seq: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -338,6 +358,12 @@ impl Backend {
 
     pub fn runtime_handle(&self) -> tokio::runtime::Handle {
         self.rt.handle().clone()
+    }
+
+    /// FP4.6C fix: the current confirmed-subscription-mutation count. Status
+    /// answers carrying an older snapshot describe a pre-mutation upstream state.
+    pub fn account_sub_seq(&self) -> u64 {
+        self.sub_seq.load(Ordering::Acquire)
     }
 
     pub fn try_recv(&self) -> Option<BgMessage> {
@@ -428,6 +454,7 @@ impl Backend {
         abort_slot(&mut slots.subs);
         abort_slot(&mut slots.watch_stats);
         abort_slot(&mut slots.account_sub);
+        abort_slot(&mut slots.channel_about);
     }
 
     pub fn refresh_account_name(&self, ctx: &egui::Context) {
@@ -689,6 +716,7 @@ impl Backend {
     {
         let api = Arc::clone(&self.api);
         let epoch = api.epoch();
+        let sub_seq = self.account_sub_seq();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let handle = self.rt.spawn(async move {
@@ -698,6 +726,7 @@ impl Backend {
                     epoch,
                     gen_id,
                     append,
+                    sub_seq,
                     result,
                 });
                 ctx.request_repaint();
@@ -709,6 +738,7 @@ impl Backend {
 
     pub fn fetch_watch(&self, gen_id: u64, video_id: String, ctx: &egui::Context) {
         let epoch = self.api.epoch();
+        let sub_seq = self.account_sub_seq();
         let cache_tx = self.cache_sender();
         let private = Arc::clone(&self.private_mode);
         let cache_enabled = Arc::clone(&self.meta_cache_enabled);
@@ -766,6 +796,7 @@ impl Backend {
                     epoch,
                     gen_id,
                     video_id,
+                    sub_seq,
                     res,
                 });
                 ctx_w.request_repaint();
@@ -898,12 +929,25 @@ impl Backend {
     ) {
         let api = Arc::clone(&self.api);
         let epoch = api.epoch();
+        let sub_seq = Arc::clone(&self.sub_seq);
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let handle = self.rt.spawn(async move {
             let res = api
                 .perform_account_action(video_id.as_deref(), &action)
                 .await;
+            // FP4.6C fix: a confirmed subscribe/unsubscribe is newer than every
+            // still-in-flight status fetch — bump the counter BEFORE delivering the
+            // result so their pre-mutation answers are dropped on arrival.
+            if res.is_ok()
+                && matches!(
+                    action,
+                    AccountActionKind::SubscribeChannel(_)
+                        | AccountActionKind::UnsubscribeChannel(_)
+                )
+            {
+                sub_seq.fetch_add(1, Ordering::Release);
+            }
             if api.epoch() == epoch {
                 let _ = tx.send(BgMessage::AccountActionDone {
                     epoch,
@@ -919,8 +963,9 @@ impl Backend {
     }
 
     /// FP4.6C: refreshes the verified Google-account subscription state for one
-    /// channel (used when a Channel page is revisited from the route snapshot or a
-    /// sign-in lands the user on an already-loaded channel page). One bounded task,
+    /// channel (used when a Channel page is revisited from the route snapshot, a
+    /// sign-in lands the user on an already-loaded channel page, or a watch page
+    /// whose own response carried no verifiable state). One bounded task,
     /// deduplicated through the `account_sub` slot: a newer request replaces a
     /// still-pending older one, and `abort_all` (sign-out / login) cancels it.
     /// Failures are logged and swallowed — the app keeps the previously confirmed
@@ -928,6 +973,7 @@ impl Backend {
     pub fn fetch_account_subscription(&self, channel_id: String, ctx: &egui::Context) {
         let api = Arc::clone(&self.api);
         let epoch = api.epoch();
+        let sub_seq = self.account_sub_seq();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let handle = self.rt.spawn(async move {
@@ -938,6 +984,7 @@ impl Backend {
                             epoch,
                             channel_id,
                             subscribed,
+                            sub_seq,
                         });
                         ctx.request_repaint();
                     }
@@ -952,6 +999,28 @@ impl Backend {
         });
         let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         replace_slot(&mut slots.account_sub, handle);
+    }
+
+    /// Fetch deferred channel About details off the channel-load critical path.
+    pub fn fetch_channel_about(&self, channel_id: String, token: String, ctx: &egui::Context) {
+        let api = Arc::clone(&self.api);
+        let epoch = api.epoch();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let handle = self.rt.spawn(async move {
+            if let Ok(Some(about)) = api.fetch_channel_about(&token).await
+                && api.epoch() == epoch
+            {
+                let _ = tx.send(BgMessage::ChannelAbout {
+                    epoch,
+                    channel_id,
+                    about,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.channel_about, handle);
     }
 
     /// FP4.6B: reports that genuine playback of `video_id` started to the signed-in

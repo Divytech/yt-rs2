@@ -7,13 +7,16 @@
 //!   (live-verified anonymously: the renderer exists with `subscribed: false` and a
 //!   `logged_in: "0"` response context).
 //! - Channel (`browse`) responses carry the state in the modern header actions slot
-//!   `header.pageHeaderRenderer.content.pageHeaderViewModel.actions[].flexibleActionsViewModel
-//!   .actionsRows[].actions[].subscribeButtonViewModel.subscribeButtonContent.subscribeState
-//!   .subscribed` (live-verified anonymous variant occupies the same slot with a plain
-//!   `buttonViewModel` sign-in prompt; the signed-in `subscribeButtonViewModel` shape
-//!   follows the maintained YouTube.js `SubscribeButtonView` parser), and the legacy
+//!   `header.pageHeaderRenderer.content.pageHeaderViewModel.actions
+//!   .flexibleActionsViewModel.actionsRows[].actions[].subscribeButtonViewModel
+//!   .subscribeButtonContent.subscribeState.subscribed` — `actions` is a single
+//!   OBJECT, live-verified (2026-12-26, anonymous WEB `browse`): the anonymous variant
+//!   occupies the same slot with a plain `buttonViewModel` sign-in prompt, and the
+//!   signed-in `subscribeButtonViewModel` shape follows the maintained YouTube.js
+//!   `SubscribeButtonView` parser (its `channelId` sits at the view-model top level).
+//!   An array form of `actions` is tolerated defensively. The legacy
 //!   `header.c4TabbedHeaderRenderer.subscribeButton.subscribeButtonRenderer.subscribed`
-//!   (the same renderer family the watch page still ships).
+//!   path is kept as a fallback (the same renderer family the watch page still ships).
 //! - InnerTube responses self-declare whether they were answered logged-in via
 //!   `responseContext.serviceTrackingParams[].params[]` entries
 //!   `{ key: "logged_in", value: "0" | "1" }` (live-verified).
@@ -53,37 +56,43 @@ pub(crate) fn channel_subscription(response: &Value, channel_id: &str) -> Option
     if legacy.is_object() {
         return renderer_subscription(legacy, channel_id);
     }
-    // Modern layout: `pageHeaderViewModel.actions[].flexibleActionsViewModel
-    // .actionsRows[].actions[].subscribeButtonViewModel`.
-    let actions =
-        response["header"]["pageHeaderRenderer"]["content"]["pageHeaderViewModel"]["actions"]
-            .as_array()
-            .into_iter()
-            .flatten();
-    for action in actions {
-        let rows = action["flexibleActionsViewModel"]["actionsRows"]
-            .as_array()
-            .into_iter()
-            .flatten();
-        for row in rows {
-            let Some(items) = row["actions"].as_array() else {
+    // Modern layout: `pageHeaderViewModel.actions.flexibleActionsViewModel
+    // .actionsRows[].actions[].subscribeButtonViewModel`. `actions` is a single
+    // object in live responses (verified 2026-12-26); an array form is tolerated
+    // defensively so a future layout flip cannot silently break the walk.
+    let actions_slot =
+        &response["header"]["pageHeaderRenderer"]["content"]["pageHeaderViewModel"]["actions"];
+    let mut rows: Vec<&Value> = Vec::new();
+    if let Some(actions) = actions_slot.as_array() {
+        for action in actions {
+            if let Some(action_rows) = action["flexibleActionsViewModel"]["actionsRows"].as_array()
+            {
+                rows.extend(action_rows.iter());
+            }
+        }
+    } else if let Some(action_rows) =
+        actions_slot["flexibleActionsViewModel"]["actionsRows"].as_array()
+    {
+        rows.extend(action_rows.iter());
+    }
+    for row in rows {
+        let Some(items) = row["actions"].as_array() else {
+            continue;
+        };
+        for item in items {
+            let view_model = &item["subscribeButtonViewModel"];
+            if !view_model.is_object() {
                 continue;
-            };
-            for item in items {
-                let view_model = &item["subscribeButtonViewModel"];
-                if !view_model.is_object() {
-                    continue;
-                }
-                // channelId must match when present; a mismatched renderer is rejected.
-                let stated = view_model["channelId"].as_str().unwrap_or(channel_id);
-                if !is_channel_id(stated) || stated != channel_id {
-                    continue;
-                }
-                if let Some(subscribed) =
-                    view_model["subscribeButtonContent"]["subscribeState"]["subscribed"].as_bool()
-                {
-                    return Some(subscribed);
-                }
+            }
+            // channelId must match when present; a mismatched renderer is rejected.
+            let stated = view_model["channelId"].as_str().unwrap_or(channel_id);
+            if !is_channel_id(stated) || stated != channel_id {
+                continue;
+            }
+            if let Some(subscribed) =
+                view_model["subscribeButtonContent"]["subscribeState"]["subscribed"].as_bool()
+            {
+                return Some(subscribed);
             }
         }
     }
@@ -92,7 +101,10 @@ pub(crate) fn channel_subscription(response: &Value, channel_id: &str) -> Option
 
 /// Extract the authenticated subscription state from a watch (`next`) response.
 /// Returns `(channelId, subscribed)` only when the response was answered logged-in and
-/// carries a well-formed subscribe button renderer for the video's channel.
+/// carries a well-formed subscribe button for the video's channel — either the current
+/// `subscribeButtonRenderer` (live-verified shape) or the `subscribeButtonViewModel`
+/// view-model family the channel header already migrated to (same `channelId` +
+/// `subscribeButtonContent.subscribeState.subscribed` semantics).
 pub(crate) fn watch_subscription(response: &Value) -> Option<(String, bool)> {
     if !response_logged_in(response) {
         return None;
@@ -101,17 +113,30 @@ pub(crate) fn watch_subscription(response: &Value) -> Option<(String, bool)> {
         response["contents"]["twoColumnWatchNextResults"]["results"]["results"]["contents"]
             .as_array()?;
     for item in contents {
-        let renderer =
-            &item["videoSecondaryInfoRenderer"]["subscribeButton"]["subscribeButtonRenderer"];
-        if !renderer.is_object() {
+        let secondary = &item["videoSecondaryInfoRenderer"];
+        if !secondary.is_object() {
             continue;
         }
-        let channel_id = renderer["channelId"].as_str()?;
-        if !is_channel_id(channel_id) {
-            return None;
+        let button = &secondary["subscribeButton"];
+        let renderer = &button["subscribeButtonRenderer"];
+        if renderer.is_object() {
+            let channel_id = renderer["channelId"].as_str()?;
+            if !is_channel_id(channel_id) {
+                return None;
+            }
+            let subscribed = renderer["subscribed"].as_bool()?;
+            return Some((channel_id.to_owned(), subscribed));
         }
-        let subscribed = renderer["subscribed"].as_bool()?;
-        return Some((channel_id.to_owned(), subscribed));
+        let view_model = &button["subscribeButtonViewModel"];
+        if view_model.is_object() {
+            let channel_id = view_model["channelId"].as_str()?;
+            if !is_channel_id(channel_id) {
+                return None;
+            }
+            let subscribed =
+                view_model["subscribeButtonContent"]["subscribeState"]["subscribed"].as_bool()?;
+            return Some((channel_id.to_owned(), subscribed));
+        }
     }
     None
 }
@@ -159,15 +184,16 @@ mod tests {
     }
 
     /// Modern signed-in channel header (subscribeButtonViewModel shape per the
-    /// YouTube.js `SubscribeButtonView` parser; the actions slot was live-verified
-    /// to hold the anonymous `buttonViewModel` variant).
+    /// YouTube.js `SubscribeButtonView` parser). `actions` is a single OBJECT —
+    /// live-verified shape (2026-12-26): the anonymous variant occupies the same
+    /// slot with a plain `buttonViewModel` sign-in prompt.
     fn modern_header(subscribed: bool) -> Value {
         json!({
             "header": {"pageHeaderRenderer": {"pageTitle": "Blender", "content": {
                 "pageHeaderViewModel": {
                     "title": {"dynamicTextViewModel": {"text": {"content": "Blender"}}},
-                    "actions": [
-                        {"flexibleActionsViewModel": {"actionsRows": [
+                    "actions": {
+                        "flexibleActionsViewModel": {"actionsRows": [
                             {"actions": [
                                 {"subscribeButtonViewModel": {
                                     "channelId": CID,
@@ -183,8 +209,8 @@ mod tests {
                                     }
                                 }}
                             ]}
-                        ]}}
-                    ]
+                        ]}
+                    }
                 }
             }}}
         })
@@ -266,6 +292,39 @@ mod tests {
         assert_eq!(channel_subscription(&response, "@handle"), None);
     }
 
+    /// The anonymous `buttonViewModel` sign-in prompt occupying the same actions
+    /// slot must never be mistaken for a subscription state (live-verified shape).
+    #[test]
+    fn channel_status_is_unknown_for_anonymous_button_view_model() {
+        let response = json!({
+            "responseContext": logged_in_ctx(true)["responseContext"],
+            "header": {"pageHeaderRenderer": {"content": {"pageHeaderViewModel": {
+                "actions": {"flexibleActionsViewModel": {"actionsRows": [
+                    {"actions": [{"buttonViewModel": {
+                        "title": "Subscribe",
+                        "onTap": {"innertubeCommand": {"signInEndpoint": {"nextPageUrl": "https://www.youtube.com/sign_in"}}}
+                    }}]}
+                ]}}
+            }}}}
+        });
+        assert_eq!(channel_subscription(&response, CID), None);
+    }
+
+    /// An array-shaped `actions` slot is tolerated defensively (both forms must
+    /// yield the verified state).
+    #[test]
+    fn channel_status_tolerates_array_actions_slot() {
+        let mut response = modern_header(true);
+        response["responseContext"] = logged_in_ctx(true)["responseContext"].clone();
+        // Reshape `actions` from the live object form into an array wrapper.
+        let object_form =
+            response["header"]["pageHeaderRenderer"]["content"]["pageHeaderViewModel"]["actions"]
+                .clone();
+        response["header"]["pageHeaderRenderer"]["content"]["pageHeaderViewModel"]["actions"] =
+            json!([object_form]);
+        assert_eq!(channel_subscription(&response, CID), Some(true));
+    }
+
     /// Watch (`next`) response carrying a `videoSecondaryInfoRenderer` with the
     /// given subscribe button renderer (or none).
     fn watch_response(subscribe_button: Option<Value>) -> Value {
@@ -317,6 +376,59 @@ mod tests {
     #[test]
     fn watch_status_rejects_invalid_channel_id() {
         let response = watch_response(Some(subscribe_button_renderer(true, "@Blender")));
+        assert_eq!(watch_subscription(&response), None);
+    }
+
+    /// The watch `subscribeButton` slot may follow the channel header's migration to
+    /// the `subscribeButtonViewModel` family (same verified fields: top-level
+    /// `channelId` + `subscribeButtonContent.subscribeState.subscribed`).
+    #[test]
+    fn parses_subscription_from_watch_view_model_button() {
+        let response = json!({
+            "responseContext": logged_in_ctx(true)["responseContext"],
+            "contents": {
+                "twoColumnWatchNextResults": {
+                    "results": {"results": {"contents": [
+                        {"videoPrimaryInfoRenderer": {"title": {"runs": [{"text": "Film"}]}}},
+                        {"videoSecondaryInfoRenderer": {
+                            "owner": {"videoOwnerRenderer": {"title": {"runs": [{"text": "Blender"}]}}},
+                            "subscribeButton": {"subscribeButtonViewModel": {
+                                "channelId": CID,
+                                "subscribeButtonContent": {
+                                    "buttonText": "Subscribed",
+                                    "subscribeState": {"subscribed": true}
+                                },
+                                "unsubscribeButtonContent": {
+                                    "buttonText": "Unsubscribe",
+                                    "subscribeState": {"subscribed": false}
+                                }
+                            }}
+                        }}
+                    ]}}
+                }
+            }
+        });
+        assert_eq!(watch_subscription(&response), Some((CID.to_owned(), true)));
+    }
+
+    /// A `buttonViewModel` sign-in prompt in the watch subscribe slot (the
+    /// signed-out shape) must never produce a state, even when answered logged-in
+    /// by mistake — no verifiable `subscribed` field exists.
+    #[test]
+    fn watch_status_is_unknown_for_button_view_model_without_state() {
+        let response = json!({
+            "responseContext": logged_in_ctx(true)["responseContext"],
+            "contents": {
+                "twoColumnWatchNextResults": {
+                    "results": {"results": {"contents": [
+                        {"videoSecondaryInfoRenderer": {
+                            "owner": {},
+                            "subscribeButton": {"buttonViewModel": {"title": "Subscribe"}}
+                        }}
+                    ]}}
+                }
+            }
+        });
         assert_eq!(watch_subscription(&response), None);
     }
 }

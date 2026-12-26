@@ -13,9 +13,13 @@ pub use browse_parse::{parse_cards, parse_watch, sanitize_chapters};
 #[cfg(test)]
 pub use discovery::ChannelTab; // FP4.5D.5: construct backend tabs in UI regression tests.
 pub use discovery::{
-    BrowsePage, ChipOption, DiscoveryLink, MAX_BROWSE_ITEMS, PlaylistAction, SearchEntry,
-    SearchFilter, SearchGroup,
+    BrowsePage, ChipOption, DiscoveryLink, FeedEntry, MAX_BROWSE_ITEMS, PlaylistAction,
+    SearchFilter, SearchGroup, flatten_feed_entries,
 };
+// FP4.5D.11A.1: named by regression tests (the production code only matches the
+// `FeedEntry::ShortsShelf`/`FeedEntry::Shelf` variants, which need no import).
+#[cfg(test)]
+pub use discovery::{FeedShelf, ShortsShelf};
 pub use enrich::{
     AccountActionKind, DeArrowInfo, RydVotes, SPONSOR_CATEGORIES, parse_sb_categories,
 };

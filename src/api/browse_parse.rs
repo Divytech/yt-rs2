@@ -811,6 +811,9 @@ pub fn parse_watch(resp: &Value) -> WatchDetails {
     let secondary =
         &resp["contents"]["twoColumnWatchNextResults"]["secondaryResults"]["secondaryResults"];
     let related = parse_cards(secondary, 25);
+    // FP4.5D.11A.1: the same related container as typed ordered mixed-content
+    // entries (Shorts shelves included); `related` stays the video-only projection.
+    let related_entries = super::discovery::collect_related_entries(secondary, 25);
 
     // FP4.6C: authenticated account subscription state, accepted only when the
     // watch response was answered logged-in and its subscribe button renderer speaks
@@ -841,6 +844,7 @@ pub fn parse_watch(resp: &Value) -> WatchDetails {
         premiere_text,
         playability_reason: String::new(),
         related,
+        related_entries,
         related_token: super::discovery::continuation_token(secondary),
         comments_token,
         comment_sorts,

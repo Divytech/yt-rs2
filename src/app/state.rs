@@ -896,7 +896,6 @@ impl YtApp {
                 self.live_chat_due = None;
                 self.expanded_comments.clear();
                 self.account_liked_state = None;
-                self.account_subs.clear();
                 self.status_note = None;
                 self.pending_autoplay = None;
                 self.first_frame_logged = false;
@@ -2226,7 +2225,11 @@ impl YtApp {
                                 );
                             }
                             Ok(page) => {
-                                self.apply_discovery_page(page, false);
+                                self.apply_discovery_page(
+                                    page,
+                                    false,
+                                    self.backend.account_sub_seq(),
+                                );
                                 self.lib.offline_notice = None;
                             }
                             Err(e) => self.record_error(e),
@@ -2266,7 +2269,11 @@ impl YtApp {
                         self.loading_list = false;
                         match cards {
                             Ok(page) => {
-                                self.apply_discovery_page(page, false);
+                                self.apply_discovery_page(
+                                    page,
+                                    false,
+                                    self.backend.account_sub_seq(),
+                                );
                                 self.lib.offline_notice = None;
                             }
                             Err(e) => self.record_error(e),
@@ -2291,12 +2298,13 @@ impl YtApp {
                         // video grid and legacy links list are projections so the unchanged
                         // Search UI renders exactly as the video-only cache did.
                         self.discovery.page.entries = entries;
+                        self.discovery.search_flat =
+                            super::discovery::flatten_search_entries(&self.discovery.page.entries);
                         self.search_cards = self
                             .discovery
-                            .page
-                            .entries
+                            .search_flat
                             .iter()
-                            .filter_map(crate::api::SearchEntry::video_card)
+                            .filter_map(crate::api::FeedEntry::video_card)
                             .cloned()
                             .collect();
                         self.discovery.page.links = self
@@ -2304,7 +2312,7 @@ impl YtApp {
                             .page
                             .entries
                             .iter()
-                            .filter_map(crate::api::SearchEntry::link)
+                            .filter_map(crate::api::FeedEntry::link)
                             .take(100)
                             .cloned()
                             .collect();
@@ -2363,6 +2371,7 @@ impl YtApp {
                     epoch,
                     gen_id,
                     append,
+                    sub_seq,
                     result,
                 } => {
                     if epoch == self.account_epoch
@@ -2374,7 +2383,21 @@ impl YtApp {
                     {
                         self.loading_list = false;
                         match result {
-                            Ok(page) => self.apply_discovery_page(page, append),
+                            Ok(page) => {
+                                self.apply_discovery_page(page, append, sub_seq);
+                                if !append
+                                    && matches!(
+                                        self.current_route(),
+                                        Route::Remote(RemoteTarget::Channel(_), _)
+                                    )
+                                    && self.discovery.page.about.is_none()
+                                    && let Some(tok) = self.discovery.page.about_token.take()
+                                    && let Some(cid) = self.discovery.page.channel_id.clone()
+                                    && is_channel_id(&cid)
+                                {
+                                    self.backend.fetch_channel_about(cid, tok, ctx);
+                                }
+                            }
                             Err(error) => {
                                 let failed = self.discovery.in_flight.take();
                                 if append
@@ -2398,6 +2421,7 @@ impl YtApp {
                     epoch,
                     gen_id,
                     video_id,
+                    sub_seq,
                     res,
                 } => {
                     if epoch == self.account_epoch
@@ -2423,11 +2447,28 @@ impl YtApp {
                                 // FP4.6C: the watch response states the authenticated
                                 // account's subscription to this video's channel; only
                                 // verified answers (answered logged-in, matching channel)
-                                // reach here, and the optimistic in-flight state wins.
+                                // reach here, and an answer older than a confirmed
+                                // mutation is dropped so it can never overwrite it.
                                 if let Some(subscribed) = load.details.account_subscribed
                                     && is_channel_id(&chan_id)
+                                    && sub_seq == self.backend.account_sub_seq()
                                 {
                                     self.account_subs.confirm(&chan_id, subscribed);
+                                }
+                                // FP4.6C fix: when the watch response carried no
+                                // verifiable state (Unknown), ask once for it through
+                                // the dedicated credentialed channel browse — the same
+                                // bounded, epoch-guarded refresh the channel revisit
+                                // uses. Skipped in private sessions and when the state
+                                // is already known; never a mutation, never per-frame.
+                                if is_channel_id(&chan_id)
+                                    && self.account_subs.shown(&chan_id).is_none()
+                                    && !self.lib.private_mode
+                                    && !self.lib.private_route
+                                    && self.backend.api.account().is_some()
+                                {
+                                    self.backend
+                                        .fetch_account_subscription(chan_id.clone(), ctx);
                                 }
                                 self.comments_token = load.details.comments_token.clone();
                                 self.live_chat_token = load.details.live_chat_token.clone();
@@ -2522,6 +2563,29 @@ impl YtApp {
                                                     && ids.insert(card.id.clone())
                                             })
                                             .take(remaining),
+                                    );
+                                    // FP4.5D.11A.1: the same continuation appends its
+                                    // typed ordered mixed-content entries (shelves
+                                    // included) to the watch page's entry list, bounded
+                                    // like the legacy related list.
+                                    let mut entry_keys: std::collections::HashSet<String> = watch
+                                        .details
+                                        .related_entries
+                                        .iter()
+                                        .map(crate::api::FeedEntry::dedup_key)
+                                        .collect();
+                                    let entry_remaining = 300usize
+                                        .saturating_sub(watch.details.related_entries.len());
+                                    watch.details.related_entries.extend(
+                                        page.entries
+                                            .into_iter()
+                                            .filter(|entry| {
+                                                entry_keys.insert(entry.dedup_key())
+                                                    && entry.video_card().is_none_or(|card| {
+                                                        card.id != watch.streams.video_id
+                                                    })
+                                            })
+                                            .take(entry_remaining),
                                     );
                                     watch.details.related_token =
                                         page.continuation.filter(|next| {
@@ -2829,19 +2893,49 @@ impl YtApp {
                                 };
                                 self.status_note = Some(note.to_owned());
                             }
-                            Err(e) => self.record_error(e),
+                            Err(e) => {
+                                if let AccountActionKind::SubscribeChannel(cid)
+                                | AccountActionKind::UnsubscribeChannel(cid) = &action
+                                    && is_channel_id(cid)
+                                {
+                                    ctx.open_url(egui::OpenUrl::new_tab(format!(
+                                        "https://www.youtube.com/channel/{cid}"
+                                    )));
+                                    self.status_note = Some(
+                                        "Account subscription action failed; opened channel in browser."
+                                            .to_owned(),
+                                    );
+                                }
+                                self.record_error(e);
+                            }
                         }
                     }
                 }
                 // FP4.6C: verified subscription state from a dedicated channel
-                // refresh (revisit / sign-in). Stale-epoch answers are ignored.
+                // refresh (revisit / sign-in / watch fallback). Stale-epoch answers
+                // and answers older than a confirmed mutation are ignored.
                 BgMessage::AccountSub {
                     epoch,
                     channel_id,
                     subscribed,
+                    sub_seq,
                 } => {
-                    if epoch == self.account_epoch && is_channel_id(&channel_id) {
+                    if epoch == self.account_epoch
+                        && is_channel_id(&channel_id)
+                        && sub_seq == self.backend.account_sub_seq()
+                    {
                         self.account_subs.confirm(&channel_id, subscribed);
+                    }
+                }
+                BgMessage::ChannelAbout {
+                    epoch,
+                    channel_id,
+                    about,
+                } => {
+                    if epoch == self.account_epoch
+                        && self.discovery.page.channel_id.as_deref() == Some(channel_id.as_str())
+                    {
+                        self.discovery.page.about = Some(about);
                     }
                 }
                 BgMessage::LoginResult(res) => {

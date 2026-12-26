@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use eframe::egui;
 
 use crate::api::{
-    BrowsePage, ChipOption, MAX_BROWSE_ITEMS, PlaylistAction, RemoteTarget, SearchEntry,
+    BrowsePage, ChipOption, FeedEntry, MAX_BROWSE_ITEMS, PlaylistAction, RemoteTarget,
     SearchFilter, VideoCard, is_video_id,
 };
 use crate::storage::{QueueEntry, RepeatMode};
@@ -15,6 +15,10 @@ const MAX_DISCOVERY_SNAPSHOTS: usize = 12;
 #[derive(Default)]
 pub(super) struct DiscoveryState {
     pub page: BrowsePage,
+    /// FP4.5D.11A.1: flat projection of `page.entries` for the unchanged Search UI
+    /// (shelves expanded to their leaf rows in order); the typed entries on `page`
+    /// stay authoritative for the mixed-content frontend.
+    pub search_flat: Vec<FeedEntry>,
     pub filter: SearchFilter,
     pub search_params: Option<String>,
     pub scroll_y: f32,
@@ -36,6 +40,12 @@ struct DiscoverySnapshot {
     videos: Vec<VideoCard>,
     consumed: HashSet<String>,
     scroll_y: f32,
+}
+
+/// FP4.5D.11A.1: the flat row list for the unchanged Search UI delegates to the
+/// API-level expansion (shelves expanded to their leaf rows in order).
+pub(super) fn flatten_search_entries(entries: &[FeedEntry]) -> Vec<FeedEntry> {
+    crate::api::flatten_feed_entries(entries)
 }
 
 impl YtApp {
@@ -140,7 +150,13 @@ impl YtApp {
             self.discovery.pending_scroll_y = Some(saved.scroll_y);
             match &route {
                 Route::Feed(_) => self.feed_cards = saved.videos,
-                Route::Search(_) => self.search_cards = saved.videos,
+                Route::Search(_) => {
+                    self.search_cards = saved.videos;
+                    // FP4.5D.11A.1: rebuild the flat Search rows from the restored
+                    // typed entries (shelves expand to their leaves).
+                    self.discovery.search_flat =
+                        flatten_search_entries(&self.discovery.page.entries);
+                }
                 _ => self.discovery.page.videos = saved.videos,
             }
             self.discovery.loaded = true;
@@ -422,21 +438,46 @@ impl YtApp {
         self.navigate(Route::Watch(start_video_id.to_owned()), ctx);
     }
 
-    pub(super) fn apply_discovery_page(&mut self, mut page: BrowsePage, append: bool) {
+    pub(super) fn apply_discovery_page(
+        &mut self,
+        mut page: BrowsePage,
+        append: bool,
+        sub_seq: u64,
+    ) {
         if matches!(self.current_route(), Route::Search(_)) {
             self.apply_search_page(page, append);
             return;
         }
+        // FP4.5D.11A.1: accumulate the typed ordered mixed-content entries for every
+        // non-search route exactly like the Search route does — de-duplicated by
+        // stable identity (video id / link target / shelf anchor), bounded by
+        // `MAX_BROWSE_ITEMS`, original upstream order preserved. The legacy
+        // `videos`/`links` projections below keep feeding the unchanged UI.
+        let mut entries = if append {
+            std::mem::take(&mut self.discovery.page.entries)
+        } else {
+            Vec::new()
+        };
+        let mut entry_seen: HashSet<String> = entries.iter().map(FeedEntry::dedup_key).collect();
+        let entry_remaining = MAX_BROWSE_ITEMS.saturating_sub(entries.len());
+        entries.extend(
+            page.entries
+                .drain(..)
+                .filter(|entry| entry_seen.insert(entry.dedup_key()))
+                .take(entry_remaining),
+        );
         // FP4.6C: a fresh channel page states the authenticated account's
         // subscription to that channel — confirm it into the shared state (the
         // caller already dropped stale-epoch responses; the optimistic in-flight
-        // mutation still wins at display time).
+        // mutation still wins at display time, and an answer older than a
+        // confirmed mutation is dropped so it can never overwrite it).
         if let (Some(cid), Some(subscribed)) = (&page.channel_id, page.account_subscribed)
             && crate::api::is_channel_id(cid)
             && matches!(
                 self.current_route(),
                 Route::Remote(RemoteTarget::Channel(_), _)
             )
+            && sub_seq == self.backend.account_sub_seq()
         {
             self.account_subs.confirm(cid, subscribed);
         }
@@ -498,6 +539,12 @@ impl YtApp {
                 if self.discovery.page.topic_chips.is_empty() {
                     self.discovery.page.topic_chips = prev_chips;
                 }
+            } else if self.discovery.page.channel_id == prev_cid
+                && self.discovery.page.about.is_none()
+                && prev_about.is_some()
+            {
+                // Preserve already-fetched About metadata across same-channel tab switches.
+                self.discovery.page.about = prev_about;
             }
         } else {
             if let Some(token) = self.discovery.in_flight.take() {
@@ -524,6 +571,9 @@ impl YtApp {
             }
             self.discovery.page.continuation = page.continuation;
         }
+        // FP4.5D.11A.1: the accumulated typed ordered entries land on the page (the
+        // fresh-load branch above replaced the struct with the drained page).
+        self.discovery.page.entries = entries;
         self.discovery.loaded = true;
         if (append && added_videos == 0 && (playlist || added_extras == 0))
             || videos.len() >= MAX_BROWSE_ITEMS
@@ -558,13 +608,13 @@ impl YtApp {
     /// de-duplicated by stable identity (video id / link target), and the legacy
     /// `search_cards` grid plus the capped `page.links` list are projections of it so the
     /// unchanged Search UI renders exactly as before.
-    fn apply_search_page(&mut self, mut page: BrowsePage, append: bool) {
+    pub(super) fn apply_search_page(&mut self, mut page: BrowsePage, append: bool) {
         let mut entries = if append {
             std::mem::take(&mut self.discovery.page.entries)
         } else {
             Vec::new()
         };
-        let mut seen: HashSet<String> = entries.iter().map(SearchEntry::dedup_key).collect();
+        let mut seen: HashSet<String> = entries.iter().map(FeedEntry::dedup_key).collect();
         let prev_len = entries.len();
         let remaining = MAX_BROWSE_ITEMS.saturating_sub(entries.len());
         entries.extend(
@@ -590,12 +640,12 @@ impl YtApp {
             self.discovery.page.continuation = page.continuation;
         }
         self.discovery.page.entries = entries;
+        self.discovery.search_flat = flatten_search_entries(&self.discovery.page.entries);
         self.search_cards = self
             .discovery
-            .page
-            .entries
+            .search_flat
             .iter()
-            .filter_map(SearchEntry::video_card)
+            .filter_map(FeedEntry::video_card)
             .cloned()
             .collect();
         self.discovery.page.links = self
@@ -603,7 +653,7 @@ impl YtApp {
             .page
             .entries
             .iter()
-            .filter_map(SearchEntry::link)
+            .filter_map(FeedEntry::link)
             .take(100)
             .cloned()
             .collect();

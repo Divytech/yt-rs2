@@ -2599,10 +2599,8 @@ fn paint_channel_avatar(
 
 #[derive(Clone, Copy)]
 enum ChannelActionIcon {
-    /// Person glyph for the Google account subscription split button.
+    /// Person glyph for the Google account subscription toggle button.
     Account,
-    /// Small external-link arrow for "Open in browser".
-    External,
 }
 
 fn paint_channel_action_glyph(
@@ -2613,46 +2611,6 @@ fn paint_channel_action_glyph(
 ) {
     match kind {
         ChannelActionIcon::Account => super::icons::Icon::User.paint_at(p, center, color),
-        ChannelActionIcon::External => {
-            let stroke = egui::Stroke::new(1.5, color);
-            // Open corner bracket.
-            p.line_segment(
-                [
-                    center + egui::vec2(-6.0, 1.0),
-                    center + egui::vec2(-6.0, 6.0),
-                ],
-                stroke,
-            );
-            p.line_segment(
-                [
-                    center + egui::vec2(-6.0, 6.0),
-                    center + egui::vec2(6.0, 6.0),
-                ],
-                stroke,
-            );
-            p.line_segment(
-                [
-                    center + egui::vec2(-6.0, 6.0),
-                    center + egui::vec2(6.0, -6.0),
-                ],
-                stroke,
-            );
-            // Diagonal arrow.
-            p.line_segment(
-                [
-                    center + egui::vec2(-1.0, -6.0),
-                    center + egui::vec2(6.0, -6.0),
-                ],
-                stroke,
-            );
-            p.line_segment(
-                [
-                    center + egui::vec2(6.0, -6.0),
-                    center + egui::vec2(6.0, 1.0),
-                ],
-                stroke,
-            );
-        }
     }
 }
 
@@ -2664,7 +2622,6 @@ fn channel_action_btn(
     label: &str,
     h: f32,
     icon: Option<ChannelActionIcon>,
-    chevron: bool,
 ) -> egui::Response {
     let font = egui::FontId::proportional(12.5);
     let (base_fill, hover_fill, text_col, border) = if pressed {
@@ -2685,9 +2642,6 @@ fn channel_action_btn(
     let mut w = galley.size().x + 26.0;
     if icon.is_some() {
         w += 20.0;
-    }
-    if chevron {
-        w += 12.0;
     }
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w.max(60.0), h), egui::Sense::click());
     if resp.hovered() {
@@ -2727,15 +2681,6 @@ fn channel_action_btn(
         galley,
         text_col,
     );
-    if chevron {
-        ui.painter().text(
-            egui::pos2(rect.right() - 11.0, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            "▾",
-            egui::FontId::proportional(10.0),
-            text_col,
-        );
-    }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, pressed, label));
     resp
 }
@@ -2782,7 +2727,6 @@ fn channel_head(
     compact: bool,
     narrow: bool,
     thumbs: &mut ThumbCache,
-    account_anchor: &mut egui::Rect,
     acts: &mut Vec<UiAction>,
 ) {
     let avail = ui.available_width();
@@ -2810,7 +2754,6 @@ fn channel_head(
     };
     let key = channel_state_key(target);
     let about_id = egui::Id::unique(("fp45d5-about", key.clone()));
-    let acct_id = egui::Id::unique(("fp45d5-acct-menu", key.clone()));
     let about = page.about.as_ref();
     let video_count = about.map(|a| a.video_count.as_str()).unwrap_or("");
 
@@ -2897,14 +2840,14 @@ fn channel_head(
                     if channel_more_link(ui) {
                         let now = ui.input(|i| i.time);
                         ui.ctx().data_mut(|d| {
-                            d.remove::<f64>(acct_id);
                             d.insert_temp(about_id, now);
                         });
                     }
                 });
             }
 
-            // Subscription actions: local library vs Google account, plus browser.
+            // Subscription actions: local library vs direct Google account toggle.
+            // (If an account subscribe/unsubscribe fails, state.rs opens the channel in browser.)
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 if let Some(id) = &page.channel_id
@@ -2916,7 +2859,7 @@ fn channel_head(
                     } else {
                         tr!(library_subscribe_local)
                     };
-                    if channel_action_btn(ui, subscribed, label, action_h, None, false)
+                    if channel_action_btn(ui, subscribed, label, action_h, None)
                         .on_hover_text("Local library subscription")
                         .clicked()
                     {
@@ -2931,54 +2874,40 @@ fn channel_head(
                         }
                     }
                     if card_ctx.signed_in {
-                        // FP4.6C: the split button states the verified Google-account
-                        // subscription for this channel: Subscribed / Not subscribed /
-                        // Unknown ("Google account" when the state could not be
-                        // established — never a guessed value). Clicking still opens the
-                        // account menu with the Subscribe / Unsubscribe actions.
-                        let (acct_subscribed, acct_label) = match account_sub {
-                            Some(true) => (true, "Subscribed (Account)"),
-                            Some(false) => (false, "Not subscribed (Account)"),
-                            None => (false, "Google account"),
+                        let (acct_subscribed, acct_label, acct_hover) = match account_sub {
+                            Some(true) => (
+                                true,
+                                "Unsubscribe (Account)",
+                                "Google account: subscribed — click to unsubscribe",
+                            ),
+                            Some(false) => (
+                                false,
+                                "Subscribe (Account)",
+                                "Google account: not subscribed — click to subscribe",
+                            ),
+                            None => (
+                                false,
+                                "Subscribe (Account)",
+                                "Google account: status unknown — click to subscribe",
+                            ),
                         };
-                        let resp = channel_action_btn(
+                        if channel_action_btn(
                             ui,
                             acct_subscribed,
                             acct_label,
                             action_h,
                             Some(ChannelActionIcon::Account),
-                            true,
                         )
-                        .on_hover_text(match account_sub {
-                            Some(true) => "Google account: subscribed to this channel",
-                            Some(false) => "Google account: not subscribed to this channel",
-                            None => "Google account subscription (status unknown)",
-                        });
-                        *account_anchor = resp.rect;
-                        let open = ui.ctx().data(|d| d.get_temp::<f64>(acct_id)).is_some();
-                        if resp.clicked() {
-                            let now = ui.input(|i| i.time);
-                            ui.ctx().data_mut(|d| {
-                                if open {
-                                    d.remove::<f64>(acct_id);
-                                } else {
-                                    d.insert_temp(acct_id, now);
-                                }
-                            });
+                        .on_hover_text(acct_hover)
+                        .clicked()
+                        {
+                            acts.push(UiAction::AccountPerform(if acct_subscribed {
+                                AccountActionKind::UnsubscribeChannel(id.clone())
+                            } else {
+                                AccountActionKind::SubscribeChannel(id.clone())
+                            }));
                         }
                     }
-                }
-                if channel_action_btn(
-                    ui,
-                    false,
-                    tr!(phase6_open_browser),
-                    action_h,
-                    Some(ChannelActionIcon::External),
-                    false,
-                )
-                .clicked()
-                {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(target.url()));
                 }
             });
         });
@@ -3264,163 +3193,6 @@ fn poll_percent(votes: &str) -> Option<f32> {
     let raw = votes.trim().trim_end_matches('%');
     let pct: f32 = raw.trim().parse().ok()?;
     (0.0..=100.0).contains(&pct).then_some(pct / 100.0)
-}
-
-/// Near-black anchored Google-account subscription menu (150ms entrance).
-fn channel_account_menu(
-    ui: &mut egui::Ui,
-    target: &RemoteTarget,
-    page: &BrowsePage,
-    account_sub: Option<bool>,
-    anchor: egui::Rect,
-    acts: &mut Vec<UiAction>,
-) {
-    let id = egui::Id::unique(("fp45d5-acct-menu", channel_state_key(target)));
-    let Some(opened_at) = ui.ctx().data(|d| d.get_temp::<f64>(id)) else {
-        return;
-    };
-    let ctx = ui.ctx().clone();
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        ctx.data_mut(|d| d.remove::<f64>(id));
-        return;
-    }
-    let reduced = ctx.global_style().animation_time == 0.0;
-    let enter_t = if reduced {
-        1.0
-    } else {
-        let elapsed = (ctx.input(|i| i.time) - opened_at).max(0.0) as f32;
-        if elapsed < super::design::CHANNEL_MENU_ENTER_SECS {
-            let remaining = (super::design::CHANNEL_MENU_ENTER_SECS - elapsed).max(0.001);
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining as f64));
-            super::design::ease_out_cubic(elapsed / super::design::CHANNEL_MENU_ENTER_SECS)
-        } else {
-            1.0
-        }
-    };
-    let fade = |c: egui::Color32| {
-        if enter_t >= 1.0 {
-            c
-        } else {
-            c.gamma_multiply(enter_t)
-        }
-    };
-    let Some(cid) = page.channel_id.clone() else {
-        ctx.data_mut(|d| d.remove::<f64>(id));
-        return;
-    };
-    let screen = ctx.content_rect();
-    let pop_w = super::design::CHANNEL_MENU_W.min((screen.width() - 20.0).max(180.0));
-    let min_x = screen.left() + 8.0;
-    let max_x = (screen.right() - pop_w - 8.0).max(min_x);
-    let pos_x = anchor.left().clamp(min_x, max_x);
-    let pos_y = (anchor.bottom() + 7.0).max(screen.top() + 8.0) + (1.0 - enter_t) * 5.0;
-
-    let text_col = egui::Color32::from_rgb(230, 237, 243);
-    let mut close_now = false;
-    let mut popup_rect = egui::Rect::NOTHING;
-    egui::Area::new(id.with("area"))
-        .order(egui::Order::Tooltip)
-        .fixed_pos(egui::pos2(pos_x, pos_y))
-        .show(&ctx, |ui| {
-            ui.set_width(pop_w);
-            if enter_t < 1.0 {
-                ui.multiply_opacity(enter_t);
-            }
-            let frame = egui::Frame::NONE
-                .fill(fade(super::design::shell_popup_bg()))
-                .stroke(egui::Stroke::new(1.0, fade(super::design::MENU_BORDER)))
-                .corner_radius(egui::CornerRadius::same(
-                    super::design::CHANNEL_MENU_RADIUS as u8,
-                ))
-                .shadow(egui::Shadow {
-                    offset: [0, 12],
-                    blur: 32,
-                    spread: 0,
-                    color: fade(egui::Color32::from_black_alpha(150)),
-                })
-                .inner_margin(egui::Margin::same(6))
-                .show(ui, |ui| {
-                    let inner_w = pop_w - 12.0;
-                    ui.set_width(inner_w);
-                    let (sec_r, _) =
-                        ui.allocate_exact_size(egui::vec2(inner_w, 24.0), egui::Sense::hover());
-                    ui.painter().text(
-                        sec_r.left_top() + egui::vec2(6.0, 12.0),
-                        egui::Align2::LEFT_CENTER,
-                        "Google account",
-                        egui::FontId::proportional(10.5),
-                        egui::Color32::from_rgb(161, 173, 186),
-                    );
-                    // FP4.6C: the verified subscription state of the signed-in
-                    // account for this channel (Unknown when not established).
-                    let (status_text, status_col) = match account_sub {
-                        Some(true) => {
-                            ("Status: Subscribed", egui::Color32::from_rgb(138, 210, 158))
-                        }
-                        Some(false) => ("Status: Not subscribed", text_col),
-                        None => ("Status: Unknown", text_col),
-                    };
-                    let (status_r, _) =
-                        ui.allocate_exact_size(egui::vec2(inner_w, 24.0), egui::Sense::hover());
-                    ui.painter().text(
-                        status_r.left_top() + egui::vec2(6.0, 12.0),
-                        egui::Align2::LEFT_CENTER,
-                        status_text,
-                        egui::FontId::proportional(11.5),
-                        status_col,
-                    );
-                    let mut item = |label: &str, act: &mut bool| {
-                        let (rect, resp) =
-                            ui.allocate_exact_size(egui::vec2(inner_w, 34.0), egui::Sense::click());
-                        if resp.hovered() || resp.has_focus() {
-                            ui.painter().rect_filled(
-                                rect,
-                                egui::CornerRadius::same(6),
-                                egui::Color32::from_white_alpha(24),
-                            );
-                        }
-                        ui.painter().text(
-                            egui::pos2(rect.left() + 10.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            label,
-                            egui::FontId::proportional(12.5),
-                            text_col,
-                        );
-                        resp.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, true, label)
-                        });
-                        if resp.clicked() {
-                            *act = true;
-                        }
-                    };
-                    let mut subscribe = false;
-                    let mut unsubscribe = false;
-                    item("Subscribe (Account)", &mut subscribe);
-                    item("Unsubscribe (Account)", &mut unsubscribe);
-                    if subscribe {
-                        acts.push(UiAction::AccountPerform(
-                            AccountActionKind::SubscribeChannel(cid.clone()),
-                        ));
-                        close_now = true;
-                    }
-                    if unsubscribe {
-                        acts.push(UiAction::AccountPerform(
-                            AccountActionKind::UnsubscribeChannel(cid),
-                        ));
-                        close_now = true;
-                    }
-                });
-            popup_rect = frame.response.rect;
-        });
-    let outside = ctx.input(|i| {
-        i.pointer.primary_pressed()
-            && i.pointer
-                .press_origin()
-                .is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
-    });
-    if close_now || outside {
-        ctx.data_mut(|d| d.remove::<f64>(id));
-    }
 }
 
 /// Modal About dialog: full description, external links and channel details.
@@ -4251,7 +4023,6 @@ fn channel_page(
     acts: &mut Vec<UiAction>,
 ) {
     let key = channel_state_key(target);
-    let mut account_anchor = egui::Rect::NOTHING;
     let mut scroll = egui::ScrollArea::vertical()
         .id_salt(("channel-page-scroll", &key))
         .auto_shrink([false, false]);
@@ -4292,7 +4063,6 @@ fn channel_page(
             compact,
             narrow,
             thumbs,
-            &mut account_anchor,
             acts,
         );
         ui.add_space(if narrow { 8.0 } else { 14.0 });
@@ -4413,10 +4183,9 @@ fn channel_page(
         ui.ctx().data_mut(|d| d.remove::<(String, f64)>(auto_id));
     }
 
-    // Anchored card 3-dot/context menu, Google-account menu, channel playlist menu, and the About dialog.
+    // Anchored card 3-dot/context menu, channel playlist menu, and the About dialog.
     super::components::draw_card_action_menu(ui.ctx(), "home", card_ctx, acts);
     channel_playlist_menu(ui, &key, acts);
-    channel_account_menu(ui, target, page, account_sub, account_anchor, acts);
     channel_about_dialog(ui, target, page, acts);
 }
 
@@ -6630,12 +6399,12 @@ mod fp45d5_tests {
             sub.height()
         );
         assert!(
-            find_ak_rect(&out, "Google account").is_none(),
+            find_ak_rect(&out, "Subscribe (Account)").is_none(),
             "signed-out channel must not offer account subscriptions"
         );
         assert!(
-            find_ak_rect(&out, "Open in Browser").is_some(),
-            "open-in-browser action missing"
+            find_ak_rect(&out, "Open in Browser").is_none(),
+            "standalone Open in Browser button must be removed on channel pages"
         );
     }
 
@@ -7090,8 +6859,11 @@ mod fp45d5_tests {
             &mut thumbs,
             &mut acts,
         );
-        let acct = find_ak_rect(&out, "Google account").expect("account split button missing");
-        let click = acct.center();
+        // No dropdown menu or standalone Open in Browser button — direct Subscribe toggle.
+        assert!(find_ak_rect(&out, "Open in Browser").is_none());
+        let sub_btn = find_ak_rect(&out, "Subscribe (Account)")
+            .expect("direct account Subscribe button missing");
+        let click = sub_btn.center();
         run_remote(
             &ctx,
             move_and_press(click),
@@ -7112,48 +6884,11 @@ mod fp45d5_tests {
             &mut thumbs,
             &mut acts,
         );
-        let out = run_remote(
-            &ctx,
-            Vec::new(),
-            &target,
-            &page,
-            &card_ctx,
-            &mut query,
-            &mut thumbs,
-            &mut acts,
-        );
-        // Near-black anchored menu with the account subscription items.
         assert!(
-            out.shapes
+            !out.shapes
                 .iter()
                 .any(|s| shape_has_fill(&s.shape, super::super::design::shell_popup_bg())),
-            "near-black account menu background missing"
-        );
-        assert!(
-            text_pos(&out, "Subscribe (Account)").is_some(),
-            "account subscribe item missing"
-        );
-        let item = find_ak_rect(&out, "Subscribe (Account)").expect("item hit target missing");
-        let item_click = item.center();
-        run_remote(
-            &ctx,
-            move_and_press(item_click),
-            &target,
-            &page,
-            &card_ctx,
-            &mut query,
-            &mut thumbs,
-            &mut acts,
-        );
-        run_remote(
-            &ctx,
-            click_events(item_click, false),
-            &target,
-            &page,
-            &card_ctx,
-            &mut query,
-            &mut thumbs,
-            &mut acts,
+            "account subscribe button must not open a dropdown popup"
         );
         assert!(
             acts.iter().any(|a| matches!(
@@ -7161,7 +6896,84 @@ mod fp45d5_tests {
                 UiAction::AccountPerform(AccountActionKind::SubscribeChannel(id))
                     if id == "UC123456789"
             )),
-            "expected account SubscribeChannel action, got {acts:?}"
+            "expected direct SubscribeChannel action, got {acts:?}"
+        );
+
+        // When verified subscribed, the button switches to direct Unsubscribe (Account).
+        acts.clear();
+        let mut sub_page = page;
+        sub_page.account_subscribed = Some(true);
+        let mut scroll_y = 0.0;
+        let mut out_sub = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1280.0, 720.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                remote_page(
+                    ui,
+                    &target,
+                    &sub_page,
+                    false,
+                    &[],
+                    &mut query,
+                    Some(true),
+                    &card_ctx,
+                    &mut scroll_y,
+                    None,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out_sub.textures_delta.clear();
+        let unsub_btn = find_ak_rect(&out_sub, "Unsubscribe (Account)")
+            .expect("direct account Unsubscribe button missing when subscribed");
+        let uc = unsub_btn.center();
+        for (pressed, t) in [(true, 0.1), (false, 0.15)] {
+            let mut o = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::pos2(0.0, 0.0),
+                        egui::vec2(1280.0, 720.0),
+                    )),
+                    time: Some(t),
+                    events: if pressed {
+                        move_and_press(uc)
+                    } else {
+                        click_events(uc, false)
+                    },
+                    ..Default::default()
+                },
+                |ui| {
+                    remote_page(
+                        ui,
+                        &target,
+                        &sub_page,
+                        false,
+                        &[],
+                        &mut query,
+                        Some(true),
+                        &card_ctx,
+                        &mut scroll_y,
+                        None,
+                        &mut thumbs,
+                        &mut acts,
+                    );
+                },
+            );
+            o.textures_delta.clear();
+        }
+        assert!(
+            acts.iter().any(|a| matches!(
+                a,
+                UiAction::AccountPerform(AccountActionKind::UnsubscribeChannel(id))
+                    if id == "UC123456789"
+            )),
+            "expected direct UnsubscribeChannel action, got {acts:?}"
         );
     }
 

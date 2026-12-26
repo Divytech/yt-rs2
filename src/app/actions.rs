@@ -119,7 +119,7 @@ impl YtApp {
                 .entries
                 .iter()
                 .filter_map(|e| match e {
-                    crate::api::SearchEntry::Video(c) if c.is_short => Some(c.clone()),
+                    crate::api::FeedEntry::Video(c) if c.is_short => Some(c.clone()),
                     _ => None,
                 })
                 .collect(),

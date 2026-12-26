@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 
 use crate::api::{
-    Chapter, DiscoveryLink, RemoteTarget, RichToken, SearchEntry, VideoCard, parse_rich_tokens,
+    Chapter, DiscoveryLink, FeedEntry, RemoteTarget, RichToken, VideoCard, parse_rich_tokens,
 };
 use crate::storage::{CollectionKind, CollectionSummary};
 use crate::thumbs::ThumbCache;
@@ -2166,7 +2166,7 @@ fn paint_search_card(
 pub fn search_entries_scrolled(
     ui: &mut Ui,
     id_salt: &str,
-    entries: &[SearchEntry],
+    entries: &[FeedEntry],
     card_ctx: &CardViewCtx<'_>,
     loading: bool,
     pagination_failed: bool,
@@ -2217,31 +2217,105 @@ pub fn search_entries_scrolled(
                         }
                         for (offset, entry) in entries[first..end].iter().enumerate() {
                             let idx = first + offset;
+                            // FP4.5D.11A.1 compat arms: the unchanged Search UI keeps
+                            // rendering every entry as a flat row (Shorts like videos,
+                            // Mixes like playlists) until the mixed-content layout lands.
                             let act = match entry {
-                                SearchEntry::Video(card) | SearchEntry::Live(card) => {
-                                    paint_search_card(
-                                        ui,
-                                        card,
-                                        card_ctx,
-                                        thumbs.as_deref_mut(),
-                                        row_w,
-                                        acts,
-                                    )
-                                }
-                                SearchEntry::Playlist(link) => paint_search_link_row(
+                                FeedEntry::Video(card)
+                                | FeedEntry::Live(card)
+                                | FeedEntry::Short(card) => paint_search_card(
                                     ui,
-                                    link,
-                                    true,
+                                    card,
+                                    card_ctx,
                                     thumbs.as_deref_mut(),
                                     row_w,
+                                    acts,
                                 ),
-                                SearchEntry::Channel(link) => paint_search_link_row(
+                                FeedEntry::Playlist(link) | FeedEntry::Mix(link) => {
+                                    paint_search_link_row(
+                                        ui,
+                                        link,
+                                        true,
+                                        thumbs.as_deref_mut(),
+                                        row_w,
+                                    )
+                                }
+                                FeedEntry::Channel(link) => paint_search_link_row(
                                     ui,
                                     link,
                                     false,
                                     thumbs.as_deref_mut(),
                                     row_w,
                                 ),
+                                // Shelves arrive pre-flattened from the Search route's
+                                // projection; these defensive arms render their leaves
+                                // as the same rows so no content is ever dropped.
+                                FeedEntry::ShortsShelf(shelf) => {
+                                    for card in &shelf.videos {
+                                        if let Some(act) = paint_search_card(
+                                            ui,
+                                            card,
+                                            card_ctx,
+                                            thumbs.as_deref_mut(),
+                                            row_w,
+                                            acts,
+                                        ) {
+                                            acts.push(act);
+                                        }
+                                    }
+                                    None
+                                }
+                                FeedEntry::Shelf(shelf) => {
+                                    for leaf in &shelf.entries {
+                                        if let Some(act) = match leaf {
+                                            FeedEntry::Video(card)
+                                            | FeedEntry::Live(card)
+                                            | FeedEntry::Short(card) => paint_search_card(
+                                                ui,
+                                                card,
+                                                card_ctx,
+                                                thumbs.as_deref_mut(),
+                                                row_w,
+                                                acts,
+                                            ),
+                                            FeedEntry::Playlist(link) | FeedEntry::Mix(link) => {
+                                                paint_search_link_row(
+                                                    ui,
+                                                    link,
+                                                    true,
+                                                    thumbs.as_deref_mut(),
+                                                    row_w,
+                                                )
+                                            }
+                                            FeedEntry::Channel(link) => paint_search_link_row(
+                                                ui,
+                                                link,
+                                                false,
+                                                thumbs.as_deref_mut(),
+                                                row_w,
+                                            ),
+                                            FeedEntry::ShortsShelf(shelf) => {
+                                                for card in &shelf.videos {
+                                                    if let Some(act) = paint_search_card(
+                                                        ui,
+                                                        card,
+                                                        card_ctx,
+                                                        thumbs.as_deref_mut(),
+                                                        row_w,
+                                                        acts,
+                                                    ) {
+                                                        acts.push(act);
+                                                    }
+                                                }
+                                                None
+                                            }
+                                            FeedEntry::Shelf(_) => None,
+                                        } {
+                                            acts.push(act);
+                                        }
+                                    }
+                                    None
+                                }
                             };
                             if let Some(act) = act {
                                 acts.push(act);
@@ -3263,7 +3337,7 @@ mod fp45d3_tests {
         ctx.enable_accesskit();
         super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
         let entries = vec![
-            SearchEntry::Video(VideoCard {
+            FeedEntry::Video(VideoCard {
                 id: "vid_a_00001".into(),
                 title: "Video A Title".into(),
                 channel: "Channel A".into(),
@@ -3271,14 +3345,14 @@ mod fp45d3_tests {
                 duration: "5:00".into(),
                 ..Default::default()
             }),
-            SearchEntry::Playlist(DiscoveryLink {
+            FeedEntry::Playlist(DiscoveryLink {
                 title: "Playlist B Title".into(),
                 target: RemoteTarget::Playlist("PL123456".into()),
                 owner: "Owner B".into(),
                 video_count: "14 videos".into(),
                 thumb_url: String::new(),
             }),
-            SearchEntry::Video(VideoCard {
+            FeedEntry::Video(VideoCard {
                 id: "vid_c_00002".into(),
                 title: "Video C Title".into(),
                 channel: "Channel C".into(),
@@ -3286,7 +3360,7 @@ mod fp45d3_tests {
                 duration: "3:30".into(),
                 ..Default::default()
             }),
-            SearchEntry::Channel(DiscoveryLink {
+            FeedEntry::Channel(DiscoveryLink {
                 title: "Channel D Title".into(),
                 target: RemoteTarget::Channel("UC987654".into()),
                 owner: "@chand".into(),
@@ -3421,7 +3495,7 @@ mod fp45d3_tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
-        let entries = vec![SearchEntry::Playlist(DiscoveryLink {
+        let entries = vec![FeedEntry::Playlist(DiscoveryLink {
             title: "Only Playlist".into(),
             target: RemoteTarget::Playlist("PLonly01".into()),
             owner: "Curator".into(),
@@ -3511,9 +3585,9 @@ mod fp45d3_tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
-        let mut entries: Vec<SearchEntry> = (0..20)
+        let mut entries: Vec<FeedEntry> = (0..20)
             .map(|i| {
-                SearchEntry::Video(VideoCard {
+                FeedEntry::Video(VideoCard {
                     id: format!("vid_{i:06}"),
                     title: format!("Result {i}"),
                     channel: "Channel".into(),
@@ -3529,7 +3603,7 @@ mod fp45d3_tests {
         let mut scroll_y = 0.0;
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 500.0));
         let mut run_p = |time: f64,
-                         list: &[SearchEntry],
+                         list: &[FeedEntry],
                          pending: Option<f32>,
                          cont: Option<&str>,
                          acts: &mut Vec<UiAction>| {
@@ -3578,7 +3652,7 @@ mod fp45d3_tests {
 
         // Appending more entries preserves scroll position without resetting to 0.
         for i in 20..25 {
-            entries.push(SearchEntry::Video(VideoCard {
+            entries.push(FeedEntry::Video(VideoCard {
                 id: format!("vid_{i:06}"),
                 title: format!("Result {i}"),
                 channel: "Channel".into(),

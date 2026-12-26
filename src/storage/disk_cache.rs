@@ -8,7 +8,7 @@ use std::sync::{Arc, RwLock};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha1::{Digest, Sha1};
 
-use crate::api::{SearchEntry, VideoCard, WatchDetails};
+use crate::api::{FeedEntry, VideoCard, WatchDetails};
 use crate::error::AppError;
 use crate::platform;
 
@@ -41,7 +41,7 @@ pub struct CachedFeed {
 /// `feed_cache` table with the legacy video-only rows under `search:<hex>` keys.
 #[derive(Debug, Clone)]
 pub struct CachedSearch {
-    pub entries: Vec<SearchEntry>,
+    pub entries: Vec<FeedEntry>,
     pub is_stale: bool,
 }
 
@@ -683,7 +683,7 @@ pub fn load_feed_cache(
 pub fn store_search_entries_cache(
     conn: &Connection,
     cache_key: &str,
-    entries: &[SearchEntry],
+    entries: &[FeedEntry],
     now: i64,
 ) -> Result<(), AppError> {
     if !is_public_cacheable_feed_key(cache_key) {
@@ -750,12 +750,12 @@ pub fn load_search_entries_cache(
         );
         return Ok(None);
     }
-    let entries = serde_json::from_str::<Vec<SearchEntry>>(&json)
+    let entries = serde_json::from_str::<Vec<FeedEntry>>(&json)
         .or_else(|_| {
             serde_json::from_str::<Vec<VideoCard>>(&json).map(|cards| {
                 cards
                     .into_iter()
-                    .map(SearchEntry::from_card)
+                    .map(FeedEntry::from_card)
                     .collect::<Vec<_>>()
             })
         })
@@ -1076,10 +1076,10 @@ mod tests {
             thumb_url: String::new(),
         };
         let entries = vec![
-            SearchEntry::Video(video.clone()),
-            SearchEntry::Live(live),
-            SearchEntry::Playlist(playlist),
-            SearchEntry::Channel(channel),
+            FeedEntry::Video(video.clone()),
+            FeedEntry::Live(live),
+            FeedEntry::Playlist(playlist),
+            FeedEntry::Channel(channel),
         ];
         store_search_entries_cache(&cache, &key, &entries, 1000).unwrap();
         let hit = load_search_entries_cache(&cache, &key, 1000)
@@ -1103,7 +1103,7 @@ mod tests {
         let legacy = load_search_entries_cache(&cache, &key, 1000)
             .unwrap()
             .unwrap();
-        assert_eq!(legacy.entries, vec![SearchEntry::Video(video)]);
+        assert_eq!(legacy.entries, vec![FeedEntry::Video(video)]);
 
         // Non-public feed keys are never written or read by the ordered entries cache.
         store_search_entries_cache(&cache, "feed:subscriptions", &entries, 1000).unwrap();

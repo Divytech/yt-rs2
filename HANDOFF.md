@@ -1375,3 +1375,138 @@ Windows runtime verification PENDING).
 - **Manual verification (2026-12-26):** **PASS** — user tested [dist/windows-fp46c-account-subs/yt-rs.exe](dist/windows-fp46c-account-subs/yt-rs.exe) (SHA-256 `03F00BB041F7FCFF05678BAAAFA0D19C01B82D97BD8E34A70E87F7AC5A785C76`) and marked FP4.6C **PASS**; logged follow-up issue in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) (`WIN-FP4.6C-001` — passive status shows `Unknown` until a subscribe/unsubscribe action is performed). No commit or push performed.
 
 **VERDICT: PASS** (Windows gates, `426/426` tests, release build, smoke check, staged EXE, and user manual verification passed; `WIN-FP4.6C-001` open).
+
+## FP4.6C selective corrective fix + FP4.5D.11A.1 mixed-content backend handoff (2026-12-26)
+
+Two backend-only tasks on top of `main` at `cd549fd72aee99eff4ac916cd24625f20813bc9e`
+(the user-verified FP4.6C commit, which already includes FP4.6B watch-history sync).
+Windows runtime verification of both is **PENDING** until the user manually tests;
+the Linux datacenter IP is anonymous-gated, so no real signed-in run is possible
+from this sandbox.
+
+### FP4.6C fix — initial subscription-state retrieval (WIN-FP4.6C-001)
+
+Root cause, established from live evidence before any edit:
+
+1. **`api::account_subs::channel_subscription` treated the modern channel header's
+   `pageHeaderViewModel.actions` as an array**, but live WEB `browse` responses
+   ship it as a single **object** `{"flexibleActionsViewModel": …}` (live-verified
+   2026-12-26 from this sandbox; the maintained YouTube.js `PageHeaderView` parser
+   uses `parseItem` on `data.actions` — a single object). The walk never matched,
+   so every modern channel response parsed to `None` → the Channel page, the
+   dedicated revisit refresh and the sign-in-landing refresh all showed Unknown.
+   The legacy `c4TabbedHeaderRenderer` path is dead in current responses.
+2. **`YtApp` route activation cleared the shared `AccountSubState` on every
+   Watch/Shorts navigation**, wiping verified states until the next mutation
+   (mutations confirm through their own success path, which is why the user only
+   ever saw status after clicking Subscribe/Unsubscribe).
+
+Fix summary: object-form header walk (array tolerated defensively); watch
+`subscribeButtonViewModel` tolerance under the same `logged_in` gate; the
+per-navigation clear removed (state is account-scoped, cleared on logout/login/
+account switch only); a Watch response carrying no verifiable state triggers one
+bounded dedicated credentialed channel browse (never a mutation, never per-frame,
+skipped in private sessions); `Backend.sub_seq` snapshots on
+`BgMessage::Discovery/Watch/AccountSub` so an older initial fetch can never
+overwrite a newer confirmed mutation. The `logged_in: "1"` gate, Unknown
+semantics, working mutations and local-subscription independence are unchanged.
+
+### FP4.5D.11A.1 — unified mixed-content feed backend
+
+`SearchEntry` became the shared `FeedEntry` (`Video | Live | Short |
+ShortsShelf | Shelf | Playlist | Mix | Channel`); `BrowsePage.entries` is
+populated for **every** route by one document-order walk (explicit shelves
+become typed shelf entries; unknown renderers are skipped honestly);
+`WatchDetails.related_entries` carries the Watch page's typed ordered entries
+(serde-defaulted for cached rows). Classification is structural only (shorts by
+renderer, mixes by radio renderers / `LOCKUP_CONTENT_TYPE_MIX` / `RD…` ids,
+live by genuine badges — never duration/aspect/title heuristics). All legacy
+projections (`videos`, `links`, `related`, `search_cards`, a new flat
+`discovery.search_flat` for the unchanged Search UI) keep every existing UI
+rendering exactly as before. **The frontend handoff for the next AI Studio agent
+is [docs/MIXED_FEED_BACKEND_HANDOFF.md](docs/MIXED_FEED_BACKEND_HANDOFF.md).**
+
+### Linux build status (all gates actual, this sandbox)
+
+- `cargo fmt --check` clean.
+- `cargo check --locked --all-targets` exit 0 — only the 5 pre-existing
+  Linux-only warnings from the FP4.5D.10.1 chrome code; zero new.
+- `cargo clippy --locked --all-targets -- -D warnings` fails **only** on those
+  same 5 pre-existing Linux-only dead-code items (same set and locations as the
+  documented pristine-baseline record at this HEAD; Windows CI compiles them as
+  used); zero findings in any file this phase touched.
+- `cargo test --locked` **`446 passed; 0 failed; 0 ignored; 0 measured; 0
+  filtered out`** (FP4.6C-fix +8 and FP4.5D.11A.1 +12 focused regressions on top
+  of the previous suites; all FP4.6B/FP4.6C regressions intact).
+- `cargo build --release --locked` **passed** (`9m 43s`) with the documented
+  sandbox memory-fallback overrides (environment-only; no production build
+  config changes): `CARGO_PROFILE_RELEASE_LTO=off`,
+  `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`, on top of the standard
+  `CARGO_BUILD_JOBS=2`, `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`,
+  `CARGO_PROFILE_TEST_DEBUG=0`. A first attempt without the overrides was
+  killed by the sandbox OOM limit at the final link (no swap, 4.1 GiB RAM) and
+  produced no binary; the retry with the overrides finished cleanly.
+- Link-environment note (Linux sandbox only): rustc 1.101 links linux-gnu
+  binaries through its bundled `rust-lld`, which ignores gcc's `LIBRARY_PATH`;
+  the GTK dev prefix must be passed as `-C link-arg=-L<gtk-prefix>` via
+  `RUSTFLAGS`. Windows builds are unaffected.
+- `--version` smoke: `yt-rs 0.1.0 (alpha, commit cd549fd72aee, release,
+  x86_64-unknown-linux-gnu)` `EXIT=0`. `git diff --check` clean.
+
+## Windows manual-verification checklist (exact)
+
+Build the Windows release from this tree (the standard five gates + release
+build + `--version` smoke), stage `target\release\yt-rs.exe` beside the pinned
+`libmpv-2.dll`, then verify signed in with a real Google account:
+
+1. **Channel page — subscribed channel:** open a channel the account is
+   subscribed to. Without touching Subscribe/Unsubscribe, the split button must
+   show **Subscribed (Account)** and the anchored account menu **Status:
+   Subscribed** once the page loads. Repeat with a not-subscribed channel
+   (**Not subscribed (Account)** / **Status: Not subscribed**).
+2. **Watch / Shorts parity:** open videos of the same channels directly (from
+   Home/Search, not via the channel page). The Watch page More menu (and the
+   Shorts More menu) GOOGLE ACCOUNT section must show the same verified status
+   without any mutation.
+3. **State survives navigation:** confirm a channel, click one of its videos,
+   go back to the channel page — the status must still be correct (no Unknown
+   after navigation).
+4. **External changes:** subscribe/unsubscribe the channel on youtube.com or
+   another device, then revisit the channel page in yt-rs — the status must
+   reflect the upstream change after the revisit refresh.
+5. **Mutations unchanged:** Subscribe (YT) / Unsubscribe (YT) still flip the
+   status immediately on success (toast), and a failed mutation (network
+   offline) keeps the previously confirmed status.
+6. **No flicker over a mutation:** while a channel page is loading, click
+   Subscribe quickly; the confirmed subscribed state must not be overwritten
+   by the slower initial page answer.
+7. **Account switch / logout:** sign out — Unknown everywhere; sign into a
+   different account and re-check a channel the accounts disagree on.
+8. **Local subscriptions independent:** the local Subscribe button and local
+   Subscriptions page keep working exactly as before.
+9. **Mixed-feed backend (no visual change expected):** Search, Home, channel
+   tabs, Watch related and their pagination/filters must render exactly as
+   before this phase (shorts rows, collapsed links list, Load More, offline
+   cache, private session).
+10. **FP4.5D.11A.2 (frontend rendering)** is the next phase; consume
+    [docs/MIXED_FEED_BACKEND_HANDOFF.md](docs/MIXED_FEED_BACKEND_HANDOFF.md).
+
+**VERDICT: PASS** (Linux gates, `446/446` tests, release build with documented
+env-only memory overrides, `--version` smoke; Windows runtime verification for
+both tasks PENDING).
+
+### Windows local build & `dist/` cleanup — WIN-FP4.6C-001 fix + FP4.5D.11A.1 (2026-12-26)
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`28.06s`); `cargo test --locked` **`447 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.29s`); `cargo build --release --locked` passed (`4m 53s`); `--version` smoke `EXIT=0`; `git diff --check` clean.
+- **Staged EXE (only remaining build in `dist/`):** [dist/windows-fp46c-fix-fp45d11a1/yt-rs.exe](dist/windows-fp46c-fix-fp45d11a1/yt-rs.exe) (`18,748,928` B, `26-12-2026 15:31:36`, SHA-256 `F21928AD5C9443775EA8DFB79EB9213A8B37C574E1259D8F55ED30E776BDD5A7`) beside one pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`). All 24 old `dist/windows-*` folders and duplicate DLLs were removed.
+- **Manual verification (2026-12-26):** **PASS** — user tested [dist/windows-fp46c-fix-fp45d11a1/yt-rs.exe](dist/windows-fp46c-fix-fp45d11a1/yt-rs.exe) (SHA-256 `F21928AD5C9443775EA8DFB79EB9213A8B37C574E1259D8F55ED30E776BDD5A7`) and marked **WIN-FP4.6C-001** (passive Google account subscription status) and **FP4.5D.11A.1** (mixed-feed backend) passed/tested.
+
+**VERDICT: PASS** (Windows gates, `447/447` tests, release build, smoke check, cleanup, staged EXE, and user manual verification passed).
+
+### Selective fix — Faster channel load, direct Google account Subscribe/Unsubscribe toggle & browser fallback (2026-12-26)
+- **Changed files (7 source + docs):** `src/api/discovery.rs`, `src/backend.rs`, `src/app/discovery.rs`, `src/app/state.rs`, `src/app/tests.rs`, `src/ui/discovery.rs`, `src/ui/design.rs`, plus `PROGRESS.md`/`HANDOFF.md`/`KNOWN_ISSUES.md`.
+- **Changes:** (1) Moved channel `about_tok` fetch off the critical path into non-blocking `Backend::fetch_channel_about` and preserved `prev_about` across same-channel tab switches; (2) replaced the Channel-page Google account dropdown with a direct single toggle (`Subscribe (Account)` ↔ `Unsubscribe (Account)`); (3) removed the standalone Channel `Open in browser` button and made `ctx.open_url(https://www.youtube.com/channel/{cid})` the automatic fallback when account `SubscribeChannel`/`UnsubscribeChannel` fails.
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`7.26s`); `cargo test --locked` **`449 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.25s`); `cargo build --release --locked` passed (`3m 11s`); `--version` smoke `EXIT=0`; `git diff --check` clean.
+- **Staged EXE:** [dist/windows-channel-fixes/yt-rs.exe](dist/windows-channel-fixes/yt-rs.exe) (`18,763,776` B, `26-12-2026 16:07:32`, SHA-256 `070391014FAE30791A606D652AFEE3F1766B3AE9966823425007184457EE61B0`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Manual verification (2026-12-26):** **PASS** — user tested [dist/windows-channel-fixes/yt-rs.exe](dist/windows-channel-fixes/yt-rs.exe) (SHA-256 `070391014FAE30791A606D652AFEE3F1766B3AE9966823425007184457EE61B0`) and approved pushing (channel load speed, direct account Subscribe/Unsubscribe toggle, and browser fallback on failure).
+
+**VERDICT: PASS** (Windows gates, `449/449` tests, release build, smoke check, staged EXE, and user manual verification passed).

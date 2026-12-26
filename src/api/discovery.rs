@@ -53,50 +53,107 @@ pub struct DiscoveryLink {
     pub thumb_url: String,
 }
 
-/// FP4.5D.6B.1: one typed, ordered search-result entry. `BrowsePage.entries` preserves the
-/// exact upstream interleaving of videos, live videos, playlists and channels; it is built
-/// during parsing (never by concatenating the separate video/link lists) and carries the
-/// genuine parsed metadata unchanged.
+/// FP4.5D.11A.1 (built on FP4.5D.6B.1): one typed, ordered mixed-content entry.
+/// `BrowsePage.entries` (and the Watch page's `related_entries`) preserve the exact
+/// upstream interleaving of every supported content type; they are built during
+/// parsing (never by concatenating the separate video/link lists) and carry the
+/// genuine parsed metadata unchanged. The legacy `videos`/`links`/`related` lists
+/// remain order-preserving projections so the unchanged UI keeps rendering exactly
+/// as before.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum SearchEntry {
+pub enum FeedEntry {
+    /// A normal video.
     Video(VideoCard),
+    /// An active live broadcast (genuine upstream live badge / lockup badge).
     Live(VideoCard),
+    /// An individually identified Short (shortsLockupViewModel / reelItemRenderer —
+    /// classified by renderer, never by duration or aspect ratio).
+    Short(VideoCard),
+    /// An explicit upstream Shorts shelf/group (reelShelfRenderer / gridShelfViewModel
+    /// of shorts / titled shelf of shorts). `videos` keeps the shelf's own order.
+    ShortsShelf(ShortsShelf),
+    /// Any other explicit upstream shelf (Home rich shelves, channel shelves): its
+    /// title plus the ordered leaf entries found inside it.
+    Shelf(FeedShelf),
+    /// A user playlist (PL… / UL… ids).
     Playlist(DiscoveryLink),
+    /// A Mix / radio playlist (radio renderer family, LOCKUP_CONTENT_TYPE_MIX lockups,
+    /// or RD… ids — structural classification, never title-based).
+    Mix(DiscoveryLink),
+    /// A channel.
     Channel(DiscoveryLink),
 }
 
-impl SearchEntry {
-    /// Classifies a parsed video card; live streams get their own typed variant.
+/// A titled group of Shorts (reelShelfRenderer, gridShelfViewModel of shorts, or a
+/// titled shelf whose items are all Shorts). Every `VideoCard` has `is_short = true`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ShortsShelf {
+    pub title: String,
+    pub videos: Vec<VideoCard>,
+}
+
+/// A titled upstream shelf carrying mixed leaf entries in their original order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FeedShelf {
+    pub title: String,
+    pub entries: Vec<FeedEntry>,
+}
+
+impl FeedEntry {
+    /// Classifies a parsed video card; live streams and shorts get their own typed
+    /// variants (renderer-derived flags, never duration/aspect heuristics).
     pub fn from_card(card: VideoCard) -> Self {
         if card.is_live {
             Self::Live(card)
+        } else if card.is_short {
+            Self::Short(card)
         } else {
             Self::Video(card)
         }
     }
 
+    /// The playable video card for video-like entries (normal, live, individual
+    /// Short). Shelves, playlists, mixes and channels return `None`.
     pub fn video_card(&self) -> Option<&VideoCard> {
         match self {
-            Self::Video(card) | Self::Live(card) => Some(card),
-            Self::Playlist(_) | Self::Channel(_) => None,
+            Self::Video(card) | Self::Live(card) | Self::Short(card) => Some(card),
+            Self::ShortsShelf(_)
+            | Self::Shelf(_)
+            | Self::Playlist(_)
+            | Self::Mix(_)
+            | Self::Channel(_) => None,
         }
     }
 
+    /// The navigable link target for playlist/mix/channel entries.
     pub fn link(&self) -> Option<&DiscoveryLink> {
         match self {
-            Self::Playlist(link) | Self::Channel(link) => Some(link),
-            Self::Video(_) | Self::Live(_) => None,
+            Self::Playlist(link) | Self::Mix(link) | Self::Channel(link) => Some(link),
+            Self::Video(_)
+            | Self::Live(_)
+            | Self::Short(_)
+            | Self::ShortsShelf(_)
+            | Self::Shelf(_) => None,
         }
     }
 
-    /// Stable de-duplication identity: the video id (live and regular videos share one
-    /// identity) or the link target, mirroring the legacy per-list de-dup keys.
+    /// Stable de-duplication identity: the video id (live, regular and short videos
+    /// share one identity), the link target, or the shelf's first contained id.
+    /// Mirrors the legacy per-list de-dup keys.
     pub fn dedup_key(&self) -> String {
         match self {
-            Self::Video(card) | Self::Live(card) => format!("v:{}", card.id),
-            Self::Playlist(link) | Self::Channel(link) => match &link.target {
+            Self::Video(card) | Self::Live(card) | Self::Short(card) => format!("v:{}", card.id),
+            Self::Playlist(link) | Self::Mix(link) | Self::Channel(link) => match &link.target {
                 RemoteTarget::Playlist(id) => format!("p:{id}"),
                 RemoteTarget::Channel(id) => format!("c:{id}"),
+            },
+            Self::ShortsShelf(shelf) => match shelf.videos.first() {
+                Some(first) => format!("s:{}", first.id),
+                None => format!("s:{}", shelf.title),
+            },
+            Self::Shelf(shelf) => match shelf.entries.first() {
+                Some(first) => format!("h:{}", first.dedup_key()),
+                None => format!("h:{}", shelf.title),
             },
         }
     }
@@ -145,7 +202,7 @@ pub struct BrowsePage {
     pub links: Vec<DiscoveryLink>,
     /// FP4.5D.6B.1: typed search results in exact upstream order (only search-endpoint
     /// responses populate this; videos/links stay authoritative for every other route).
-    pub entries: Vec<SearchEntry>,
+    pub entries: Vec<FeedEntry>,
     pub continuation: Option<String>,
     pub title: String,
     pub description: String,
@@ -162,6 +219,8 @@ pub struct BrowsePage {
     pub channel_search_params: Option<String>,
     pub posts: Vec<CommunityPost>,
     pub about: Option<ChannelAbout>,
+    /// Deferred engagement-panel token used to load `about` off the critical path.
+    pub about_token: Option<String>,
     /// FP4.6C: authenticated Google-account subscription state for `channel_id` as
     /// stated by the channel `browse` response header (`Some` only when the response
     /// was answered logged-in and speaks about this channel; `None` = unknown).
@@ -374,21 +433,24 @@ fn insert_link(
     }
 }
 
-/// FP4.5D.6B.1: single document-order walk over a search response producing the typed
-/// ordered entries. Mirrors the renderer set handled by `collect_cards` + `collect_links`
-/// (reusing `parse_video_renderer`, `parse_lockup`, `playlist_link_meta`, `lockup_link_meta`
-/// and `build_link`), so every entry keeps its genuine parsed metadata and the interleaved
-/// upstream order is preserved exactly.
-fn collect_search_entries(value: &Value, out: &mut Vec<SearchEntry>, seen: &mut HashSet<String>) {
+/// FP4.5D.6B.1 / FP4.5D.11A.1: single document-order walk producing the typed
+/// ordered mixed-content entries. Mirrors the renderer set handled by
+/// `collect_cards` and `collect_links` (reusing `parse_video_renderer`,
+/// `parse_lockup`, `playlist_link_meta`, `lockup_link_meta` and `build_link`), so
+/// every entry keeps its genuine parsed metadata; explicit shelves
+/// (reelShelfRenderer / gridShelfViewModel / shelfRenderer / richShelfRenderer)
+/// become typed shelf entries whose leaf items keep their own order, and unknown
+/// renderers are skipped honestly.
+fn collect_feed_entries(value: &Value, out: &mut Vec<FeedEntry>, seen: &mut HashSet<String>) {
     if out.len() >= MAX_BROWSE_ITEMS {
         return;
     }
-    let mut push_video = |card: Option<VideoCard>, out: &mut Vec<SearchEntry>| {
+    let mut push_video = |card: Option<VideoCard>, out: &mut Vec<FeedEntry>| {
         if let Some(card) = card
             && out.len() < MAX_BROWSE_ITEMS
             && seen.insert(format!("v:{}", card.id))
         {
-            out.push(SearchEntry::from_card(card));
+            out.push(FeedEntry::from_card(card));
         }
     };
     match value {
@@ -420,7 +482,16 @@ fn collect_search_entries(value: &Value, out: &mut Vec<SearchEntry>, seen: &mut 
                         ) && out.len() < MAX_BROWSE_ITEMS
                             && seen.insert(format!("p:{id}"))
                         {
-                            out.push(SearchEntry::Playlist(link));
+                            // Structural classification: a MIX lockup (or an RD…
+                            // auto-generated id) is a Mix, never a user playlist.
+                            let is_mix = lv["contentType"].as_str()
+                                == Some("LOCKUP_CONTENT_TYPE_MIX")
+                                || id.starts_with("RD");
+                            out.push(if is_mix {
+                                FeedEntry::Mix(link)
+                            } else {
+                                FeedEntry::Playlist(link)
+                            });
                         }
                     }
                 } else {
@@ -430,30 +501,54 @@ fn collect_search_entries(value: &Value, out: &mut Vec<SearchEntry>, seen: &mut 
                 return;
             }
             if let Some(short) = map.get("shortsLockupViewModel") {
-                if let Some(id) = short
-                    .pointer("/onTap/innertubeCommand/reelWatchEndpoint/videoId")
-                    .and_then(Value::as_str)
-                    .filter(|id| is_video_id(id))
+                push_video(short_card(short), out);
+                return;
+            }
+            // Legacy shorts row item (older shelves / channel layouts).
+            if let Some(reel) = map.get("reelItemRenderer") {
+                push_video(reel_card(reel), out);
+                return;
+            }
+            // Explicit Shorts shelf: reelShelfRenderer (watch related / search).
+            if map.contains_key("reelShelfRenderer") {
+                if let Some(shelf) = shorts_shelf(
+                    text_of(&map["reelShelfRenderer"]["title"]),
+                    &map["reelShelfRenderer"]["items"],
+                ) && out.len() < MAX_BROWSE_ITEMS
+                    && seen.insert(shelf.dedup_key())
                 {
-                    let card = VideoCard {
-                        id: id.to_owned(),
-                        title: text_of(&short["overlayMetadata"]["primaryText"]),
-                        channel: String::new(),
-                        channel_id: String::new(),
-                        channel_avatar: String::new(),
-                        meta: text_of(&short["overlayMetadata"]["secondaryText"]),
-                        duration: String::new(),
-                        thumbnail_url: pick_shorts_thumbnail(
-                            short["thumbnail"]["sources"].as_array(),
-                            id,
-                        ),
-                        is_short: true,
-                        is_live: false,
-                        is_upcoming: false,
-                        unavailable: false,
-                    };
-                    push_video(Some(card), out);
+                    out.push(FeedEntry::ShortsShelf(shelf));
                 }
+                return;
+            }
+            if let Some(grid) = map.get("gridShelfViewModel") {
+                let title = text_of(&grid["header"]["sectionHeaderViewModel"]["headline"]);
+                push_titled_shelf(&title, &grid["contents"], out, seen);
+                return;
+            }
+            if let Some(shelf) = map.get("shelfRenderer") {
+                let title = text_of(&shelf["title"]);
+                let items = shelf["content"]["horizontalListRenderer"]["items"]
+                    .as_array()
+                    .cloned()
+                    .map(Value::Array)
+                    .unwrap_or_else(|| shelf["content"].clone());
+                push_titled_shelf(&title, &items, out, seen);
+                return;
+            }
+            // Home rich sections (richSectionRenderer -> richShelfRenderer).
+            if let Some(rich) = map.get("richShelfRenderer") {
+                let title = text_of(&rich["title"]);
+                let items: Vec<Value> = rich["contents"]
+                    .as_array()
+                    .map(|slots| {
+                        slots
+                            .iter()
+                            .map(|slot| slot["richItemRenderer"]["content"].clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                push_titled_shelf(&title, &Value::Array(items), out, seen);
                 return;
             }
             if let Some(r) = map
@@ -474,7 +569,7 @@ fn collect_search_entries(value: &Value, out: &mut Vec<SearchEntry>, seen: &mut 
                         && out.len() < MAX_BROWSE_ITEMS
                         && seen.insert(format!("c:{id}"))
                     {
-                        out.push(SearchEntry::Channel(link));
+                        out.push(FeedEntry::Channel(link));
                     }
                 }
                 return;
@@ -483,7 +578,6 @@ fn collect_search_entries(value: &Value, out: &mut Vec<SearchEntry>, seen: &mut 
                 .get("playlistRenderer")
                 .or_else(|| map.get("gridPlaylistRenderer"))
                 .or_else(|| map.get("compactPlaylistRenderer"))
-                .or_else(|| map.get("compactRadioRenderer"))
             {
                 if let Some(id) = r["playlistId"].as_str() {
                     let (owner, video_count, thumb_url) = playlist_link_meta(r);
@@ -497,22 +591,252 @@ fn collect_search_entries(value: &Value, out: &mut Vec<SearchEntry>, seen: &mut 
                     ) && out.len() < MAX_BROWSE_ITEMS
                         && seen.insert(format!("p:{id}"))
                     {
-                        out.push(SearchEntry::Playlist(link));
+                        // RD… ids are auto-generated radio/mix playlists (structural,
+                        // never title-based).
+                        out.push(if id.starts_with("RD") {
+                            FeedEntry::Mix(link)
+                        } else {
+                            FeedEntry::Playlist(link)
+                        });
+                    }
+                }
+                return;
+            }
+            if let Some(r) = map
+                .get("radioRenderer")
+                .or_else(|| map.get("compactRadioRenderer"))
+                .or_else(|| map.get("gridMixRenderer"))
+                .or_else(|| map.get("mixRenderer"))
+            {
+                if let Some(id) = r["playlistId"].as_str() {
+                    let (owner, video_count, thumb_url) = playlist_link_meta(r);
+                    if let Some(link) = build_link(
+                        id,
+                        text_of(&r["title"]),
+                        false,
+                        owner,
+                        video_count,
+                        thumb_url,
+                    ) && out.len() < MAX_BROWSE_ITEMS
+                        && seen.insert(format!("p:{id}"))
+                    {
+                        out.push(FeedEntry::Mix(link));
                     }
                 }
                 return;
             }
             for child in map.values() {
-                collect_search_entries(child, out, seen);
+                collect_feed_entries(child, out, seen);
             }
         }
         Value::Array(items) => {
             for child in items {
-                collect_search_entries(child, out, seen);
+                collect_feed_entries(child, out, seen);
             }
         }
         _ => {}
     }
+}
+
+/// A `shortsLockupViewModel` parsed into a Short video card (renderer-classified).
+fn short_card(short: &Value) -> Option<VideoCard> {
+    let id = short
+        .pointer("/onTap/innertubeCommand/reelWatchEndpoint/videoId")
+        .and_then(Value::as_str)
+        .filter(|id| is_video_id(id))?;
+    Some(VideoCard {
+        id: id.to_owned(),
+        title: text_of(&short["overlayMetadata"]["primaryText"]),
+        channel: String::new(),
+        channel_id: String::new(),
+        channel_avatar: String::new(),
+        meta: text_of(&short["overlayMetadata"]["secondaryText"]),
+        duration: String::new(),
+        thumbnail_url: pick_shorts_thumbnail(short["thumbnail"]["sources"].as_array(), id),
+        is_short: true,
+        is_live: false,
+        is_upcoming: false,
+        unavailable: false,
+    })
+}
+
+/// A legacy `reelItemRenderer` parsed into a Short video card.
+fn reel_card(reel: &Value) -> Option<VideoCard> {
+    let id = reel["videoId"].as_str().filter(|id| is_video_id(id))?;
+    Some(VideoCard {
+        id: id.to_owned(),
+        title: text_of(&reel["headline"]),
+        channel: String::new(),
+        channel_id: String::new(),
+        channel_avatar: String::new(),
+        meta: text_of(&reel["viewCountText"]),
+        duration: String::new(),
+        thumbnail_url: pick_shorts_thumbnail(reel["thumbnail"]["thumbnails"].as_array(), id),
+        is_short: true,
+        is_live: false,
+        is_upcoming: false,
+        unavailable: false,
+    })
+}
+
+/// Builds an explicit Shorts shelf from a titled shorts container's items. Returns
+/// `None` when no item parses — an honest fallback for unsupported renderers.
+fn shorts_shelf(title: String, items: &Value) -> Option<ShortsShelf> {
+    let mut videos = Vec::new();
+    let mut seen = HashSet::new();
+    walk_short_items(items, &mut videos, &mut seen);
+    if videos.is_empty() {
+        return None;
+    }
+    Some(ShortsShelf { title, videos })
+}
+
+/// Collects shorts (shortsLockupViewModel / reelItemRenderer) from a shelf's items,
+/// de-duplicated by video id in first-seen order.
+fn walk_short_items(value: &Value, out: &mut Vec<VideoCard>, seen: &mut HashSet<String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(short) = map.get("shortsLockupViewModel") {
+                if let Some(card) = short_card(short)
+                    && seen.insert(card.id.clone())
+                {
+                    out.push(card);
+                }
+                return;
+            }
+            if let Some(reel) = map.get("reelItemRenderer") {
+                if let Some(card) = reel_card(reel)
+                    && seen.insert(card.id.clone())
+                {
+                    out.push(card);
+                }
+                return;
+            }
+            for child in map.values() {
+                walk_short_items(child, out, seen);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                walk_short_items(child, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Classifies a titled shelf: all-shorts containers become a typed `ShortsShelf`,
+/// anything else becomes a generic `Shelf` whose leaf entries keep their own order
+/// (mixed/unsupported shelves never fabricate content; empty shelves are dropped).
+fn push_titled_shelf(
+    title: &str,
+    items: &Value,
+    out: &mut Vec<FeedEntry>,
+    seen: &mut HashSet<String>,
+) {
+    if out.len() >= MAX_BROWSE_ITEMS {
+        return;
+    }
+    let mut shelf_seen = HashSet::new();
+    let mut leaves = Vec::new();
+    collect_feed_entries(items, &mut leaves, &mut shelf_seen);
+    if leaves.is_empty() {
+        return;
+    }
+    if leaves
+        .iter()
+        .all(|entry| matches!(entry, FeedEntry::Short(_)))
+    {
+        let mut videos = Vec::new();
+        for entry in leaves {
+            if let FeedEntry::Short(card) = entry {
+                videos.push(card);
+            }
+        }
+        let shelf = ShortsShelf {
+            title: title.to_owned(),
+            videos,
+        };
+        if seen.insert(shelf.dedup_key()) {
+            out.push(FeedEntry::ShortsShelf(shelf));
+        }
+    } else {
+        let shelf = FeedShelf {
+            title: title.to_owned(),
+            entries: leaves,
+        };
+        if seen.insert(shelf.dedup_key()) {
+            out.push(FeedEntry::Shelf(shelf));
+        }
+    }
+}
+
+impl ShortsShelf {
+    fn dedup_key(&self) -> String {
+        match self.videos.first() {
+            Some(first) => format!("s:{}", first.id),
+            None => format!("s:{}", self.title),
+        }
+    }
+}
+
+impl FeedShelf {
+    fn dedup_key(&self) -> String {
+        match self.entries.first() {
+            Some(first) => format!("h:{}", first.dedup_key()),
+            None => format!("h:{}", self.title),
+        }
+    }
+}
+
+/// FP4.5D.11A.1: expands the typed ordered entries into a flat leaf list (shelves
+/// expanded to their contents in order) — used for the legacy video projections and
+/// the unchanged Search UI's flat rows so they keep matching the pre-mixed-content
+/// flatten exactly.
+pub fn flatten_feed_entries(entries: &[FeedEntry]) -> Vec<FeedEntry> {
+    fn push_flat(entry: &FeedEntry, out: &mut Vec<FeedEntry>) {
+        match entry {
+            FeedEntry::ShortsShelf(shelf) => {
+                for card in &shelf.videos {
+                    out.push(FeedEntry::Short(card.clone()));
+                }
+            }
+            FeedEntry::Shelf(shelf) => {
+                for leaf in &shelf.entries {
+                    push_flat(leaf, out);
+                }
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    let mut flat = Vec::with_capacity(entries.len());
+    for entry in entries {
+        push_flat(entry, &mut flat);
+    }
+    flat
+}
+
+/// FP4.5D.11A.1: bounded document-order walk for the Watch page's related
+/// recommendations (same typed mixed-content walk as the browse feeds, capped like
+/// the legacy `related` list).
+pub(super) fn collect_related_entries(value: &Value, limit: usize) -> Vec<FeedEntry> {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    collect_feed_entries_bounded(value, &mut entries, &mut seen, limit);
+    entries
+}
+
+fn collect_feed_entries_bounded(
+    value: &Value,
+    out: &mut Vec<FeedEntry>,
+    seen: &mut HashSet<String>,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    collect_feed_entries(value, out, seen);
+    out.truncate(limit);
 }
 
 fn collect_links(value: &Value, page: &mut BrowsePage) {
@@ -1066,18 +1390,20 @@ fn parse_page_with_mode(
     let playlist_scope = allow_unavailable
         .then(|| find_playlist_items_container(content))
         .flatten();
-    // FP4.5D.6B.1: search responses walk the document once and keep the typed ordered entries;
-    // videos/links are projections of that order (never reconstructed by concatenation).
-    let search_entries = is_search.then(|| {
-        let mut entries = Vec::new();
-        let mut seen = HashSet::new();
-        collect_search_entries(content, &mut entries, &mut seen);
-        entries
-    });
-    let videos = if let Some(entries) = &search_entries {
-        entries
+    // FP4.5D.6B.1 / FP4.5D.11A.1: every feed walks the active content container once
+    // and keeps the typed ordered mixed-content entries (videos, live, shorts, shelves,
+    // playlists, mixes, channels) in exact upstream order; the legacy videos/links
+    // lists remain order-preserving projections of that walk (never rebuilt by
+    // concatenation).
+    let mut feed_entries = Vec::new();
+    {
+        let mut entry_seen = HashSet::new();
+        collect_feed_entries(content, &mut feed_entries, &mut entry_seen);
+    }
+    let videos = if is_search {
+        flatten_feed_entries(&feed_entries)
             .iter()
-            .filter_map(SearchEntry::video_card)
+            .filter_map(FeedEntry::video_card)
             .cloned()
             .collect()
     } else if allow_unavailable {
@@ -1137,14 +1463,15 @@ fn parse_page_with_mode(
         about,
         ..BrowsePage::default()
     };
-    if let Some(entries) = search_entries {
-        page.entries = entries;
+    // FP4.5D.11A.1: the typed ordered entries are authoritative for every route.
+    page.entries = feed_entries;
+    if is_search {
         // Legacy projection so the unchanged Search UI keeps rendering the collapsed
         // channel/playlist list exactly as `collect_links` did (first 100, document order).
         page.links = page
             .entries
             .iter()
-            .filter_map(SearchEntry::link)
+            .filter_map(FeedEntry::link)
             .take(100)
             .cloned()
             .collect();
@@ -1283,17 +1610,19 @@ impl InnerTubeSession {
             false,
         );
         // Modern YouTube channel pages defer `aboutChannelViewModel` to an engagement-panel
-        // continuation token. Fetch it softly so full About details populate dynamically.
-        if is_channel
-            && page.about.is_none()
-            && let Some(about_tok) = find_about_panel_token(&response)
-            && let Ok(about_resp) = self
-                .post_web("browse", json!({"continuation": about_tok}))
-                .await
-        {
-            page.about = find_channel_about(&about_resp);
+        // continuation token. Return the channel immediately and let the app fetch About
+        // softly in the background instead of blocking every load/tab switch on a second RTT.
+        if is_channel && page.about.is_none() {
+            page.about_token = find_about_panel_token(&response);
         }
         Ok(page)
+    }
+
+    pub async fn fetch_channel_about(&self, token: &str) -> Result<Option<ChannelAbout>, AppError> {
+        let about_resp = self
+            .post_web("browse", json!({"continuation": token}))
+            .await?;
+        Ok(find_channel_about(&about_resp))
     }
 
     pub async fn discover_channel_search(
@@ -1443,19 +1772,19 @@ mod tests {
         }));
         assert_eq!(page.entries.len(), 4);
         assert!(
-            matches!(&page.entries[0], SearchEntry::Video(c) if c.id == "aaaaaaaaaaa" && c.channel == "Chan A")
+            matches!(&page.entries[0], FeedEntry::Video(c) if c.id == "aaaaaaaaaaa" && c.channel == "Chan A")
         );
-        let SearchEntry::Playlist(playlist) = &page.entries[1] else {
+        let FeedEntry::Playlist(playlist) = &page.entries[1] else {
             panic!("second entry must be the playlist");
         };
         assert_eq!(playlist.title, "Playlist B");
         assert_eq!(playlist.owner, "Owner B");
         assert_eq!(playlist.video_count, "12 videos");
         assert_eq!(playlist.thumb_url, "https://i.ytimg.com/vi/a/hqdefault.jpg");
-        assert!(matches!(&page.entries[2], SearchEntry::Video(c) if c.id == "ccccccccccc"));
-        assert!(matches!(&page.entries[3], SearchEntry::Channel(l) if l.title == "Channel D"));
+        assert!(matches!(&page.entries[2], FeedEntry::Video(c) if c.id == "ccccccccccc"));
+        assert!(matches!(&page.entries[3], FeedEntry::Channel(l) if l.title == "Channel D"));
         // Channel entries keep the legacy honest metadata (nothing fabricated).
-        let SearchEntry::Channel(channel) = &page.entries[3] else {
+        let FeedEntry::Channel(channel) = &page.entries[3] else {
             unreachable!()
         };
         assert!(
@@ -1494,7 +1823,7 @@ mod tests {
             ]}}
         }));
         assert_eq!(page.entries.len(), 1);
-        let SearchEntry::Channel(channel) = &page.entries[0] else {
+        let FeedEntry::Channel(channel) = &page.entries[0] else {
             panic!("expected channel entry");
         };
         assert_eq!(channel.owner, "@LinusTechTips");
@@ -1520,12 +1849,12 @@ mod tests {
         // Live streams get the typed Live variant; duplicates keep the first occurrence
         // and order is preserved.
         assert!(
-            matches!(&page.entries[0], SearchEntry::Live(c) if c.id == "ddddddddddd" && c.is_live)
+            matches!(&page.entries[0], FeedEntry::Live(c) if c.id == "ddddddddddd" && c.is_live)
         );
         assert_eq!(page.entries.len(), 3);
-        assert!(matches!(&page.entries[1], SearchEntry::Playlist(l) if l.title == "Mix"));
+        assert!(matches!(&page.entries[1], FeedEntry::Playlist(l) if l.title == "Mix"));
         assert!(
-            matches!(&page.entries[2], SearchEntry::Video(c) if c.id == "eeeeeeeeeee" && !c.is_live)
+            matches!(&page.entries[2], FeedEntry::Video(c) if c.id == "eeeeeeeeeee" && !c.is_live)
         );
         assert_eq!(page.videos.len(), 2);
     }
@@ -1548,10 +1877,11 @@ mod tests {
         )
         .expect("search continuation page");
         assert_eq!(page.entries.len(), 3);
-        assert!(matches!(&page.entries[0], SearchEntry::Video(c) if c.id == "fffffffffff"));
-        assert!(matches!(&page.entries[1], SearchEntry::Playlist(l) if l.title == "Playlist G"));
-        assert!(matches!(&page.entries[2], SearchEntry::Channel(l) if l.title == "Channel H"));
-        // Non-search continuations (browse/next) never populate entries.
+        assert!(matches!(&page.entries[0], FeedEntry::Video(c) if c.id == "fffffffffff"));
+        assert!(matches!(&page.entries[1], FeedEntry::Playlist(l) if l.title == "Playlist G"));
+        assert!(matches!(&page.entries[2], FeedEntry::Channel(l) if l.title == "Channel H"));
+        // FP4.5D.11A.1: non-search continuations (browse/next) populate the typed
+        // ordered entries as well — mixed-content ordering holds across pagination.
         let browse = parse_continuation_response(
             &json!({
                 "onResponseReceivedActions": [
@@ -1563,7 +1893,8 @@ mod tests {
             "browse",
         )
         .expect("browse continuation page");
-        assert!(browse.entries.is_empty());
+        assert_eq!(browse.entries.len(), 1);
+        assert!(matches!(&browse.entries[0], FeedEntry::Video(c) if c.id == "fffffffffff"));
         assert_eq!(browse.videos.len(), 1);
     }
 
@@ -2245,5 +2576,424 @@ mod tests {
         assert!(minimal.owner.is_empty());
         assert!(minimal.video_count.is_empty());
         assert!(minimal.thumb_url.is_empty());
+    }
+
+    // ---- FP4.5D.11A.1: mixed-content backend regressions ----
+
+    /// Fixture: a verified-shape `shortsLockupViewModel` (live-verified structure).
+    fn short_item(video_id: &str) -> Value {
+        json!({
+            "shortsLockupViewModel": {
+                "onTap": {"innertubeCommand": {"reelWatchEndpoint": {"videoId": video_id}}},
+                "overlayMetadata": {
+                    "primaryText": {"content": format!("Short {video_id}")},
+                    "secondaryText": {"content": "1.2M views"}
+                },
+                "thumbnail": {"sources": [
+                    {"url": "https://i.ytimg.com/vi/vertical.jpg", "width": 360}
+                ]}
+            }
+        })
+    }
+
+    /// Fixture: a verified-shape `lockupViewModel` video item.
+    fn lockup_video(video_id: &str) -> Value {
+        json!({
+            "lockupViewModel": {
+                "contentId": video_id,
+                "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                "metadata": {"lockupMetadataViewModel": {
+                    "title": {"content": format!("Video {video_id}")},
+                    "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                        {"metadataParts": [{"text": {"content": "Blender"}}]}
+                    ]}}
+                }},
+                "contentImage": {"thumbnailViewModel": {"image": {"sources": [
+                    {"url": "https://i.ytimg.com/vi/hq.jpg", "width": 360}
+                ]}}}
+            }
+        })
+    }
+
+    #[test]
+    fn mixed_feed_preserves_interleaved_upstream_order() {
+        // §9 example: video -> Shorts shelf -> playlist -> video -> mix -> Shorts shelf
+        // must stay in exactly that interleaved order with explicit shelf boundaries.
+        let page = parse_search_page(&json!({
+            "contents": {"twoColumnSearchResultsRenderer": {"primaryContents": [
+                {"itemSectionRenderer": {"contents": [
+                    {"videoRenderer": {"videoId": "aaaaaaaaaaa", "title": {"simpleText": "Video A"}}},
+                    {"reelShelfRenderer": {"title": {"simpleText": "Shorts"}, "items": [
+                        short_item("bbbbbbbbbb1"), short_item("bbbbbbbbbb2")
+                    ]}},
+                    {"playlistRenderer": {"playlistId": "PLcccccccc1", "title": {"simpleText": "Playlist C"}}},
+                    {"videoRenderer": {"videoId": "ddddddddddd", "title": {"simpleText": "Video D"}}},
+                    {"radioRenderer": {"playlistId": "RDeeeeeeee1", "title": {"simpleText": "Mix E"}}},
+                    {"gridShelfViewModel": {
+                        "header": {"sectionHeaderViewModel": {"headline": {"content": "More Shorts"}}},
+                        "contents": [short_item("fffffffff11")]
+                    }}
+                ]}}
+            ]}}
+        }));
+        let kinds: Vec<&str> = page
+            .entries
+            .iter()
+            .map(|entry| match entry {
+                FeedEntry::Video(_) => "video",
+                FeedEntry::Live(_) => "live",
+                FeedEntry::Short(_) => "short",
+                FeedEntry::ShortsShelf(_) => "shorts-shelf",
+                FeedEntry::Shelf(_) => "shelf",
+                FeedEntry::Playlist(_) => "playlist",
+                FeedEntry::Mix(_) => "mix",
+                FeedEntry::Channel(_) => "channel",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "video",
+                "shorts-shelf",
+                "playlist",
+                "video",
+                "mix",
+                "shorts-shelf"
+            ]
+        );
+        // Shelf boundaries + titles + per-shelf order are preserved.
+        let FeedEntry::ShortsShelf(shelf) = &page.entries[1] else {
+            panic!("second entry must be the reel shelf");
+        };
+        assert_eq!(shelf.title, "Shorts");
+        assert_eq!(shelf.videos.len(), 2);
+        assert!(shelf.videos.iter().all(|v| v.is_short));
+        assert_eq!(shelf.videos[0].id, "bbbbbbbbbb1");
+        assert_eq!(shelf.videos[1].id, "bbbbbbbbbb2");
+        // Shorts never get classified by duration — the cards carry no duration at all.
+        assert!(shelf.videos.iter().all(|v| v.duration.is_empty()));
+        let FeedEntry::ShortsShelf(grid) = &page.entries[5] else {
+            panic!("last entry must be the grid shelf");
+        };
+        assert_eq!(grid.title, "More Shorts");
+        assert_eq!(grid.videos.len(), 1);
+        assert_eq!(grid.videos[0].id, "fffffffff11");
+        // Legacy video projection keeps order and still includes individual shorts.
+        assert_eq!(
+            page.videos
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "aaaaaaaaaaa",
+                "bbbbbbbbbb1",
+                "bbbbbbbbbb2",
+                "ddddddddddd",
+                "fffffffff11"
+            ]
+        );
+    }
+
+    #[test]
+    fn multiple_separated_shorts_shelves_stay_separate() {
+        let page = parse_search_page(&json!({
+            "contents": {"twoColumnSearchResultsRenderer": {"primaryContents": [
+                {"itemSectionRenderer": {"contents": [
+                    {"reelShelfRenderer": {"title": {"simpleText": "First"}, "items": [
+                        short_item("aaaaaaaaaa1")
+                    ]}},
+                    {"videoRenderer": {"videoId": "bbbbbbbbbbb", "title": {"simpleText": "Between"}}},
+                    {"reelShelfRenderer": {"title": {"simpleText": "Second"}, "items": [
+                        short_item("cccccccccc1")
+                    ]}}
+                ]}}
+            ]}}
+        }));
+        assert_eq!(page.entries.len(), 3);
+        assert!(matches!(&page.entries[0], FeedEntry::ShortsShelf(s) if s.title == "First"));
+        assert!(matches!(&page.entries[1], FeedEntry::Video(c) if c.id == "bbbbbbbbbbb"));
+        assert!(matches!(&page.entries[2], FeedEntry::ShortsShelf(s) if s.title == "Second"));
+    }
+
+    #[test]
+    fn content_type_classification_is_structural_never_heuristic() {
+        let page = parse_search_page(&json!({
+            "contents": {"twoColumnSearchResultsRenderer": {"primaryContents": [
+                {"itemSectionRenderer": {"contents": [
+                    // Live: genuine upstream LIVE length badge.
+                    {"videoRenderer": {"videoId": "aaaaaaaaaaa", "title": {"simpleText": "Live A"},
+                        "lengthText": {"simpleText": "LIVE"}}},
+                    // Radio renderer family -> Mix.
+                    {"radioRenderer": {"playlistId": "RDradio00001", "title": {"simpleText": "Radio Mix"}}},
+                    // RD-prefixed playlistRenderer -> Mix (structural id convention).
+                    {"playlistRenderer": {"playlistId": "RDeeeeeeee1", "title": {"simpleText": "RD playlist"}}},
+                    // PL playlist -> Playlist.
+                    {"playlistRenderer": {"playlistId": "PLffffffff1", "title": {"simpleText": "User playlist"}}},
+                    // LOCKUP MIX lockup -> Mix; LOCKUP PLAYLIST lockup -> Playlist.
+                    {"lockupViewModel": {"contentId": "RDmmmmmmmm1", "contentType": "LOCKUP_CONTENT_TYPE_MIX",
+                        "metadata": {"lockupMetadataViewModel": {"title": {"content": "Lockup Mix"}}}}},
+                    {"lockupViewModel": {"contentId": "PLnnnnnnnn1", "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                        "metadata": {"lockupMetadataViewModel": {"title": {"content": "Lockup playlist"}}}}}
+                ]}}
+            ]}}
+        }));
+        assert!(matches!(&page.entries[0], FeedEntry::Live(c) if c.is_live));
+        assert!(matches!(&page.entries[1], FeedEntry::Mix(l) if l.title == "Radio Mix"));
+        assert!(matches!(&page.entries[2], FeedEntry::Mix(l) if l.title == "RD playlist"));
+        assert!(matches!(&page.entries[3], FeedEntry::Playlist(l) if l.title == "User playlist"));
+        assert!(matches!(&page.entries[4], FeedEntry::Mix(l) if l.title == "Lockup Mix"));
+        assert!(matches!(&page.entries[5], FeedEntry::Playlist(l) if l.title == "Lockup playlist"));
+        // Legacy links projection includes mixes exactly like playlists did
+        // (radio + RD playlist + user playlist + lockup mix + lockup playlist).
+        assert_eq!(page.links.len(), 5);
+    }
+
+    #[test]
+    fn home_rich_grid_and_rich_shelves_parse_as_ordered_entries() {
+        // Live-verified Home shapes: richGridRenderer contents with richItemRenderer
+        // slots plus richSectionRenderer -> richShelfRenderer sections.
+        let home_grid = json!({
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{
+                "tabRenderer": {
+                    "selected": true,
+                    "content": {"richGridRenderer": {"contents": [
+                        {"richItemRenderer": {"content": {
+                            "videoRenderer": {"videoId": "aaaaaaaaaaa", "title": {"simpleText": "Home A"}}
+                        }}},
+                        {"richSectionRenderer": {"content": {"richShelfRenderer": {
+                            "title": {"simpleText": "Shorts"},
+                            "contents": [
+                                {"richItemRenderer": {"content": short_item("bbbbbbbbbb1")}},
+                                {"richItemRenderer": {"content": short_item("bbbbbbbbbb2")}}
+                            ]
+                        }}}},
+                        {"richItemRenderer": {"content": {
+                            "videoRenderer": {"videoId": "ccccccccccc", "title": {"simpleText": "Home C"}}
+                        }}},
+                        {"richSectionRenderer": {"content": {"richShelfRenderer": {
+                            "title": {"simpleText": "Holiday shelf"},
+                            "contents": [
+                                {"richItemRenderer": {"content": lockup_video("ddddddddddd")}}
+                            ]
+                        }}}}
+                    ]}}
+                }
+            }]}}
+        });
+        let page = parse_page(&home_grid, None);
+        let kinds: Vec<&str> = page
+            .entries
+            .iter()
+            .map(|entry| match entry {
+                FeedEntry::Video(_) => "video",
+                FeedEntry::Live(_) => "live",
+                FeedEntry::Short(_) => "short",
+                FeedEntry::ShortsShelf(_) => "shorts-shelf",
+                FeedEntry::Shelf(_) => "shelf",
+                FeedEntry::Playlist(_) => "playlist",
+                FeedEntry::Mix(_) => "mix",
+                FeedEntry::Channel(_) => "channel",
+            })
+            .collect();
+        assert_eq!(kinds, ["video", "shorts-shelf", "video", "shelf"]);
+        let FeedEntry::ShortsShelf(shorts) = &page.entries[1] else {
+            panic!("rich section of shorts must be a ShortsShelf");
+        };
+        assert_eq!(shorts.title, "Shorts");
+        assert_eq!(shorts.videos.len(), 2);
+        let FeedEntry::Shelf(shelf) = &page.entries[3] else {
+            panic!("non-shorts rich section must be a generic Shelf");
+        };
+        assert_eq!(shelf.title, "Holiday shelf");
+        assert_eq!(shelf.entries.len(), 1);
+        assert!(matches!(&shelf.entries[0], FeedEntry::Video(c) if c.id == "ddddddddddd"));
+        // The legacy video projection is unchanged (flatten in order).
+        assert_eq!(
+            page.videos
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "aaaaaaaaaaa",
+                "bbbbbbbbbb1",
+                "bbbbbbbbbb2",
+                "ccccccccccc",
+                "ddddddddddd"
+            ]
+        );
+    }
+
+    #[test]
+    fn channel_home_shelves_preserve_titles_and_leaf_order() {
+        // Live-verified channel home tab shape: sectionListRenderer -> shelfRenderer
+        // with horizontalListRenderer items (lockup videos / gridChannelRenderer).
+        let page = parse_page(
+            &json!({
+                "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{
+                    "tabRenderer": {"selected": true, "content": {"sectionListRenderer": {"contents": [
+                        {"itemSectionRenderer": {"contents": [
+                            {"shelfRenderer": {"title": {"simpleText": "Videos"}, "content": {
+                                "horizontalListRenderer": {"items": [
+                                    lockup_video("aaaaaaaaaaa"), lockup_video("bbbbbbbbbbb")
+                                ]}}}},
+                            {"shelfRenderer": {"title": {"simpleText": "Featured channels"}, "content": {
+                                "horizontalListRenderer": {"items": [
+                                    {"gridChannelRenderer": {"channelId": "UC0123456789012345678901",
+                                        "title": {"simpleText": "Channel One"}}},
+                                    {"gridChannelRenderer": {"channelId": "UC0234567890123456789012",
+                                        "title": {"simpleText": "Channel Two"}}}
+                                ]}}}}
+                        ]}}
+                    ]}}}
+                }]}}
+            }),
+            None,
+        );
+        assert_eq!(page.entries.len(), 2);
+        let FeedEntry::Shelf(video_shelf) = &page.entries[0] else {
+            panic!("video shelf");
+        };
+        assert_eq!(video_shelf.title, "Videos");
+        assert_eq!(video_shelf.entries.len(), 2);
+        assert!(matches!(&video_shelf.entries[0], FeedEntry::Video(c) if c.id == "aaaaaaaaaaa"));
+        let FeedEntry::Shelf(channel_shelf) = &page.entries[1] else {
+            panic!("channel shelf");
+        };
+        assert_eq!(channel_shelf.title, "Featured channels");
+        assert!(
+            matches!(&channel_shelf.entries[0], FeedEntry::Channel(l) if l.title == "Channel One")
+        );
+        assert!(
+            matches!(&channel_shelf.entries[1], FeedEntry::Channel(l) if l.title == "Channel Two")
+        );
+    }
+
+    #[test]
+    fn watch_related_entries_include_shorts_shelves() {
+        // Live-verified watch `next` related shape: lockupViewModel results plus a
+        // reelShelfRenderer Shorts shelf and a trailing continuation item.
+        let page = parse_continuation_response(
+            &json!({
+                "onResponseReceivedEndpoints": [
+                    {"appendContinuationItemsAction": {"continuationItems": [
+                        lockup_video("aaaaaaaaaaa"),
+                        lockup_video("bbbbbbbbbbb"),
+                        {"reelShelfRenderer": {"title": {"simpleText": "Shorts"}, "items": [
+                            short_item("cccccccccc1")
+                        ]}},
+                        {"continuationItemRenderer": {"continuationEndpoint": {
+                            "continuationCommand": {"token": "next-related"}}}}
+                    ]}}
+                ]
+            }),
+            "next",
+        )
+        .expect("related continuation page");
+        let kinds: Vec<&str> = page
+            .entries
+            .iter()
+            .map(|entry| match entry {
+                FeedEntry::Video(_) => "video",
+                FeedEntry::Live(_) => "live",
+                FeedEntry::Short(_) => "short",
+                FeedEntry::ShortsShelf(_) => "shorts-shelf",
+                FeedEntry::Shelf(_) => "shelf",
+                FeedEntry::Playlist(_) => "playlist",
+                FeedEntry::Mix(_) => "mix",
+                FeedEntry::Channel(_) => "channel",
+            })
+            .collect();
+        assert_eq!(kinds, ["video", "video", "shorts-shelf"]);
+        // The page-level continuation wins over any nested shelf token (§11).
+        assert_eq!(page.continuation.as_deref(), Some("next-related"));
+    }
+
+    #[test]
+    fn nested_shelf_continuation_cannot_hijack_the_page_token() {
+        // §11: a nested shelf continuation (deeper) must not win over the page-level
+        // continuation item.
+        let page = parse_search_page(&json!({
+            "contents": {"twoColumnSearchResultsRenderer": {"primaryContents": [
+                {"itemSectionRenderer": {"contents": [
+                    {"shelfRenderer": {"title": {"simpleText": "Nested"}, "content": {
+                        "horizontalListRenderer": {"items": [
+                            lockup_video("aaaaaaaaaaa"),
+                            {"continuationItemRenderer": {"continuationEndpoint": {
+                                "continuationCommand": {"token": "shelf-token"}}}}
+                        ]}}}},
+                    {"videoRenderer": {"videoId": "bbbbbbbbbbb", "title": {"simpleText": "B"}}},
+                    {"continuationItemRenderer": {"continuationEndpoint": {
+                        "continuationCommand": {"token": "page-token"}}}}
+                ]}}
+            ]}}
+        }));
+        assert_eq!(page.continuation.as_deref(), Some("page-token"));
+        // The shelf's own items still land as shelf leaves.
+        let FeedEntry::Shelf(shelf) = &page.entries[0] else {
+            panic!("shelf entry");
+        };
+        assert_eq!(shelf.entries.len(), 1);
+    }
+
+    #[test]
+    fn unsupported_renderers_are_skipped_honestly() {
+        let page = parse_search_page(&json!({
+            "contents": {"twoColumnSearchResultsRenderer": {"primaryContents": [
+                {"itemSectionRenderer": {"contents": [
+                    // A shelf of entirely unsupported renderers is dropped, not fabricated.
+                    {"shelfRenderer": {"title": {"simpleText": "Unknown"}, "content": {
+                        "horizontalListRenderer": {"items": [
+                            {"promotedSparklesWebRenderer": {"some": "ad"}},
+                            {"unsupportedRenderer": {"a": "b"}}
+                        ]}}}},
+                    {"videoRenderer": {"videoId": "aaaaaaaaaaa", "title": {"simpleText": "Video A"}}}
+                ]}}
+            ]}}
+        }));
+        assert_eq!(page.entries.len(), 1);
+        assert!(matches!(&page.entries[0], FeedEntry::Video(c) if c.id == "aaaaaaaaaaa"));
+        // A shorts shelf with zero parseable items is dropped too.
+        let empty_shelf = parse_search_page(&json!({
+            "contents": {"twoColumnSearchResultsRenderer": {"primaryContents": [
+                {"itemSectionRenderer": {"contents": [
+                    {"reelShelfRenderer": {"title": {"simpleText": "Empty"}, "items": []}}
+                ]}}
+            ]}}
+        }));
+        assert!(empty_shelf.entries.is_empty());
+    }
+
+    #[test]
+    fn legacy_cached_entry_json_still_deserializes() {
+        // Offline cache compatibility: cached rows written by the pre-FP4.5D.11A.1
+        // build (Video/Live/Playlist/Channel variants only) deserialize unchanged.
+        let legacy = serde_json::json!([
+            {"Video": {"id": "aaaaaaaaaaa", "title": "Video A", "channel": "C", "channel_id": "",
+             "channel_avatar": "", "meta": "", "duration": "", "thumbnail_url": "",
+             "is_short": false, "is_live": false, "is_upcoming": false, "unavailable": false}},
+            {"Playlist": {"title": "P", "target": {"Playlist": "PLpppppppp1"},
+             "owner": "o", "video_count": "", "thumb_url": ""}},
+            {"Channel": {"title": "Ch", "target": {"Channel": "UC0123456789012345678901"},
+             "owner": "o", "video_count": "", "thumb_url": ""}}
+        ]);
+        let entries: Vec<FeedEntry> = serde_json::from_value(legacy).expect("legacy rows load");
+        assert_eq!(entries.len(), 3);
+        assert!(matches!(&entries[0], FeedEntry::Video(c) if c.id == "aaaaaaaaaaa"));
+        assert!(matches!(&entries[1], FeedEntry::Playlist(l) if l.title == "P"));
+        assert!(matches!(&entries[2], FeedEntry::Channel(l) if l.title == "Ch"));
+        // WatchDetails rows cached before `related_entries` existed load with an
+        // empty list (serde default).
+        let legacy_details = serde_json::json!({
+            "title": "T", "channel": "C", "channel_id": "UC0123456789012345678901",
+            "channel_handle": "", "channel_avatar": "", "channel_verified": false,
+            "subscribers": "", "views": "", "likes": "", "published": "",
+            "duration_text": "", "duration_secs": 0, "description": "", "hashtags": [],
+            "chapters": [], "chapters_official": false, "is_live": false,
+            "is_upcoming": false, "premiere_text": "", "playability_reason": "",
+            "related": [], "comments_token": null
+        });
+        let details: crate::api::WatchDetails =
+            serde_json::from_value(legacy_details).expect("legacy watch row loads");
+        assert!(details.related_entries.is_empty());
     }
 }

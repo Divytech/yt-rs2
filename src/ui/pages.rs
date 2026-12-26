@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, Ui, Vec2, vec2};
 
 use crate::api::{
-    AccountActionKind, CaptionCue, Comment, DeArrowInfo, DynamicRange, LiveChatMessage, RydVotes,
-    SearchEntry, SkipSegment, VideoCard, WatchLoad, active_caption,
+    AccountActionKind, CaptionCue, Comment, DeArrowInfo, DynamicRange, FeedEntry, LiveChatMessage,
+    RydVotes, SkipSegment, VideoCard, WatchLoad, active_caption,
 };
 use crate::backend::BrowseTab;
 use crate::mpv::state::PlaybackPhase;
@@ -2510,7 +2510,7 @@ pub struct SearchPageProps<'a> {
     pub loading: bool,
     pub offline_note: Option<&'a str>,
     pub recent_searches: &'a [SearchHistoryItem],
-    pub entries: &'a [SearchEntry],
+    pub entries: &'a [FeedEntry],
     pub continuation: Option<&'a str>,
     pub in_flight: bool,
     pub pagination_failed: bool,
