@@ -8426,7 +8426,10 @@ mod fp45d11a1_mixed_feed_tests {
     fn fp45d11a2b_search_shorts_click_collects_ordered_shelf_context() {
         let ctx = egui::Context::default();
         let mut app = YtApp::new_headless();
-        app.open_discovery(Route::Search("shorts test".into()), &ctx);
+        let route = Route::Search("shorts test".into());
+        app.history = vec![route.clone()];
+        app.hist_idx = 0;
+        app.open_discovery(route, &ctx);
         let page = BrowsePage {
             entries: vec![
                 video_entry("normal00001"),
@@ -8457,7 +8460,10 @@ mod fp45d11a1_mixed_feed_tests {
     fn fp45d11a2b_search_continuation_appends_dedups_and_omits_collapsed_links() {
         let ctx = egui::Context::default();
         let mut app = YtApp::new_headless();
-        app.open_discovery(Route::Search("rust".into()), &ctx);
+        let route = Route::Search("rust".into());
+        app.history = vec![route.clone()];
+        app.hist_idx = 0;
+        app.open_discovery(route, &ctx);
         let page1 = BrowsePage {
             entries: vec![
                 video_entry("search_v001"),
@@ -8479,6 +8485,7 @@ mod fp45d11a1_mixed_feed_tests {
             ..BrowsePage::default()
         };
         app.apply_search_page(page2, true);
+        app.loading_list = false;
         assert_eq!(app.discovery.page.entries.len(), 3);
         assert!(matches!(
             &app.discovery.page.entries[0],
@@ -8515,6 +8522,10 @@ mod fp45d11a1_mixed_feed_tests {
                     .collect()
             })
             .unwrap_or_default();
+        assert!(out.shapes.iter().any(|s| match &s.shape {
+            egui::Shape::Text(t) => t.galley.job.text.contains("Search: rust"),
+            _ => false,
+        }));
         assert!(!labels.iter().any(|l| l.contains("Channels and playlists")));
     }
 
@@ -8522,7 +8533,11 @@ mod fp45d11a1_mixed_feed_tests {
     fn fp45d11a2b_search_legacy_card_fallback_renders_when_entries_empty() {
         let ctx = egui::Context::default();
         let mut app = YtApp::new_headless();
-        app.open_discovery(Route::Search("offline".into()), &ctx);
+        let route = Route::Search("offline".into());
+        app.history = vec![route.clone()];
+        app.hist_idx = 0;
+        app.open_discovery(route, &ctx);
+        app.loading_list = false;
         app.discovery.page.entries.clear();
         app.search_cards = vec![VideoCard {
             id: "legacy_0001".into(),
