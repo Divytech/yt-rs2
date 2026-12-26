@@ -4377,7 +4377,7 @@ mod fp45d3_tests {
 
         // Clicking a Mix routes to RemoteTarget::Playlist, never enqueued as a video.
         let click_mix = find_ak_rect(&out, "Radio Mix One").expect("mix row missing");
-        let mut click = |pos: Pos2| {
+        let mut click = |pos: Pos2, acts: &mut Vec<UiAction>| {
             for events in [
                 vec![
                     egui::Event::PointerMoved(pos),
@@ -4412,14 +4412,14 @@ mod fp45d3_tests {
                             &mut scroll_y,
                             None,
                             None,
-                            &mut acts,
+                            acts,
                         );
                     },
                 );
                 o.textures_delta.clear();
             }
         };
-        click(click_mix.center());
+        click(click_mix.center(), &mut acts);
         assert!(
             acts.contains(&UiAction::OpenRemote(RemoteTarget::Playlist(
                 "RDmix001".into()
@@ -4430,7 +4430,7 @@ mod fp45d3_tests {
 
         // Clicking a Short card emits OpenWatch(id) for the Shorts context handler.
         let sh_rect = find_ak_rect(&out, "Portrait Short 0").expect("short card missing");
-        click(sh_rect.center());
+        click(sh_rect.center(), &mut acts);
         assert!(
             acts.contains(&UiAction::OpenWatch("sh_0".into())),
             "short click must emit OpenWatch: {acts:?}"
