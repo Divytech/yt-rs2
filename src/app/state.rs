@@ -6,7 +6,7 @@ use eframe::egui;
 
 use crate::api::{
     CaptionCue, Comment, DeArrowInfo, DynamicRange, LiveChatMessage, RemoteTarget, RydVotes,
-    SkipSegment, VISIONOS_UA, VideoCard, VideoLink, WatchLoad, parse_sb_categories,
+    SkipSegment, VISIONOS_UA, VideoCard, VideoLink, WatchLoad, is_video_id, parse_sb_categories,
     sanitize_chapters,
 };
 use crate::auth::Session;
@@ -138,6 +138,11 @@ pub struct YtApp {
     pub(super) watch_gen: u64,
     pub(super) comments_gen: u64,
     pub(super) captions_gen: u64,
+    /// FP4.6B: one-shot latch for reporting this video load's genuine playback start
+    /// to the signed-in account's Google watch history. `true` = nothing pending
+    /// (default); a fresh (non-recovery, non-quality-switch) load re-arms it, and the
+    /// first `Playing` phase consumes it exactly once.
+    pub(super) upstream_watch_reported: bool,
 
     pub(super) history: Vec<Route>,
     pub(super) hist_idx: usize,
@@ -356,6 +361,7 @@ impl YtApp {
             update_status: None,
             checking_updates: false,
             signing_in: false,
+            upstream_watch_reported: true,
             account_name,
             account_epoch,
             list_gen: 0,
@@ -549,6 +555,7 @@ impl YtApp {
             update_status: None,
             checking_updates: false,
             signing_in: false,
+            upstream_watch_reported: true,
             account_name: None,
             account_epoch,
             list_gen: 0,
@@ -1276,6 +1283,12 @@ impl YtApp {
         let Some(w) = &self.watch else {
             return false;
         };
+        // FP4.6B: a genuinely fresh load (new video or replay) begins a new upstream
+        // watch-history report session; recovery reloads and quality switches of the
+        // same video keep the already-reported latch armed as consumed.
+        if !is_quality_switch && !is_recovery {
+            self.upstream_watch_reported = false;
+        }
         let raw_s = &w.streams;
         let filtered_streams;
         let codec_env = diagnostics::codec_filter_env();
@@ -1869,6 +1882,25 @@ impl YtApp {
         }
     }
 
+    /// FP4.6B: one-shot decision of whether the start of this video load's playback
+    /// should be reported to the signed-in account's Google watch history. Returns the
+    /// video id exactly once per genuine playback session (a fresh non-recovery,
+    /// non-quality-switch load) while signed in, not private, and with watch-history
+    /// recording enabled; later `Playing` transitions never re-report. Eligibility is
+    /// decided once, at the moment playback genuinely starts.
+    pub(super) fn upstream_watch_report_due(&mut self) -> Option<String> {
+        if self.upstream_watch_reported {
+            return None;
+        }
+        self.upstream_watch_reported = true;
+        self.backend.api.account()?;
+        if self.lib.private_mode || self.lib.private_route || !self.lib.record_watch_history {
+            return None;
+        }
+        let video_id = self.watch.as_ref()?.streams.video_id.clone();
+        is_video_id(&video_id).then_some(video_id)
+    }
+
     pub(super) fn handle_mpv_signals(&mut self, signals: &[MpvSignal]) {
         let prev_phase = self.playback.phase;
         for sig in signals {
@@ -2051,6 +2083,15 @@ impl YtApp {
         }
         self.status.phase = new_phase;
         self.status.hwdec_fallbacks = self.playback.hwdec_fallbacks;
+        // FP4.6B: the first `Playing` phase of a fresh video load reports the watch to
+        // the signed-in account's Google watch history exactly once; later `Playing`
+        // transitions (buffering, seeks, recovery, quality switches) are suppressed
+        // by the one-shot latch.
+        if new_phase == PlaybackPhase::Playing
+            && let Some(video_id) = self.upstream_watch_report_due()
+        {
+            self.backend.report_watch_history(video_id);
+        }
         let mpv_has_failure = self
             .mpv
             .as_ref()

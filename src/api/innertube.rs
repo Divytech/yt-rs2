@@ -42,11 +42,14 @@ struct AccountState {
 
 pub struct InnerTubeSession {
     pub http: Client,
-    api_http: Client,
+    pub(crate) api_http: Client,
     pub(crate) player_http: Client,
     base_url: String,
     epoch: AtomicU64,
     state: Mutex<AccountState>,
+    /// FP4.6B: cached player `signatureTimestamp` for signed-in WEB player calls
+    /// (watch-history stats URLs); see `api::watch_stats`.
+    pub(crate) signature_timestamp: tokio::sync::Mutex<super::watch_stats::SignatureTimestampCache>,
 }
 
 fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
@@ -90,7 +93,7 @@ pub fn build_http_client() -> Client {
     build_http_client_with(false)
 }
 
-fn is_trusted_youtube_https_url(url: &str) -> bool {
+pub(crate) fn is_trusted_youtube_https_url(url: &str) -> bool {
     if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
     }
@@ -112,10 +115,21 @@ fn is_trusted_youtube_https_url(url: &str) -> bool {
 }
 
 pub(super) async fn read_bounded_json(
-    mut resp: reqwest::Response,
+    resp: reqwest::Response,
     label: &str,
     max_bytes: usize,
 ) -> Result<Value, AppError> {
+    let buf = read_bounded_bytes(resp, label, max_bytes).await?;
+    serde_json::from_slice(&buf).map_err(|e| AppError::Parse(format!("{label} JSON: {e}")))
+}
+
+/// Reads a response body into a size-bounded buffer (shared by the JSON and text
+/// readers so every network read keeps the same byte cap discipline).
+pub(crate) async fn read_bounded_bytes(
+    mut resp: reqwest::Response,
+    label: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, AppError> {
     if let Some(len) = resp.content_length()
         && len > max_bytes as u64
     {
@@ -136,7 +150,7 @@ pub(super) async fn read_bounded_json(
         }
         buf.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&buf).map_err(|e| AppError::Parse(format!("{label} JSON: {e}")))
+    Ok(buf)
 }
 
 impl InnerTubeSession {
@@ -161,11 +175,43 @@ impl InnerTubeSession {
                 visitor_data: None,
                 enrich: EnrichCache::default(),
             }),
+            signature_timestamp: tokio::sync::Mutex::default(),
         }
     }
 
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
+    }
+
+    /// The API origin this session talks to (overridden by loopback mocks in tests).
+    pub(crate) fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Applies any `Set-Cookie` rotation carried by an authenticated response and
+    /// persists the rotated session off-thread, guarded by the requesting epoch.
+    pub(crate) fn persist_rotated_cookies(
+        &self,
+        req_epoch: u64,
+        snapshot: &Session,
+        resp: &reqwest::Response,
+    ) {
+        let lines: Vec<String> = resp
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_owned))
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        if let Some((updated, vault_epoch)) =
+            self.rotate_cookies_if_current(req_epoch, snapshot.login_id, &lines)
+        {
+            drop(tokio::task::spawn_blocking(move || {
+                let _ = updated.save_for_epoch(vault_epoch);
+            }));
+        }
     }
 
     #[cfg(test)]
@@ -288,7 +334,7 @@ impl InnerTubeSession {
         self.remember_visitor_for_epoch(self.epoch(), resp)
     }
 
-    fn snapshot_request_auth(&self) -> (u64, Option<Session>, Option<String>) {
+    pub(crate) fn snapshot_request_auth(&self) -> (u64, Option<Session>, Option<String>) {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         (
             guard.epoch,
@@ -359,21 +405,8 @@ impl InnerTubeSession {
             .error_for_status()
             .map_err(|e| AppError::from_reqwest(endpoint, e))?;
 
-        if let Some(snap) = signed_in {
-            let lines: Vec<String> = resp
-                .headers()
-                .get_all("set-cookie")
-                .iter()
-                .filter_map(|v| v.to_str().ok().map(str::to_owned))
-                .collect();
-            if !lines.is_empty()
-                && let Some((updated, vault_epoch)) =
-                    self.rotate_cookies_if_current(req_epoch, snap.login_id, &lines)
-            {
-                drop(tokio::task::spawn_blocking(move || {
-                    let _ = updated.save_for_epoch(vault_epoch);
-                }));
-            }
+        if let Some(snap) = &signed_in {
+            self.persist_rotated_cookies(req_epoch, snap, &resp);
         }
 
         let json = read_bounded_json(resp, endpoint, MAX_INNERTUBE_JSON).await?;

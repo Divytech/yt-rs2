@@ -5,6 +5,7 @@ mod innertube;
 mod links;
 mod media_parse;
 mod models;
+mod watch_stats;
 
 pub use browse_parse::{parse_cards, parse_watch, sanitize_chapters};
 #[cfg(test)]
@@ -27,3 +28,4 @@ pub use links::{
 pub(crate) use media_parse::normalize_fps;
 pub use media_parse::{VISIONOS_UA, active_caption, parse_player, parse_yt_dlp_json};
 pub use models::*;
+pub(crate) use watch_stats::playback_nonce;

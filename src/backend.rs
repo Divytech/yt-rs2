@@ -223,6 +223,7 @@ struct TaskSlots {
     account_action: Option<AbortHandle>,
     account: Option<AbortHandle>,
     subs: Option<AbortHandle>,
+    watch_stats: Option<AbortHandle>,
 }
 
 fn replace_slot(slot: &mut Option<AbortHandle>, handle: JoinHandle<()>) {
@@ -281,6 +282,31 @@ impl Backend {
         *self.cache_tx.lock().unwrap_or_else(|e| e.into_inner()) = cmd_tx;
         self.private_mode
             .store(private_mode.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    /// Test-only constructor wrapping a pre-built `InnerTubeSession` (with a loopback
+    /// mock origin) so backend tasks can be exercised without real network traffic.
+    #[cfg(test)]
+    pub fn with_api(api: Arc<InnerTubeSession>) -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(4)
+            .thread_name("yt-net-test")
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let (tx, rx) = mpsc::channel();
+        Self {
+            rt,
+            api,
+            tx,
+            rx,
+            tasks: Mutex::new(TaskSlots::default()),
+            cache_tx: Mutex::new(None),
+            private_mode: Arc::new(AtomicBool::new(false)),
+            meta_cache_enabled: Arc::new(AtomicBool::new(true)),
+            offline_fallback: Arc::new(AtomicBool::new(true)),
+        }
     }
 
     pub fn set_private_mode(&self, enabled: bool) {
@@ -390,6 +416,7 @@ impl Backend {
         abort_slot(&mut slots.account_action);
         abort_slot(&mut slots.account);
         abort_slot(&mut slots.subs);
+        abort_slot(&mut slots.watch_stats);
     }
 
     pub fn refresh_account_name(&self, ctx: &egui::Context) {
@@ -880,6 +907,40 @@ impl Backend {
         replace_slot(&mut slots.account_action, handle);
     }
 
+    /// FP4.6B: reports that genuine playback of `video_id` started to the signed-in
+    /// account's Google watch history (upstream videostats ping). Fire-and-forget:
+    /// privacy and account epoch are re-checked on the task, failures are logged and
+    /// swallowed so they never interrupt playback, and a later report (next video)
+    /// or sign-out aborts any still-pending one. No UI message is produced.
+    pub fn report_watch_history(&self, video_id: String) {
+        let api = Arc::clone(&self.api);
+        let private = Arc::clone(&self.private_mode);
+        let epoch = api.epoch();
+        let handle = self.rt.spawn(async move {
+            if private.load(Ordering::Relaxed) || api.epoch() != epoch {
+                return;
+            }
+            let stats_url = match api.fetch_watch_playback_stats_url(&video_id).await {
+                Ok(url) => url,
+                Err(e) => {
+                    crate::platform::logging::log_warn(&format!("watch history sync skipped: {e}"));
+                    return;
+                }
+            };
+            if private.load(Ordering::Relaxed) || api.epoch() != epoch {
+                return;
+            }
+            if let Err(e) = api
+                .report_watch_playback_started(&stats_url, &crate::api::playback_nonce(&video_id))
+                .await
+            {
+                crate::platform::logging::log_warn(&format!("watch history sync failed: {e}"));
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.watch_stats, handle);
+    }
+
     pub fn refresh_local_subscriptions(
         &self,
         profile_epoch: u64,
@@ -1206,4 +1267,169 @@ async fn lookup_video_meta_async(
     .await
     .ok()
     .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::auth::Session;
+
+    /// Minimal loopback YouTube origin serving the FP4.6B watch-history report flow:
+    /// `iframe_api`, the player script, the signed-in `player` POST (optionally
+    /// delayed), and the videostats playback ping. `stats_hits` counts pings.
+    struct MockStatsOrigin {
+        addr: std::net::SocketAddr,
+        total_hits: Arc<AtomicUsize>,
+        stats_hits: Arc<AtomicUsize>,
+    }
+
+    impl MockStatsOrigin {
+        fn spawn(delay_player_ms: u64) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let total_hits = Arc::new(AtomicUsize::new(0));
+            let stats_hits = Arc::new(AtomicUsize::new(0));
+            let total_srv = Arc::clone(&total_hits);
+            let stats_srv = Arc::clone(&stats_hits);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { break };
+                    let total_c = Arc::clone(&total_srv);
+                    let stats_c = Arc::clone(&stats_srv);
+                    std::thread::spawn(move || {
+                        loop {
+                            let mut buf = [0u8; 16384];
+                            let Ok(n) = stream.read(&mut buf) else { return };
+                            if n == 0 {
+                                return;
+                            }
+                            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                            total_c.fetch_add(1, Ordering::SeqCst);
+                            let path = req
+                                .lines()
+                                .next()
+                                .unwrap_or_default()
+                                .split_whitespace()
+                                .nth(1)
+                                .unwrap_or("/")
+                                .to_owned();
+                            if path.starts_with("/iframe_api") {
+                                let body = "var s='https:\\/\\/www.youtube.com\\/s\\/player\\/e03ac44d\\/x.js';";
+                                let _ = write!(
+                                    stream,
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                            } else if path.starts_with("/s/player/") {
+                                let body = "signatureTimestamp:20802;";
+                                let _ = write!(
+                                    stream,
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                            } else if path.starts_with("/youtubei/v1/player") {
+                                if delay_player_ms > 0 {
+                                    std::thread::sleep(Duration::from_millis(delay_player_ms));
+                                }
+                                let body = format!(
+                                    "{{\"playabilityStatus\":{{\"status\":\"OK\"}},\"playbackTracking\":{{\"videostatsPlaybackUrl\":{{\"baseUrl\":\"http://{addr}/api/stats/playback?cl=T&docid=aqz-KE-bpKQ\"}}}}}}"
+                                );
+                                let _ = write!(
+                                    stream,
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                            } else if path.starts_with("/api/stats/playback") {
+                                stats_c.fetch_add(1, Ordering::SeqCst);
+                                let _ = write!(
+                                    stream,
+                                    "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+                                );
+                            } else {
+                                let _ = write!(
+                                    stream,
+                                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+                                );
+                            }
+                        }
+                    });
+                }
+            });
+            Self {
+                addr,
+                total_hits,
+                stats_hits,
+            }
+        }
+
+        fn session(&self) -> Arc<InnerTubeSession> {
+            let session = Session::new("SAPISID=s1; SIDCC=orig".into(), Some("@fp46b".into()));
+            let api = Arc::new(InnerTubeSession::with_base_url(
+                format!("http://{}", self.addr),
+                Some(session),
+            ));
+            // Stale vault epoch 0 so nothing touches the host credential store.
+            let account = api.account();
+            let _ = api.set_account_with_vault_epoch(account, 0);
+            api
+        }
+    }
+
+    fn wait_until(check: impl Fn() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn report_watch_history_pings_videostats_end_to_end() {
+        let mock = MockStatsOrigin::spawn(0);
+        let backend = Backend::with_api(mock.session());
+        backend.report_watch_history("aqz-KE-bpKQ".into());
+        assert!(
+            wait_until(|| mock.stats_hits.load(Ordering::SeqCst) >= 1),
+            "videostats playback ping never arrived (hits={})",
+            mock.total_hits.load(Ordering::SeqCst)
+        );
+        // iframe_api + player script + signed-in player POST + the ping itself.
+        assert!(mock.total_hits.load(Ordering::SeqCst) >= 4);
+    }
+
+    #[test]
+    fn report_watch_history_skips_entirely_in_private_mode() {
+        let mock = MockStatsOrigin::spawn(0);
+        let backend = Backend::with_api(mock.session());
+        backend.set_private_mode(true);
+        backend.report_watch_history("aqz-KE-bpKQ".into());
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(mock.total_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(mock.stats_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn report_watch_history_never_pings_after_account_switch_or_sign_out() {
+        let mock = MockStatsOrigin::spawn(400);
+        let api = mock.session();
+        let backend = Backend::with_api(Arc::clone(&api));
+        backend.report_watch_history("aqz-KE-bpKQ".into());
+        // The account switches while the signed-in player request is still in
+        // flight: whatever the answer, the ping must never be sent under the new
+        // account context.
+        let _ = api.set_account(None);
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(mock.stats_hits.load(Ordering::SeqCst), 0);
+    }
 }

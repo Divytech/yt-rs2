@@ -7113,4 +7113,181 @@ mod fp45d9_shorts_tests {
         assert_eq!(app.watch_gen, gen_before);
         assert_eq!(app.playback.stream_epoch, 42);
     }
+
+    // ---- FP4.6B: Google account watch-history sync decision regressions ----
+
+    fn signed_in_headless_app() -> YtApp {
+        let mut app = YtApp::new_headless();
+        let epoch = app
+            .backend
+            .api
+            .set_account(Some(Session::new("SAPISID=s1; SIDCC=orig".into(), None)));
+        app.account_epoch = epoch;
+        app
+    }
+
+    fn arm_upstream_latch(app: &mut YtApp, video_id: &str) {
+        // A fresh (non-recovery, non-quality-switch) load re-arms the latch the same
+        // way the production BgMessage::Watch path does.
+        app.watch = Some(mock_watch(video_id, "FP4.6B Watch"));
+        app.load_stream_quality(QualityMode::Auto, None, false, false);
+        assert!(
+            !app.upstream_watch_reported,
+            "fresh load must arm the upstream latch"
+        );
+    }
+
+    #[test]
+    fn fp46b_upstream_watch_report_eligibility_gates() {
+        let ctx = egui::Context::default();
+        let id = "aqz-KE-bpKQ";
+
+        // Signed out: decided once, never reported.
+        let mut app = YtApp::new_headless();
+        arm_upstream_latch(&mut app, id);
+        assert_eq!(app.upstream_watch_report_due(), None);
+        assert!(app.upstream_watch_reported);
+
+        // Signed in, not private, recording enabled: reported exactly once.
+        let mut app = signed_in_headless_app();
+        arm_upstream_latch(&mut app, id);
+        assert_eq!(app.upstream_watch_report_due(), Some(id.to_owned()));
+        assert_eq!(app.upstream_watch_report_due(), None, "one-shot latch");
+
+        // Private session: never reported.
+        let mut app = signed_in_headless_app();
+        app.lib.private_mode = true;
+        app.sync_privacy_and_global();
+        arm_upstream_latch(&mut app, id);
+        assert_eq!(app.upstream_watch_report_due(), None);
+
+        // Route opened while private (latched private route): never reported even
+        // after the session toggle itself is switched off.
+        let mut app = signed_in_headless_app();
+        app.lib.private_mode = true;
+        app.sync_privacy_and_global();
+        arm_upstream_latch(&mut app, id);
+        app.lib.private_mode = false;
+        app.sync_privacy_and_global();
+        app.lib.private_route = true;
+        assert_eq!(app.upstream_watch_report_due(), None);
+
+        // Watch-history recording disabled: never reported.
+        let mut app = signed_in_headless_app();
+        arm_upstream_latch(&mut app, id);
+        app.lib.record_watch_history = false;
+        assert_eq!(app.upstream_watch_report_due(), None);
+
+        // A non-YouTube id (local file playback) is never reported.
+        let mut app = signed_in_headless_app();
+        arm_upstream_latch(&mut app, "short");
+        assert_eq!(app.upstream_watch_report_due(), None);
+        let _ = ctx;
+    }
+
+    #[test]
+    fn fp46b_upstream_latch_resets_only_on_genuinely_fresh_loads() {
+        let id = "aqz-KE-bpKQ";
+        let mut app = signed_in_headless_app();
+        app.watch = Some(mock_watch(id, "FP4.6B Watch"));
+
+        // A recovery reload of the same video keeps the consumed latch.
+        app.load_stream_quality(QualityMode::Auto, None, false, true);
+        assert!(app.upstream_watch_reported, "recovery must not re-arm");
+        // A quality switch keeps the consumed latch.
+        app.load_stream_quality(QualityMode::BestAvailable, None, true, false);
+        assert!(
+            app.upstream_watch_reported,
+            "quality switch must not re-arm"
+        );
+
+        // A fresh replay re-arms and reports again.
+        app.load_stream_quality(QualityMode::Auto, None, false, false);
+        assert!(!app.upstream_watch_reported, "replay must re-arm");
+        assert_eq!(app.upstream_watch_report_due(), Some(id.to_owned()));
+    }
+
+    #[test]
+    fn fp46b_first_playing_phase_consumes_latch_without_backend_pings_signed_out() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+        arm_upstream_latch(&mut app, "aqz-KE-bpKQ");
+
+        // Playback genuinely starts: the hook consumes the latch once. Signed out,
+        // so `upstream_watch_report_due` returns None and no backend task spawns.
+        app.playback.begin_load(
+            "mem://a".into(),
+            1,
+            PendingRestore {
+                seek_pos: None,
+                paused: false,
+            },
+            false,
+            false,
+        );
+        app.handle_mpv_signals(&[
+            MpvSignal::StartFile {
+                playlist_entry_id: 1,
+                path: "mem://a".into(),
+            },
+            MpvSignal::FileLoaded {
+                path: "mem://a".into(),
+            },
+            MpvSignal::PlaybackRestart,
+        ]);
+        assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+        assert!(
+            app.upstream_watch_reported,
+            "first Playing must consume the latch"
+        );
+
+        // Buffering and back to Playing never re-report.
+        app.status.buffering = true;
+        app.handle_mpv_signals(&[]);
+        app.status.buffering = false;
+        app.handle_mpv_signals(&[]);
+        assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+        assert!(app.upstream_watch_reported);
+    }
+
+    #[test]
+    fn fp46b_local_history_still_written_while_upstream_report_is_eligible() {
+        let dir = TestStorageDir::new("fp46b_history");
+        let mut app = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app);
+
+        // Sign in on the storage-backed app: upstream reporting becomes eligible...
+        let epoch = app
+            .backend
+            .api
+            .set_account(Some(Session::new("SAPISID=s1; SIDCC=orig".into(), None)));
+        app.account_epoch = epoch;
+        app.watch = Some(mock_watch("aqz-KE-bpKQ", "FP4.6B Watch"));
+        app.load_stream_quality(QualityMode::Auto, None, false, false);
+        assert_eq!(
+            app.upstream_watch_report_due(),
+            Some("aqz-KE-bpKQ".to_owned())
+        );
+
+        // ...and the local watch record still lands in this profile's history,
+        // independently of the upstream report.
+        app.playback.phase = crate::mpv::state::PlaybackPhase::Playing;
+        app.status.duration = 120.0;
+        app.status.seekable = true;
+        app.status.time_pos = 30.0;
+        app.flush_playback_progress(true);
+        app.flush_and_shutdown_storage();
+
+        let mut app2 = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app2);
+        assert!(
+            app2.lib
+                .history_items
+                .iter()
+                .any(|entry| entry.video_id == "aqz-KE-bpKQ"),
+            "local watch history must survive restart independently of upstream sync"
+        );
+        app2.flush_and_shutdown_storage();
+    }
 }
