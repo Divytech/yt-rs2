@@ -105,7 +105,7 @@ impl YtApp {
     }
 
     /// Collect ordered Shorts cards from the active source view if `id` is a Short.
-    fn collect_shorts_context(&self, id: &str) -> Option<Vec<crate::api::VideoCard>> {
+    pub(super) fn collect_shorts_context(&self, id: &str) -> Option<Vec<crate::api::VideoCard>> {
         fn collect(entries: &[crate::api::FeedEntry], out: &mut Vec<crate::api::VideoCard>) {
             for e in entries {
                 match e {

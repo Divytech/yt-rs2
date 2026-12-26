@@ -2,7 +2,7 @@ use eframe::egui::{self, RichText};
 
 use crate::api::{
     AccountActionKind, BrowsePage, CaptionCue, ChipOption, CommunityPost, PlaylistAction,
-    RemoteTarget, SearchFilter, SearchGroup,
+    RemoteTarget, SearchFilter, SearchGroup, VideoCard,
 };
 use crate::storage::{AutoplayPolicy, LocalSubscription, QueueEntry, RepeatMode};
 use crate::thumbs::ThumbCache;
