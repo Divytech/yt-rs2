@@ -27,13 +27,13 @@ pub use discovery::{QueuePageProps, browse_controls, queue_page, remote_page, se
 pub use helpers::{LibraryFormState, LibrarySection, UiAction, fmt_time};
 pub use home::{HomeFeedProps, draw_home_feed_page as home_feed_page};
 pub use library_views::{LibraryPageProps, library_page};
+pub(crate) use pages::watch_comments_collapsed_id;
 pub use pages::{
     SearchPageProps, ViewportFx, WatchPageProps, account_history_page, account_subscriptions_page,
     account_watch_later_page, audio_mini_card_rect, audio_mini_player_window, feed_page,
     fullscreen_watch_page, mini_player_bar, mini_player_window, search_page, square_crop_uv,
     video_mini_card_rect, watch_page,
 };
-pub(crate) use pages::watch_comments_collapsed_id;
 pub use pip::{
     PIP_MIN_WIDTH, PipRenderProps, PipUiState, apply_native_rounded_corners, draw_pip_ui,
     enforce_pip_aspect, pip_aspect_ratio, sync_pip_aspect_lock,
