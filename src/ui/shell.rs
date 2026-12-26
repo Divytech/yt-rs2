@@ -1569,81 +1569,7 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
     );
 
     if p.watch_mode {
-        // Watch-only overlay navigation drawer: reserves zero horizontal layout space,
-        // slides over the player with the exact gear-menu translucent black surface.
-        let drawer_t = design::timed_bool(
-            ui,
-            drawer_id.with("slide"),
-            drawer_open,
-            design::SIDEBAR_ANIM_SECS,
-        );
-        if drawer_t > 0.005 {
-            let screen = ui.ctx().content_rect();
-            let top = hr.bottom();
-            let drawer_h = (screen.bottom() - top).max(0.0);
-            let drawer_w = WATCH_DRAWER_W.min((screen.width() * 0.85).max(160.0));
-            let drawer_x = screen.left() - drawer_w * (1.0 - drawer_t);
-
-            // Transparent click-catcher below the drawer blocks click-through to the video
-            // and closes the drawer when clicking outside (no full-video dimming).
-            if drawer_open {
-                egui::Area::new(egui::Id::unique("watch-drawer-outside-catcher"))
-                    .order(egui::Order::Foreground)
-                    .fixed_pos(pos2(screen.left(), top))
-                    .show(ui.ctx(), |ui| {
-                        let outside = Rect::from_min_size(
-                            pos2(screen.left(), top),
-                            vec2(screen.width(), drawer_h),
-                        );
-                        let resp = ui.interact(
-                            outside,
-                            egui::Id::unique("watch-drawer-outside-hit"),
-                            Sense::click(),
-                        );
-                        if resp.clicked() {
-                            drawer_open = false;
-                            ui.ctx().data_mut(|d| d.insert_temp(drawer_id, false));
-                        }
-                    });
-            }
-
-            let mut picked_nav = false;
-            egui::Area::new(egui::Id::unique("watch-overlay-nav-drawer"))
-                .order(egui::Order::Tooltip)
-                .fixed_pos(pos2(drawer_x, top))
-                .show(ui.ctx(), |ui| {
-                    let drawer_rect =
-                        Rect::from_min_size(pos2(drawer_x, top), vec2(drawer_w, drawer_h));
-                    // Swallow clicks anywhere on the drawer surface so they never reach the video.
-                    let _ = ui.interact(
-                        drawer_rect,
-                        egui::Id::unique("watch-drawer-surface-blocker"),
-                        Sense::click_and_drag(),
-                    );
-                    let drawer_bg = design::menu_bg();
-                    egui::Frame::NONE
-                        .fill(drawer_bg)
-                        .stroke(Stroke::new(1.0, pal.border))
-                        .inner_margin(Margin::symmetric(8, 10))
-                        .show(ui, |ui| {
-                            let inner_size =
-                                vec2((drawer_w - 16.0).max(120.0), (drawer_h - 20.0).max(0.0));
-                            ui.set_min_size(inner_size);
-                            ui.set_max_size(inner_size);
-                            let item_w = (drawer_w - 16.0).max(120.0);
-                            egui::ScrollArea::vertical()
-                                .id_salt("watch-drawer-scroll")
-                                .show(ui, |ui| {
-                                    if paint_nav_items(ui, p, item_w, 1.0, pal, acts) {
-                                        picked_nav = true;
-                                    }
-                                });
-                        });
-                });
-            if picked_nav {
-                ui.ctx().data_mut(|d| d.insert_temp(drawer_id, false));
-            }
-        }
+        draw_watch_overlay_drawer(ui, p, hr.bottom(), drawer_id, drawer_open, pal, acts);
         return;
     }
 
@@ -1681,6 +1607,77 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
         ],
         Stroke::new(1.0, pal.border),
     );
+}
+
+fn draw_watch_overlay_drawer(
+    ui: &Ui,
+    p: &NavBarProps<'_>,
+    top: f32,
+    drawer_id: egui::Id,
+    drawer_open: bool,
+    pal: ShellPalette,
+    acts: &mut Vec<UiAction>,
+) {
+    let drawer_t = design::timed_bool(
+        ui,
+        drawer_id.with("slide"),
+        drawer_open,
+        design::SIDEBAR_ANIM_SECS,
+    );
+    if drawer_t <= 0.005 {
+        return;
+    }
+    let ctx = ui.ctx();
+    let screen = ctx.content_rect();
+    let drawer_h = (screen.bottom() - top).max(0.0);
+    let drawer_w = WATCH_DRAWER_W.min((screen.width() * 0.85).max(160.0));
+    let drawer_x = screen.left() - drawer_w * (1.0 - drawer_t);
+
+    let drawer_right = (drawer_x + drawer_w).clamp(screen.left(), screen.right());
+    let outside_w = (screen.right() - drawer_right).max(0.0);
+    let mut outside_clicked = false;
+    if drawer_open && outside_w > 0.0 {
+        egui::Area::new(egui::Id::unique("watch-drawer-outside-catcher"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(drawer_right, top))
+            .show(ctx, |ui| {
+                let (_, resp) = ui.allocate_exact_size(vec2(outside_w, drawer_h), Sense::click());
+                if resp.clicked() {
+                    outside_clicked = true;
+                }
+            });
+    }
+
+    let mut picked_nav = false;
+    egui::Area::new(egui::Id::unique("watch-overlay-nav-drawer"))
+        .order(egui::Order::Tooltip)
+        .interactable(true)
+        .fixed_pos(pos2(drawer_x, top))
+        .show(ctx, |ui| {
+            ui.set_width(drawer_w);
+            egui::Frame::NONE
+                .fill(design::menu_bg())
+                .stroke(Stroke::new(1.0, pal.border))
+                .inner_margin(Margin::symmetric(8, 10))
+                .show(ui, |ui| {
+                    let item_w = (drawer_w - 16.0).max(120.0);
+                    let max_h = (drawer_h - 20.0).max(0.0);
+                    ui.set_width(item_w);
+                    ui.set_min_height(max_h);
+                    egui::ScrollArea::vertical()
+                        .id_salt("watch-drawer-scroll")
+                        .max_height(max_h)
+                        .show(ui, |ui| {
+                            if paint_nav_items(ui, p, item_w, 1.0, pal, acts) {
+                                picked_nav = true;
+                            }
+                        });
+                });
+        });
+
+    if outside_clicked || picked_nav {
+        ctx.data_mut(|d| d.insert_temp(drawer_id, false));
+    }
 }
 
 fn paint_nav_items(
