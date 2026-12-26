@@ -1236,7 +1236,7 @@ fn virtualized_large_feed_and_comments_cull_offscreen_items() {
         })
         .collect();
     let raw = RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 650.0))),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 650.0))),
         ..Default::default()
     };
     let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_app(ui, None));
@@ -8725,7 +8725,7 @@ mod fp45d11a1_mixed_feed_tests {
             sub_seq: 0,
             res: Ok(Box::new(load)),
         });
-        tick(&mut app);
+        app.drain_messages(&ctx);
         assert!(
             !app.loading_comments,
             "initial comments fetch must not start while collapsed"
