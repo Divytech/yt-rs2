@@ -261,6 +261,7 @@ impl YtApp {
                 loading: self.loading_list,
                 maximized: self.global_cfg.window.maximized,
                 window_controls: cfg!(windows),
+                watch_mode: matches!(self.current_route(), Route::Watch(_) | Route::WatchLink(_)),
             };
             nav_bar(ui, &nav, &mut self.search_input, &mut acts);
         }
@@ -551,6 +552,7 @@ impl YtApp {
             }),
             loading_comments: self.loading_comments,
             has_more_comments: self.comments_token.is_some(),
+            comments_token: self.comments_token.as_deref(),
             caption_cues: &self.caption_cues,
             caption_track: self.caption_track,
             caption_tlang: self.caption_tlang.as_deref(),

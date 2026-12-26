@@ -404,10 +404,10 @@ pub(super) struct HomePalette {
     arrow_hover_bg: Color32,
     arrow_stroke: Color32,
     arrow_fg: Color32,
-    stack_bg: Color32,
-    stack_stroke: Color32,
-    badge_bg: Color32,
-    badge_fg: Color32,
+    pub(super) stack_bg: Color32,
+    pub(super) stack_stroke: Color32,
+    pub(super) badge_bg: Color32,
+    pub(super) badge_fg: Color32,
 }
 
 pub(super) fn home_palette(ui: &Ui) -> HomePalette {
@@ -449,7 +449,7 @@ pub(super) fn home_palette(ui: &Ui) -> HomePalette {
     }
 }
 
-fn paint_chevron_arrow(
+pub(super) fn paint_chevron_arrow(
     ui: &mut Ui,
     id: egui::Id,
     rect: Rect,
@@ -898,7 +898,7 @@ pub(super) fn paint_home_video_card(
     }
 }
 
-fn paint_playlist_or_mix_glyph(
+pub(super) fn paint_playlist_or_mix_glyph(
     p: &egui::Painter,
     center: Pos2,
     size: f32,

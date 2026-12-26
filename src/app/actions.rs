@@ -161,12 +161,18 @@ impl YtApp {
                 .watch
                 .as_ref()
                 .map(|w| {
-                    w.details
-                        .related
-                        .iter()
-                        .filter(|c| c.is_short)
-                        .cloned()
-                        .collect()
+                    if !w.details.related_entries.is_empty() {
+                        let mut out = Vec::new();
+                        collect(&w.details.related_entries, &mut out);
+                        out
+                    } else {
+                        w.details
+                            .related
+                            .iter()
+                            .filter(|c| c.is_short)
+                            .cloned()
+                            .collect()
+                    }
                 })
                 .unwrap_or_default(),
             Route::Shorts(_) => self.shorts.context.clone(),

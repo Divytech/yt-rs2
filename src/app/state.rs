@@ -2521,7 +2521,11 @@ impl YtApp {
                                 {
                                     self.auto_select_caption(ctx);
                                 }
-                                if has_comments {
+                                let comments_collapsed = ctx.data(|d| {
+                                    d.get_temp::<bool>(crate::ui::watch_comments_collapsed_id())
+                                        .unwrap_or(false)
+                                });
+                                if has_comments && !comments_collapsed {
                                     self.fetch_more_comments(ctx);
                                 }
                             }

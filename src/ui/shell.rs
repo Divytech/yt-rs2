@@ -15,6 +15,9 @@ use eframe::egui::{
 pub const UNIFIED_HEADER_HEIGHT: f32 = 56.0;
 /// Hover transition for window caption controls (120 ms, within 110–140 ms spec).
 const CAPTION_HOVER_SECS: f32 = 0.12;
+/// Watch-only overlay drawer width (logical px) and hamburger-to-cross morph duration.
+pub const WATCH_DRAWER_W: f32 = 224.0;
+pub const WATCH_MENU_MORPH_SECS: f32 = 0.18;
 /// Embedded repository application icon (`packaging/windows/yt-rs.ico`).
 const YT_RS_ICO: &[u8] = include_bytes!("../../packaging/windows/yt-rs.ico");
 
@@ -515,6 +518,7 @@ pub struct NavBarProps<'a> {
     pub loading: bool,
     pub maximized: bool,
     pub window_controls: bool,
+    pub watch_mode: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -983,10 +987,122 @@ fn active_profile_name<'a>(p: &'a NavBarProps<'_>) -> &'a str {
         .unwrap_or("")
 }
 
+fn watch_nav_drawer_id() -> egui::Id {
+    egui::Id::unique("watch-overlay-nav-open")
+}
+
+fn paint_hamburger_morph(
+    p: &egui::Painter,
+    center: egui::Pos2,
+    t: f32,
+    color: Color32,
+) {
+    let half = 8.0_f32;
+    let st = Stroke::new(1.7, color);
+    let angle = t * std::f32::consts::FRAC_PI_4;
+    let (sin_a, cos_a) = angle.sin_cos();
+    let dy = 5.0 * (1.0 - t);
+    // Top bar rotates +45 deg around center.
+    let top_c = pos2(center.x, center.y - dy);
+    p.line_segment(
+        [
+            pos2(top_c.x - half * cos_a, top_c.y - half * sin_a),
+            pos2(top_c.x + half * cos_a, top_c.y + half * sin_a),
+        ],
+        st,
+    );
+    // Middle bar fades out and contracts horizontally as t -> 1.
+    let mid_alpha = (1.0 - t * 1.35).clamp(0.0, 1.0);
+    if mid_alpha > 0.02 {
+        let mid_half = half * (1.0 - 0.7 * t);
+        p.line_segment(
+            [
+                pos2(center.x - mid_half, center.y),
+                pos2(center.x + mid_half, center.y),
+            ],
+            Stroke::new(1.7, color.gamma_multiply(mid_alpha)),
+        );
+    }
+    // Bottom bar rotates -45 deg around center.
+    let bot_c = pos2(center.x, center.y + dy);
+    p.line_segment(
+        [
+            pos2(bot_c.x - half * cos_a, bot_c.y + half * sin_a),
+            pos2(bot_c.x + half * cos_a, bot_c.y - half * sin_a),
+        ],
+        st,
+    );
+}
+
+fn watch_menu_btn_sized(
+    ui: &mut Ui,
+    rect: Rect,
+    open: bool,
+    pal: ShellPalette,
+) -> bool {
+    let label = if open {
+        "Close navigation"
+    } else {
+        "Open navigation"
+    };
+    let id = ui.make_persistent_id("Toggle navigation");
+    let resp = ui.interact(rect, id, Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, open, "Toggle navigation")
+    });
+    let morph_t = design::timed_bool(
+        ui,
+        id.with("watch-menu-morph"),
+        open,
+        WATCH_MENU_MORPH_SECS,
+    );
+    if ui.is_rect_visible(rect) {
+        let hover_t = design::timed_bool(
+            ui,
+            resp.id.with("hdr-hover"),
+            resp.hovered() || resp.has_focus(),
+            design::SHELL_HOVER_SECS,
+        );
+        let p = ui.painter();
+        if hover_t > 0.0 {
+            p.rect_filled(
+                rect,
+                CornerRadius::same(7),
+                pal.icon_hover.gamma_multiply(hover_t),
+            );
+        }
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect,
+                CornerRadius::same(7),
+                Stroke::new(1.5, pal.focus_ring),
+                StrokeKind::Inside,
+            );
+        }
+        let center = pos2(
+            rect.center().x,
+            rect.center().y + f32::from(resp.is_pointer_button_down_on()),
+        );
+        paint_hamburger_morph(p, center, morph_t, pal.icon_fg);
+    }
+    resp.on_hover_text(label).clicked()
+}
+
 pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut Vec<UiAction>) {
     let pal = ShellPalette::from_visuals(ui.visuals());
     let avail_w = ui.available_width();
     let wide = avail_w > design::RAIL_BREAKPOINT;
+    let drawer_id = watch_nav_drawer_id();
+    let mut drawer_open = if p.watch_mode {
+        ui.ctx().data(|d| d.get_temp::<bool>(drawer_id)).unwrap_or(false)
+    } else {
+        ui.ctx().data_mut(|d| d.remove::<bool>(drawer_id));
+        false
+    };
+    if drawer_open && ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        drawer_open = false;
+        ui.ctx().data_mut(|d| d.insert_temp(drawer_id, false));
+    }
 
     let header_resp = if p.window_controls {
         let account_open = ui
@@ -1031,25 +1147,31 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(last_header_chrome_map_id(), hit_map));
 
-                // Left controls: sidebar toggle, brand (real icon + text), back, forward, refresh.
-                let toggle_tip = if !wide {
-                    "Navigation is compact at this width"
-                } else if p.expanded {
-                    "Collapse navigation"
+                if p.watch_mode {
+                    if watch_menu_btn_sized(ui, layout.menu_btn, drawer_open, pal) {
+                        drawer_open = !drawer_open;
+                        ui.ctx().data_mut(|d| d.insert_temp(drawer_id, drawer_open));
+                    }
                 } else {
-                    "Expand navigation"
-                };
-                if header_icon_btn_sized(
-                    ui,
-                    layout.menu_btn,
-                    Icon::Menu,
-                    "Toggle navigation",
-                    toggle_tip,
-                    true,
-                    pal,
-                ) && wide
-                {
-                    acts.push(UiAction::ToggleSidebar);
+                    let toggle_tip = if !wide {
+                        "Navigation is compact at this width"
+                    } else if p.expanded {
+                        "Collapse navigation"
+                    } else {
+                        "Expand navigation"
+                    };
+                    if header_icon_btn_sized(
+                        ui,
+                        layout.menu_btn,
+                        Icon::Menu,
+                        "Toggle navigation",
+                        toggle_tip,
+                        true,
+                        pal,
+                    ) && wide
+                    {
+                        acts.push(UiAction::ToggleSidebar);
+                    }
                 }
                 let icon_rect = Rect::from_center_size(
                     pos2(
@@ -1332,23 +1454,31 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
                 left_ui.spacing_mut().item_spacing.x = left_gap;
-                let toggle_tip = if !wide {
-                    "Navigation is compact at this width"
-                } else if p.expanded {
-                    "Collapse navigation"
+                if p.watch_mode {
+                    let (mr, _) = left_ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
+                    if watch_menu_btn_sized(&mut left_ui, mr, drawer_open, pal) {
+                        drawer_open = !drawer_open;
+                        ui.ctx().data_mut(|d| d.insert_temp(drawer_id, drawer_open));
+                    }
                 } else {
-                    "Expand navigation"
-                };
-                if header_icon_btn(
-                    &mut left_ui,
-                    Icon::Menu,
-                    "Toggle navigation",
-                    toggle_tip,
-                    true,
-                    pal,
-                ) && wide
-                {
-                    acts.push(UiAction::ToggleSidebar);
+                    let toggle_tip = if !wide {
+                        "Navigation is compact at this width"
+                    } else if p.expanded {
+                        "Collapse navigation"
+                    } else {
+                        "Expand navigation"
+                    };
+                    if header_icon_btn(
+                        &mut left_ui,
+                        Icon::Menu,
+                        "Toggle navigation",
+                        toggle_tip,
+                        true,
+                        pal,
+                    ) && wide
+                    {
+                        acts.push(UiAction::ToggleSidebar);
+                    }
                 }
                 if brand_w > 0.0 {
                     let sz = if wide { 19.0 } else { 16.0 };
@@ -1447,6 +1577,85 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
         Stroke::new(1.0, pal.border),
     );
 
+    if p.watch_mode {
+        // Watch-only overlay navigation drawer: reserves zero horizontal layout space,
+        // slides over the player with the exact gear-menu translucent black surface.
+        let drawer_t = design::timed_bool(
+            ui,
+            drawer_id.with("slide"),
+            drawer_open,
+            design::SIDEBAR_ANIM_SECS,
+        );
+        if drawer_t > 0.005 {
+            let screen = ui.ctx().content_rect();
+            let top = hr.bottom();
+            let drawer_h = (screen.bottom() - top).max(0.0);
+            let drawer_w = WATCH_DRAWER_W.min((screen.width() * 0.85).max(160.0));
+            let drawer_x = screen.left() - drawer_w * (1.0 - drawer_t);
+
+            // Transparent click-catcher below the drawer blocks click-through to the video
+            // and closes the drawer when clicking outside (no full-video dimming).
+            if drawer_open {
+                egui::Area::new(egui::Id::unique("watch-drawer-outside-catcher"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(pos2(screen.left(), top))
+                    .show(ui.ctx(), |ui| {
+                        let outside = Rect::from_min_size(
+                            pos2(screen.left(), top),
+                            vec2(screen.width(), drawer_h),
+                        );
+                        let resp = ui.interact(
+                            outside,
+                            egui::Id::unique("watch-drawer-outside-hit"),
+                            Sense::click(),
+                        );
+                        if resp.clicked() {
+                            drawer_open = false;
+                            ui.ctx().data_mut(|d| d.insert_temp(drawer_id, false));
+                        }
+                    });
+            }
+
+            let mut picked_nav = false;
+            egui::Area::new(egui::Id::unique("watch-overlay-nav-drawer"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(pos2(drawer_x, top))
+                .show(ui.ctx(), |ui| {
+                    let drawer_rect =
+                        Rect::from_min_size(pos2(drawer_x, top), vec2(drawer_w, drawer_h));
+                    // Swallow clicks anywhere on the drawer surface so they never reach the video.
+                    let _ = ui.interact(
+                        drawer_rect,
+                        egui::Id::unique("watch-drawer-surface-blocker"),
+                        Sense::click_and_drag(),
+                    );
+                    let drawer_bg = design::menu_bg();
+                    egui::Frame::NONE
+                        .fill(drawer_bg)
+                        .stroke(Stroke::new(1.0, pal.border))
+                        .inner_margin(Margin::symmetric(8, 10))
+                        .show(ui, |ui| {
+                            let inner_size =
+                                vec2((drawer_w - 16.0).max(120.0), (drawer_h - 20.0).max(0.0));
+                            ui.set_min_size(inner_size);
+                            ui.set_max_size(inner_size);
+                            let item_w = (drawer_w - 16.0).max(120.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("watch-drawer-scroll")
+                                .show(ui, |ui| {
+                                    if paint_nav_items(ui, p, item_w, 1.0, pal, acts) {
+                                        picked_nav = true;
+                                    }
+                                });
+                        });
+                });
+            if picked_nav {
+                ui.ctx().data_mut(|d| d.insert_temp(drawer_id, false));
+            }
+        }
+        return;
+    }
+
     // Sidebar with smooth 220ms width animation (56px collapsed -> 190px expanded).
     let t = design::timed_bool(
         ui,
@@ -1470,74 +1679,7 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
             egui::ScrollArea::vertical()
                 .id_salt("rail-scroll")
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for tab in BrowseTab::ALL {
-                        let icon = match tab {
-                            BrowseTab::Home => Icon::Home,
-                            BrowseTab::Subscriptions => Icon::Subs,
-                            BrowseTab::Music => Icon::Music,
-                            BrowseTab::Gaming => Icon::Game,
-                            BrowseTab::Live => Icon::Live,
-                            BrowseTab::Podcasts => Icon::Mic,
-                            BrowseTab::History => Icon::Clock,
-                            BrowseTab::WatchLater => Icon::Later,
-                        };
-                        let label = if tab == BrowseTab::Subscriptions {
-                            "Subscriptions"
-                        } else {
-                            tab.label()
-                        };
-                        if nav_item(ui, icon, label, item_w, t, p.active_tab == Some(tab), pal) {
-                            acts.push(UiAction::SelectTab(tab));
-                        }
-                    }
-                    ui.add_space(6.0);
-                    let (div_r, _) = ui.allocate_exact_size(vec2(item_w, 1.0), Sense::hover());
-                    ui.painter().line_segment(
-                        [
-                            pos2(div_r.left() + 3.0, div_r.center().y),
-                            pos2(div_r.right() - 3.0, div_r.center().y),
-                        ],
-                        Stroke::new(1.0, pal.border),
-                    );
-                    ui.add_space(4.0);
-                    if t > 0.05 {
-                        let lh = 26.0 * t;
-                        let (lr, _) = ui.allocate_exact_size(vec2(item_w, lh), Sense::hover());
-                        let clip = lr.intersect(ui.clip_rect());
-                        ui.painter().with_clip_rect(clip).text(
-                            pos2(lr.left() + 10.0, lr.center().y),
-                            Align2::LEFT_CENTER,
-                            "On this device",
-                            FontId::proportional(11.0),
-                            pal.rail_label.gamma_multiply(t),
-                        );
-                    }
-                    if nav_item(ui, Icon::List, "Queue", item_w, t, p.queue, pal) {
-                        acts.push(UiAction::OpenQueue);
-                    }
-                    for section in LibrarySection::ALL {
-                        let (icon, label) = match section {
-                            LibrarySection::History => (Icon::Clock, "Local history"),
-                            LibrarySection::Subscriptions => (Icon::Subs, "Local subscriptions"),
-                            LibrarySection::Favorites => (Icon::Heart, "Favorites"),
-                            LibrarySection::Playlists => (Icon::Folder, "Playlists"),
-                            LibrarySection::WatchLater => (Icon::Later, "Local watch later"),
-                            LibrarySection::Storage => (Icon::Drive, "Storage and privacy"),
-                            LibrarySection::Desktop => (Icon::Settings, "Settings"),
-                        };
-                        if nav_item(
-                            ui,
-                            icon,
-                            label,
-                            item_w,
-                            t,
-                            p.active_library == Some(section),
-                            pal,
-                        ) {
-                            acts.push(UiAction::OpenLibrary(section));
-                        }
-                    }
+                    let _ = paint_nav_items(ui, p, item_w, t, pal, acts);
                 });
         });
     let nr = nav_resp.response.rect;
@@ -1548,6 +1690,89 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
         ],
         Stroke::new(1.0, pal.border),
     );
+}
+
+fn paint_nav_items(
+    ui: &mut Ui,
+    p: &NavBarProps<'_>,
+    item_w: f32,
+    t: f32,
+    pal: ShellPalette,
+    acts: &mut Vec<UiAction>,
+) -> bool {
+    let mut selected_any = false;
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for tab in BrowseTab::ALL {
+        let icon = match tab {
+            BrowseTab::Home => Icon::Home,
+            BrowseTab::Subscriptions => Icon::Subs,
+            BrowseTab::Music => Icon::Music,
+            BrowseTab::Gaming => Icon::Game,
+            BrowseTab::Live => Icon::Live,
+            BrowseTab::Podcasts => Icon::Mic,
+            BrowseTab::History => Icon::Clock,
+            BrowseTab::WatchLater => Icon::Later,
+        };
+        let label = if tab == BrowseTab::Subscriptions {
+            "Subscriptions"
+        } else {
+            tab.label()
+        };
+        if nav_item(ui, icon, label, item_w, t, p.active_tab == Some(tab), pal) {
+            acts.push(UiAction::SelectTab(tab));
+            selected_any = true;
+        }
+    }
+    ui.add_space(6.0);
+    let (div_r, _) = ui.allocate_exact_size(vec2(item_w, 1.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            pos2(div_r.left() + 3.0, div_r.center().y),
+            pos2(div_r.right() - 3.0, div_r.center().y),
+        ],
+        Stroke::new(1.0, pal.border),
+    );
+    ui.add_space(4.0);
+    if t > 0.05 {
+        let lh = 26.0 * t;
+        let (lr, _) = ui.allocate_exact_size(vec2(item_w, lh), Sense::hover());
+        let clip = lr.intersect(ui.clip_rect());
+        ui.painter().with_clip_rect(clip).text(
+            pos2(lr.left() + 10.0, lr.center().y),
+            Align2::LEFT_CENTER,
+            "On this device",
+            FontId::proportional(11.0),
+            pal.rail_label.gamma_multiply(t),
+        );
+    }
+    if nav_item(ui, Icon::List, "Queue", item_w, t, p.queue, pal) {
+        acts.push(UiAction::OpenQueue);
+        selected_any = true;
+    }
+    for section in LibrarySection::ALL {
+        let (icon, label) = match section {
+            LibrarySection::History => (Icon::Clock, "Local history"),
+            LibrarySection::Subscriptions => (Icon::Subs, "Local subscriptions"),
+            LibrarySection::Favorites => (Icon::Heart, "Favorites"),
+            LibrarySection::Playlists => (Icon::Folder, "Playlists"),
+            LibrarySection::WatchLater => (Icon::Later, "Local watch later"),
+            LibrarySection::Storage => (Icon::Drive, "Storage and privacy"),
+            LibrarySection::Desktop => (Icon::Settings, "Settings"),
+        };
+        if nav_item(
+            ui,
+            icon,
+            label,
+            item_w,
+            t,
+            p.active_library == Some(section),
+            pal,
+        ) {
+            acts.push(UiAction::OpenLibrary(section));
+            selected_any = true;
+        }
+    }
+    selected_any
 }
 
 fn nav_item(
@@ -2507,6 +2732,7 @@ mod tests {
             loading: false,
             maximized: false,
             window_controls: false,
+            watch_mode: false,
         }
     }
 
@@ -2935,5 +3161,155 @@ mod tests {
     #[test]
     fn fp45d10_1_embedded_app_icon_decodes_cleanly() {
         assert!(extract_ico_png_frame(YT_RS_ICO, 48).is_some());
+    }
+
+    #[test]
+    fn fp45d11a2d_watch_drawer_matches_gear_bg_and_reserves_no_space() {
+        assert_eq!(design::menu_bg(), super::super::controls::menu_bg_color());
+        assert_eq!(WATCH_DRAWER_W, 224.0);
+        assert!((WATCH_MENU_MORPH_SECS - 0.18).abs() < 0.001);
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut props = base_props();
+        props.watch_mode = true;
+        props.window_controls = true;
+        let mut input = String::new();
+        let mut acts = Vec::new();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+
+        // Closed state: permanent left sidebar is absent so full 1280px stays available.
+        let mut avail_closed = Rect::NOTHING;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.0),
+                ..Default::default()
+            },
+            |ui| {
+                nav_bar(ui, &props, &mut input, &mut acts);
+                avail_closed = ui.available_rect_before_wrap();
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            (avail_closed.width() - 1280.0).abs() < 0.5,
+            "Watch mode must hide permanent sidebar, got avail_w={}",
+            avail_closed.width()
+        );
+
+        // Open drawer: content width must remain unchanged at 1280px, fill == gear menu_bg().
+        ctx.data_mut(|d| d.insert_temp(watch_nav_drawer_id(), true));
+        ctx.style_mut(|s| s.animation_time = 0.0);
+        let mut avail_open = Rect::NOTHING;
+        let mut out_open = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ui| {
+                nav_bar(ui, &props, &mut input, &mut acts);
+                avail_open = ui.available_rect_before_wrap();
+            },
+        );
+        out_open.textures_delta.clear();
+        assert!(
+            (avail_open.width() - avail_closed.width()).abs() < 0.5,
+            "Watch overlay drawer must not resize content area"
+        );
+        fn shape_has_drawer_bg(shape: &egui::Shape, fill: Color32, width: f32) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => r.fill == fill && (r.rect.width() - width).abs() < 1.0,
+                egui::Shape::Vec(vs) => vs.iter().any(|v| shape_has_drawer_bg(v, fill, width)),
+                _ => false,
+            }
+        }
+        let has_drawer_bg = out_open.shapes.iter().any(|cs| {
+            shape_has_drawer_bg(
+                &cs.shape,
+                super::super::controls::menu_bg_color(),
+                WATCH_DRAWER_W,
+            )
+        });
+        assert!(has_drawer_bg, "drawer must paint exact gear menu_bg()");
+
+        // Escape closes drawer.
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.1),
+                events: vec![egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: Some(Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                nav_bar(ui, &props, &mut input, &mut acts);
+            },
+        );
+        assert!(
+            !ctx.data(|d| d.get_temp::<bool>(watch_nav_drawer_id()).unwrap_or(false)),
+            "Escape must close Watch overlay drawer"
+        );
+
+        // Outside click closes drawer.
+        ctx.data_mut(|d| d.insert_temp(watch_nav_drawer_id(), true));
+        let outside = pos2(700.0, 320.0);
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.2),
+                events: vec![
+                    egui::Event::PointerMoved(outside),
+                    egui::Event::PointerButton {
+                        pos: outside,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: outside,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                nav_bar(ui, &props, &mut input, &mut acts);
+            },
+        );
+        assert!(
+            !ctx.data(|d| d.get_temp::<bool>(watch_nav_drawer_id()).unwrap_or(false)),
+            "clicking outside must close Watch overlay drawer"
+        );
+
+        // Leaving Watch mode clears drawer state and restores permanent sidebar.
+        ctx.data_mut(|d| d.insert_temp(watch_nav_drawer_id(), true));
+        props.watch_mode = false;
+        let mut avail_home = Rect::NOTHING;
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.3),
+                ..Default::default()
+            },
+            |ui| {
+                nav_bar(ui, &props, &mut input, &mut acts);
+                avail_home = ui.available_rect_before_wrap();
+            },
+        );
+        assert!(
+            avail_home.width() < 1120.0,
+            "non-Watch pages must keep permanent sidebar, got {}",
+            avail_home.width()
+        );
+        assert!(ctx.data(|d| d.get_temp::<bool>(watch_nav_drawer_id()).is_none()));
     }
 }

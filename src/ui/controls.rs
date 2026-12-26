@@ -1883,6 +1883,191 @@ pub struct RepliesView<'a> {
     pub loading: bool,
 }
 
+pub const WATCH_COMMENTS_CHEVRON_SECS: f32 = 0.16;
+
+fn draw_comments_sort(
+    ui: &mut Ui,
+    sorts: &[CommentSortOption],
+    loading: bool,
+    acts: &mut Vec<UiAction>,
+) {
+    if sorts.is_empty() {
+        return;
+    }
+    let selected_label = sorts
+        .iter()
+        .find(|o| o.selected)
+        .or_else(|| sorts.first())
+        .map_or("Sort", |o| o.label.as_str());
+    egui::ComboBox::from_id_salt("watch-comment-sort")
+        .selected_text(RichText::new(selected_label).size(12.0))
+        .show_ui(ui, |ui| {
+            for opt in sorts {
+                if ui.selectable_label(opt.selected, &opt.label).clicked()
+                    && !opt.selected
+                    && !loading
+                {
+                    acts.push(UiAction::SortComments(opt.token.clone()));
+                }
+            }
+        });
+}
+
+fn paint_comments_chevron(p: &egui::Painter, center: Pos2, expand_t: f32, color: Color32) {
+    // Rotate a downward chevron smoothly by 180 deg as expand_t goes 0 -> 1.
+    let angle = expand_t * std::f32::consts::PI;
+    let (sin_a, cos_a) = angle.sin_cos();
+    let rot = |dx: f32, dy: f32| {
+        Pos2::new(
+            center.x + dx * cos_a - dy * sin_a,
+            center.y + dx * sin_a + dy * cos_a,
+        )
+    };
+    let st = Stroke::new(1.8, color);
+    p.line_segment([rot(-5.0, -2.5), rot(0.0, 2.5)], st);
+    p.line_segment([rot(0.0, 2.5), rot(5.0, -2.5)], st);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn watch_comments_section(
+    ui: &mut Ui,
+    comments: &[Comment],
+    sorts: &[CommentSortOption],
+    expanded: &HashSet<String>,
+    loading: bool,
+    height_cache: &mut Vec<(f32, f32)>,
+    replies: Option<&RepliesView<'_>>,
+    thumbs: &mut ThumbCache,
+    collapsible: bool,
+    section_expanded: &mut bool,
+    acts: &mut Vec<UiAction>,
+) -> Option<f32> {
+    let divider_col = ui.visuals().window_stroke.color;
+    ui.add_space(18.0);
+    let top_rule = ui
+        .allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover())
+        .0;
+    ui.painter().line_segment(
+        [top_rule.left_center(), top_rule.right_center()],
+        Stroke::new(1.0, divider_col),
+    );
+    ui.add_space(10.0);
+
+    let is_open = if collapsible { *section_expanded } else { true };
+    if collapsible {
+        let chevron_t = super::design::timed_bool(
+            ui,
+            egui::Id::unique("watch-comments-chevron"),
+            is_open,
+            WATCH_COMMENTS_CHEVRON_SECS,
+        );
+        let row_w = ui.available_width().max(120.0);
+        let (hdr_rect, hdr_resp) = ui.allocate_exact_size(vec2(row_w, 34.0), Sense::click());
+        hdr_resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, is_open, "Comments")
+        });
+        if hdr_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if hdr_resp.hovered() || hdr_resp.has_focus() {
+            ui.painter().rect_filled(
+                hdr_rect,
+                CornerRadius::same(7),
+                ui.visuals().widgets.hovered.bg_fill.gamma_multiply(0.55),
+            );
+        }
+        let title_gal = ui.painter().layout_no_wrap(
+            "Comments".to_owned(),
+            egui::FontId::proportional(16.5),
+            ui.visuals().text_color(),
+        );
+        let title_pos = Pos2::new(
+            hdr_rect.left() + 2.0,
+            hdr_rect.center().y - title_gal.size().y * 0.5,
+        );
+        let count_x = title_pos.x + title_gal.size().x + 8.0;
+        ui.painter()
+            .galley(title_pos, title_gal, ui.visuals().text_color());
+        ui.painter().text(
+            Pos2::new(count_x, hdr_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            comments.len().to_string(),
+            egui::FontId::proportional(12.0),
+            ui.visuals().weak_text_color(),
+        );
+        paint_comments_chevron(
+            ui.painter(),
+            Pos2::new(hdr_rect.right() - 14.0, hdr_rect.center().y),
+            chevron_t,
+            ui.visuals().text_color(),
+        );
+        if hdr_resp.clicked() {
+            *section_expanded = !*section_expanded;
+        }
+        if !*section_expanded {
+            return None;
+        }
+        if !sorts.is_empty() {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    draw_comments_sort(ui, sorts, loading, acts);
+                });
+            });
+        }
+    } else {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Comments")
+                    .size(17.0)
+                    .strong()
+                    .color(ui.visuals().text_color()),
+            );
+            ui.label(
+                RichText::new(comments.len().to_string())
+                    .size(12.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
+            if !sorts.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    draw_comments_sort(ui, sorts, loading, acts);
+                });
+            }
+        });
+    }
+
+    ui.add_space(8.0);
+    if loading && comments.is_empty() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new("Loading comments...").color(ui.visuals().weak_text_color()));
+        });
+        return None;
+    }
+    render_comment_items(
+        ui,
+        comments,
+        expanded,
+        height_cache,
+        replies,
+        thumbs,
+        divider_col,
+        acts,
+    );
+    if loading {
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(
+                RichText::new("Loading more comments...")
+                    .size(12.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
+        });
+    }
+    Some(ui.cursor().top())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn comments_section(
     ui: &mut Ui,
@@ -1922,23 +2107,7 @@ pub fn comments_section(
         );
         if !sorts.is_empty() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let selected_label = sorts
-                    .iter()
-                    .find(|o| o.selected)
-                    .or_else(|| sorts.first())
-                    .map_or("Sort", |o| o.label.as_str());
-                egui::ComboBox::from_id_salt("watch-comment-sort")
-                    .selected_text(RichText::new(selected_label).size(12.0))
-                    .show_ui(ui, |ui| {
-                        for opt in sorts {
-                            if ui.selectable_label(opt.selected, &opt.label).clicked()
-                                && !opt.selected
-                                && !loading
-                            {
-                                acts.push(UiAction::SortComments(opt.token.clone()));
-                            }
-                        }
-                    });
+                draw_comments_sort(ui, sorts, loading, acts);
             });
         }
     });
@@ -1947,6 +2116,52 @@ pub fn comments_section(
         ui.label(RichText::new("Loading comments...").color(ui.visuals().weak_text_color()));
         return false;
     }
+    render_comment_items(
+        ui,
+        comments,
+        expanded,
+        height_cache,
+        replies,
+        thumbs,
+        divider_col,
+        acts,
+    );
+    if has_more {
+        ui.add_space(12.0);
+        ui.vertical_centered(|ui| {
+            let btn = egui::Button::new(
+                RichText::new(if loading {
+                    "Loading..."
+                } else {
+                    "Load more comments"
+                })
+                .size(12.0),
+            )
+            .corner_radius(CornerRadius::same(8))
+            .min_size(vec2(150.0, 34.0));
+            let resp = ui.add(btn);
+            // Keyboard focus arriving on this button must scroll it into view:
+            // PHASE9 recorded focus landing below the visible viewport.
+            super::design::scroll_focused_into_view(ui, &resp);
+            if resp.clicked() && !loading {
+                load_more = true;
+            }
+        });
+    }
+    load_more
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_comment_items(
+    ui: &mut Ui,
+    comments: &[Comment],
+    expanded: &HashSet<String>,
+    height_cache: &mut Vec<(f32, f32)>,
+    replies: Option<&RepliesView<'_>>,
+    thumbs: &mut ThumbCache,
+    divider_col: Color32,
+    acts: &mut Vec<UiAction>,
+) {
     if height_cache.len() != comments.len() {
         height_cache.resize(comments.len(), (0.0, 0.0));
     }
@@ -2243,29 +2458,6 @@ pub fn comments_section(
         });
         height_cache[idx] = (avail_w, resp.response.rect.height());
     }
-    if has_more {
-        ui.add_space(12.0);
-        ui.vertical_centered(|ui| {
-            let btn = egui::Button::new(
-                RichText::new(if loading {
-                    "Loading..."
-                } else {
-                    "Load more comments"
-                })
-                .size(12.0),
-            )
-            .corner_radius(CornerRadius::same(8))
-            .min_size(vec2(150.0, 34.0));
-            let resp = ui.add(btn);
-            // Keyboard focus arriving on this button must scroll it into view:
-            // PHASE9 recorded focus landing below the visible viewport.
-            super::design::scroll_focused_into_view(ui, &resp);
-            if resp.clicked() && !loading {
-                load_more = true;
-            }
-        });
-    }
-    load_more
 }
 
 fn comment_badge(ui: &mut Ui, text: &str, color: Color32) {

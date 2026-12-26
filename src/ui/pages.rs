@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, Ui, Vec2, vec2};
 
 use crate::api::{
-    AccountActionKind, CaptionCue, Comment, DeArrowInfo, DynamicRange, FeedEntry, LiveChatMessage,
-    RydVotes, SkipSegment, VideoCard, WatchLoad, active_caption,
+    AccountActionKind, CaptionCue, Comment, DeArrowInfo, DiscoveryLink, DynamicRange, FeedEntry,
+    LiveChatMessage, RydVotes, SkipSegment, VideoCard, WatchLoad, active_caption,
 };
 use crate::backend::BrowseTab;
 use crate::mpv::state::PlaybackPhase;
@@ -18,13 +18,20 @@ use crate::streams::quality::{AudioTrackChoice, QualityMode};
 use crate::thumbs::ThumbCache;
 
 use super::components::{
-    CONTENT_FADE_SECS, CardViewCtx, SearchScrollState, chapters_bar_with_source,
-    draw_card_action_menu, draw_search_link_menu, home_grid_scrolled, paint_caption_overlay_styled,
-    paint_rich_text_interactive, related_list_scrolled, search_entries_scrolled, skeleton_home,
-    skeleton_related, skeleton_search, video_grid_scrolled,
+    CONTENT_FADE_SECS, CardViewCtx, SearchScrollState, card_menu_open_for,
+    chapters_bar_with_source, draw_card_action_menu, draw_search_link_menu, home_grid_scrolled,
+    open_card_menu, open_search_link_menu, paint_caption_overlay_styled, paint_clamped_title,
+    paint_dots_btn, paint_related_row, paint_rich_text_interactive, search_entries_scrolled,
+    search_link_menu_open_for, skeleton_home, skeleton_related, skeleton_search,
+    video_grid_scrolled,
 };
-use super::controls::{RepliesView, comments_section, watch_overlay_controls};
+use super::controls::{RepliesView, watch_comments_section, watch_overlay_controls};
 use super::helpers::{UiAction, WatchControls, fit_aspect, fmt_time};
+use super::home::{
+    HOME_SHORTS_ICON_SIZE, HomeBlock, HomeGridItem, HomePalette, group_home_entries, home_palette,
+    paint_chevron_arrow, paint_playlist_or_mix_glyph, paint_shorts_brand_icon,
+};
+use super::shorts;
 
 /// Per-frame viewport effects computed by the runner: a reusable cached
 /// thumbnail URL for the loading placeholder (fixes the video-switch thumbnail
@@ -100,6 +107,7 @@ pub struct WatchPageProps<'a> {
     pub loading_comments: bool,
     pub replies: Option<RepliesView<'a>>,
     pub has_more_comments: bool,
+    pub comments_token: Option<&'a str>,
     pub caption_cues: &'a [CaptionCue],
     pub caption_track: Option<usize>,
     pub caption_tlang: Option<&'a str>,
@@ -3027,18 +3035,865 @@ fn paint_telemetry_line(ui: &mut Ui, props: &WatchPageProps<'_>) {
     }
 }
 
-fn related_pager(
-    ui: &mut Ui,
-    details: &crate::api::WatchDetails,
+/// Distance (logical px) from the bottom of a Watch scroll container that triggers
+/// automatic continuation fetching for recommendations and top-level comments.
+pub const WATCH_AUTO_LOAD_PX: f32 = 120.0;
+const WATCH_SHORTS_GAP: f32 = 10.0;
+const WATCH_SHORTS_RADIUS: f32 = 8.0;
+const WATCH_SHORTS_META_H: f32 = 58.0;
+const WATCH_ARROW_W: f32 = 27.0;
+const WATCH_ARROW_H: f32 = 27.0;
+
+pub(crate) fn watch_comments_collapsed_id() -> egui::Id {
+    egui::Id::unique("watch-comments-collapsed")
+}
+
+/// Responsive Watch Shorts shelf metrics (`2:3` portrait cards, `10 px` gap).
+/// Matches the approved breakpoints: 1 (`<=210`), 2 (`<460`, standard narrow
+/// Up Next rail), 3 (`>=460`), 4 (`>=660`), 5 (`>=850`).
+pub(crate) fn watch_shorts_shelf_metrics(avail_w: f32) -> (usize, f32, f32) {
+    let safe_w = avail_w.max(120.0);
+    let visible = if safe_w >= 850.0 {
+        5
+    } else if safe_w >= 660.0 {
+        4
+    } else if safe_w >= 460.0 {
+        3
+    } else if safe_w > 210.0 {
+        2
+    } else {
+        1
+    };
+    let gap = WATCH_SHORTS_GAP;
+    let card_w = ((safe_w - gap * visible.saturating_sub(1) as f32) / visible as f32).max(84.0);
+    (visible, gap, card_w)
+}
+
+/// Proportional Watch side-by-side sizing constants (logical px).
+pub const WATCH_PLAYER_MIN_W: f32 = 652.0;
+pub const WATCH_PLAYER_MAX_W: f32 = 1337.0;
+pub const WATCH_THUMB_MIN_W: f32 = 200.0;
+pub const WATCH_THUMB_MAX_W: f32 = 324.844;
+const WATCH_MAIN_PAD_R: f32 = 8.0;
+const WATCH_COL_GAP: f32 = 20.0;
+const WATCH_RAIL_PAD_L: f32 = 8.0;
+/// Metadata text, row padding, 3-dots menu, and scrollbar clearance in the Up Next rail.
+const WATCH_META_RESERVE: f32 = 200.0;
+const WATCH_SIDE_OVERHEAD: f32 =
+    WATCH_MAIN_PAD_R + WATCH_COL_GAP + WATCH_RAIL_PAD_L + WATCH_META_RESERVE;
+pub const WATCH_SIDE_BY_SIDE_MIN_W: f32 =
+    WATCH_PLAYER_MIN_W + WATCH_THUMB_MIN_W + WATCH_SIDE_OVERHEAD;
+pub const WATCH_SIDE_BY_SIDE_MAX_W: f32 =
+    WATCH_PLAYER_MAX_W + WATCH_THUMB_MAX_W + WATCH_SIDE_OVERHEAD;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WatchLayoutMetrics {
+    pub side_by_side: bool,
+    pub t: f32,
+    pub player_w: f32,
+    pub thumb_w: f32,
+    pub thumb_h: f32,
+    pub left_w: f32,
+    pub right_w: f32,
+    pub gap: f32,
+    pub total_w: f32,
+}
+
+/// Computes responsive Watch dimensions strictly from available content width.
+/// Independent of window height, video aspect ratio, and overlay drawer state.
+pub(crate) fn watch_layout_metrics(content_w: f32) -> WatchLayoutMetrics {
+    if content_w < WATCH_SIDE_BY_SIDE_MIN_W {
+        let player_w = (content_w - WATCH_MAIN_PAD_R).max(160.0);
+        let (thumb_w, thumb_h) = watch_thumb_size(player_w);
+        let safe_w = content_w.max(160.0);
+        return WatchLayoutMetrics {
+            side_by_side: false,
+            t: 0.0,
+            player_w,
+            thumb_w,
+            thumb_h,
+            left_w: safe_w,
+            right_w: 0.0,
+            gap: 0.0,
+            total_w: safe_w,
+        };
+    }
+    let w_avail = content_w - WATCH_SIDE_OVERHEAD;
+    let w_min = WATCH_PLAYER_MIN_W + WATCH_THUMB_MIN_W;
+    let w_max = WATCH_PLAYER_MAX_W + WATCH_THUMB_MAX_W;
+    let t = ((w_avail - w_min) / (w_max - w_min)).clamp(0.0, 1.0);
+    let player_w = WATCH_PLAYER_MIN_W + (WATCH_PLAYER_MAX_W - WATCH_PLAYER_MIN_W) * t;
+    let thumb_w = WATCH_THUMB_MIN_W + (WATCH_THUMB_MAX_W - WATCH_THUMB_MIN_W) * t;
+    let thumb_h = thumb_w * (9.0 / 16.0);
+    let left_w = player_w + WATCH_MAIN_PAD_R;
+    let right_w = WATCH_RAIL_PAD_L + thumb_w + WATCH_META_RESERVE;
+    let gap = WATCH_COL_GAP;
+    WatchLayoutMetrics {
+        side_by_side: true,
+        t,
+        player_w,
+        thumb_w,
+        thumb_h,
+        left_w,
+        right_w,
+        gap,
+        total_w: left_w + gap + right_w,
+    }
+}
+
+fn watch_thumb_size(avail_w: f32) -> (f32, f32) {
+    if avail_w >= 460.0 {
+        (160.0, 90.0)
+    } else if avail_w >= 305.0 {
+        (128.0, 72.0)
+    } else {
+        (105.0, 59.0)
+    }
+}
+
+fn should_auto_load_token(
+    ctx: &egui::Context,
+    key: egui::Id,
+    video_id: &str,
+    token: Option<&str>,
     loading: bool,
+    near_bottom: bool,
+) -> bool {
+    let Some(tok) = token else {
+        ctx.data_mut(|d| d.remove::<(String, String)>(key));
+        return false;
+    };
+    if loading || !near_bottom {
+        return false;
+    }
+    let already = ctx
+        .data(|d| d.get_temp::<(String, String)>(key))
+        .is_some_and(|(v, t)| v == video_id && t == tok);
+    if already {
+        return false;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, (video_id.to_owned(), tok.to_owned())));
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_watch_collection_row(
+    ui: &mut Ui,
+    link: &DiscoveryLink,
+    is_mix: bool,
+    thumb_w: f32,
+    thumb_h: f32,
+    pal: &HomePalette,
+    thumbs: Option<&mut ThumbCache>,
     acts: &mut Vec<UiAction>,
 ) {
-    if details.related_token.is_some()
-        && ui
-            .add_enabled(!loading, egui::Button::new(tr!(phase6_more_related)))
-            .clicked()
+    let row_w = ui.available_width().max(200.0);
+    let row_h = thumb_h + 18.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &link.title));
+    let menu_open = search_link_menu_open_for(ui.ctx(), &link.target);
+    let hov_t = super::design::timed_bool(
+        ui,
+        resp.id.with("wcol-hov"),
+        resp.hovered() || resp.has_focus() || menu_open,
+        0.14,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if hov_t > 0.01 {
+        let bg = ui.visuals().widgets.hovered.bg_fill.gamma_multiply(hov_t);
+        let stroke_col = ui.visuals().window_stroke.color.gamma_multiply(hov_t);
+        ui.painter().rect(
+            rect,
+            egui::CornerRadius::same(9),
+            bg,
+            Stroke::new(1.0, stroke_col),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    // Stacked cover layers (`rel-playlist` offset plates above the main thumb).
+    let thumb_y = rect.min.y + 11.0;
+    let thumb_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.min.x + 4.0, thumb_y),
+        vec2(thumb_w, thumb_h),
+    );
+    let stack_2 = egui::Rect::from_min_size(
+        egui::pos2(thumb_rect.left() + 8.0, thumb_rect.top() - 6.0),
+        vec2((thumb_w - 16.0).max(20.0), 10.0),
+    );
+    let stack_1 = egui::Rect::from_min_size(
+        egui::pos2(thumb_rect.left() + 4.0, thumb_rect.top() - 3.0),
+        vec2((thumb_w - 8.0).max(24.0), 10.0),
+    );
+    ui.painter().rect(
+        stack_2,
+        egui::CornerRadius::same(5),
+        pal.stack_bg.gamma_multiply(0.75),
+        Stroke::new(0.7, pal.stack_stroke.gamma_multiply(0.75)),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().rect(
+        stack_1,
+        egui::CornerRadius::same(6),
+        pal.stack_bg,
+        Stroke::new(0.8, pal.stack_stroke),
+        egui::StrokeKind::Inside,
+    );
+
+    if !link.thumb_url.is_empty()
+        && let Some(cache) = thumbs
     {
-        acts.push(UiAction::LoadMoreRelated);
+        cache.paint(ui, thumb_rect, &link.thumb_url, 7.0);
+    } else {
+        ui.painter().rect_filled(
+            thumb_rect,
+            egui::CornerRadius::same(7),
+            ui.visuals().faint_bg_color,
+        );
+        paint_playlist_or_mix_glyph(
+            ui.painter(),
+            thumb_rect.center(),
+            (thumb_rect.height() * 0.30).clamp(14.0, 24.0),
+            ui.visuals().weak_text_color(),
+            is_mix,
+        );
+    }
+
+    let badge_text = if is_mix {
+        if link.video_count.trim().is_empty() {
+            "Mix".to_owned()
+        } else {
+            format!("Mix · {}", link.video_count.trim())
+        }
+    } else if link.video_count.trim().is_empty() {
+        tr!(phase6_playlist).to_owned()
+    } else {
+        link.video_count.trim().to_owned()
+    };
+    let gal = ui
+        .painter()
+        .layout_no_wrap(badge_text, egui::FontId::proportional(10.0), pal.badge_fg);
+    let pad = vec2(5.0, 2.0);
+    let pill_sz = gal.size() + pad * 2.0;
+    let pill_rect = egui::Rect::from_min_size(
+        egui::pos2(
+            thumb_rect.right() - 4.0 - pill_sz.x,
+            thumb_rect.bottom() - 4.0 - pill_sz.y,
+        ),
+        pill_sz,
+    );
+    ui.painter()
+        .rect_filled(pill_rect, egui::CornerRadius::same(4), pal.badge_bg);
+    ui.painter().galley(pill_rect.min + pad, gal, pal.badge_fg);
+
+    let dots_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.max.x - 24.0, thumb_rect.top()),
+        vec2(22.0, 22.0),
+    );
+    let dr = paint_dots_btn(
+        ui,
+        dots_rect,
+        resp.id.with("wcol-dots"),
+        &link.title,
+        menu_open,
+    );
+    let dots_clicked = if dr.clicked() {
+        open_search_link_menu(ui.ctx(), &link.target, dr.rect, None);
+        true
+    } else {
+        false
+    };
+
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(thumb_rect.max.x + 10.0, thumb_rect.min.y),
+        egui::pos2(
+            (dots_rect.left() - 2.0).max(thumb_rect.max.x + 50.0),
+            rect.max.y - 6.0,
+        ),
+    );
+    let mut text_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+    text_ui.spacing_mut().item_spacing.y = 3.0;
+    paint_clamped_title(
+        &mut text_ui,
+        &link.title,
+        12.5,
+        16.5,
+        text_rect.width(),
+        ui.visuals().text_color(),
+    );
+    if !link.subtitle.trim().is_empty() {
+        text_ui.add(
+            egui::Label::new(
+                RichText::new(link.subtitle.trim())
+                    .size(11.0)
+                    .color(ui.visuals().weak_text_color()),
+            )
+            .truncate()
+            .selectable(false),
+        );
+    }
+    let kind_lbl = if is_mix { "Mix" } else { "Playlist" };
+    text_ui.add(
+        egui::Label::new(
+            RichText::new(kind_lbl)
+                .size(11.0)
+                .strong()
+                .color(ui.visuals().weak_text_color()),
+        )
+        .truncate()
+        .selectable(false),
+    );
+
+    if resp.secondary_clicked() {
+        let p = ui.input(|i| i.pointer.interact_pos());
+        open_search_link_menu(ui.ctx(), &link.target, rect, p);
+        return;
+    }
+    if !dots_clicked && resp.clicked() {
+        acts.push(UiAction::OpenRemote(link.target.clone()));
+    }
+}
+
+fn paint_watch_channel_row(
+    ui: &mut Ui,
+    link: &DiscoveryLink,
+    thumb_w: f32,
+    thumb_h: f32,
+    thumbs: Option<&mut ThumbCache>,
+    acts: &mut Vec<UiAction>,
+) {
+    let row_w = ui.available_width().max(200.0);
+    let av_sz = thumb_h.clamp(48.0, 64.0);
+    let row_h = av_sz + 16.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &link.title));
+    let menu_open = search_link_menu_open_for(ui.ctx(), &link.target);
+    let hov_t = super::design::timed_bool(
+        ui,
+        resp.id.with("wch-hov"),
+        resp.hovered() || resp.has_focus() || menu_open,
+        0.14,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if hov_t > 0.01 {
+        let bg = ui.visuals().widgets.hovered.bg_fill.gamma_multiply(hov_t);
+        let stroke_col = ui.visuals().window_stroke.color.gamma_multiply(hov_t);
+        ui.painter().rect(
+            rect,
+            egui::CornerRadius::same(9),
+            bg,
+            Stroke::new(1.0, stroke_col),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let av_center = egui::pos2(rect.min.x + 4.0 + thumb_w * 0.5, rect.center().y);
+    let av_rect = egui::Rect::from_center_size(av_center, vec2(av_sz, av_sz));
+    if !link.thumb_url.is_empty()
+        && let Some(cache) = thumbs
+    {
+        cache.paint(ui, av_rect, &link.thumb_url, av_sz * 0.5);
+    } else {
+        super::design::paint_initials_avatar(ui, av_rect, &link.title);
+    }
+
+    let dots_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.max.x - 24.0, rect.center().y - 11.0),
+        vec2(22.0, 22.0),
+    );
+    let dr = paint_dots_btn(
+        ui,
+        dots_rect,
+        resp.id.with("wch-dots"),
+        &link.title,
+        menu_open,
+    );
+    let dots_clicked = if dr.clicked() {
+        open_search_link_menu(ui.ctx(), &link.target, dr.rect, None);
+        true
+    } else {
+        false
+    };
+
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.min.x + 4.0 + thumb_w + 10.0, rect.min.y + 8.0),
+        egui::pos2(
+            (dots_rect.left() - 2.0).max(rect.min.x + thumb_w + 54.0),
+            rect.max.y - 8.0,
+        ),
+    );
+    let mut text_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+    text_ui.spacing_mut().item_spacing.y = 3.0;
+    paint_clamped_title(
+        &mut text_ui,
+        &link.title,
+        13.0,
+        17.0,
+        text_rect.width(),
+        ui.visuals().text_color(),
+    );
+    if !link.subtitle.trim().is_empty() {
+        text_ui.add(
+            egui::Label::new(
+                RichText::new(link.subtitle.trim())
+                    .size(11.0)
+                    .color(ui.visuals().weak_text_color()),
+            )
+            .truncate()
+            .selectable(false),
+        );
+    }
+    text_ui.add(
+        egui::Label::new(
+            RichText::new("Channel")
+                .size(11.0)
+                .strong()
+                .color(ui.visuals().weak_text_color()),
+        )
+        .truncate()
+        .selectable(false),
+    );
+
+    if resp.secondary_clicked() {
+        let p = ui.input(|i| i.pointer.interact_pos());
+        open_search_link_menu(ui.ctx(), &link.target, rect, p);
+        return;
+    }
+    if !dots_clicked && resp.clicked() {
+        acts.push(UiAction::OpenRemote(link.target.clone()));
+    }
+}
+
+fn draw_watch_short_tile(
+    ui: &mut Ui,
+    card: &VideoCard,
+    card_w: f32,
+    thumbs: Option<&mut ThumbCache>,
+    acts: &mut Vec<UiAction>,
+) {
+    let thumb_h = (card_w * 1.5).round();
+    let card_h = thumb_h + 7.0 + WATCH_SHORTS_META_H;
+    let (card_rect, resp) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
+    if !ui.is_rect_visible(card_rect) {
+        return;
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &card.title));
+    let menu_open = card_menu_open_for(ui.ctx(), "home", &card.id);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let thumb_rect = egui::Rect::from_min_size(card_rect.min, vec2(card_w, thumb_h));
+    let mut painted = false;
+    if !card.unavailable
+        && let Some(cache) = thumbs
+    {
+        let candidates = shorts::shorts_thumb_candidates(&card.id, &card.thumbnail_url);
+        let tex = cache.texture_hq(ui, &candidates).or_else(|| {
+            (!card.thumbnail_url.is_empty())
+                .then(|| cache.texture(ui, thumb_rect, &card.thumbnail_url))
+                .flatten()
+        });
+        if let Some((tid, tex_size)) = tex {
+            egui::Image::new(egui::load::SizedTexture::new(tid, thumb_rect.size()))
+                .uv(shorts::cover_uv(tex_size, thumb_rect.size()))
+                .corner_radius(egui::CornerRadius::same(WATCH_SHORTS_RADIUS as u8))
+                .paint_at(ui, thumb_rect);
+            painted = true;
+        }
+    }
+    if !painted {
+        ui.painter().rect_filled(
+            thumb_rect,
+            egui::CornerRadius::same(WATCH_SHORTS_RADIUS as u8),
+            ui.visuals().faint_bg_color,
+        );
+    }
+    let info_top = thumb_rect.bottom() + 7.0;
+    let dots_rect = egui::Rect::from_min_size(
+        egui::pos2(thumb_rect.right() - 22.0, info_top - 2.0),
+        vec2(22.0, 22.0),
+    );
+    let dr = paint_dots_btn(
+        ui,
+        dots_rect,
+        resp.id.with("wshort-dots"),
+        &card.title,
+        menu_open,
+    );
+    let dots_clicked = if dr.clicked() {
+        open_card_menu(ui.ctx(), card, dr.rect, None, "home");
+        true
+    } else {
+        false
+    };
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(thumb_rect.left(), info_top),
+        egui::pos2(
+            (dots_rect.left() - 2.0).max(thumb_rect.left() + 36.0),
+            card_rect.bottom(),
+        ),
+    );
+    let mut text_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    text_ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
+    text_ui.spacing_mut().item_spacing.y = 3.0;
+    paint_clamped_title(
+        &mut text_ui,
+        &card.title,
+        13.0,
+        17.0,
+        text_rect.width(),
+        ui.visuals().text_color(),
+    );
+    if !card.meta.is_empty() {
+        text_ui.add(
+            egui::Label::new(
+                RichText::new(&card.meta)
+                    .size(11.0)
+                    .color(ui.visuals().weak_text_color()),
+            )
+            .truncate()
+            .selectable(false),
+        );
+    }
+    if !card.unavailable && !card.id.is_empty() && resp.secondary_clicked() {
+        let p = ui.input(|i| i.pointer.interact_pos());
+        open_card_menu(ui.ctx(), card, card_rect, p, "home");
+        return;
+    }
+    if !dots_clicked && !card.unavailable && resp.clicked() {
+        acts.push(UiAction::OpenWatch(card.id.clone()));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_watch_shorts_shelf(
+    ui: &mut Ui,
+    shelf_idx: usize,
+    title: &str,
+    videos: &[&VideoCard],
+    avail_w: f32,
+    mut thumbs: Option<&mut ThumbCache>,
+    pal: &HomePalette,
+    acts: &mut Vec<UiAction>,
+) {
+    if videos.is_empty() {
+        return;
+    }
+    let div_col = ui.visuals().window_stroke.color;
+    ui.add_space(12.0);
+    let top_rule = ui
+        .allocate_exact_size(vec2(avail_w, 1.0), Sense::hover())
+        .0;
+    ui.painter().line_segment(
+        [top_rule.left_center(), top_rule.right_center()],
+        Stroke::new(1.0, div_col),
+    );
+    ui.add_space(10.0);
+
+    let (visible, gap, card_w) = watch_shorts_shelf_metrics(avail_w);
+    let content_w = videos.len() as f32 * card_w + videos.len().saturating_sub(1) as f32 * gap;
+    let max_scroll = (content_w - avail_w).max(0.0);
+    let overflow = max_scroll > 2.0;
+    let scroll_key = videos
+        .first()
+        .map(|v| v.id.as_str())
+        .unwrap_or(title)
+        .to_owned();
+    let scroll_id = egui::Id::unique(("watch-shorts-scroll-x", shelf_idx, scroll_key.clone()));
+    let mut scroll_x = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(scroll_id))
+        .unwrap_or(0.0)
+        .clamp(0.0, max_scroll);
+    let mut jumped_x: Option<f32> = None;
+
+    ui.horizontal(|ui| {
+        ui.set_width(avail_w);
+        let (icon_rect, _) = ui.allocate_exact_size(
+            vec2(HOME_SHORTS_ICON_SIZE, HOME_SHORTS_ICON_SIZE),
+            Sense::hover(),
+        );
+        paint_shorts_brand_icon(ui.painter(), icon_rect);
+        ui.add_space(4.0);
+        let heading = if title.trim().is_empty() {
+            "Shorts"
+        } else {
+            title
+        };
+        ui.label(
+            RichText::new(heading)
+                .size(16.0)
+                .strong()
+                .color(ui.visuals().text_color()),
+        );
+        if overflow {
+            let show_left = scroll_x > 1.0;
+            let show_right = scroll_x < max_scroll - 1.0;
+            if show_left || show_right {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    let step = (card_w + gap) * visible.saturating_sub(1).max(1) as f32;
+                    if show_right {
+                        let (rr, _) = ui.allocate_exact_size(
+                            vec2(WATCH_ARROW_W, WATCH_ARROW_H),
+                            Sense::hover(),
+                        );
+                        if paint_chevron_arrow(
+                            ui,
+                            egui::Id::unique(("watch-shorts-next", shelf_idx, scroll_key.clone())),
+                            rr,
+                            true,
+                            "Next Shorts",
+                            pal,
+                        ) {
+                            let target = (scroll_x + step).min(max_scroll);
+                            scroll_x = target;
+                            jumped_x = Some(target);
+                        }
+                    }
+                    if show_left {
+                        let (lr, _) = ui.allocate_exact_size(
+                            vec2(WATCH_ARROW_W, WATCH_ARROW_H),
+                            Sense::hover(),
+                        );
+                        if paint_chevron_arrow(
+                            ui,
+                            egui::Id::unique(("watch-shorts-prev", shelf_idx, scroll_key.clone())),
+                            lr,
+                            false,
+                            "Previous Shorts",
+                            pal,
+                        ) {
+                            let target = (scroll_x - step).max(0.0);
+                            scroll_x = target;
+                            jumped_x = Some(target);
+                        }
+                    }
+                });
+            }
+        }
+    });
+    ui.add_space(10.0);
+
+    let mut hscroll = egui::ScrollArea::horizontal()
+        .id_salt(("watch-shorts-hscroll", shelf_idx, scroll_key))
+        .max_width(avail_w)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(tx) = jumped_x {
+        hscroll = hscroll.horizontal_scroll_offset(tx);
+    }
+    let out = hscroll.show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for card in videos {
+                draw_watch_short_tile(ui, card, card_w, thumbs.as_deref_mut(), acts);
+            }
+        });
+    });
+    let final_x = jumped_x.unwrap_or(out.state.offset.x).clamp(0.0, max_scroll);
+    ui.ctx().data_mut(|d| d.insert_temp(scroll_id, final_x));
+
+    ui.add_space(10.0);
+    let bot_rule = ui
+        .allocate_exact_size(vec2(avail_w, 1.0), Sense::hover())
+        .0;
+    ui.painter().line_segment(
+        [bot_rule.left_center(), bot_rule.right_center()],
+        Stroke::new(1.0, div_col),
+    );
+    ui.add_space(12.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_watch_blocks(
+    ui: &mut Ui,
+    blocks: &[HomeBlock<'_>],
+    shelf_counter: &mut usize,
+    card_ctx: &CardViewCtx<'_>,
+    thumb_w: f32,
+    thumb_h: f32,
+    avail_w: f32,
+    pal: &HomePalette,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    ui.spacing_mut().item_spacing.y = 5.0;
+    for block in blocks {
+        match block {
+            HomeBlock::Grid(items) => {
+                for item in items {
+                    match item {
+                        HomeGridItem::Video(card) => {
+                            if let Some(act) = paint_related_row(
+                                ui,
+                                card,
+                                card_ctx,
+                                Some(thumbs),
+                                thumb_w,
+                                thumb_h,
+                                acts,
+                            ) {
+                                acts.push(act);
+                            }
+                        }
+                        HomeGridItem::Playlist(link) => {
+                            paint_watch_collection_row(
+                                ui,
+                                link,
+                                false,
+                                thumb_w,
+                                thumb_h,
+                                pal,
+                                Some(thumbs),
+                                acts,
+                            );
+                        }
+                        HomeGridItem::Mix(link) => {
+                            paint_watch_collection_row(
+                                ui,
+                                link,
+                                true,
+                                thumb_w,
+                                thumb_h,
+                                pal,
+                                Some(thumbs),
+                                acts,
+                            );
+                        }
+                        HomeGridItem::Channel(link) => {
+                            paint_watch_channel_row(
+                                ui,
+                                link,
+                                thumb_w,
+                                thumb_h,
+                                Some(thumbs),
+                                acts,
+                            );
+                        }
+                    }
+                }
+            }
+            HomeBlock::ShortsShelf { title, videos } => {
+                let idx = *shelf_counter;
+                *shelf_counter += 1;
+                draw_watch_shorts_shelf(
+                    ui,
+                    idx,
+                    title,
+                    videos,
+                    avail_w,
+                    Some(thumbs),
+                    pal,
+                    acts,
+                );
+            }
+            HomeBlock::Shelf {
+                title,
+                blocks: inner,
+            } => {
+                if !title.trim().is_empty() {
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(title.trim())
+                            .size(15.0)
+                            .strong()
+                            .color(ui.visuals().text_color()),
+                    );
+                    ui.add_space(4.0);
+                }
+                draw_watch_blocks(
+                    ui,
+                    inner,
+                    shelf_counter,
+                    card_ctx,
+                    thumb_w,
+                    thumb_h,
+                    avail_w,
+                    pal,
+                    thumbs,
+                    acts,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_watch_related_feed(
+    ui: &mut Ui,
+    entries: &[FeedEntry],
+    legacy_related: &[VideoCard],
+    card_ctx: &CardViewCtx<'_>,
+    loading: bool,
+    thumb_override: Option<(f32, f32)>,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    let avail_w = ui.available_width().max(200.0);
+    let (thumb_w, thumb_h) = thumb_override.unwrap_or_else(|| watch_thumb_size(avail_w));
+    let pal = home_palette(ui);
+    if !entries.is_empty() {
+        let blocks = group_home_entries(entries);
+        let mut shelf_counter = 0usize;
+        draw_watch_blocks(
+            ui,
+            &blocks,
+            &mut shelf_counter,
+            card_ctx,
+            thumb_w,
+            thumb_h,
+            avail_w,
+            &pal,
+            thumbs,
+            acts,
+        );
+    } else if !legacy_related.is_empty() {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        for card in legacy_related {
+            if let Some(act) =
+                paint_related_row(ui, card, card_ctx, Some(thumbs), thumb_w, thumb_h, acts)
+            {
+                acts.push(act);
+            }
+        }
+    } else if loading {
+        skeleton_related(ui, 8);
+        return;
+    }
+    if loading {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(
+                RichText::new("Loading more recommendations...")
+                    .size(12.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
+        });
     }
 }
 
@@ -3583,19 +4438,24 @@ pub fn watch_page(
     // geometry over the shared motion duration instead of jumping layouts.
     let theater_t = super::design::motion(ui, theater_id.with("theater-anim"), theater);
     let rail_factor = 1.0 - theater_t; // 1.0 = rail fully visible
-    let wide_geom = full.width() >= super::design::WATCH_BREAKPOINT && rail_factor > 0.01;
+    let metrics = watch_layout_metrics(full.width());
+    let wide_geom = metrics.side_by_side && rail_factor > 0.01;
     let wide = wide_geom && rail_factor > 0.5; // content columns at settled state
-    let gap = if full.width() >= 1190.0 { 24.0 } else { 15.0 };
-    let right_w = if full.width() >= 1190.0 { 348.0 } else { 286.0 };
 
     let mut right_rect = None;
     let main_rect = if wide_geom {
-        let rail_w = right_w * rail_factor + gap * rail_factor;
-        let left_w = (full.width() - rail_w).max(320.0);
-        let left = egui::Rect::from_min_size(full.min, vec2(left_w, full.height()));
+        let gap = metrics.gap * rail_factor;
+        let rail_w = metrics.right_w * rail_factor;
+        let block_w = metrics.total_w * rail_factor + full.width() * (1.0 - rail_factor);
+        let origin_x = full.min.x + ((full.width() - block_w) * 0.5).max(0.0);
+        let left_w = (block_w - rail_w - gap).max(160.0);
+        let left = egui::Rect::from_min_size(
+            egui::pos2(origin_x, full.min.y),
+            vec2(left_w, full.height()),
+        );
         let right = egui::Rect::from_min_max(
-            egui::pos2(left.max.x + gap * rail_factor, full.min.y),
-            full.max,
+            egui::pos2(left.max.x + gap, full.min.y),
+            egui::pos2((left.max.x + gap + rail_w).min(full.max.x), full.max.y),
         );
         ui.painter().vline(
             left.max.x + gap * 0.5,
@@ -3617,12 +4477,45 @@ pub fn watch_page(
 
     let now = ui.input(|i| i.time);
     let mut pop_anchors: [Option<egui::Rect>; 3] = [None, None, None];
+    let comments_collapsible = !wide;
+    let prev_collapsible_id = egui::Id::unique("watch-comments-prev-collapsible");
+    let comments_open_id = egui::Id::unique("watch-comments-section-open");
+    let prev_collapsible = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(prev_collapsible_id))
+        .unwrap_or(false);
+    let mut comments_section_expanded = if comments_collapsible {
+        if !prev_collapsible {
+            false
+        } else {
+            ui.ctx()
+                .data(|d| d.get_temp::<bool>(comments_open_id))
+                .unwrap_or(false)
+        }
+    } else {
+        true
+    };
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(prev_collapsible_id, comments_collapsible);
+        d.insert_temp(
+            watch_comments_collapsed_id(),
+            comments_collapsible && !comments_section_expanded,
+        );
+    });
+    let mut comments_bottom_y: Option<f32> = None;
+    let mut comments_vid: Option<String> = None;
+    let mut related_token_main: Option<String> = None;
+    let mut related_vid_main: Option<String> = None;
 
-    egui::ScrollArea::vertical()
+    let main_scroll = egui::ScrollArea::vertical()
         .id_salt("watch-main-scroll")
         .show(&mut main_ui, |ui| {
-            let avail_w = (ui.available_width() - 8.0).max(320.0);
-            let max_h = (ui.ctx().content_rect().height() - 210.0).clamp(320.0, 760.0);
+            let avail_w = (ui.available_width() - WATCH_MAIN_PAD_R).max(160.0);
+            let player_w = if wide && !theater {
+                metrics.player_w.min(avail_w)
+            } else {
+                avail_w
+            };
             let (aspect_w, aspect_h) = if props.tex_id.is_some()
                 && (props.status.width <= 0 || props.status.height <= 0)
                 && let Some((rw, rh)) = props.fx.as_ref().and_then(|f| f.retained_size)
@@ -3631,8 +4524,13 @@ pub fn watch_page(
             } else {
                 (props.status.width, props.status.height)
             };
-            let player_h = watch_stage_height(avail_w, max_h, aspect_w, aspect_h);
-            let bar_h = if avail_w < 760.0 { 112.0 } else { 78.0 };
+            let player_h = if theater {
+                let max_h = (ui.ctx().content_rect().height() - 210.0).clamp(320.0, 760.0);
+                watch_stage_height(player_w, max_h, aspect_w, aspect_h)
+            } else {
+                watch_stage_height(player_w, f32::MAX, aspect_w, aspect_h)
+            };
+            let bar_h = if player_w < 760.0 { 112.0 } else { 78.0 };
             let prev_alpha = ui
                 .ctx()
                 .data(|d| d.get_temp::<f32>(egui::Id::unique("watch-overlay-alpha")))
@@ -3643,7 +4541,7 @@ pub fn watch_page(
             video_viewport(
                 ui,
                 props.tex_id,
-                vec2(avail_w, player_h),
+                vec2(player_w, player_h),
                 props.status.width,
                 props.status.height,
                 props.caption_cues,
@@ -3725,7 +4623,7 @@ pub fn watch_page(
                     .dearrow_info
                     .and_then(|da| da.title.as_deref())
                     .filter(|_| props.dearrow_enabled && !props.dearrow_show_original);
-                let title_sz = (avail_w * 0.026).clamp(20.0, 25.0);
+                let title_sz = (player_w * 0.026).clamp(20.0, 25.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.add(
@@ -4474,21 +5372,26 @@ pub fn watch_page(
                         acts,
                     );
                 }
-                if comments_section(
+                comments_vid = Some(w.streams.video_id.clone());
+                comments_bottom_y = watch_comments_section(
                     ui,
                     props.comments,
                     &d.comment_sorts,
                     props.expanded_comments,
                     props.loading_comments,
-                    props.has_more_comments,
                     comment_heights,
                     props.replies.as_ref(),
                     thumbs,
+                    comments_collapsible,
+                    &mut comments_section_expanded,
                     acts,
-                ) {
-                    acts.push(UiAction::LoadMoreComments);
-                }
-                if !wide && !visible_related.is_empty() {
+                );
+                let has_below_related = !d.related_entries.is_empty()
+                    || !visible_related.is_empty()
+                    || props.loading_related;
+                if !wide && has_below_related {
+                    related_vid_main = Some(w.streams.video_id.clone());
+                    related_token_main = d.related_token.clone();
                     ui.add_space(20.0);
                     let div = ui
                         .allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover())
@@ -4518,14 +5421,72 @@ pub fn watch_page(
                         }
                     });
                     ui.add_space(8.0);
-                    ui.allocate_ui(vec2(ui.available_width(), 360.0), |ui| {
-                        related_list_scrolled(ui, visible_related, card_ctx, Some(thumbs), acts);
-                    });
-                    ui.add_space(6.0);
-                    related_pager(ui, d, props.loading_related, acts);
+                    draw_watch_related_feed(
+                        ui,
+                        &d.related_entries,
+                        visible_related,
+                        card_ctx,
+                        props.loading_related,
+                        None,
+                        thumbs,
+                        acts,
+                    );
                 }
             }
         });
+
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(comments_open_id, comments_section_expanded);
+        d.insert_temp(
+            watch_comments_collapsed_id(),
+            comments_collapsible && !comments_section_expanded,
+        );
+    });
+
+    // Infinite scroll for top-level comments: only when expanded, within 120px of bottom.
+    if let Some(vid) = comments_vid.as_deref() {
+        let is_open = !comments_collapsible || comments_section_expanded;
+        let comments_token = props.comments_token.filter(|_| props.has_more_comments);
+        let near_comments_end = if !is_open {
+            false
+        } else if props.comments.is_empty() && props.has_more_comments {
+            true
+        } else if let Some(bot_y) = comments_bottom_y {
+            let visible_bot = main_scroll.inner_rect.min.y
+                + main_scroll.state.offset.y
+                + main_scroll.inner_rect.height();
+            bot_y - visible_bot <= WATCH_AUTO_LOAD_PX
+        } else {
+            false
+        };
+        if should_auto_load_token(
+            ui.ctx(),
+            egui::Id::unique("watch-auto-comments-tok"),
+            vid,
+            comments_token,
+            props.loading_comments,
+            near_comments_end,
+        ) {
+            acts.push(UiAction::LoadMoreComments);
+        }
+    }
+
+    // Infinite scroll for recommendations when displayed below the player (`!wide`).
+    if let Some(vid) = related_vid_main.as_deref() {
+        let rem = (main_scroll.content_size.y
+            - (main_scroll.state.offset.y + main_scroll.inner_rect.height()))
+        .max(0.0);
+        if should_auto_load_token(
+            ui.ctx(),
+            egui::Id::unique("watch-auto-related-tok"),
+            vid,
+            related_token_main.as_deref(),
+            props.loading_related,
+            rem <= WATCH_AUTO_LOAD_PX,
+        ) {
+            acts.push(UiAction::LoadMoreRelated);
+        }
+    }
 
     if let Some((right, rail_alpha)) = right_rect {
         let mut right_ui = ui.new_child(
@@ -4539,10 +5500,9 @@ pub fn watch_page(
         if combined < 1.0 {
             right_ui.set_opacity(combined);
         }
-        let pad_l = if full.width() >= 1190.0 { 10.0 } else { 6.0 };
         egui::Frame::NONE
             .inner_margin(egui::Margin {
-                left: pad_l as i8,
+                left: WATCH_RAIL_PAD_L as i8,
                 right: 0,
                 top: 0,
                 bottom: 0,
@@ -4562,18 +5522,40 @@ pub fn watch_page(
                 });
                 ui.add_space(8.0);
                 if let Some(w) = props.watch {
-                    if !w.details.related.is_empty() || !visible_related.is_empty() {
-                        related_list_scrolled(ui, visible_related, card_ctx, Some(thumbs), acts);
-                    } else if props.loading_related {
-                        skeleton_related(ui, 8);
+                    let rail_scroll = egui::ScrollArea::vertical()
+                        .id_salt("watch-related-scroll")
+                        .show(ui, |ui| {
+                            draw_watch_related_feed(
+                                ui,
+                                &w.details.related_entries,
+                                visible_related,
+                                card_ctx,
+                                props.loading_related,
+                                Some((metrics.thumb_w, metrics.thumb_h)),
+                                thumbs,
+                                acts,
+                            );
+                        });
+                    let rem = (rail_scroll.content_size.y
+                        - (rail_scroll.state.offset.y + rail_scroll.inner_rect.height()))
+                    .max(0.0);
+                    if should_auto_load_token(
+                        ui.ctx(),
+                        egui::Id::unique("watch-auto-related-tok"),
+                        &w.streams.video_id,
+                        w.details.related_token.as_deref(),
+                        props.loading_related,
+                        rem <= WATCH_AUTO_LOAD_PX,
+                    ) {
+                        acts.push(UiAction::LoadMoreRelated);
                     }
-                    ui.add_space(6.0);
-                    related_pager(ui, &w.details, props.loading_related, acts);
                 } else if props.loading_watch || props.loading_related {
                     skeleton_related(ui, 8);
                 }
             });
     }
+    draw_card_action_menu(ui.ctx(), "home", card_ctx, acts);
+    draw_search_link_menu(ui.ctx(), acts);
     ui.allocate_rect(full, Sense::hover());
 }
 
@@ -4815,5 +5797,538 @@ mod watch_action_icon_tests {
             rect_count >= 20,
             "expected shimmering skeleton rects under Up next, got {rect_count}"
         );
+    }
+
+    #[test]
+    fn fp45d11a2d_watch_shorts_shelf_metrics_match_breakpoints() {
+        assert_eq!(watch_shorts_shelf_metrics(200.0).0, 1);
+        assert_eq!(watch_shorts_shelf_metrics(348.0).0, 2);
+        assert_eq!(watch_shorts_shelf_metrics(286.0).0, 2);
+        assert_eq!(watch_shorts_shelf_metrics(500.0).0, 3);
+        assert_eq!(watch_shorts_shelf_metrics(700.0).0, 4);
+        assert_eq!(watch_shorts_shelf_metrics(900.0).0, 5);
+        let (vis, gap, card_w) = watch_shorts_shelf_metrics(348.0);
+        assert_eq!(vis, 2);
+        assert!((gap - 10.0).abs() < 0.01);
+        assert!(card_w > 150.0 && card_w < 175.0);
+    }
+
+    #[test]
+    fn fp45d11a2d_watch_mixed_related_renders_all_types_and_routes() {
+        use crate::api::{DiscoveryLink, RemoteTarget, ShortsShelf};
+
+        fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(vs) => {
+                    for v in vs {
+                        collect_texts(v, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let card_ctx = CardViewCtx::default();
+        let entries = vec![
+            FeedEntry::Video(VideoCard {
+                id: "vid1".into(),
+                title: "Normal Video".into(),
+                channel: "Creator".into(),
+                meta: "10K views".into(),
+                duration: "4:12".into(),
+                ..Default::default()
+            }),
+            FeedEntry::Live(VideoCard {
+                id: "live1".into(),
+                title: "Live Stream".into(),
+                is_live: true,
+                ..Default::default()
+            }),
+            FeedEntry::ShortsShelf(ShortsShelf {
+                title: "Trending Shorts".into(),
+                videos: vec![
+                    VideoCard {
+                        id: "sh1".into(),
+                        title: "Short One".into(),
+                        is_short: true,
+                        ..Default::default()
+                    },
+                    VideoCard {
+                        id: "sh2".into(),
+                        title: "Short Two".into(),
+                        is_short: true,
+                        ..Default::default()
+                    },
+                    VideoCard {
+                        id: "sh3".into(),
+                        title: "Short Three".into(),
+                        is_short: true,
+                        ..Default::default()
+                    },
+                ],
+            }),
+            FeedEntry::Playlist(DiscoveryLink {
+                title: "Chill Mix List".into(),
+                subtitle: "Channel A".into(),
+                video_count: "12 videos".into(),
+                target: RemoteTarget::Playlist("PL123".into()),
+                ..Default::default()
+            }),
+            FeedEntry::Mix(DiscoveryLink {
+                title: "My Radio Mix".into(),
+                target: RemoteTarget::Playlist("RD123".into()),
+                ..Default::default()
+            }),
+            FeedEntry::Channel(DiscoveryLink {
+                title: "Cool Channel".into(),
+                subtitle: "50K subscribers".into(),
+                target: RemoteTarget::Channel("UC123".into()),
+                ..Default::default()
+            }),
+            FeedEntry::Shelf(crate::api::FeedShelf {
+                title: "From This Series".into(),
+                entries: vec![FeedEntry::Video(VideoCard {
+                    id: "vid2".into(),
+                    title: "Series Episode 2".into(),
+                    ..Default::default()
+                })],
+            }),
+        ];
+        let mut acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(348.0, 1400.0),
+                )),
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ui| {
+                draw_watch_related_feed(
+                    ui,
+                    &entries,
+                    &[],
+                    &card_ctx,
+                    false,
+                    None,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        for cs in &out.shapes {
+            collect_texts(&cs.shape, &mut texts);
+        }
+        let joined = texts.join("\n");
+        for expected in [
+            "Normal Video",
+            "Live Stream",
+            "LIVE",
+            "Trending Shorts",
+            "Short One",
+            "Short Two",
+            "Chill Mix List",
+            "Playlist",
+            "My Radio Mix",
+            "Mix",
+            "Cool Channel",
+            "Channel",
+            "From This Series",
+            "Series Episode 2",
+        ] {
+            assert!(
+                joined.contains(expected),
+                "missing expected text {expected:?} in Watch mixed feed:\n{joined}"
+            );
+        }
+        assert!(!joined.contains("Load more"));
+    }
+
+    #[test]
+    fn fp45d11a2d_collapsible_comments_toggle_and_auto_load_guard() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let comments = vec![Comment {
+            id: "c1".into(),
+            author: "Alice".into(),
+            text: "Great video!".into(),
+            ..Default::default()
+        }];
+        let expanded_ids = HashSet::new();
+        let mut heights = Vec::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let mut acts = Vec::new();
+        let mut open = false;
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(600.0, 400.0),
+                )),
+                time: Some(0.0),
+                ..Default::default()
+            },
+            |ui| {
+                let bot = watch_comments_section(
+                    ui,
+                    &comments,
+                    &[],
+                    &expanded_ids,
+                    false,
+                    &mut heights,
+                    None,
+                    &mut thumbs,
+                    true,
+                    &mut open,
+                    &mut acts,
+                );
+                assert!(bot.is_none(), "collapsed comments must not report bottom Y");
+            },
+        );
+        let hdr_center = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|u| {
+                u.nodes.iter().find_map(|(_, n)| {
+                    (n.label() == Some("Comments"))
+                        .then_some(n.bounds()?)
+                        .map(|b| {
+                            egui::pos2(
+                                (b.x0 as f32 + b.x1 as f32) * 0.5,
+                                (b.y0 as f32 + b.y1 as f32) * 0.5,
+                            )
+                        })
+                })
+            })
+            .expect("comments header button missing");
+        let events = vec![
+            egui::Event::PointerMoved(hdr_center),
+            egui::Event::PointerButton {
+                pos: hdr_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: hdr_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(600.0, 400.0),
+                )),
+                time: Some(0.1),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let bot = watch_comments_section(
+                    ui,
+                    &comments,
+                    &[],
+                    &expanded_ids,
+                    false,
+                    &mut heights,
+                    None,
+                    &mut thumbs,
+                    true,
+                    &mut open,
+                    &mut acts,
+                );
+                assert!(bot.is_some(), "expanded comments must report bottom Y");
+            },
+        );
+        assert!(open);
+
+        let key = egui::Id::unique("fp45d11a2d-tok-guard");
+        assert!(!should_auto_load_token(
+            &ctx,
+            key,
+            "v1",
+            Some("tok1"),
+            false,
+            false
+        ));
+        assert!(!should_auto_load_token(
+            &ctx,
+            key,
+            "v1",
+            Some("tok1"),
+            true,
+            true
+        ));
+        assert!(should_auto_load_token(
+            &ctx,
+            key,
+            "v1",
+            Some("tok1"),
+            false,
+            true
+        ));
+        assert!(!should_auto_load_token(
+            &ctx,
+            key,
+            "v1",
+            Some("tok1"),
+            false,
+            true
+        ));
+        assert!(should_auto_load_token(
+            &ctx,
+            key,
+            "v1",
+            Some("tok2"),
+            false,
+            true
+        ));
+        assert!(should_auto_load_token(
+            &ctx,
+            key,
+            "v2",
+            Some("tok2"),
+            false,
+            true
+        ));
+        assert!(!should_auto_load_token(&ctx, key, "v2", None, false, true));
+    }
+
+    #[test]
+    fn fp45d11a2d_watch_layout_metrics_proportional_and_narrow_fallback() {
+        let min = watch_layout_metrics(WATCH_SIDE_BY_SIDE_MIN_W);
+        assert!(min.side_by_side);
+        assert!((min.t - 0.0).abs() < 1e-5);
+        assert!((min.player_w - 652.0).abs() < 1e-3);
+        assert!((min.thumb_w - 200.0).abs() < 1e-3);
+        assert!((min.thumb_h - 112.5).abs() < 1e-3);
+        assert!((min.total_w - WATCH_SIDE_BY_SIDE_MIN_W).abs() < 1e-3);
+
+        let max = watch_layout_metrics(WATCH_SIDE_BY_SIDE_MAX_W);
+        assert!(max.side_by_side);
+        assert!((max.t - 1.0).abs() < 1e-5);
+        assert!((max.player_w - 1337.0).abs() < 1e-3);
+        assert!((max.thumb_w - 324.844).abs() < 1e-3);
+        assert!((max.thumb_h - 324.844 * 9.0 / 16.0).abs() < 1e-3);
+        assert!((max.total_w - WATCH_SIDE_BY_SIDE_MAX_W).abs() < 1e-3);
+
+        let over = watch_layout_metrics(2560.0);
+        assert!(over.side_by_side);
+        assert!((over.t - 1.0).abs() < 1e-5);
+        assert!((over.player_w - 1337.0).abs() < 1e-3);
+        assert!((over.thumb_w - 324.844).abs() < 1e-3);
+        assert!(over.total_w < 2560.0);
+
+        let mid_w = (WATCH_SIDE_BY_SIDE_MIN_W + WATCH_SIDE_BY_SIDE_MAX_W) * 0.5;
+        let mid = watch_layout_metrics(mid_w);
+        assert!(mid.side_by_side);
+        assert!((mid.t - 0.5).abs() < 1e-4);
+        assert!((mid.player_w - (652.0 + 1337.0) * 0.5).abs() < 0.01);
+        assert!((mid.thumb_w - (200.0 + 324.844) * 0.5).abs() < 0.01);
+        assert!((mid.thumb_w / mid.thumb_h - 16.0 / 9.0).abs() < 1e-4);
+
+        let mut prev = min;
+        for step in 1..=20 {
+            let w = WATCH_SIDE_BY_SIDE_MIN_W
+                + (WATCH_SIDE_BY_SIDE_MAX_W - WATCH_SIDE_BY_SIDE_MIN_W) * (step as f32 / 20.0);
+            let cur = watch_layout_metrics(w);
+            assert!(cur.side_by_side);
+            assert!(
+                cur.t >= prev.t && cur.player_w >= prev.player_w && cur.thumb_w >= prev.thumb_w
+            );
+            assert!((cur.total_w - w).abs() < 1e-2);
+            prev = cur;
+        }
+
+        let below = watch_layout_metrics(WATCH_SIDE_BY_SIDE_MIN_W - 1.0);
+        assert!(!below.side_by_side);
+        let narrow = watch_layout_metrics(500.0);
+        assert!(!narrow.side_by_side);
+        assert!((narrow.player_w - 492.0).abs() < 1e-3);
+        assert!(narrow.player_w < 652.0);
+    }
+
+    #[test]
+    fn fp45d11a2d_watch_page_responsive_stage_height_independent_and_drawer_safe() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let ctx = egui::Context::default();
+        let empty_set = HashSet::new();
+        let net = NetTelemetry::default();
+        let card_ctx = CardViewCtx::default();
+
+        let run = |screen: Vec2, vw: i64, vh: i64| -> (egui::Rect, bool) {
+            let status = PlaybackStatus {
+                phase: PlaybackPhase::Playing,
+                width: vw,
+                height: vh,
+                duration: 120.0,
+                ..Default::default()
+            };
+            let props = WatchPageProps {
+                tex_id: Some(egui::TextureId::User(7)),
+                fx: None,
+                active_video_id: Some("vid1"),
+                watch: None,
+                loading_watch: false,
+                loading_related: false,
+                can_undo_sponsor: false,
+                library_flags: VideoLibraryFlags::default(),
+                playlists: &[],
+                watched_ids: &empty_set,
+                signed_in: false,
+                account_liked: None,
+                account_subscribed: None,
+                offline_notice: None,
+                queue_pos: None,
+                queue_len: 0,
+                comments: &[],
+                expanded_comments: &empty_set,
+                replies: None,
+                loading_comments: false,
+                has_more_comments: false,
+                comments_token: None,
+                caption_cues: &[],
+                caption_track: None,
+                caption_tlang: None,
+                sub_font_scale: 1.0,
+                sub_bottom_margin: 20.0,
+                sub_bg_alpha: 205,
+                sponsor_skip: false,
+                sponsor_segments: &[],
+                sb_categories: "",
+                sb_channel_excluded: false,
+                sponsor_note: None,
+                ryd_enabled: false,
+                ryd_votes: None,
+                dearrow_enabled: false,
+                dearrow_info: None,
+                dearrow_show_original: false,
+                live_chat_open: false,
+                live_chat_messages: &[],
+                has_live_chat: false,
+                quality: QualityMode::Auto,
+                audio_lang: None,
+                status: &status,
+                render_fps: 0.0,
+                ui_fps: 60.0,
+                cpu_gl_ms: 0.0,
+                gpu_gl_ms: None,
+                stream_summary: "",
+                video_bitrate: 0,
+                audio_bitrate: 0,
+                dynamic_range: DynamicRange::Sdr,
+                bit_depth: 8,
+                volume: 100.0,
+                speed: 1.0,
+                loudnorm: false,
+                autoplay_policy: AutoplayPolicy::QueueOrPlaylist,
+                repeat_mode: RepeatMode::Off,
+                tone_mapping: ToneMapping::Hable,
+                safe_mode: false,
+                interpolation: false,
+                audio_devices: &[],
+                selected_audio_device: "auto",
+                show_stats: false,
+                buffer_profile: BufferProfile::Balanced,
+                power_mode: PowerMode::Balanced,
+                video_variants: &[],
+                audio_tracks: &[],
+                net: &net,
+                abr_note: None,
+                recovery_attempts: 0,
+                status_note: None,
+                pip_open: false,
+                audio_only: false,
+                always_on_top: false,
+                scroll_wheel_volume: true,
+            };
+            let mut show_full_desc = false;
+            let mut comment_heights = Vec::new();
+            let mut video_size_px = [0, 0];
+            let mut acts = Vec::new();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                    time: Some(1.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ui, |ui| {
+                            watch_page(
+                                ui,
+                                &props,
+                                &[],
+                                &card_ctx,
+                                &mut show_full_desc,
+                                &mut comment_heights,
+                                &mut video_size_px,
+                                &mut thumbs,
+                                &mut acts,
+                            );
+                        });
+                },
+            );
+            out.textures_delta.clear();
+            let rect = ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("last-watch-stage-rect")))
+                .expect("stage rect missing");
+            let collapsed = ctx
+                .data(|d| d.get_temp::<bool>(watch_comments_collapsed_id()))
+                .unwrap_or(false);
+            (rect, collapsed)
+        };
+
+        let expected_1400 = watch_layout_metrics(1400.0);
+        let (short_rect, short_col) = run(vec2(1400.0, 500.0), 1920, 1080);
+        let (tall_rect, tall_col) = run(vec2(1400.0, 1200.0), 1920, 1080);
+        assert!(!short_col && !tall_col);
+        assert!((short_rect.width() - expected_1400.player_w).abs() < 0.1);
+        assert!((short_rect.width() - tall_rect.width()).abs() < 0.01);
+        assert!((short_rect.height() - tall_rect.height()).abs() < 0.01);
+        assert!((tall_rect.height() - expected_1400.player_w * 9.0 / 16.0).abs() < 0.1);
+
+        let (wide_21_9, _) = run(vec2(1400.0, 800.0), 2560, 1080);
+        assert!((wide_21_9.width() - expected_1400.player_w).abs() < 0.1);
+        assert!((wide_21_9.height() - expected_1400.player_w * 1080.0 / 2560.0).abs() < 0.2);
+
+        let (max_rect, _) = run(vec2(2200.0, 900.0), 1920, 1080);
+        assert!((max_rect.width() - 1337.0).abs() < 0.1);
+        assert!((max_rect.height() - 1337.0 * 9.0 / 16.0).abs() < 0.2);
+        assert!(max_rect.left() > 100.0, "max layout should center horizontally");
+
+        let (narrow_rect, narrow_col) = run(vec2(900.0, 800.0), 1920, 1080);
+        assert!(narrow_col, "narrow single-column must default comments collapsed");
+        assert!((narrow_rect.width() - 892.0).abs() < 0.1);
+
+        let (tiny_rect, tiny_col) = run(vec2(500.0, 800.0), 1920, 1080);
+        assert!(tiny_col);
+        assert!((tiny_rect.width() - 492.0).abs() < 0.1);
+
+        let (_restored_rect, restored_col) = run(vec2(1400.0, 800.0), 1920, 1080);
+        assert!(!restored_col, "returning wide must restore expanded comments");
     }
 }

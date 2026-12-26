@@ -2826,7 +2826,7 @@ pub fn search_results_scrolled(
     *scroll_y = out.state.clamped_offset().y;
 }
 
-fn paint_related_row(
+pub(super) fn paint_related_row(
     ui: &mut Ui,
     card: &VideoCard,
     card_ctx: &CardViewCtx<'_>,
@@ -2961,42 +2961,6 @@ fn paint_related_text(ui: &mut Ui, text_rect: Rect, card: &VideoCard) {
             .selectable(false),
         );
     }
-}
-
-pub fn related_list_scrolled(
-    ui: &mut Ui,
-    cards: &[VideoCard],
-    card_ctx: &CardViewCtx<'_>,
-    mut thumbs: Option<&mut ThumbCache>,
-    acts: &mut Vec<UiAction>,
-) {
-    let avail_w = ui.available_width();
-    let (thumb_w, thumb_h) = if avail_w >= 460.0 {
-        (160.0, 90.0)
-    } else if avail_w >= 305.0 {
-        (128.0, 72.0)
-    } else {
-        (105.0, 59.0)
-    };
-    let row_h = thumb_h + 14.0;
-    egui::ScrollArea::vertical()
-        .id_salt("related-scroll")
-        .show_rows(ui, row_h, cards.len(), |ui, row_range| {
-            ui.spacing_mut().item_spacing.y = 5.0;
-            for card in &cards[row_range] {
-                if let Some(act) = paint_related_row(
-                    ui,
-                    card,
-                    card_ctx,
-                    thumbs.as_deref_mut(),
-                    thumb_w,
-                    thumb_h,
-                    acts,
-                ) {
-                    acts.push(act);
-                }
-            }
-        });
 }
 
 #[cfg(test)]

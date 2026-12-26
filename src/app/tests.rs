@@ -8667,4 +8667,69 @@ mod fp45d11a1_mixed_feed_tests {
         assert!(app.discovery.page.topic_chips[1].selected);
         assert!(app.loading_list);
     }
+
+    #[test]
+    fn fp45d11a2d_watch_collect_shorts_context_uses_related_entries() {
+        let mut app = YtApp::new_headless();
+        let route = Route::Watch("main_vid".into());
+        app.history = vec![route];
+        app.hist_idx = 0;
+        let mut load = mock_watch("main_vid", "Main");
+        load.details.related_entries = vec![
+            FeedEntry::Video(VideoCard {
+                id: "rel_v1".into(),
+                ..Default::default()
+            }),
+            FeedEntry::ShortsShelf(crate::api::ShortsShelf {
+                title: "Shorts".into(),
+                videos: vec![
+                    VideoCard {
+                        id: "w_sh1".into(),
+                        is_short: true,
+                        ..Default::default()
+                    },
+                    VideoCard {
+                        id: "w_sh2".into(),
+                        is_short: true,
+                        ..Default::default()
+                    },
+                ],
+            }),
+            FeedEntry::Short(VideoCard {
+                id: "w_sh3".into(),
+                is_short: true,
+                ..Default::default()
+            }),
+        ];
+        app.watch = Some(load);
+        let ctx_list = app
+            .collect_shorts_context("w_sh2")
+            .expect("expected watch shorts context");
+        let ids: Vec<&str> = ctx_list.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["w_sh1", "w_sh2", "w_sh3"]);
+        assert!(app.collect_shorts_context("rel_v1").is_none());
+    }
+
+    #[test]
+    fn fp45d11a2d_watch_skips_initial_comments_fetch_when_collapsed() {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_temp(crate::ui::watch_comments_collapsed_id(), true));
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Watch("collapsed_vid".into()), &ctx);
+        let mut load = mock_watch("collapsed_vid", "Collapsed");
+        load.details.comments_token = Some("cmt-tok-1".into());
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: "collapsed_vid".into(),
+            sub_seq: 0,
+            res: Ok(Box::new(load)),
+        });
+        tick(&mut app);
+        assert!(
+            !app.loading_comments,
+            "initial comments fetch must not start while collapsed"
+        );
+        assert_eq!(app.comments_token.as_deref(), Some("cmt-tok-1"));
+    }
 }
