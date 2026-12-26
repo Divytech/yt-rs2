@@ -1264,3 +1264,114 @@ The local overlay matched all nine Rust files in the merged ZIP over `d633aef`. 
 - **Manual verification (2026-12-26):** **PASS** — user tested [dist/windows-fp45d10_1-watch-stats/yt-rs.exe](dist/windows-fp45d10_1-watch-stats/yt-rs.exe) (SHA-256 `528FF9D7C640E55C357711BEB6A18BA404B3D70DEC9311EC5A7DCAAF4AB8F8F8`) and marked both FP4.5D.10.1 (attached control pill / unified header) and FP4.6B (signed-in watch history sync) passed/tested (approved to push).
 
 **VERDICT: PASS** (Windows gates, `400/400` tests, release build, smoke check, staged EXE, and user manual verification passed).
+
+## FP4.6C — Google Account Subscription Status Synchronization handoff (2026-12-26)
+
+Linux implementation complete on top of `main` at `b05eedac3be9c81bd5cc96b911c0bf2599b3f0d4`
+(FP4.6B preserved untouched). Windows runtime verification is **PENDING** until the user
+manually tests the executable; only Linux automated gates were run in this sandbox (the
+datacenter IP is anonymous-gated by YouTube, so a real signed-in run is impossible from
+here — same limitation FP4.6B hit).
+
+## What was fixed (evidence in PROGRESS.md, FP4.6C section)
+
+The upstream responses already carried the authenticated subscription state and yt-rs
+ignored it. FP4.6C parses it honestly and shares it across the Channel, Watch and Shorts
+views:
+
+1. **Verified status only.** The watch `next` response's
+   `videoSecondaryInfoRenderer.subscribeButton.subscribeButtonRenderer` (`subscribed`,
+   `channelId`) and the channel `browse` header (modern
+   `subscribeButtonViewModel.subscribeButtonContent.subscribeState.subscribed` or legacy
+   `c4TabbedHeaderRenderer.subscribeButton.subscribeButtonRenderer.subscribed`) are
+   accepted **only** when the response self-declares `logged_in: "1"` in
+   `responseContext.serviceTrackingParams` and the renderer's `channelId` matches the
+   browsed channel. Anything else maps to **Unknown** — never a fabricated value.
+2. **Three authentic states, one shared map.** `YtApp.account_subs`
+   (`AccountSubState`): Subscribed / Not subscribed / Unknown per channel, confirmed by
+   channel pages, watch responses and confirmed successful mutations. Failed mutations
+   preserve the previous confirmed state; in-flight mutations show optimistically and
+   revert on failure; logout / login / account switch clears everything and
+   stale-epoch messages are dropped.
+3. **Where the status appears.** Channel page: the existing split button states the
+   status (Subscribed (Account) / Not subscribed (Account) / "Google account" when
+   Unknown) and the anchored account menu carries a status row. Watch page and Shorts
+   player: the More menu's GOOGLE ACCOUNT section shows the same verified status. Local
+   subscriptions are completely independent and their buttons/behavior are unchanged.
+4. **Fresh answers.** A channel page revisit replays the route snapshot, so a dedicated
+   credentialed channel browse re-asks the verified state once per revisit (also on
+   sign-in landing on an already-loaded channel page); deduplicated through a bounded
+   task slot, aborted on account switch, skipped in private sessions. No per-frame
+   requests — status only arrives with page loads, watch loads, or the single revisit
+   refresh.
+
+## Linux build status (all gates actual, from this sandbox)
+
+- `cargo fmt --check` clean.
+- `cargo check --locked --all-targets` exit 0 — only the 5 pre-existing Linux-only
+  warnings from the FP4.5D.10.1 chrome code; zero new.
+- `cargo clippy --locked --all-targets -- -D warnings` fails **only** on those same 5
+  pre-existing Linux-only dead-code items; the error set is byte-identical (`diff`
+  empty) to the pristine baseline checkout. Windows CI compiles these items as used.
+- `cargo test --locked` **425 passed / 0 failed / 0 ignored** (baseline 399 + 26 new
+  FP4.6C tests; all FP4.6B regressions intact).
+- `cargo build --release --locked` exit 0 (8m 01s; resource-conscious env only:
+  `CARGO_BUILD_JOBS=2`, `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`,
+  `CARGO_PROFILE_TEST_DEBUG=0`; no production build config changes and no
+  release-profile overrides were needed).
+- `--version` smoke: `yt-rs 0.1.0 (alpha, commit b05eedac3be9, release,
+  x86_64-unknown-linux-gnu)` `EXIT=0`. `git diff --check` clean.
+
+## Windows manual verification checklist (exact)
+
+Build the Windows release from this branch (the standard five gates + release build +
+`--version` smoke), stage `target\release\yt-rs.exe` beside the pinned `libmpv-2.dll`,
+then verify signed in with a real Google account:
+
+1. **Channel page status (subscribed channel):** open a channel the account is
+   subscribed to on youtube.com. The split button must show **Subscribed (Account)**
+   (subscribed styling), and the anchored account menu status row must read
+   **Status: Subscribed**. Repeat with a not-subscribed channel (**Not subscribed
+   (Account)** / **Status: Not subscribed**).
+2. **Watch / Shorts parity:** on the same channels' videos, the Watch page More menu
+   (and the Shorts More menu) GOOGLE ACCOUNT section must show the same verified
+   status the Channel page shows.
+3. **Mutation updates:** Subscribe (YT) / Unsubscribe (YT) from any of the three views
+   must flip the status immediately on success (toast "Subscribed/Unscribed on your
+   YouTube account"), and the Channel page status must agree on the next visit.
+4. **Failed mutation:** with network offline (or any transient failure), the state must
+   keep the previous confirmed status (no fabricated flip), with an error surfaced.
+5. **External changes:** subscribe/unsubscribe the channel on youtube.com or another
+   device, then revisit the channel page in yt-rs (navigate away and back) — the status
+   must reflect the change after the revisit refresh.
+6. **Account switch / logout:** sign out — the split button must fall back to
+   "Google account" (Unknown); sign into a different account and re-check a channel
+   both accounts differ on. No stale state may survive the switch.
+7. **Local subscriptions independent:** the local Subscribe button (Local library
+   subscription hover text) keeps working exactly as before and never reflects account
+   state; the local Subscriptions page is unchanged.
+8. **Private session:** in a private session, the dedicated revisit refresh is skipped
+   (the passive page status may still appear after a manual refresh); nothing else may
+   change.
+
+## Remaining work / priorities for the next agent
+
+1. Windows runtime verification of the checklist above; mark the
+   **Missing Google account subscription-status indicator** issue CLOSED only after the
+   user confirms.
+2. Still open (out of scope, unchanged): `WIN-FP4.5D9-001` (`I` / Back opens Shorts in
+   mini-player), `WIN-FP4.5D8B-001` (Settings scroll jerk, deferred),
+   `WIN-DESKTOP-003` (toast notification retest), and earlier FP4/Phase 8 items.
+3. Roadmap decisions recorded in PROGRESS.md: **FP4.5D.11 account/profile redesign:
+   SKIPPED by user.** **FP4.5D.11A mixed content feeds: PENDING.**
+   **FP4.5D.12 final UI polish: PENDING.**
+
+**VERDICT: PASS** (Linux gates, `425/425` tests, release build, `--version` smoke;
+Windows runtime verification PENDING).
+
+### Windows local build — FP4.6C Google Account Subscription Status Sync (2026-12-26)
+- **Checks:** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` **0 warnings** (`26.75s`); `cargo test --locked` **`426 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.22s`); `cargo build --release --locked` passed (`3m 37s`); `--version` smoke `EXIT=0`; `git diff --check` clean.
+- **Staged EXE:** [dist/windows-fp46c-account-subs/yt-rs.exe](dist/windows-fp46c-account-subs/yt-rs.exe) (`18,664,960` B, `26-12-2026 13:00:27`, SHA-256 `03F00BB041F7FCFF05678BAAAFA0D19C01B82D97BD8E34A70E87F7AC5A785C76`) beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Manual verification (2026-12-26):** **PASS** — user tested [dist/windows-fp46c-account-subs/yt-rs.exe](dist/windows-fp46c-account-subs/yt-rs.exe) (SHA-256 `03F00BB041F7FCFF05678BAAAFA0D19C01B82D97BD8E34A70E87F7AC5A785C76`) and marked FP4.6C **PASS**; logged follow-up issue in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) (`WIN-FP4.6C-001` — passive status shows `Unknown` until a subscribe/unsubscribe action is performed). No commit or push performed.
+
+**VERDICT: PASS** (Windows gates, `426/426` tests, release build, smoke check, staged EXE, and user manual verification passed; `WIN-FP4.6C-001` open).

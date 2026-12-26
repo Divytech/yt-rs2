@@ -483,6 +483,14 @@ impl YtApp {
             watched_ids: &self.lib.watched_ids,
             signed_in,
             account_liked: self.account_liked_state,
+            // FP4.6C: verified account subscription state for this video's channel
+            // (shared with the Channel and Shorts views; None = Unknown).
+            account_subscribed: self
+                .watch
+                .as_ref()
+                .map(|w| w.details.channel_id.as_str())
+                .filter(|cid| crate::api::is_channel_id(cid))
+                .and_then(|cid| self.account_subs.shown(cid)),
             offline_notice: self.lib.offline_notice.as_deref(),
             queue_pos: self.lib.queue_idx,
             queue_len: self.lib.queue.len(),
@@ -896,6 +904,14 @@ impl YtApp {
                         self.loading_list,
                         &self.lib.subscriptions,
                         &mut self.lib.form.channel_search_query,
+                        // FP4.6C: verified account subscription state for the
+                        // currently viewed channel (None = Unknown).
+                        self.discovery
+                            .page
+                            .channel_id
+                            .as_deref()
+                            .filter(|cid| crate::api::is_channel_id(cid))
+                            .and_then(|cid| self.account_subs.shown(cid)),
                         &card_ctx,
                         &mut self.discovery.scroll_y,
                         self.discovery.pending_scroll_y.take(),
@@ -975,6 +991,14 @@ impl YtApp {
                             watched_ids: &self.lib.watched_ids,
                             signed_in,
                             account_liked: self.account_liked_state,
+                            // FP4.6C: same verified shared state the Watch and Channel
+                            // views read (None = Unknown, never fabricated).
+                            account_subscribed: self
+                                .watch
+                                .as_ref()
+                                .map(|w| w.details.channel_id.as_str())
+                                .filter(|cid| crate::api::is_channel_id(cid))
+                                .and_then(|cid| self.account_subs.shown(cid)),
                             ryd_enabled: self.lib.ryd_enabled,
                             ryd_votes: self.ryd_votes.as_ref(),
                             comments: &self.comments,

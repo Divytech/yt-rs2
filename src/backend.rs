@@ -197,6 +197,15 @@ pub enum BgMessage {
         action: AccountActionKind,
         res: Result<(), AppError>,
     },
+    /// FP4.6C: verified authenticated subscription state for a channel, from a
+    /// dedicated channel `browse` refresh (channel revisit / sign-in while a channel
+    /// page is open). Only sent when YouTube answered the credentialed request
+    /// logged-in and stated the state.
+    AccountSub {
+        epoch: u64,
+        channel_id: String,
+        subscribed: bool,
+    },
     LoginResult(Result<Session, AppError>),
     AccountName {
         epoch: u64,
@@ -224,6 +233,7 @@ struct TaskSlots {
     account: Option<AbortHandle>,
     subs: Option<AbortHandle>,
     watch_stats: Option<AbortHandle>,
+    account_sub: Option<AbortHandle>,
 }
 
 fn replace_slot(slot: &mut Option<AbortHandle>, handle: JoinHandle<()>) {
@@ -417,6 +427,7 @@ impl Backend {
         abort_slot(&mut slots.account);
         abort_slot(&mut slots.subs);
         abort_slot(&mut slots.watch_stats);
+        abort_slot(&mut slots.account_sub);
     }
 
     pub fn refresh_account_name(&self, ctx: &egui::Context) {
@@ -905,6 +916,42 @@ impl Backend {
         });
         let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         replace_slot(&mut slots.account_action, handle);
+    }
+
+    /// FP4.6C: refreshes the verified Google-account subscription state for one
+    /// channel (used when a Channel page is revisited from the route snapshot or a
+    /// sign-in lands the user on an already-loaded channel page). One bounded task,
+    /// deduplicated through the `account_sub` slot: a newer request replaces a
+    /// still-pending older one, and `abort_all` (sign-out / login) cancels it.
+    /// Failures are logged and swallowed — the app keeps the previously confirmed
+    /// state rather than fabricating one.
+    pub fn fetch_account_subscription(&self, channel_id: String, ctx: &egui::Context) {
+        let api = Arc::clone(&self.api);
+        let epoch = api.epoch();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let handle = self.rt.spawn(async move {
+            match api.fetch_channel_subscription(&channel_id).await {
+                Ok(Some(subscribed)) => {
+                    if api.epoch() == epoch {
+                        let _ = tx.send(BgMessage::AccountSub {
+                            epoch,
+                            channel_id,
+                            subscribed,
+                        });
+                        ctx.request_repaint();
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    crate::platform::logging::log_warn(&format!(
+                        "account subscription refresh for {channel_id} skipped: {e}"
+                    ));
+                }
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.account_sub, handle);
     }
 
     /// FP4.6B: reports that genuine playback of `video_id` started to the signed-in
@@ -1431,5 +1478,97 @@ mod tests {
         let _ = api.set_account(None);
         std::thread::sleep(Duration::from_millis(700));
         assert_eq!(mock.stats_hits.load(Ordering::SeqCst), 0);
+    }
+
+    /// FP4.6C: loopback YouTube origin answering every request with a verified
+    /// (logged-in) channel browse response stating `subscribed`.
+    struct MockSubOrigin {
+        addr: std::net::SocketAddr,
+    }
+
+    impl MockSubOrigin {
+        fn spawn(body: &'static str) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { break };
+                    std::thread::spawn(move || {
+                        loop {
+                            let mut buf = [0u8; 16384];
+                            let Ok(n) = stream.read(&mut buf) else { return };
+                            if n == 0 {
+                                return;
+                            }
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                                body.len()
+                            );
+                        }
+                    });
+                }
+            });
+            Self { addr }
+        }
+
+        fn session(&self) -> Arc<InnerTubeSession> {
+            let session = Session::new("SAPISID=s1; SIDCC=orig".into(), Some("@fp46c".into()));
+            let api = Arc::new(InnerTubeSession::with_base_url(
+                format!("http://{}", self.addr),
+                Some(session),
+            ));
+            // Stale vault epoch 0 so nothing touches the host credential store.
+            let account = api.account();
+            let _ = api.set_account_with_vault_epoch(account, 0);
+            api
+        }
+    }
+
+    const FP46C_CID: &str = "UCSMOQeBJ2RAnuFungnQOxLg";
+    const FP46C_SUBSCRIBED_BODY: &str = r#"{"responseContext":{"serviceTrackingParams":[{"params":[{"key":"logged_in","value":"1"}]}]},"header":{"c4TabbedHeaderRenderer":{"subscribeButton":{"subscribeButtonRenderer":{"subscribed":true,"channelId":"UCSMOQeBJ2RAnuFungnQOxLg"}}}}}"#;
+    const FP46C_LOGGED_OUT_BODY: &str = r#"{"responseContext":{"serviceTrackingParams":[{"params":[{"key":"logged_in","value":"0"}]}]},"header":{"c4TabbedHeaderRenderer":{"subscribeButton":{"subscribeButtonRenderer":{"subscribed":false,"channelId":"UCSMOQeBJ2RAnuFungnQOxLg"}}}}}"#;
+
+    #[test]
+    fn fetch_account_subscription_delivers_verified_state() {
+        let mock = MockSubOrigin::spawn(FP46C_SUBSCRIBED_BODY);
+        let backend = Backend::with_api(mock.session());
+        let ctx = egui::Context::default();
+        backend.fetch_account_subscription(FP46C_CID.to_owned(), &ctx);
+        let delivered = std::cell::Cell::new(false);
+        assert!(wait_until(|| {
+            while let Some(msg) = backend.try_recv() {
+                if let BgMessage::AccountSub {
+                    channel_id,
+                    subscribed,
+                    ..
+                } = msg
+                {
+                    assert_eq!(channel_id, FP46C_CID);
+                    assert!(subscribed);
+                    delivered.set(true);
+                }
+            }
+            delivered.get()
+        }));
+    }
+
+    #[test]
+    fn fetch_account_subscription_never_delivers_after_account_switch() {
+        // Signed-out answers (a revoked session) must not fabricate a state, and the
+        // epoch guard must drop anything that lands after an account switch.
+        let mock = MockSubOrigin::spawn(FP46C_LOGGED_OUT_BODY);
+        let api = mock.session();
+        let backend = Backend::with_api(Arc::clone(&api));
+        let ctx = egui::Context::default();
+        backend.fetch_account_subscription(FP46C_CID.to_owned(), &ctx);
+        let _ = api.set_account(None);
+        std::thread::sleep(Duration::from_millis(300));
+        while let Some(msg) = backend.try_recv() {
+            assert!(
+                !matches!(msg, BgMessage::AccountSub { .. }),
+                "no account-subscription state may cross an account switch"
+            );
+        }
     }
 }

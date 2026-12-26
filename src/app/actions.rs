@@ -899,6 +899,20 @@ impl YtApp {
                 UiAction::LoadReplies { parent, token } => self.fetch_replies(parent, token, ctx),
                 UiAction::HideReplies => self.hide_replies(),
                 UiAction::AccountPerform(kind) => {
+                    // FP4.6C: show the mutation's target optimistically while it is
+                    // in flight; the confirmed result (or the preserved previous
+                    // state on failure) settles it in `AccountActionDone`.
+                    if let Some(cid) = match &kind {
+                        crate::api::AccountActionKind::SubscribeChannel(cid) => {
+                            Some((cid.clone(), true))
+                        }
+                        crate::api::AccountActionKind::UnsubscribeChannel(cid) => {
+                            Some((cid.clone(), false))
+                        }
+                        _ => None,
+                    } {
+                        self.account_subs.mark_pending(&cid.0, cid.1);
+                    }
                     let vid = self.watch.as_ref().map(|w| w.streams.video_id.clone());
                     self.backend.perform_account_action(vid, kind, ctx);
                 }

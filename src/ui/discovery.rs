@@ -516,6 +516,7 @@ pub fn remote_page(
     loading: bool,
     subscriptions: &[LocalSubscription],
     channel_search_query: &mut String,
+    account_sub: Option<bool>,
     card_ctx: &CardViewCtx<'_>,
     scroll_y: &mut f32,
     pending_scroll_y: Option<f32>,
@@ -531,6 +532,7 @@ pub fn remote_page(
             page,
             loading,
             subscriptions,
+            account_sub,
             channel_search_query,
             card_ctx,
             scroll_y,
@@ -2775,6 +2777,7 @@ fn channel_head(
     target: &RemoteTarget,
     page: &BrowsePage,
     subscriptions: &[LocalSubscription],
+    account_sub: Option<bool>,
     card_ctx: &CardViewCtx<'_>,
     compact: bool,
     narrow: bool,
@@ -2928,15 +2931,29 @@ fn channel_head(
                         }
                     }
                     if card_ctx.signed_in {
+                        // FP4.6C: the split button states the verified Google-account
+                        // subscription for this channel: Subscribed / Not subscribed /
+                        // Unknown ("Google account" when the state could not be
+                        // established — never a guessed value). Clicking still opens the
+                        // account menu with the Subscribe / Unsubscribe actions.
+                        let (acct_subscribed, acct_label) = match account_sub {
+                            Some(true) => (true, "Subscribed (Account)"),
+                            Some(false) => (false, "Not subscribed (Account)"),
+                            None => (false, "Google account"),
+                        };
                         let resp = channel_action_btn(
                             ui,
-                            false,
-                            "Google account",
+                            acct_subscribed,
+                            acct_label,
                             action_h,
                             Some(ChannelActionIcon::Account),
                             true,
                         )
-                        .on_hover_text("Google account subscription");
+                        .on_hover_text(match account_sub {
+                            Some(true) => "Google account: subscribed to this channel",
+                            Some(false) => "Google account: not subscribed to this channel",
+                            None => "Google account subscription (status unknown)",
+                        });
                         *account_anchor = resp.rect;
                         let open = ui.ctx().data(|d| d.get_temp::<f64>(acct_id)).is_some();
                         if resp.clicked() {
@@ -3254,6 +3271,7 @@ fn channel_account_menu(
     ui: &mut egui::Ui,
     target: &RemoteTarget,
     page: &BrowsePage,
+    account_sub: Option<bool>,
     anchor: egui::Rect,
     acts: &mut Vec<UiAction>,
 ) {
@@ -3332,6 +3350,24 @@ fn channel_account_menu(
                         "Google account",
                         egui::FontId::proportional(10.5),
                         egui::Color32::from_rgb(161, 173, 186),
+                    );
+                    // FP4.6C: the verified subscription state of the signed-in
+                    // account for this channel (Unknown when not established).
+                    let (status_text, status_col) = match account_sub {
+                        Some(true) => {
+                            ("Status: Subscribed", egui::Color32::from_rgb(138, 210, 158))
+                        }
+                        Some(false) => ("Status: Not subscribed", text_col),
+                        None => ("Status: Unknown", text_col),
+                    };
+                    let (status_r, _) =
+                        ui.allocate_exact_size(egui::vec2(inner_w, 24.0), egui::Sense::hover());
+                    ui.painter().text(
+                        status_r.left_top() + egui::vec2(6.0, 12.0),
+                        egui::Align2::LEFT_CENTER,
+                        status_text,
+                        egui::FontId::proportional(11.5),
+                        status_col,
                     );
                     let mut item = |label: &str, act: &mut bool| {
                         let (rect, resp) =
@@ -4206,6 +4242,7 @@ fn channel_page(
     page: &BrowsePage,
     loading: bool,
     subscriptions: &[LocalSubscription],
+    account_sub: Option<bool>,
     channel_search_query: &mut String,
     card_ctx: &CardViewCtx<'_>,
     scroll_y: &mut f32,
@@ -4250,6 +4287,7 @@ fn channel_page(
             target,
             page,
             subscriptions,
+            account_sub,
             card_ctx,
             compact,
             narrow,
@@ -4378,7 +4416,7 @@ fn channel_page(
     // Anchored card 3-dot/context menu, Google-account menu, channel playlist menu, and the About dialog.
     super::components::draw_card_action_menu(ui.ctx(), "home", card_ctx, acts);
     channel_playlist_menu(ui, &key, acts);
-    channel_account_menu(ui, target, page, account_anchor, acts);
+    channel_account_menu(ui, target, page, account_sub, account_anchor, acts);
     channel_about_dialog(ui, target, page, acts);
 }
 
@@ -6486,6 +6524,7 @@ mod fp45d5_tests {
                     false,
                     &[],
                     query,
+                    None,
                     card_ctx,
                     &mut scroll_y,
                     None,
@@ -7344,6 +7383,7 @@ mod fp45d5_tests {
                     false,
                     &[],
                     &mut query,
+                    None,
                     &card_ctx,
                     &mut scroll_y,
                     pending,
@@ -7511,6 +7551,7 @@ mod fp45d5_tests {
                     true,
                     &[],
                     &mut query,
+                    None,
                     &card_ctx,
                     &mut 0.0,
                     None,
@@ -7550,6 +7591,7 @@ mod fp45d5_tests {
                     true,
                     &[],
                     &mut query,
+                    None,
                     &card_ctx,
                     &mut 0.0,
                     None,
@@ -7782,6 +7824,7 @@ mod fp45d5_tests {
                     false,
                     &[],
                     &mut query,
+                    None,
                     &card_ctx,
                     &mut 0.0,
                     Some(2000.0),
@@ -7804,6 +7847,7 @@ mod fp45d5_tests {
                     false,
                     &[],
                     &mut query,
+                    None,
                     &card_ctx,
                     &mut 0.0,
                     None,

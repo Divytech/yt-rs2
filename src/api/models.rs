@@ -61,6 +61,13 @@ pub struct WatchDetails {
     pub comment_sorts: Vec<CommentSortOption>,
     #[serde(skip)]
     pub live_chat_token: Option<String>,
+    /// FP4.6C: authenticated Google-account subscription state for `channel_id` as
+    /// stated by the watch (`next`) response's own `subscribeButtonRenderer`
+    /// (`Some(true)`/`Some(false)` only when the response was answered logged-in;
+    /// `None` = unknown/unavailable). Never persisted meaningfully: the video-meta
+    /// cache is only written while signed out, where this is always `None`.
+    #[serde(default)]
+    pub account_subscribed: Option<bool>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

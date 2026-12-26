@@ -162,6 +162,10 @@ pub struct BrowsePage {
     pub channel_search_params: Option<String>,
     pub posts: Vec<CommunityPost>,
     pub about: Option<ChannelAbout>,
+    /// FP4.6C: authenticated Google-account subscription state for `channel_id` as
+    /// stated by the channel `browse` response header (`Some` only when the response
+    /// was answered logged-in and speaks about this channel; `None` = unknown).
+    pub account_subscribed: Option<bool>,
 }
 
 pub const MAX_BROWSE_ITEMS: usize = 2048;
@@ -1091,6 +1095,10 @@ fn parse_page_with_mode(
     let about = find_channel_about(content).or_else(|| find_channel_about(response));
     let mut page = BrowsePage {
         videos,
+        // FP4.6C: authenticated account subscription state for the browsed channel
+        // (`None` when the response was answered signed-out or carries no state).
+        account_subscribed: channel_id
+            .and_then(|id| super::account_subs::channel_subscription(response, id)),
         continuation: continuation_token(playlist_scope.unwrap_or(content)),
         title: channel["title"]
             .as_str()

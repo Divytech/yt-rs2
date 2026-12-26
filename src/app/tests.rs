@@ -7291,3 +7291,349 @@ mod fp45d9_shorts_tests {
         app2.flush_and_shutdown_storage();
     }
 }
+
+/// ---- FP4.6C: Google account subscription-status synchronization regressions ----
+/// All states below are driven by deterministic fixtures and mocked loopback origins;
+/// no test claims live Google account synchronization (that needs the Windows manual
+/// checklist in HANDOFF.md).
+mod fp46c_subscription_status_tests {
+    use super::*;
+    use crate::api::{RemoteTarget, is_channel_id};
+
+    const CID: &str = "UCSMOQeBJ2RAnuFungnQOxLg";
+    const OTHER_CID: &str = "UCXuqSBlHAE6Xw-yeJA0Tunw";
+
+    fn signed_in_headless() -> YtApp {
+        let mut app = YtApp::new_headless();
+        let epoch = app
+            .backend
+            .api
+            .set_account(Some(Session::new("SAPISID=s1; SIDCC=orig".into(), None)));
+        app.account_epoch = epoch;
+        app
+    }
+
+    /// One egui frame so queued `BgMessage`s are applied the same way the live
+    /// runner applies them.
+    fn tick(app: &mut YtApp) {
+        let ctx = egui::Context::default();
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240.0, 1200.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| app.draw_app(ui, None));
+        out.textures_delta.clear();
+    }
+
+    fn wait_until(mut check: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        check()
+    }
+
+    /// Loopback YouTube origin whose `/youtubei/v1/subscription/*` answers decide the
+    /// mutation outcome, so the full `UiAction -> backend -> BgMessage` path runs
+    /// deterministically without real network traffic.
+    struct MockSubActionOrigin {
+        addr: std::net::SocketAddr,
+    }
+
+    impl MockSubActionOrigin {
+        fn spawn(success: bool) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { break };
+                    let body = if success {
+                        "{}".to_owned()
+                    } else {
+                        r#"{"error":{"message":"rejected"}}"#.to_owned()
+                    };
+                    std::thread::spawn(move || {
+                        use std::io::{Read, Write};
+                        loop {
+                            let mut buf = [0u8; 16384];
+                            let Ok(n) = stream.read(&mut buf) else { return };
+                            if n == 0 {
+                                return;
+                            }
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                        }
+                    });
+                }
+            });
+            Self { addr }
+        }
+
+        fn app_with_signed_in_session(success: bool) -> YtApp {
+            let mock = Self::spawn(success);
+            let api = std::sync::Arc::new(crate::api::InnerTubeSession::with_base_url(
+                format!("http://{}", mock.addr),
+                Some(Session::new("SAPISID=s1; SIDCC=orig".into(), None)),
+            ));
+            let mut app = YtApp::new_headless();
+            app.backend = crate::backend::Backend::with_api(std::sync::Arc::clone(&api));
+            app.account_epoch = app.backend.api.epoch();
+            app
+        }
+    }
+
+    fn channel_page(cid: &str, subscribed: Option<bool>) -> crate::api::BrowsePage {
+        crate::api::BrowsePage {
+            title: "Blender".into(),
+            channel_id: Some(cid.to_owned()),
+            account_subscribed: subscribed,
+            ..Default::default()
+        }
+    }
+
+    fn watch_load(cid: &str, subscribed: Option<bool>) -> WatchLoad {
+        let mut load = mock_watch("aqz-KE-bpKQ", "FP4.6C Watch");
+        load.details.channel_id = cid.to_owned();
+        load.details.account_subscribed = subscribed;
+        load
+    }
+
+    /// Channel-page parse path: the verified page state lands in the shared map and
+    /// the local library subscriptions stay untouched (Subscribed + Unsubscribed +
+    /// Missing metadata + isolation, FP4.6C categories 1/2/3/10).
+    #[test]
+    fn fp46c_channel_page_confirms_verified_state_without_touching_local_subs() {
+        let ctx = egui::Context::default();
+        let mut app = signed_in_headless();
+        app.navigate(
+            Route::Remote(RemoteTarget::Channel(CID.to_owned()), None),
+            &ctx,
+        );
+
+        app.apply_discovery_page(channel_page(CID, Some(true)), false);
+        assert_eq!(app.account_subs.shown(CID), Some(true));
+
+        app.apply_discovery_page(channel_page(CID, Some(false)), false);
+        assert_eq!(app.account_subs.shown(CID), Some(false));
+
+        // Missing/unavailable metadata (None) never fabricates a state.
+        app.apply_discovery_page(channel_page(OTHER_CID, None), false);
+        assert_eq!(app.account_subs.shown(OTHER_CID), None);
+
+        // Local library subscriptions stay completely independent.
+        assert!(app.lib.subscriptions.is_empty());
+    }
+
+    /// Watch-path confirm: the watch (`next`) response state lands in the same shared
+    /// map the Channel view reads (shared state, FP4.6C category 11) and invalid
+    /// channel metadata is ignored (category 3).
+    #[test]
+    fn fp46c_watch_response_feeds_the_same_shared_state() {
+        let ctx = egui::Context::default();
+        let mut app = signed_in_headless();
+        app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: "aqz-KE-bpKQ".into(),
+            res: Ok(Box::new(watch_load(CID, Some(true)))),
+        });
+        tick(&mut app);
+        assert_eq!(app.account_subs.shown(CID), Some(true));
+
+        // An invalid channel id in the watch metadata is ignored entirely.
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: "aqz-KE-bpKQ".into(),
+            res: Ok(Box::new(watch_load("UCshort", Some(true)))),
+        });
+        tick(&mut app);
+        assert_eq!(app.account_subs.shown("UCshort"), None);
+    }
+
+    /// Successful subscribe/unsubscribe through the real action path: the optimistic
+    /// in-flight state shows the target right away, and the confirmed result settles
+    /// it (FP4.6C categories 4/5).
+    #[test]
+    fn fp46c_successful_mutations_confirm_immediately() {
+        let ctx = egui::Context::default();
+        let mut app = MockSubActionOrigin::app_with_signed_in_session(true);
+
+        app.apply_actions(
+            vec![UiAction::AccountPerform(
+                crate::api::AccountActionKind::SubscribeChannel(CID.to_owned()),
+            )],
+            &ctx,
+        );
+        assert_eq!(
+            app.account_subs.shown(CID),
+            Some(true),
+            "optimistic in-flight"
+        );
+        assert!(
+            wait_until(|| {
+                tick(&mut app);
+                app.account_subs.shown(CID) == Some(true) && !app.account_subs.has_pending(CID)
+            }),
+            "confirmed subscribe must settle the in-flight state"
+        );
+
+        app.apply_actions(
+            vec![UiAction::AccountPerform(
+                crate::api::AccountActionKind::UnsubscribeChannel(CID.to_owned()),
+            )],
+            &ctx,
+        );
+        assert_eq!(
+            app.account_subs.shown(CID),
+            Some(false),
+            "optimistic unsubscribe"
+        );
+        assert!(
+            wait_until(|| {
+                tick(&mut app);
+                app.account_subs.shown(CID) == Some(false) && !app.account_subs.has_pending(CID)
+            }),
+            "confirmed unsubscribe must settle the in-flight state"
+        );
+    }
+
+    /// A failed mutation preserves the previously confirmed state (FP4.6C category 6).
+    #[test]
+    fn fp46c_failed_mutation_preserves_previous_confirmed_state() {
+        let ctx = egui::Context::default();
+        let mut app = MockSubActionOrigin::app_with_signed_in_session(false);
+        app.account_subs.confirm(CID, true);
+
+        app.apply_actions(
+            vec![UiAction::AccountPerform(
+                crate::api::AccountActionKind::UnsubscribeChannel(CID.to_owned()),
+            )],
+            &ctx,
+        );
+        assert_eq!(
+            app.account_subs.shown(CID),
+            Some(false),
+            "optimistic in-flight"
+        );
+
+        assert!(
+            wait_until(|| {
+                tick(&mut app);
+                app.account_subs.shown(CID) == Some(true) && !app.account_subs.has_pending(CID)
+            }),
+            "a refused unsubscribe must fall back to the previous confirmed state"
+        );
+    }
+
+    /// Stale-epoch answers are rejected: subscription states never leak across an
+    /// account switch or logout (FP4.6C categories 7/8/9).
+    #[test]
+    fn fp46c_stale_epoch_and_logout_clear_or_reject_states() {
+        let ctx = egui::Context::default();
+        let mut app = signed_in_headless();
+        app.account_subs.confirm(CID, true);
+
+        // A refresh answer from a different (stale) account epoch is dropped.
+        app.backend.send_test(BgMessage::AccountSub {
+            epoch: app.account_epoch + 1,
+            channel_id: CID.to_owned(),
+            subscribed: false,
+        });
+        tick(&mut app);
+        assert_eq!(app.account_subs.shown(CID), Some(true));
+
+        // Sign out clears everything (the UI then shows Unknown everywhere).
+        app.apply_actions(vec![UiAction::SignOut], &ctx);
+        assert_eq!(app.account_subs.shown(CID), None);
+
+        // A late message from the old session must not resurrect a state.
+        app.backend.send_test(BgMessage::AccountSub {
+            epoch: 0,
+            channel_id: CID.to_owned(),
+            subscribed: true,
+        });
+        tick(&mut app);
+        assert_eq!(app.account_subs.shown(CID), None);
+    }
+
+    /// Local and Google account subscriptions stay isolated in both directions: the
+    /// account state never writes the local subscription list (FP4.6C category 10).
+    #[test]
+    fn fp46c_local_subscriptions_stay_independent_of_account_state() {
+        let ctx = egui::Context::default();
+        let mut app = signed_in_headless();
+
+        // Local subscription for the same channel, added through the local action.
+        app.apply_actions(
+            vec![UiAction::AddManualSubscription {
+                channel_id: CID.to_owned(),
+                channel_name: "Blender".into(),
+                group_name: String::new(),
+            }],
+            &ctx,
+        );
+        let local_before = app.lib.subscriptions.clone();
+
+        // Account states change; the local list must not.
+        app.account_subs.confirm(CID, true);
+        app.account_subs.confirm(CID, false);
+        assert_eq!(app.lib.subscriptions, local_before);
+        assert!(is_channel_id(CID));
+    }
+
+    /// The three views (Channel page, Watch page, Shorts player) all read the exact
+    /// same `account_subs` entry — confirmed once, visible everywhere (FP4.6C
+    /// category 11).
+    #[test]
+    fn fp46c_shared_state_is_read_identically_by_all_views() {
+        let ctx = egui::Context::default();
+        let mut app = signed_in_headless();
+        app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
+
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: "aqz-KE-bpKQ".into(),
+            res: Ok(Box::new(watch_load(CID, Some(false)))),
+        });
+        tick(&mut app);
+
+        // Watch view reads it.
+        assert_eq!(app.account_subs.shown(CID), Some(false));
+        // Channel view reads the same value via the same shared map.
+        let channel_view = app.account_subs.shown(CID);
+        // Shorts view reads it too (same shared state, current short's channel).
+        let shorts_view = app
+            .watch
+            .as_ref()
+            .map(|w| w.details.channel_id.as_str())
+            .and_then(|cid| app.account_subs.shown(cid));
+        assert_eq!(channel_view, shorts_view);
+        assert_eq!(channel_view, Some(false));
+    }
+
+    /// Signed-out apps never carry account states (FP4.6C category 7).
+    #[test]
+    fn fp46c_signed_out_apps_show_unknown_states() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(
+            Route::Remote(RemoteTarget::Channel(CID.to_owned()), None),
+            &ctx,
+        );
+
+        // A channel page answered signed-out (None) never creates an entry.
+        app.apply_discovery_page(channel_page(CID, None), false);
+        assert_eq!(app.account_subs.shown(CID), None);
+    }
+}

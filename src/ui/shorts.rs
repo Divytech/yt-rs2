@@ -25,7 +25,7 @@ use crate::thumbs::ThumbCache;
 use super::controls::{RepliesView, comments_section};
 use super::design;
 use super::helpers::{UiAction, fit_aspect, fmt_time};
-use super::pages::{watch_pop_divider, watch_pop_item, watch_pop_section};
+use super::pages::{watch_pop_divider, watch_pop_item, watch_pop_section, watch_pop_status};
 
 pub const SHORTS_PLAYER_RADIUS: f32 = 16.0;
 pub const SHORTS_VERTICAL_MARGIN: f32 = 8.0;
@@ -618,6 +618,9 @@ pub struct ShortsPageProps<'a> {
     pub watched_ids: &'a HashSet<String>,
     pub signed_in: bool,
     pub account_liked: Option<bool>,
+    /// FP4.6C: verified Google-account subscription state for the current short's
+    /// channel (shared with Channel / Watch; `None` = Unknown — never fabricated).
+    pub account_subscribed: Option<bool>,
     pub ryd_enabled: bool,
     pub ryd_votes: Option<&'a RydVotes>,
     pub comments: &'a [Comment],
@@ -1451,6 +1454,20 @@ fn draw_shorts_popover(
                                 if props.signed_in && is_channel_id(&d.channel_id) {
                                     watch_pop_divider(ui);
                                     watch_pop_section(ui, "GOOGLE ACCOUNT");
+                                    // FP4.6C: the verified subscription state for
+                                    // this short's channel, same shared state the
+                                    // Channel and Watch views show.
+                                    match props.account_subscribed {
+                                        Some(true) => {
+                                            watch_pop_status(ui, "Subscribed (Account)", true);
+                                        }
+                                        Some(false) => {
+                                            watch_pop_status(ui, "Not subscribed (Account)", false);
+                                        }
+                                        None => {
+                                            watch_pop_status(ui, "Subscription: Unknown", false);
+                                        }
+                                    }
                                     if watch_pop_item(ui, "Subscribe (YT)", false) {
                                         acts.push(UiAction::AccountPerform(
                                             AccountActionKind::SubscribeChannel(
@@ -2733,6 +2750,7 @@ mod tests {
             watched_ids: &watched,
             signed_in: false,
             account_liked: None,
+            account_subscribed: None,
             ryd_enabled: false,
             ryd_votes: None,
             comments: &[],

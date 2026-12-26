@@ -1,3 +1,4 @@
+mod account_subs;
 mod browse_parse;
 mod discovery;
 mod enrich;
@@ -7,6 +8,7 @@ mod media_parse;
 mod models;
 mod watch_stats;
 
+pub(crate) use account_subs::{channel_subscription, watch_subscription};
 pub use browse_parse::{parse_cards, parse_watch, sanitize_chapters};
 #[cfg(test)]
 pub use discovery::ChannelTab; // FP4.5D.5: construct backend tabs in UI regression tests.

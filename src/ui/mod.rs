@@ -1699,6 +1699,7 @@ mod tests {
                 watched_ids: &std::collections::HashSet::new(),
                 signed_in: false,
                 account_liked: None,
+                account_subscribed: None,
                 offline_notice: None,
                 queue_pos: None,
                 queue_len: 0,

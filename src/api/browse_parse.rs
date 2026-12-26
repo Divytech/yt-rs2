@@ -812,6 +812,13 @@ pub fn parse_watch(resp: &Value) -> WatchDetails {
         &resp["contents"]["twoColumnWatchNextResults"]["secondaryResults"]["secondaryResults"];
     let related = parse_cards(secondary, 25);
 
+    // FP4.6C: authenticated account subscription state, accepted only when the
+    // watch response was answered logged-in and its subscribe button renderer speaks
+    // about this video's channel (see `api::account_subs`).
+    let account_subscribed = super::watch_subscription(resp)
+        .filter(|(cid, _)| !channel_id.is_empty() && cid == &channel_id)
+        .map(|(_, subscribed)| subscribed);
+
     WatchDetails {
         title,
         channel,
@@ -838,6 +845,7 @@ pub fn parse_watch(resp: &Value) -> WatchDetails {
         comments_token,
         comment_sorts,
         live_chat_token,
+        account_subscribed,
     }
 }
 

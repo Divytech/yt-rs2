@@ -144,6 +144,19 @@ impl YtApp {
                 _ => self.discovery.page.videos = saved.videos,
             }
             self.discovery.loaded = true;
+            // FP4.6C: the replayed channel snapshot predates this visit, so the
+            // account subscription may have changed outside yt-rs. Ask once for the
+            // verified state of the restored channel (skipped in private sessions,
+            // consistent with enrichment gating).
+            if let Route::Remote(RemoteTarget::Channel(_), _) = &route
+                && !self.lib.private_mode
+                && !self.lib.private_route
+                && self.backend.api.account().is_some()
+                && let Some(cid) = self.discovery.page.channel_id.clone()
+                && crate::api::is_channel_id(&cid)
+            {
+                self.backend.fetch_account_subscription(cid, ctx);
+            }
             return;
         }
         self.refresh_discovery(ctx);
@@ -413,6 +426,19 @@ impl YtApp {
         if matches!(self.current_route(), Route::Search(_)) {
             self.apply_search_page(page, append);
             return;
+        }
+        // FP4.6C: a fresh channel page states the authenticated account's
+        // subscription to that channel — confirm it into the shared state (the
+        // caller already dropped stale-epoch responses; the optimistic in-flight
+        // mutation still wins at display time).
+        if let (Some(cid), Some(subscribed)) = (&page.channel_id, page.account_subscribed)
+            && crate::api::is_channel_id(cid)
+            && matches!(
+                self.current_route(),
+                Route::Remote(RemoteTarget::Channel(_), _)
+            )
+        {
+            self.account_subs.confirm(cid, subscribed);
         }
         let playlist = matches!(
             self.current_route(),

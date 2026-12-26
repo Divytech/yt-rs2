@@ -89,6 +89,9 @@ pub struct WatchPageProps<'a> {
     pub watched_ids: &'a HashSet<String>,
     pub signed_in: bool,
     pub account_liked: Option<bool>,
+    /// FP4.6C: verified Google-account subscription state for this video's channel
+    /// (shared with Channel / Shorts; `None` = Unknown — never fabricated).
+    pub account_subscribed: Option<bool>,
     pub offline_notice: Option<&'a str>,
     pub queue_pos: Option<usize>,
     pub queue_len: usize,
@@ -3441,6 +3444,26 @@ pub(super) fn watch_pop_item(ui: &mut Ui, label: &str, checked: bool) -> bool {
     resp.clicked()
 }
 
+/// FP4.6C: non-interactive status row for the account popup menus — states the
+/// verified Google-account subscription (Subscribed / Not subscribed / Unknown)
+/// without looking like a clickable action.
+pub(super) fn watch_pop_status(ui: &mut Ui, label: &str, positive: bool) {
+    let w = (ui.available_width() - 4.0).max(150.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+    let color = if positive {
+        egui::Color32::from_rgb(138, 210, 158)
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    ui.painter().text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(11.5),
+        color,
+    );
+}
+
 fn toggle_watch_meta_pop(ctx: &egui::Context, pop: WatchMetaPop, now: f64) {
     ctx.data_mut(|d| {
         let cur = d.get_temp::<WatchMetaPopState>(watch_meta_pop_id());
@@ -4403,6 +4426,20 @@ pub fn watch_page(
                                     if props.signed_in && crate::api::is_channel_id(&d.channel_id) {
                                         watch_pop_divider(ui);
                                         watch_pop_section(ui, "GOOGLE ACCOUNT");
+                                        // FP4.6C: the verified subscription state for
+                                        // this video's channel, same shared state the
+                                        // Channel and Shorts views show.
+                                        match props.account_subscribed {
+                                            Some(true) => {
+                                                watch_pop_status(ui, "Subscribed (Account)", true);
+                                            }
+                                            Some(false) => {
+                                                watch_pop_status(ui, "Not subscribed (Account)", false);
+                                            }
+                                            None => {
+                                                watch_pop_status(ui, "Subscription: Unknown", false);
+                                            }
+                                        }
                                         if watch_pop_item(ui, "Subscribe (YT)", false) {
                                             acts.push(UiAction::AccountPerform(
                                                 AccountActionKind::SubscribeChannel(

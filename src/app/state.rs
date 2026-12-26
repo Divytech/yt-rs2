@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::api::{
-    CaptionCue, Comment, DeArrowInfo, DynamicRange, LiveChatMessage, RemoteTarget, RydVotes,
-    SkipSegment, VISIONOS_UA, VideoCard, VideoLink, WatchLoad, is_video_id, parse_sb_categories,
-    sanitize_chapters,
+    AccountActionKind, CaptionCue, Comment, DeArrowInfo, DynamicRange, LiveChatMessage,
+    RemoteTarget, RydVotes, SkipSegment, VISIONOS_UA, VideoCard, VideoLink, WatchLoad,
+    is_channel_id, is_video_id, parse_sb_categories, sanitize_chapters,
 };
 use crate::auth::Session;
 use crate::backend::{Backend, BgMessage, BrowseTab};
@@ -116,6 +116,72 @@ pub(super) struct ExitMorph {
     pub(super) duration: f32,
 }
 
+/// FP4.6C: shared, verified Google-account subscription states per channel.
+///
+/// Three authentic states per channel: `Some(true)` (Subscribed), `Some(false)`
+/// (Not subscribed) and `None` (Unknown / unavailable — never guessed). Entries are
+/// confirmed by page responses (channel browse / watch next) and by confirmed
+/// successful mutations; a failing mutation preserves the previously confirmed
+/// state. The in-flight mutation is shown optimistically and reverts on failure.
+/// Everything is cleared together on logout / login / account switch.
+#[derive(Default)]
+pub(crate) struct AccountSubState {
+    entries: std::collections::HashMap<String, bool>,
+    /// In-flight subscribe/unsubscribe mutation: `(channel, target state)`.
+    pending: Option<(String, bool)>,
+}
+
+impl AccountSubState {
+    /// Records a verified state for `channel_id` (page answer or confirmed mutation).
+    pub(crate) fn confirm(&mut self, channel_id: &str, subscribed: bool) {
+        self.entries.insert(channel_id.to_owned(), subscribed);
+    }
+
+    /// Marks an in-flight subscribe/unsubscribe; shown optimistically until it
+    /// settles. One mutation at a time — starting a different one discards the
+    /// previous (its task was aborted by the backend slot replacement anyway).
+    pub(crate) fn mark_pending(&mut self, channel_id: &str, target: bool) {
+        self.pending = Some((channel_id.to_owned(), target));
+    }
+
+    /// Settles the pending mutation for `channel_id` (on success or failure —
+    /// failure simply falls back to the previously confirmed state).
+    pub(crate) fn settle_pending(&mut self, channel_id: &str) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(cid, _)| cid == channel_id)
+        {
+            self.pending = None;
+        }
+    }
+
+    /// Whether a subscribe/unsubscribe mutation for `channel_id` is in flight.
+    #[cfg(test)]
+    pub(crate) fn has_pending(&self, channel_id: &str) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|(cid, _)| cid == channel_id)
+    }
+
+    /// The state to display for `channel_id` (pending mutation wins, then the
+    /// latest confirmed entry; `None` = Unknown / unavailable).
+    pub(crate) fn shown(&self, channel_id: &str) -> Option<bool> {
+        if let Some((cid, target)) = &self.pending
+            && cid == channel_id
+        {
+            return Some(*target);
+        }
+        self.entries.get(channel_id).copied()
+    }
+
+    /// Clears every state and any in-flight mutation (account switch / logout).
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.pending = None;
+    }
+}
+
 pub struct YtApp {
     pub(super) backend: Backend,
     pub(super) mpv: Option<MpvPlayer>,
@@ -186,6 +252,10 @@ pub struct YtApp {
     pub(super) expanded_comments: std::collections::HashSet<String>,
     pub(super) last_ended_stream_epoch: u64,
     pub(super) account_liked_state: Option<bool>,
+    /// FP4.6C: verified Google-account subscription states per channel (shared by the
+    /// Channel, Watch and Shorts views). Local library subscriptions stay completely
+    /// separate (they live in `self.lib.subscriptions`).
+    pub(super) account_subs: AccountSubState,
 
     pub(super) quality: QualityMode,
     /// FP4.2: the quality actually selected for the current video (equals
@@ -409,6 +479,7 @@ impl YtApp {
             expanded_comments: Default::default(),
             last_ended_stream_epoch: 0,
             account_liked_state: None,
+            account_subs: AccountSubState::default(),
             quality,
             effective_quality: quality,
             audio_lang: None,
@@ -603,6 +674,7 @@ impl YtApp {
             expanded_comments: Default::default(),
             last_ended_stream_epoch: 0,
             account_liked_state: None,
+            account_subs: AccountSubState::default(),
             quality: QualityMode::Auto,
             effective_quality: QualityMode::Auto,
             audio_lang: None,
@@ -824,6 +896,7 @@ impl YtApp {
                 self.live_chat_due = None;
                 self.expanded_comments.clear();
                 self.account_liked_state = None;
+                self.account_subs.clear();
                 self.status_note = None;
                 self.pending_autoplay = None;
                 self.first_frame_logged = false;
@@ -893,6 +966,7 @@ impl YtApp {
         self.caption_tlang = None;
         self.caption_cues.clear();
         self.account_liked_state = None;
+        self.account_subs.clear();
         self.live_chat_open = false;
         self.live_chat_messages.clear();
         self.live_chat_token = None;
@@ -2346,6 +2420,15 @@ impl YtApp {
                                 let has_caps = !load.streams.captions.is_empty();
                                 let vid_id = load.streams.video_id.clone();
                                 let chan_id = load.details.channel_id.clone();
+                                // FP4.6C: the watch response states the authenticated
+                                // account's subscription to this video's channel; only
+                                // verified answers (answered logged-in, matching channel)
+                                // reach here, and the optimistic in-flight state wins.
+                                if let Some(subscribed) = load.details.account_subscribed
+                                    && is_channel_id(&chan_id)
+                                {
+                                    self.account_subs.confirm(&chan_id, subscribed);
+                                }
                                 self.comments_token = load.details.comments_token.clone();
                                 self.live_chat_token = load.details.live_chat_token.clone();
                                 self.lib.offline_notice = None;
@@ -2701,9 +2784,18 @@ impl YtApp {
                     res,
                 } => {
                     if epoch == self.account_epoch {
+                        // FP4.6C: settle the optimistic in-flight subscription state
+                        // first (a failure falls back to the previously confirmed
+                        // state; a success confirms the mutation immediately).
+                        if let Some(cid) = match &action {
+                            AccountActionKind::SubscribeChannel(cid) => Some(cid.clone()),
+                            AccountActionKind::UnsubscribeChannel(cid) => Some(cid.clone()),
+                            _ => None,
+                        } {
+                            self.account_subs.settle_pending(&cid);
+                        }
                         match res {
                             Ok(()) => {
-                                use crate::api::AccountActionKind;
                                 let note = match &action {
                                     AccountActionKind::Like => {
                                         if self.current_route().watch_id() == video_id.as_deref() {
@@ -2723,10 +2815,12 @@ impl YtApp {
                                         }
                                         "Disliked on your YouTube account."
                                     }
-                                    AccountActionKind::SubscribeChannel(_) => {
+                                    AccountActionKind::SubscribeChannel(cid) => {
+                                        self.account_subs.confirm(cid, true);
                                         "Subscribed on your YouTube account."
                                     }
-                                    AccountActionKind::UnsubscribeChannel(_) => {
+                                    AccountActionKind::UnsubscribeChannel(cid) => {
+                                        self.account_subs.confirm(cid, false);
                                         "Unsubscribed on your YouTube account."
                                     }
                                     AccountActionKind::AddToPlaylist { .. } => {
@@ -2737,6 +2831,17 @@ impl YtApp {
                             }
                             Err(e) => self.record_error(e),
                         }
+                    }
+                }
+                // FP4.6C: verified subscription state from a dedicated channel
+                // refresh (revisit / sign-in). Stale-epoch answers are ignored.
+                BgMessage::AccountSub {
+                    epoch,
+                    channel_id,
+                    subscribed,
+                } => {
+                    if epoch == self.account_epoch && is_channel_id(&channel_id) {
+                        self.account_subs.confirm(&channel_id, subscribed);
                     }
                 }
                 BgMessage::LoginResult(res) => {
@@ -2755,6 +2860,20 @@ impl YtApp {
                             self.backend.refresh_account_name(ctx);
                             let route = self.current_route().clone();
                             self.activate_route(route, ctx);
+                            // FP4.6C: a sign-in while a Channel page is open must not
+                            // leave the account status Unknown — the snapshot-replayed
+                            // page carries no fresh answer. Ask once for the verified
+                            // state of the channel being viewed (skipped in private
+                            // sessions, consistent with enrichment gating).
+                            if !self.lib.private_mode
+                                && !self.lib.private_route
+                                && let Route::Remote(RemoteTarget::Channel(_), _) =
+                                    self.current_route()
+                                && let Some(cid) = self.discovery.page.channel_id.clone()
+                                && is_channel_id(&cid)
+                            {
+                                self.backend.fetch_account_subscription(cid, ctx);
+                            }
                         }
                         Err(e) => self.record_error(e),
                     }

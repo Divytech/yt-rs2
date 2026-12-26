@@ -11,6 +11,7 @@ use crate::error::AppError;
 
 use super::browse_parse::{parse_account_handle, parse_cards, parse_comments};
 use super::enrich::{DeArrowInfo, RydVotes};
+use super::links::is_channel_id;
 use super::media_parse::parse_json3_cues;
 use super::models::{CaptionCue, Comment, VideoCard};
 
@@ -426,6 +427,32 @@ impl InnerTubeSession {
         Ok(parse_account_handle(&json).map(|h| (login_id, h)))
     }
 
+    /// FP4.6C: retrieves the authenticated Google-account subscription state for
+    /// `channel_id` via the same credentialed channel `browse` request the channel
+    /// page already uses. `Ok(Some(true))` = subscribed, `Ok(Some(false))` = not
+    /// subscribed, `Ok(None)` = could not be established (answered signed-out or no
+    /// state in the header — the caller must treat it as Unknown, never guess).
+    /// `Err(Auth)` when no account session is signed in.
+    pub async fn fetch_channel_subscription(
+        &self,
+        channel_id: &str,
+    ) -> Result<Option<bool>, AppError> {
+        if self.account().is_none() {
+            return Err(AppError::Auth(
+                "Sign in with a Google account first for subscription status.".into(),
+            ));
+        }
+        if !is_channel_id(channel_id) {
+            return Err(AppError::Parse(
+                "invalid channel ID for subscription status".into(),
+            ));
+        }
+        let response = self
+            .post_web("browse", json!({"browseId": channel_id}))
+            .await?;
+        Ok(crate::api::channel_subscription(&response, channel_id))
+    }
+
     pub async fn fetch_channel_feed(
         &self,
         channel_id: &str,
@@ -774,5 +801,79 @@ mod tests {
         );
 
         assert_eq!(extract_channel_avatar(&json!({})), None);
+    }
+
+    /// FP4.6C: one-shot loopback origin answering every request with the given
+    /// JSON body (used for `fetch_channel_subscription` round-trips).
+    async fn serve_body(body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    const CID: &str = "UCSMOQeBJ2RAnuFungnQOxLg";
+    const SUB_BODY: &str = r#"{"responseContext":{"serviceTrackingParams":[{"params":[{"key":"logged_in","value":"1"}]}]},"header":{"c4TabbedHeaderRenderer":{"title":"Blender","subscribeButton":{"subscribeButtonRenderer":{"subscribed":true,"channelId":"UCSMOQeBJ2RAnuFungnQOxLg","enabled":true}}}}}"#;
+    const LOGGED_OUT_BODY: &str = r#"{"responseContext":{"serviceTrackingParams":[{"params":[{"key":"logged_in","value":"0"}]}]},"header":{"c4TabbedHeaderRenderer":{"subscribeButton":{"subscribeButtonRenderer":{"subscribed":false,"channelId":"UCSMOQeBJ2RAnuFungnQOxLg"}}}}}"#;
+
+    #[test]
+    fn fetch_channel_subscription_requires_account() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let api = InnerTubeSession::new(None);
+        let err = rt
+            .block_on(api.fetch_channel_subscription(CID))
+            .unwrap_err();
+        assert!(matches!(err, AppError::Auth(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn fetch_channel_subscription_rejects_invalid_channel_id() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), None);
+        let api = InnerTubeSession::with_base_url("http://127.0.0.1:1".into(), Some(sess));
+        let _ = api.set_account_with_vault_epoch(api.account(), 0);
+        let err = rt
+            .block_on(api.fetch_channel_subscription("@handle"))
+            .unwrap_err();
+        assert!(matches!(err, AppError::Parse(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn fetch_channel_subscription_round_trips_verified_state() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let base = rt.block_on(serve_body(SUB_BODY));
+        let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), None);
+        let api = InnerTubeSession::with_base_url(base, Some(sess));
+        let _ = api.set_account_with_vault_epoch(api.account(), 0);
+        assert_eq!(
+            rt.block_on(api.fetch_channel_subscription(CID)),
+            Ok(Some(true))
+        );
+    }
+
+    #[test]
+    fn fetch_channel_subscription_is_unknown_when_answered_signed_out() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let base = rt.block_on(serve_body(LOGGED_OUT_BODY));
+        let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), None);
+        let api = InnerTubeSession::with_base_url(base, Some(sess));
+        let _ = api.set_account_with_vault_epoch(api.account(), 0);
+        // Signed-out answers still ship a subscribe button renderer (verified live);
+        // it must never be mistaken for the account's state.
+        assert_eq!(
+            rt.block_on(api.fetch_channel_subscription(CID)),
+            Ok(None),
+            "a signed-out answer must map to Unknown, not a fabricated state"
+        );
     }
 }
