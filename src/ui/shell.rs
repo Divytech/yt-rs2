@@ -3162,7 +3162,10 @@ mod tests {
 
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut props = base_props();
+        let profiles = sample_profiles();
+        let recent = Vec::new();
+        let suggestions = Vec::new();
+        let mut props = sample_props(&profiles, &recent, &suggestions);
         props.watch_mode = true;
         props.window_controls = true;
         let mut input = String::new();
@@ -3191,7 +3194,7 @@ mod tests {
 
         // Open drawer: content width must remain unchanged at 1280px, fill == gear menu_bg().
         ctx.data_mut(|d| d.insert_temp(watch_nav_drawer_id(), true));
-        ctx.style_mut(|s| s.animation_time = 0.0);
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
         let mut avail_open = Rect::NOTHING;
         let mut out_open = ctx.run_ui(
             egui::RawInput {

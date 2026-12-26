@@ -3053,7 +3053,7 @@ pub(crate) fn watch_comments_collapsed_id() -> egui::Id {
 /// Up Next rail), 3 (`>=460`), 4 (`>=660`), 5 (`>=850`).
 pub(crate) fn watch_shorts_shelf_metrics(avail_w: f32) -> (usize, f32, f32) {
     let safe_w = avail_w.max(120.0);
-    let visible = if safe_w >= 850.0 {
+    let visible: usize = if safe_w >= 850.0 {
         5
     } else if safe_w >= 660.0 {
         4
@@ -3331,10 +3331,10 @@ fn paint_watch_collection_row(
         text_rect.width(),
         ui.visuals().text_color(),
     );
-    if !link.subtitle.trim().is_empty() {
+    if !link.owner.trim().is_empty() {
         text_ui.add(
             egui::Label::new(
-                RichText::new(link.subtitle.trim())
+                RichText::new(link.owner.trim())
                     .size(11.0)
                     .color(ui.visuals().weak_text_color()),
             )
@@ -3452,10 +3452,10 @@ fn paint_watch_channel_row(
         text_rect.width(),
         ui.visuals().text_color(),
     );
-    if !link.subtitle.trim().is_empty() {
+    if !link.owner.trim().is_empty() {
         text_ui.add(
             egui::Label::new(
-                RichText::new(link.subtitle.trim())
+                RichText::new(link.owner.trim())
                     .size(11.0)
                     .color(ui.visuals().weak_text_color()),
             )
@@ -3713,7 +3713,7 @@ fn draw_watch_shorts_shelf(
         });
     });
     let final_x = jumped_x
-        .unwrap_or(out.state.offset.x)
+        .unwrap_or(out.state.clamped_offset().x)
         .clamp(0.0, max_scroll);
     ui.ctx().data_mut(|d| d.insert_temp(scroll_id, final_x));
 
@@ -5435,7 +5435,7 @@ pub fn watch_page(
             true
         } else if let Some(bot_y) = comments_bottom_y {
             let visible_bot = main_scroll.inner_rect.min.y
-                + main_scroll.state.offset.y
+                + main_scroll.state.clamped_offset().y
                 + main_scroll.inner_rect.height();
             bot_y - visible_bot <= WATCH_AUTO_LOAD_PX
         } else {
@@ -5456,7 +5456,7 @@ pub fn watch_page(
     // Infinite scroll for recommendations when displayed below the player (`!wide`).
     if let Some(vid) = related_vid_main.as_deref() {
         let rem = (main_scroll.content_size.y
-            - (main_scroll.state.offset.y + main_scroll.inner_rect.height()))
+            - (main_scroll.state.clamped_offset().y + main_scroll.inner_rect.height()))
         .max(0.0);
         if should_auto_load_token(
             ui.ctx(),
@@ -5519,7 +5519,7 @@ pub fn watch_page(
                             );
                         });
                     let rem = (rail_scroll.content_size.y
-                        - (rail_scroll.state.offset.y + rail_scroll.inner_rect.height()))
+                        - (rail_scroll.state.clamped_offset().y + rail_scroll.inner_rect.height()))
                     .max(0.0);
                     if should_auto_load_token(
                         ui.ctx(),
@@ -5859,21 +5859,24 @@ mod watch_action_icon_tests {
             }),
             FeedEntry::Playlist(DiscoveryLink {
                 title: "Chill Mix List".into(),
-                subtitle: "Channel A".into(),
+                owner: "Channel A".into(),
                 video_count: "12 videos".into(),
+                thumb_url: String::new(),
                 target: RemoteTarget::Playlist("PL123".into()),
-                ..Default::default()
             }),
             FeedEntry::Mix(DiscoveryLink {
                 title: "My Radio Mix".into(),
+                owner: String::new(),
+                video_count: String::new(),
+                thumb_url: String::new(),
                 target: RemoteTarget::Playlist("RD123".into()),
-                ..Default::default()
             }),
             FeedEntry::Channel(DiscoveryLink {
                 title: "Cool Channel".into(),
-                subtitle: "50K subscribers".into(),
+                owner: "50K subscribers".into(),
+                video_count: String::new(),
+                thumb_url: String::new(),
                 target: RemoteTarget::Channel("UC123".into()),
-                ..Default::default()
             }),
             FeedEntry::Shelf(crate::api::FeedShelf {
                 title: "From This Series".into(),
@@ -6160,7 +6163,7 @@ mod watch_action_icon_tests {
         let net = NetTelemetry::default();
         let card_ctx = CardViewCtx::default();
 
-        let run = |screen: Vec2, vw: i64, vh: i64| -> (egui::Rect, bool) {
+        let mut run = |screen: Vec2, vw: i64, vh: i64| -> (egui::Rect, bool) {
             let status = PlaybackStatus {
                 phase: PlaybackPhase::Playing,
                 width: vw,
