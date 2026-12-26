@@ -8500,17 +8500,40 @@ mod fp45d11a1_mixed_feed_tests {
             FeedEntry::Video(c) if c.id == "search_v002"
         ));
 
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 800.0),
-                )),
-                ..Default::default()
-            },
-            |ui| app.draw_app(ui, None),
-        );
-        out.textures_delta.clear();
+        fn run_settled_frame(ctx: &egui::Context, app: &mut YtApp) -> egui::FullOutput {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+            let mut o0 = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(0.0),
+                    ..Default::default()
+                },
+                |ui| app.draw_app(ui, None),
+            );
+            o0.textures_delta.clear();
+            let mut o1 = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(1.0),
+                    ..Default::default()
+                },
+                |ui| app.draw_app(ui, None),
+            );
+            o1.textures_delta.clear();
+            o1
+        }
+        fn has_text(shapes: &[egui::epaint::ClippedShape], needle: &str) -> bool {
+            fn visit(shape: &egui::Shape, needle: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(t) => t.galley.job.text.contains(needle),
+                    egui::Shape::Vec(vs) => vs.iter().any(|s| visit(s, needle)),
+                    _ => false,
+                }
+            }
+            shapes.iter().any(|cs| visit(&cs.shape, needle))
+        }
+
+        let out = run_settled_frame(&ctx, &mut app);
         let labels: Vec<String> = out
             .platform_output
             .accesskit_update
@@ -8522,10 +8545,7 @@ mod fp45d11a1_mixed_feed_tests {
                     .collect()
             })
             .unwrap_or_default();
-        assert!(out.shapes.iter().any(|s| match &s.shape {
-            egui::Shape::Text(t) => t.galley.job.text.contains("Search: rust"),
-            _ => false,
-        }));
+        assert!(has_text(&out.shapes, "Search: rust"));
         assert!(!labels.iter().any(|l| l.contains("Channels and playlists")));
     }
 
@@ -8547,20 +8567,36 @@ mod fp45d11a1_mixed_feed_tests {
             duration: "4:00".into(),
             ..Default::default()
         }];
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let mut o0 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.0),
+                ..Default::default()
+            },
+            |ui| app.draw_app(ui, None),
+        );
+        o0.textures_delta.clear();
         let mut out = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 800.0),
-                )),
+                screen_rect: Some(screen),
+                time: Some(1.0),
                 ..Default::default()
             },
             |ui| app.draw_app(ui, None),
         );
         out.textures_delta.clear();
-        assert!(out.shapes.iter().any(|s| match &s.shape {
-            egui::Shape::Text(t) => t.galley.job.text.contains("Legacy Cached Result"),
-            _ => false,
-        }));
+        fn visit(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.job.text.contains(needle),
+                egui::Shape::Vec(vs) => vs.iter().any(|s| visit(s, needle)),
+                _ => false,
+            }
+        }
+        let found = out
+            .shapes
+            .iter()
+            .any(|cs| visit(&cs.shape, "Legacy Cached Result"));
+        assert!(found);
     }
 }
