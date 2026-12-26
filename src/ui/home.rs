@@ -88,23 +88,23 @@ pub(crate) enum HomeBlock<'a> {
 /// items share a grid batch; consecutive loose `Short` entries form a Shorts shelf
 /// without crossing any intervening content type.
 pub(crate) fn group_home_entries(entries: &[FeedEntry]) -> Vec<HomeBlock<'_>> {
-    let mut blocks = Vec::new();
-    let mut grid: Vec<HomeGridItem<'_>> = Vec::new();
-    let mut loose_shorts: Vec<&VideoCard> = Vec::new();
-
-    let flush_grid = |grid: &mut Vec<HomeGridItem<'_>>, out: &mut Vec<HomeBlock<'_>>| {
+    fn flush_grid<'a>(grid: &mut Vec<HomeGridItem<'a>>, out: &mut Vec<HomeBlock<'a>>) {
         if !grid.is_empty() {
             out.push(HomeBlock::Grid(std::mem::take(grid)));
         }
-    };
-    let flush_shorts = |shorts: &mut Vec<&VideoCard>, out: &mut Vec<HomeBlock<'_>>| {
+    }
+    fn flush_shorts<'a>(shorts: &mut Vec<&'a VideoCard>, out: &mut Vec<HomeBlock<'a>>) {
         if !shorts.is_empty() {
             out.push(HomeBlock::ShortsShelf {
                 title: "Shorts",
                 videos: std::mem::take(shorts),
             });
         }
-    };
+    }
+
+    let mut blocks = Vec::new();
+    let mut grid: Vec<HomeGridItem<'_>> = Vec::new();
+    let mut loose_shorts: Vec<&VideoCard> = Vec::new();
 
     for entry in entries {
         match entry {
@@ -516,7 +516,7 @@ fn draw_home_topic_strip(
 
     let scroll_id = egui::Id::unique("home-topic-strip-scroll-x");
     let metrics_id = egui::Id::unique("home-topic-strip-content-w");
-    let mut stored_x = ui
+    let stored_x = ui
         .ctx()
         .data(|d| d.get_temp::<f32>(scroll_id))
         .unwrap_or(0.0);
@@ -566,9 +566,7 @@ fn draw_home_topic_strip(
             "Scroll categories left",
             pal,
         ) {
-            let target = (stored_x - step).max(0.0);
-            stored_x = target;
-            jumped_x = Some(target);
+            jumped_x = Some((stored_x - step).max(0.0));
         }
     }
     if show_right {
@@ -584,9 +582,7 @@ fn draw_home_topic_strip(
             "Scroll categories right",
             pal,
         ) {
-            let target = (stored_x + step).min(max_scroll);
-            stored_x = target;
-            jumped_x = Some(target);
+            jumped_x = Some((stored_x + step).min(max_scroll));
         }
     }
 
@@ -2273,7 +2269,7 @@ mod tests {
         let card_ctx = CardViewCtx::default();
         let entries = vec![FeedEntry::Video(vid("vid00000002"))];
         let mut scroll_y = 0.0;
-        let run = |failed: bool, thumbs: &mut crate::thumbs::ThumbCache| {
+        let mut run = |failed: bool, thumbs: &mut crate::thumbs::ThumbCache| {
             let props = HomeFeedProps {
                 feed_note: None,
                 loading: false,

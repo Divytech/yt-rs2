@@ -102,21 +102,17 @@ fn filter_feed_entries_rec(
                     }
                 }
                 if !videos.is_empty() {
-                    kept.push(crate::api::FeedEntry::ShortsShelf(
-                        crate::api::ShortsShelf {
-                            title: shelf.title.clone(),
-                            videos,
-                        },
-                    ));
+                    let mut next = shelf.clone();
+                    next.videos = videos;
+                    kept.push(crate::api::FeedEntry::ShortsShelf(next));
                 }
             }
             crate::api::FeedEntry::Shelf(shelf) => {
                 let inner = filter_feed_entries_rec(filter, &shelf.entries, hidden);
                 if !inner.is_empty() {
-                    kept.push(crate::api::FeedEntry::Shelf(crate::api::FeedShelf {
-                        title: shelf.title.clone(),
-                        entries: inner,
-                    }));
+                    let mut next = shelf.clone();
+                    next.entries = inner;
+                    kept.push(crate::api::FeedEntry::Shelf(next));
                 }
             }
             crate::api::FeedEntry::Playlist(_)
