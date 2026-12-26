@@ -2765,7 +2765,7 @@ pub fn search_entries_scrolled(
     pagination_failed: bool,
     scroll_y: &mut f32,
     pending_scroll_y: Option<f32>,
-    mut thumbs: Option<&mut ThumbCache>,
+    thumbs: Option<&mut ThumbCache>,
     acts: &mut Vec<UiAction>,
 ) -> SearchScrollState {
     let full_w = ui.available_width().max(240.0);
