@@ -5,7 +5,6 @@ use eframe::egui::{self, Color32, FontId, Response, Stroke, TextStyle, Theme, Ui
 pub const GAP: f32 = 14.0;
 pub const CARD_META: f32 = 80.0;
 pub const RAIL_BREAKPOINT: f32 = 850.0;
-pub const WATCH_BREAKPOINT: f32 = 1000.0;
 /// FP4.5D.4 navigation shell dimensions and timing tokens.
 pub const HEADER_HEIGHT: f32 = 60.0;
 pub const HEADER_COMPACT_BREAKPOINT: f32 = 620.0;

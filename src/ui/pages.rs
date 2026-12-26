@@ -3118,10 +3118,9 @@ pub(crate) fn watch_layout_metrics(content_w: f32) -> WatchLayoutMetrics {
             total_w: safe_w,
         };
     }
-    let w_avail = content_w - WATCH_SIDE_OVERHEAD;
-    let w_min = WATCH_PLAYER_MIN_W + WATCH_THUMB_MIN_W;
-    let w_max = WATCH_PLAYER_MAX_W + WATCH_THUMB_MAX_W;
-    let t = ((w_avail - w_min) / (w_max - w_min)).clamp(0.0, 1.0);
+    let t = ((content_w - WATCH_SIDE_BY_SIDE_MIN_W)
+        / (WATCH_SIDE_BY_SIDE_MAX_W - WATCH_SIDE_BY_SIDE_MIN_W))
+        .clamp(0.0, 1.0);
     let player_w = WATCH_PLAYER_MIN_W + (WATCH_PLAYER_MAX_W - WATCH_PLAYER_MIN_W) * t;
     let thumb_w = WATCH_THUMB_MIN_W + (WATCH_THUMB_MAX_W - WATCH_THUMB_MIN_W) * t;
     let thumb_h = thumb_w * (9.0 / 16.0);
