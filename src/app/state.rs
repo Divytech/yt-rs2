@@ -2417,15 +2417,15 @@ impl YtApp {
                             Err(error) => {
                                 let failed = self.discovery.in_flight.take();
                                 if append
-                                    && matches!(
-                                        self.current_route(),
-                                        Route::Search(_)
-                                            | Route::Feed(
-                                                crate::backend::BrowseTab::Home
-                                                    | crate::backend::BrowseTab::Subscriptions
-                                                    | crate::backend::BrowseTab::WatchLater
-                                            )
-                                    )
+                                    && (self.is_mixed_feed_route()
+                                        || matches!(
+                                            self.current_route(),
+                                            Route::Search(_)
+                                                | Route::Feed(
+                                                    BrowseTab::Subscriptions
+                                                        | BrowseTab::WatchLater
+                                                )
+                                        ))
                                 {
                                     self.discovery.failed_continuation = failed;
                                 }

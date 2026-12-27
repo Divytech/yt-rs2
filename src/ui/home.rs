@@ -1,8 +1,10 @@
 //! FP4.5D.11A.2A — Clean mixed-content Home feed.
+//! FP4.5D.11A.2E — Music, Gaming, Live and Podcasts reuse the same renderer
+//! with a per-category id salt; other routes and shared card/grid widgets stay
+//! unchanged.
 //!
-//! Renders the authoritative ordered `BrowsePage::entries` stream strictly for
-//! `BrowseTab::Home` using the approved reference layout while leaving every
-//! other route and shared card/grid widget unchanged.
+//! Renders the authoritative ordered `BrowsePage::entries` stream for Home and
+//! those discovery categories using the approved reference layout.
 
 use std::sync::LazyLock;
 
@@ -12,6 +14,7 @@ use eframe::egui::{
 };
 
 use crate::api::{ChipOption, DiscoveryLink, FeedEntry, RemoteTarget, VideoCard};
+use crate::backend::BrowseTab;
 use crate::thumbs::ThumbCache;
 
 use super::components::{
@@ -502,6 +505,7 @@ fn draw_home_topic_strip(
     horiz_pad: f32,
     pal: &HomePalette,
     acts: &mut Vec<UiAction>,
+    salt: &str,
 ) {
     if chips.is_empty() {
         return;
@@ -511,8 +515,8 @@ fn draw_home_topic_strip(
     let pad_l = ((avail_w - strip_w) * 0.5).max(0.0) + horiz_pad;
     let inner_w = (strip_w - horiz_pad * 2.0).max(120.0);
 
-    let scroll_id = egui::Id::unique("home-topic-strip-scroll-x");
-    let metrics_id = egui::Id::unique("home-topic-strip-content-w");
+    let scroll_id = egui::Id::unique(("home-topic-strip-scroll-x", salt));
+    let metrics_id = egui::Id::unique(("home-topic-strip-content-w", salt));
     let stored_x = ui
         .ctx()
         .data(|d| d.get_temp::<f32>(scroll_id))
@@ -550,7 +554,7 @@ fn draw_home_topic_strip(
         let lr = Rect::from_min_size(pos2(row_left, btn_y), vec2(HOME_ARROW_W, HOME_ARROW_H));
         if paint_chevron_arrow(
             ui,
-            egui::Id::unique("home-chips-prev"),
+            egui::Id::unique(("home-chips-prev", salt)),
             lr,
             false,
             "Scroll categories left",
@@ -566,7 +570,7 @@ fn draw_home_topic_strip(
         );
         if paint_chevron_arrow(
             ui,
-            egui::Id::unique("home-chips-next"),
+            egui::Id::unique(("home-chips-next", salt)),
             rr,
             true,
             "Scroll categories right",
@@ -583,7 +587,7 @@ fn draw_home_topic_strip(
     );
     chip_ui.set_clip_rect(scroll_view_rect.intersect(ui.clip_rect()));
     let mut hscroll = egui::ScrollArea::horizontal()
-        .id_salt("home-topic-chips-hscroll")
+        .id_salt(("home-topic-chips-hscroll", salt))
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
     if let Some(tx) = jumped_x {
         hscroll = hscroll.horizontal_scroll_offset(tx);
@@ -1476,9 +1480,26 @@ pub(super) fn draw_home_shorts_shelf(
     title: &str,
     videos: &[&VideoCard],
     avail_w: f32,
+    thumbs: Option<&mut ThumbCache>,
+    pal: &HomePalette,
+    acts: &mut Vec<UiAction>,
+) {
+    draw_home_shorts_shelf_salted(
+        ui, shelf_idx, title, videos, avail_w, thumbs, pal, acts, "home",
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_home_shorts_shelf_salted(
+    ui: &mut Ui,
+    shelf_idx: usize,
+    title: &str,
+    videos: &[&VideoCard],
+    avail_w: f32,
     mut thumbs: Option<&mut ThumbCache>,
     pal: &HomePalette,
     acts: &mut Vec<UiAction>,
+    salt: &str,
 ) {
     if videos.is_empty() {
         return;
@@ -1493,7 +1514,7 @@ pub(super) fn draw_home_shorts_shelf(
         .map(|v| v.id.as_str())
         .unwrap_or(title)
         .to_owned();
-    let scroll_id = egui::Id::unique(("home-shorts-scroll-x", shelf_idx, scroll_key.clone()));
+    let scroll_id = egui::Id::unique(("home-shorts-scroll-x", shelf_idx, scroll_key.clone(), salt));
     let mut scroll_x = ui
         .ctx()
         .data(|d| d.get_temp::<f32>(scroll_id))
@@ -1533,7 +1554,12 @@ pub(super) fn draw_home_shorts_shelf(
                             .allocate_exact_size(vec2(HOME_ARROW_W, HOME_ARROW_H), Sense::hover());
                         if paint_chevron_arrow(
                             ui,
-                            egui::Id::unique(("home-shorts-next", shelf_idx, scroll_key.clone())),
+                            egui::Id::unique((
+                                "home-shorts-next",
+                                shelf_idx,
+                                scroll_key.clone(),
+                                salt,
+                            )),
                             rr,
                             true,
                             "Next Shorts",
@@ -1549,7 +1575,12 @@ pub(super) fn draw_home_shorts_shelf(
                             .allocate_exact_size(vec2(HOME_ARROW_W, HOME_ARROW_H), Sense::hover());
                         if paint_chevron_arrow(
                             ui,
-                            egui::Id::unique(("home-shorts-prev", shelf_idx, scroll_key.clone())),
+                            egui::Id::unique((
+                                "home-shorts-prev",
+                                shelf_idx,
+                                scroll_key.clone(),
+                                salt,
+                            )),
                             lr,
                             false,
                             "Previous Shorts",
@@ -1567,7 +1598,7 @@ pub(super) fn draw_home_shorts_shelf(
     ui.add_space(12.0);
 
     let mut hscroll = egui::ScrollArea::horizontal()
-        .id_salt(("home-shorts-hscroll", shelf_idx, scroll_key))
+        .id_salt(("home-shorts-hscroll", shelf_idx, scroll_key, salt))
         .max_width(avail_w)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
     if let Some(tx) = jumped_x {
@@ -1600,10 +1631,35 @@ pub(super) fn draw_home_blocks(
     blocks: &[HomeBlock<'_>],
     avail_w: f32,
     card_ctx: &CardViewCtx<'_>,
+    thumbs: Option<&mut ThumbCache>,
+    pal: &HomePalette,
+    acts: &mut Vec<UiAction>,
+    shelf_counter: &mut usize,
+) {
+    draw_home_blocks_salted(
+        ui,
+        blocks,
+        avail_w,
+        card_ctx,
+        thumbs,
+        pal,
+        acts,
+        shelf_counter,
+        "home",
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_home_blocks_salted(
+    ui: &mut Ui,
+    blocks: &[HomeBlock<'_>],
+    avail_w: f32,
+    card_ctx: &CardViewCtx<'_>,
     mut thumbs: Option<&mut ThumbCache>,
     pal: &HomePalette,
     acts: &mut Vec<UiAction>,
     shelf_counter: &mut usize,
+    salt: &str,
 ) {
     for (idx, block) in blocks.iter().enumerate() {
         if idx > 0 {
@@ -1624,7 +1680,7 @@ pub(super) fn draw_home_blocks(
             HomeBlock::ShortsShelf { title, videos } => {
                 let sidx = *shelf_counter;
                 *shelf_counter += 1;
-                draw_home_shorts_shelf(
+                draw_home_shorts_shelf_salted(
                     ui,
                     sidx,
                     title,
@@ -1633,6 +1689,7 @@ pub(super) fn draw_home_blocks(
                     thumbs.as_deref_mut(),
                     pal,
                     acts,
+                    salt,
                 );
             }
             HomeBlock::Shelf { title, blocks } => {
@@ -1645,7 +1702,7 @@ pub(super) fn draw_home_blocks(
                     );
                     ui.add_space(12.0);
                 }
-                draw_home_blocks(
+                draw_home_blocks_salted(
                     ui,
                     blocks,
                     avail_w,
@@ -1654,6 +1711,7 @@ pub(super) fn draw_home_blocks(
                     pal,
                     acts,
                     shelf_counter,
+                    salt,
                 );
             }
         }
@@ -1712,18 +1770,61 @@ pub fn draw_home_feed_page(
     thumbs: &mut ThumbCache,
     acts: &mut Vec<UiAction>,
 ) {
+    draw_home_feed_page_salted(ui, "home", props, scroll_y, pending_scroll_y, thumbs, acts);
+}
+
+/// FP4.5D.11A.2E: sidebar discovery categories (Music, Gaming, Live, Podcasts)
+/// reuse the approved Home mixed-feed renderer with a per-category id salt so
+/// each category keeps its own scroll, chip-strip, Shorts-shelf and auto-load state.
+pub fn draw_category_feed_page(
+    ui: &mut Ui,
+    tab: BrowseTab,
+    props: &HomeFeedProps<'_>,
+    scroll_y: &mut f32,
+    pending_scroll_y: Option<f32>,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    draw_home_feed_page_salted(
+        ui,
+        tab.label(),
+        props,
+        scroll_y,
+        pending_scroll_y,
+        thumbs,
+        acts,
+    );
+}
+
+fn draw_home_feed_page_salted(
+    ui: &mut Ui,
+    salt: &str,
+    props: &HomeFeedProps<'_>,
+    scroll_y: &mut f32,
+    pending_scroll_y: Option<f32>,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
     let pal = home_palette(ui);
     let total_w = ui.available_width();
     let horiz_pad = if total_w < 640.0 { 16.0 } else { 24.0 };
 
     // Sticky single-line category strip above the scrollable feed body.
-    draw_home_topic_strip(ui, props.topic_chips, props.loading, horiz_pad, &pal, acts);
+    draw_home_topic_strip(
+        ui,
+        props.topic_chips,
+        props.loading,
+        horiz_pad,
+        &pal,
+        acts,
+        salt,
+    );
 
     let use_mixed = !props.entries.is_empty();
     let has_items = use_mixed || !props.legacy_cards.is_empty();
 
     let mut scroll = egui::ScrollArea::vertical()
-        .id_salt("home-mixed-feed-scroll")
+        .id_salt(("home-mixed-feed-scroll", salt))
         .auto_shrink([false, false]);
     if let Some(y) = pending_scroll_y {
         scroll = scroll.vertical_scroll_offset(y.max(0.0));
@@ -1768,7 +1869,7 @@ pub fn draw_home_feed_page(
                 } else {
                     let fade = design::timed_appear(
                         ui,
-                        egui::Id::unique("home-mixed-content-appear"),
+                        egui::Id::unique(("home-mixed-content-appear", salt)),
                         CONTENT_FADE_SECS,
                     );
                     if fade < 1.0 {
@@ -1777,7 +1878,7 @@ pub fn draw_home_feed_page(
                     let mut shelf_counter = 0usize;
                     if use_mixed {
                         let blocks = group_home_entries(props.entries);
-                        draw_home_blocks(
+                        draw_home_blocks_salted(
                             ui,
                             &blocks,
                             inner_w,
@@ -1786,6 +1887,7 @@ pub fn draw_home_feed_page(
                             &pal,
                             acts,
                             &mut shelf_counter,
+                            salt,
                         );
                     } else {
                         // Offline cache fallback: render legacy video cards in grid.
@@ -1835,7 +1937,7 @@ pub fn draw_home_feed_page(
                                     )
                                     .clicked()
                                 {
-                                    acts.push(UiAction::LoadMoreBrowse);
+                                    acts.push(UiAction::RetryBrowse);
                                 }
                             });
                         } else if props.continuation.is_none() {
@@ -1866,7 +1968,7 @@ pub fn draw_home_feed_page(
         && !props.in_flight
         && remaining <= HOME_AUTO_LOAD_PX
     {
-        let auto_id = egui::Id::unique("fp45d11a2a-home-auto-load");
+        let auto_id = egui::Id::unique(("fp45d11a2a-home-auto-load", salt));
         let now = ui.input(|i| i.time);
         let prev = ui.ctx().data(|d| d.get_temp::<(String, f64)>(auto_id));
         let cooled_down = prev
@@ -1932,6 +2034,436 @@ mod tests {
             video_count: "100K subscribers".into(),
             thumb_url: String::new(),
         }
+    }
+
+    fn a11y_label_center(out: &egui::FullOutput, label: &str) -> Option<Pos2> {
+        out.platform_output.accesskit_update.as_ref().and_then(|u| {
+            u.nodes.iter().find_map(|(_, n)| {
+                (n.label() == Some(label)).then_some(n.bounds()?).map(|b| {
+                    pos2(
+                        (b.x0 as f32 + b.x1 as f32) * 0.5,
+                        (b.y0 as f32 + b.y1 as f32) * 0.5,
+                    )
+                })
+            })
+        })
+    }
+
+    fn a11y_labels(out: &egui::FullOutput) -> Vec<String> {
+        out.platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|u| {
+                u.nodes
+                    .iter()
+                    .filter_map(|(_, n)| n.label().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn has_rendered_text(shapes: &[egui::epaint::ClippedShape], needle: &str) -> bool {
+        fn visit(shape: &egui::Shape, needle: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.job.text.contains(needle),
+                egui::Shape::Vec(vs) => vs.iter().any(|s| visit(s, needle)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|cs| visit(&cs.shape, needle))
+    }
+
+    fn test_ctx_and_thumbs() -> (
+        egui::Context,
+        tokio::runtime::Runtime,
+        crate::thumbs::ThumbCache,
+    ) {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let thumbs = crate::thumbs::ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        (ctx, rt, thumbs)
+    }
+
+    #[test]
+    fn category_feed_renders_mixed_blocks_in_order_with_chips_and_no_load_more() {
+        let (ctx, _rt, mut thumbs) = test_ctx_and_thumbs();
+        let card_ctx = CardViewCtx::default();
+        let chips = vec![
+            ChipOption {
+                title: "All".into(),
+                selected: true,
+                continuation: Some("chip-all".into()),
+                browse_params: None,
+                search_params: None,
+            },
+            ChipOption {
+                title: "Music".into(),
+                selected: false,
+                continuation: Some("chip-music".into()),
+                browse_params: None,
+                search_params: None,
+            },
+        ];
+        let entries = vec![
+            FeedEntry::Video(vid("cat_vid_0001")),
+            FeedEntry::ShortsShelf(ShortsShelf {
+                title: "Trending Shorts".into(),
+                videos: vec![short_card("cat_short_1"), short_card("cat_short_2")],
+            }),
+            FeedEntry::Playlist(pl_link("PL_CAT_1")),
+            FeedEntry::Mix(pl_link("RD_CAT_1")),
+            FeedEntry::Channel(ch_link("UC_CAT_OUTER")),
+            FeedEntry::Shelf(FeedShelf {
+                title: "Featured channels".into(),
+                entries: vec![FeedEntry::Channel(ch_link("UC_CAT_INNER"))],
+            }),
+        ];
+        let props = HomeFeedProps {
+            feed_note: None,
+            loading: false,
+            entries: &entries,
+            legacy_cards: &[],
+            topic_chips: &chips,
+            continuation: None,
+            in_flight: false,
+            pagination_failed: false,
+            card_ctx: &card_ctx,
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 2400.0));
+        let mut scroll_y = 0.0;
+        let mut acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                draw_category_feed_page(
+                    ui,
+                    BrowseTab::Music,
+                    &props,
+                    &mut scroll_y,
+                    None,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                draw_category_feed_page(
+                    ui,
+                    BrowseTab::Music,
+                    &props,
+                    &mut scroll_y,
+                    None,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let labels = a11y_labels(&out);
+        for expected in [
+            "All",
+            "Music",
+            "Video cat_vid_0001",
+            "Short cat_short_1",
+            "Short cat_short_2",
+            "Playlist PL_CAT_1",
+            "Playlist RD_CAT_1",
+            "Chan UC_CAT_OUTER",
+            "Chan UC_CAT_INNER",
+        ] {
+            assert!(
+                labels.iter().any(|l| l == expected),
+                "category feed missing {expected:?}; labels={labels:?}"
+            );
+        }
+        for heading in ["Trending Shorts", "Featured channels"] {
+            assert!(
+                has_rendered_text(&out.shapes, heading),
+                "category feed missing heading {heading:?}"
+            );
+        }
+        assert!(!labels.iter().any(|l| l == "Load More" || l == "Load more"));
+        assert!(!labels.iter().any(|l| l == "Channels and Playlists"));
+        assert!(!acts.iter().any(|a| matches!(a, UiAction::LoadMoreBrowse)));
+
+        let y = |label: &str| {
+            a11y_label_center(&out, label)
+                .unwrap_or_else(|| panic!("label {label:?} has no bounds"))
+                .y
+        };
+        assert!(y("Video cat_vid_0001") < y("Short cat_short_1"));
+        assert!((y("Short cat_short_1") - y("Short cat_short_2")).abs() < 1.0);
+        assert!(y("Short cat_short_1") < y("Playlist PL_CAT_1"));
+        assert!((y("Playlist PL_CAT_1") - y("Playlist RD_CAT_1")).abs() < 1.0);
+        assert!(y("Playlist PL_CAT_1") < y("Chan UC_CAT_OUTER"));
+        assert!(y("Chan UC_CAT_OUTER") < y("Chan UC_CAT_INNER"));
+    }
+
+    #[test]
+    fn category_feed_retry_only_on_failure_and_explicit_retry_action() {
+        let (ctx, _rt, mut thumbs) = test_ctx_and_thumbs();
+        let card_ctx = CardViewCtx::default();
+        let entries = vec![FeedEntry::Video(vid("cat_retry_01"))];
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+        let mut scroll_y = 0.0;
+        let make_props = |failed: bool| HomeFeedProps {
+            feed_note: None,
+            loading: false,
+            entries: &entries,
+            legacy_cards: &[],
+            topic_chips: &[],
+            continuation: Some("cat-tok"),
+            in_flight: false,
+            pagination_failed: failed,
+            card_ctx: &card_ctx,
+        };
+
+        // Healthy continuation: bottom proximity triggers automatic loading, no Retry.
+        let ok_props = make_props(false);
+        let mut ok_acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                draw_category_feed_page(
+                    ui,
+                    BrowseTab::Music,
+                    &ok_props,
+                    &mut scroll_y,
+                    None,
+                    &mut thumbs,
+                    &mut ok_acts,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let ok_labels = a11y_labels(&out);
+        assert!(
+            ok_acts
+                .iter()
+                .any(|a| matches!(a, UiAction::LoadMoreBrowse)),
+            "expected automatic LoadMoreBrowse, got {ok_acts:?}"
+        );
+        assert!(!ok_labels.iter().any(|l| l == "Retry"));
+
+        // Failed continuation: Retry shown, automatic loading paused.
+        let fail_props = make_props(true);
+        let mut fail_acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                draw_category_feed_page(
+                    ui,
+                    BrowseTab::Music,
+                    &fail_props,
+                    &mut scroll_y,
+                    None,
+                    &mut thumbs,
+                    &mut fail_acts,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let fail_labels = a11y_labels(&out);
+        assert!(fail_labels.iter().any(|l| l == "Retry"));
+        assert!(fail_acts.is_empty(), "auto-load must pause: {fail_acts:?}");
+
+        // Clicking Retry emits the explicit RetryBrowse action (not LoadMoreBrowse).
+        let retry_pos = a11y_label_center(&out, "Retry").expect("Retry button missing");
+        for evs in [
+            vec![
+                egui::Event::PointerMoved(retry_pos),
+                egui::Event::PointerButton {
+                    pos: retry_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerButton {
+                pos: retry_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let mut click_out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: evs,
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_category_feed_page(
+                        ui,
+                        BrowseTab::Music,
+                        &fail_props,
+                        &mut scroll_y,
+                        None,
+                        &mut thumbs,
+                        &mut fail_acts,
+                    );
+                },
+            );
+            click_out.textures_delta.clear();
+        }
+        assert!(
+            fail_acts.iter().any(|a| matches!(a, UiAction::RetryBrowse)),
+            "expected RetryBrowse, got {fail_acts:?}"
+        );
+        assert!(
+            !fail_acts
+                .iter()
+                .any(|a| matches!(a, UiAction::LoadMoreBrowse)),
+            "Retry must not emit automatic LoadMoreBrowse: {fail_acts:?}"
+        );
+    }
+
+    #[test]
+    fn category_feed_legacy_cache_fallback_renders_cards_and_note() {
+        let (ctx, _rt, mut thumbs) = test_ctx_and_thumbs();
+        let card_ctx = CardViewCtx::default();
+        let cached_cards = vec![vid("legacy_cat_01")];
+        let props = HomeFeedProps {
+            feed_note: Some("Showing cached Music feed while checking for updates."),
+            loading: false,
+            entries: &[],
+            legacy_cards: &cached_cards,
+            topic_chips: &[],
+            continuation: None,
+            in_flight: false,
+            pagination_failed: false,
+            card_ctx: &card_ctx,
+        };
+        let mut scroll_y = 0.0;
+        let mut acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))),
+                ..Default::default()
+            },
+            |ui| {
+                draw_category_feed_page(
+                    ui,
+                    BrowseTab::Music,
+                    &props,
+                    &mut scroll_y,
+                    None,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let labels = a11y_labels(&out);
+        assert!(labels.iter().any(|l| l == "Video legacy_cat_01"));
+        assert!(has_rendered_text(
+            &out.shapes,
+            "Showing cached Music feed while checking for updates."
+        ));
+        assert!(!has_rendered_text(&out.shapes, "No videos to show"));
+    }
+
+    #[test]
+    fn category_feed_salts_auto_load_and_scroll_state_per_category() {
+        let (ctx, _rt, mut thumbs) = test_ctx_and_thumbs();
+        let card_ctx = CardViewCtx::default();
+        let entries = vec![FeedEntry::Video(vid("cat_salt_0001"))];
+        let props = HomeFeedProps {
+            feed_note: None,
+            loading: false,
+            entries: &entries,
+            legacy_cards: &[],
+            topic_chips: &[],
+            continuation: Some("shared-tok"),
+            in_flight: false,
+            pagination_failed: false,
+            card_ctx: &card_ctx,
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+        let mut scroll_y = 0.0;
+        let mut draw = |ui: &mut Ui,
+                        tab: Option<BrowseTab>,
+                        thumbs: &mut crate::thumbs::ThumbCache,
+                        acts: &mut Vec<UiAction>| {
+            if let Some(tab) = tab {
+                draw_category_feed_page(ui, tab, &props, &mut scroll_y, None, thumbs, acts);
+            } else {
+                draw_home_feed_page(ui, &props, &mut scroll_y, None, thumbs, acts);
+            }
+        };
+
+        // Home latches its auto-load attempt for "shared-tok".
+        let mut home_acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ui| draw(ui, None, &mut thumbs, &mut home_acts),
+        );
+        out.textures_delta.clear();
+        assert!(
+            home_acts
+                .iter()
+                .any(|a| matches!(a, UiAction::LoadMoreBrowse)),
+            "Home must auto-load: {home_acts:?}"
+        );
+
+        // Music has its own salt, so the same token still triggers once there.
+        let mut music_acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ui| draw(ui, Some(BrowseTab::Music), &mut thumbs, &mut music_acts),
+        );
+        out.textures_delta.clear();
+        assert!(
+            music_acts
+                .iter()
+                .any(|a| matches!(a, UiAction::LoadMoreBrowse)),
+            "Music must auto-load independently of Home: {music_acts:?}"
+        );
+
+        // Second Music frame with the same token stays latched (no loop).
+        let mut repeat_acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ui| draw(ui, Some(BrowseTab::Music), &mut thumbs, &mut repeat_acts),
+        );
+        out.textures_delta.clear();
+        assert!(
+            !repeat_acts
+                .iter()
+                .any(|a| matches!(a, UiAction::LoadMoreBrowse)),
+            "same-token auto-load must be cooled down: {repeat_acts:?}"
+        );
     }
 
     #[test]

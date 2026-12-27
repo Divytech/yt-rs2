@@ -9078,4 +9078,412 @@ mod fp45d11a1_mixed_feed_tests {
             "stale cache load shows the offline notice"
         );
     }
+
+    // ---- FP4.5D.11A.2E: sidebar categories consume the Home mixed renderer ----
+
+    /// Music/Gaming/Live/Podcasts share the automatic pagination guards: a bottom
+    /// proximity `LoadMoreBrowse` arms one in-flight request, a failed append latches
+    /// `failed_continuation` and blocks automatic retries, and only the explicit
+    /// `RetryBrowse` action clears the latch and re-arms the token once.
+    #[test]
+    fn category_feed_auto_pagination_guards_and_explicit_retry() {
+        let ctx = egui::Context::default();
+        for tab in [
+            BrowseTab::Music,
+            BrowseTab::Gaming,
+            BrowseTab::Live,
+            BrowseTab::Podcasts,
+        ] {
+            let mut app = YtApp::new_headless();
+            app.navigate(Route::Feed(tab), &ctx);
+            app.loading_list = false;
+            app.apply_discovery_page(
+                BrowsePage {
+                    continuation: Some("cat-tok-1".into()),
+                    ..mixed_category_page()
+                },
+                false,
+                0,
+            );
+
+            // Auto-proximity action arms the request; duplicates are ignored in flight.
+            app.apply_actions(vec![UiAction::LoadMoreBrowse], &ctx);
+            assert!(app.loading_list, "{tab:?}");
+            assert_eq!(
+                app.discovery.in_flight.as_deref(),
+                Some("cat-tok-1"),
+                "{tab:?}"
+            );
+            app.apply_actions(vec![UiAction::LoadMoreBrowse], &ctx);
+            assert_eq!(
+                app.discovery.in_flight.as_deref(),
+                Some("cat-tok-1"),
+                "{tab:?}"
+            );
+
+            // Failed append records the latch, keeps items, and blocks automatic retries.
+            app.backend.send_test(BgMessage::Discovery {
+                epoch: app.account_epoch,
+                gen_id: app.list_gen,
+                append: true,
+                sub_seq: 0,
+                result: Err(AppError::Network("timeout".into())),
+            });
+            app.drain_messages(&ctx);
+            assert_eq!(
+                app.discovery.failed_continuation.as_deref(),
+                Some("cat-tok-1"),
+                "{tab:?}: failed token latched"
+            );
+            assert_eq!(
+                app.discovery.page.entries.len(),
+                5,
+                "{tab:?}: existing items preserved"
+            );
+            assert!(!app.loading_list, "{tab:?}");
+            app.apply_actions(vec![UiAction::LoadMoreBrowse], &ctx);
+            assert!(!app.loading_list, "{tab:?}: automatic retry blocked");
+            assert!(app.discovery.in_flight.is_none(), "{tab:?}");
+
+            // Explicit Retry clears the latch and re-arms the same token once.
+            app.apply_actions(vec![UiAction::RetryBrowse], &ctx);
+            assert!(app.discovery.failed_continuation.is_none(), "{tab:?}");
+            assert!(app.loading_list, "{tab:?}");
+            assert_eq!(
+                app.discovery.in_flight.as_deref(),
+                Some("cat-tok-1"),
+                "{tab:?}"
+            );
+            app.apply_actions(vec![UiAction::LoadMoreBrowse], &ctx);
+            assert_eq!(
+                app.discovery.in_flight.as_deref(),
+                Some("cat-tok-1"),
+                "{tab:?}: duplicate while retrying ignored"
+            );
+
+            // Successful append dedups + consumes the token; a looped token is cleared.
+            let next = BrowsePage {
+                entries: vec![
+                    video_entry("aaaaaaaaaaa"),
+                    shorts_shelf_entry("Shorts", &["bbbbbbbbbb1"]),
+                    video_entry("eeeeeeeeeee"),
+                ],
+                continuation: Some("cat-tok-1".into()),
+                ..BrowsePage::default()
+            };
+            app.backend.send_test(BgMessage::Discovery {
+                epoch: app.account_epoch,
+                gen_id: app.list_gen,
+                append: true,
+                sub_seq: 0,
+                result: Ok(next),
+            });
+            app.drain_messages(&ctx);
+            let keys: Vec<String> = app
+                .discovery
+                .page
+                .entries
+                .iter()
+                .map(FeedEntry::dedup_key)
+                .collect();
+            assert_eq!(keys.len(), 6, "{tab:?}: dedup + append in order");
+            assert_eq!(keys[0], "v:aaaaaaaaaaa");
+            assert!(keys[1].starts_with("s:bbbbbbbbbb1"));
+            assert_eq!(keys[5], "v:eeeeeeeeeee");
+            assert!(
+                app.discovery.page.continuation.is_none(),
+                "{tab:?}: consumed/repeated token stops pagination"
+            );
+            app.apply_actions(vec![UiAction::LoadMoreBrowse], &ctx);
+            assert!(!app.loading_list, "{tab:?}");
+        }
+    }
+
+    /// Category chip selection updates the bar and surviving fragment responses keep
+    /// the existing chips (and selected state) while replacing entries freshly.
+    #[test]
+    fn category_feed_chip_selection_and_fragment_preserve_chips() {
+        let ctx = egui::Context::default();
+        for tab in [
+            BrowseTab::Music,
+            BrowseTab::Gaming,
+            BrowseTab::Live,
+            BrowseTab::Podcasts,
+        ] {
+            let mut app = YtApp::new_headless();
+            app.navigate(Route::Feed(tab), &ctx);
+            let initial = BrowsePage {
+                entries: vec![video_entry("aaaaaaaaaaa")],
+                topic_chips: vec![
+                    crate::api::ChipOption {
+                        title: "All".into(),
+                        selected: true,
+                        continuation: Some("chip-all".into()),
+                        browse_params: None,
+                        search_params: None,
+                    },
+                    crate::api::ChipOption {
+                        title: "Trending".into(),
+                        selected: false,
+                        continuation: Some("chip-trending".into()),
+                        browse_params: None,
+                        search_params: None,
+                    },
+                ],
+                ..BrowsePage::default()
+            };
+            app.apply_discovery_page(initial, false, 0);
+
+            let chip = app.discovery.page.topic_chips[1].clone();
+            app.apply_discovery_chip(chip, &ctx);
+            assert!(app.loading_list, "{tab:?}");
+            assert!(app.discovery.page.topic_chips[1].selected, "{tab:?}");
+            assert!(!app.discovery.page.topic_chips[0].selected, "{tab:?}");
+
+            // Chip continuation fragment without chips/title keeps bar + selection.
+            app.loading_list = false;
+            let fragment = BrowsePage {
+                entries: vec![video_entry("ccccccccccc")],
+                ..BrowsePage::default()
+            };
+            app.apply_discovery_page(fragment, false, 0);
+            assert_eq!(app.discovery.page.topic_chips.len(), 2, "{tab:?}");
+            assert!(app.discovery.page.topic_chips[1].selected, "{tab:?}");
+            assert_eq!(app.discovery.page.entries.len(), 1, "{tab:?}");
+            assert!(matches!(
+                &app.discovery.page.entries[0],
+                FeedEntry::Video(c) if c.id == "ccccccccccc"
+            ));
+        }
+    }
+
+    /// Runner dispatch: the four category routes draw the Home mixed renderer
+    /// (chips, video, Shorts shelf, Playlist/Mix, Channel, titled shelf) without
+    /// the legacy `browse_controls` Load More / collapsible links; when typed
+    /// entries are absent (offline card-only cache) the legacy card grid renders.
+    #[test]
+    fn category_feed_runner_draws_mixed_entries_and_cached_card_fallback() {
+        fn labels(out: &egui::FullOutput) -> Vec<String> {
+            out.platform_output
+                .accesskit_update
+                .as_ref()
+                .map(|u| {
+                    u.nodes
+                        .iter()
+                        .filter_map(|(_, n)| n.label().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+        fn has_text(shapes: &[egui::epaint::ClippedShape], needle: &str) -> bool {
+            fn visit(shape: &egui::Shape, needle: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(t) => t.galley.job.text.contains(needle),
+                    egui::Shape::Vec(vs) => vs.iter().any(|s| visit(s, needle)),
+                    _ => false,
+                }
+            }
+            shapes.iter().any(|cs| visit(&cs.shape, needle))
+        }
+        fn draw_settled(
+            ctx: &egui::Context,
+            app: &mut YtApp,
+            t0: f64,
+            t1: f64,
+        ) -> egui::FullOutput {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1800.0));
+            let mut o0 = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(t0),
+                    ..Default::default()
+                },
+                |ui| app.draw_app(ui, None),
+            );
+            o0.textures_delta.clear();
+            let mut o1 = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(t1),
+                    ..Default::default()
+                },
+                |ui| app.draw_app(ui, None),
+            );
+            o1.textures_delta.clear();
+            o1
+        }
+
+        for tab in [
+            BrowseTab::Music,
+            BrowseTab::Gaming,
+            BrowseTab::Live,
+            BrowseTab::Podcasts,
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = YtApp::new_headless();
+            app.navigate(Route::Feed(tab), &ctx);
+            app.loading_list = false;
+            let mut page = mixed_category_page();
+            page.topic_chips = vec![
+                crate::api::ChipOption {
+                    title: "All".into(),
+                    selected: true,
+                    continuation: Some("chip-all".into()),
+                    browse_params: None,
+                    search_params: None,
+                },
+                crate::api::ChipOption {
+                    title: "Live now".into(),
+                    selected: false,
+                    continuation: Some("chip-live".into()),
+                    browse_params: None,
+                    search_params: None,
+                },
+            ];
+            page.links = vec![crate::api::DiscoveryLink {
+                title: "Legacy Link Should Not Appear".into(),
+                target: RemoteTarget::Playlist("PL_LEGACY".into()),
+                owner: String::new(),
+                video_count: String::new(),
+                thumb_url: String::new(),
+            }];
+            app.apply_discovery_page(page, false, 0);
+
+            let out = draw_settled(&ctx, &mut app, 1.0, 2.0);
+            let feed_labels = labels(&out);
+            for expected in [
+                "All",
+                "Live now",
+                "Video aaaaaaaaaaa",
+                "Short bbbbbbbbbb1",
+                "Playlist C",
+                "Mix D",
+                "Channel E",
+            ] {
+                assert!(
+                    feed_labels.iter().any(|l| l == expected),
+                    "{tab:?}: missing {expected:?}; labels={feed_labels:?}"
+                );
+            }
+            for heading in ["Shorts", "Featured channels"] {
+                assert!(
+                    has_text(&out.shapes, heading),
+                    "{tab:?}: missing rendered heading {heading:?}"
+                );
+            }
+            assert!(
+                !feed_labels
+                    .iter()
+                    .any(|l| l == "Load More" || l == "Load more"),
+                "{tab:?}: manual Load More must be gone; labels={feed_labels:?}"
+            );
+            assert!(
+                !feed_labels.iter().any(|l| l == "Channels and Playlists"),
+                "{tab:?}: legacy collapsible links must be gone"
+            );
+            assert!(
+                !feed_labels
+                    .iter()
+                    .any(|l| l == "Legacy Link Should Not Appear"),
+                "{tab:?}"
+            );
+
+            // Offline cache shape: card-only feed_cards with empty typed entries.
+            app.discovery.page.entries.clear();
+            app.discovery.page.topic_chips.clear();
+            app.discovery.page.continuation = None;
+            app.discovery.page.links.clear();
+            app.feed_cards = vec![VideoCard {
+                id: "cached00001".into(),
+                title: "Cached category video".into(),
+                ..Default::default()
+            }];
+            app.lib.offline_notice = Some("Showing cached feed while checking for updates.".into());
+            let out = draw_settled(&ctx, &mut app, 3.0, 4.0);
+            let fallback_labels = labels(&out);
+            assert!(
+                fallback_labels.iter().any(|l| l == "Cached category video"),
+                "{tab:?}: cached card fallback missing; labels={fallback_labels:?}"
+            );
+            assert!(
+                has_text(
+                    &out.shapes,
+                    "Showing cached feed while checking for updates."
+                ),
+                "{tab:?}: offline note missing"
+            );
+            assert!(
+                !fallback_labels
+                    .iter()
+                    .any(|l| l == "Load More" || l == "Load more"),
+                "{tab:?}: legacy fallback keeps automatic pagination footer only"
+            );
+        }
+    }
+
+    /// Category scroll restoration rides the route snapshot (Back/Forward) and the
+    /// per-category salted renderer id, keeping each category's offset separate.
+    #[test]
+    fn category_feed_snapshot_restores_scroll_and_entries_on_back_forward() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Feed(BrowseTab::Music), &ctx);
+        app.loading_list = false;
+        let tall_music = BrowsePage {
+            entries: (0..40)
+                .map(|i| video_entry(&format!("music{i:05}")))
+                .collect(),
+            ..BrowsePage::default()
+        };
+        app.apply_discovery_page(tall_music, false, 0);
+        app.discovery.scroll_y = 250.0;
+
+        app.navigate(Route::Feed(BrowseTab::Gaming), &ctx);
+        assert!(
+            app.discovery.page.entries.is_empty(),
+            "switching categories resets to the new route's page"
+        );
+        app.loading_list = false;
+        let tall_gaming = BrowsePage {
+            entries: (0..40)
+                .map(|i| video_entry(&format!("gamin{i:05}")))
+                .collect(),
+            ..BrowsePage::default()
+        };
+        app.apply_discovery_page(tall_gaming, false, 0);
+        app.discovery.scroll_y = 80.0;
+
+        // Back to Music: typed entries and its scroll offset replay.
+        app.go_back(&ctx);
+        assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Music));
+        assert_eq!(app.discovery.page.entries.len(), 40);
+        assert!(matches!(
+            &app.discovery.page.entries[0],
+            FeedEntry::Video(c) if c.id == "music00000"
+        ));
+        assert_eq!(app.discovery.pending_scroll_y, Some(250.0));
+        tick(&mut app);
+        assert!(
+            (app.discovery.scroll_y - 250.0).abs() < 1.0,
+            "Music scroll offset restored through the mixed renderer, got {}",
+            app.discovery.scroll_y
+        );
+
+        // Forward to Gaming: its own entries and scroll offset replay too.
+        app.go_forward(&ctx);
+        assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Gaming));
+        assert_eq!(app.discovery.page.entries.len(), 40);
+        assert!(matches!(
+            &app.discovery.page.entries[0],
+            FeedEntry::Video(c) if c.id == "gamin00000"
+        ));
+        assert_eq!(app.discovery.pending_scroll_y, Some(80.0));
+        tick(&mut app);
+        assert!(
+            (app.discovery.scroll_y - 80.0).abs() < 1.0,
+            "Gaming scroll offset restored through the mixed renderer, got {}",
+            app.discovery.scroll_y
+        );
+    }
 }

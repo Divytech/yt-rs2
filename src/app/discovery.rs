@@ -6,6 +6,7 @@ use crate::api::{
     BrowsePage, ChipOption, FeedEntry, MAX_BROWSE_ITEMS, PlaylistAction, RemoteTarget,
     SearchFilter, VideoCard, is_video_id,
 };
+use crate::backend::BrowseTab;
 use crate::storage::{QueueEntry, RepeatMode};
 
 use super::state::{Route, YtApp};
@@ -49,6 +50,20 @@ pub(super) fn flatten_search_entries(entries: &[FeedEntry]) -> Vec<FeedEntry> {
 }
 
 impl YtApp {
+    /// FP4.5D.11A.2E: routes rendered by the Home mixed-feed renderer.
+    pub(super) fn is_mixed_feed_route(&self) -> bool {
+        matches!(
+            self.current_route(),
+            Route::Feed(
+                BrowseTab::Home
+                    | BrowseTab::Music
+                    | BrowseTab::Gaming
+                    | BrowseTab::Live
+                    | BrowseTab::Podcasts
+            )
+        )
+    }
+
     fn save_current_discovery_snapshot(&mut self) {
         let Some(old) = self.discovery.owner.take() else {
             return;
@@ -263,10 +278,7 @@ impl YtApp {
                 self.discovery.page.posts.clear();
                 self.discovery.page.links.clear();
                 self.discovery.page.continuation = None;
-            } else if matches!(
-                self.current_route(),
-                Route::Feed(crate::backend::BrowseTab::Home)
-            ) {
+            } else if self.is_mixed_feed_route() {
                 for c in &mut self.discovery.page.topic_chips {
                     c.selected = c.title == chip.title;
                 }
@@ -330,10 +342,14 @@ impl YtApp {
             || matches!(
                 self.current_route(),
                 Route::Feed(
-                    crate::backend::BrowseTab::Home
-                        | crate::backend::BrowseTab::History
-                        | crate::backend::BrowseTab::Subscriptions
-                        | crate::backend::BrowseTab::WatchLater
+                    BrowseTab::Home
+                        | BrowseTab::Music
+                        | BrowseTab::Gaming
+                        | BrowseTab::Live
+                        | BrowseTab::Podcasts
+                        | BrowseTab::History
+                        | BrowseTab::Subscriptions
+                        | BrowseTab::WatchLater
                 )
             );
         if auto_page && self.discovery.in_flight.is_some() {
@@ -558,10 +574,7 @@ impl YtApp {
                 self.discovery.page.about = prev_about;
             } else if self.discovery.page.topic_chips.is_empty()
                 && !prev_chips.is_empty()
-                && matches!(
-                    self.current_route(),
-                    Route::Feed(crate::backend::BrowseTab::Home)
-                )
+                && self.is_mixed_feed_route()
             {
                 self.discovery.page.topic_chips = prev_chips;
             }

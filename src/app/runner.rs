@@ -9,9 +9,9 @@ use crate::diagnostics;
 use crate::ui::{
     CardViewCtx, HomeFeedProps, LibraryPageProps, NavBarProps, QueuePageProps, SearchPageProps,
     ShortsPageProps, UiAction, WatchPageProps, account_history_page, account_subscriptions_page,
-    account_watch_later_page, audio_mini_player_window, feed_page, fullscreen_watch_page,
-    home_feed_page, library_page, mini_player_bar, mini_player_window, nav_bar, search_page,
-    shorts_page, watch_page,
+    account_watch_later_page, audio_mini_player_window, category_feed_page, feed_page,
+    fullscreen_watch_page, home_feed_page, library_page, mini_player_bar, mini_player_window,
+    nav_bar, search_page, shorts_page, watch_page,
 };
 
 use super::library::CardFilter;
@@ -711,7 +711,14 @@ impl YtApp {
                 match &route {
                     Route::Feed(tab) => {
                         let tab = *tab;
-                        if tab == crate::backend::BrowseTab::Home {
+                        let mixed_tab = matches!(
+                            tab,
+                            crate::backend::BrowseTab::Music
+                                | crate::backend::BrowseTab::Gaming
+                                | crate::backend::BrowseTab::Live
+                                | crate::backend::BrowseTab::Podcasts
+                        );
+                        if tab == crate::backend::BrowseTab::Home || mixed_tab {
                             let use_mixed = !self.discovery.page.entries.is_empty();
                             let (visible_entries, visible_cards, hidden_count) = if use_mixed {
                                 let (ve, h) = filter_feed_entries(
@@ -743,28 +750,41 @@ impl YtApp {
                             let pagination_failed = self.discovery.page.continuation.is_some()
                                 && self.discovery.failed_continuation
                                     == self.discovery.page.continuation;
-                            home_feed_page(
-                                ui,
-                                &HomeFeedProps {
-                                    feed_note: self
-                                        .lib
-                                        .offline_notice
-                                        .as_deref()
-                                        .or(self.feed_note.as_deref()),
-                                    loading: self.loading_list,
-                                    entries: &visible_entries,
-                                    legacy_cards: &visible_cards,
-                                    topic_chips: &self.discovery.page.topic_chips,
-                                    continuation: self.discovery.page.continuation.as_deref(),
-                                    in_flight: self.discovery.in_flight.is_some(),
-                                    pagination_failed,
-                                    card_ctx: &card_ctx,
-                                },
-                                &mut self.discovery.scroll_y,
-                                self.discovery.pending_scroll_y.take(),
-                                &mut self.thumbs,
-                                &mut acts,
-                            );
+                            let props = HomeFeedProps {
+                                feed_note: self
+                                    .lib
+                                    .offline_notice
+                                    .as_deref()
+                                    .or(self.feed_note.as_deref()),
+                                loading: self.loading_list,
+                                entries: &visible_entries,
+                                legacy_cards: &visible_cards,
+                                topic_chips: &self.discovery.page.topic_chips,
+                                continuation: self.discovery.page.continuation.as_deref(),
+                                in_flight: self.discovery.in_flight.is_some(),
+                                pagination_failed,
+                                card_ctx: &card_ctx,
+                            };
+                            if mixed_tab {
+                                category_feed_page(
+                                    ui,
+                                    tab,
+                                    &props,
+                                    &mut self.discovery.scroll_y,
+                                    self.discovery.pending_scroll_y.take(),
+                                    &mut self.thumbs,
+                                    &mut acts,
+                                );
+                            } else {
+                                home_feed_page(
+                                    ui,
+                                    &props,
+                                    &mut self.discovery.scroll_y,
+                                    self.discovery.pending_scroll_y.take(),
+                                    &mut self.thumbs,
+                                    &mut acts,
+                                );
+                            }
                         } else {
                             if !matches!(
                                 tab,

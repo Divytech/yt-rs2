@@ -135,6 +135,9 @@ pub enum UiAction {
     EditSearch,
     RefreshBrowse,
     LoadMoreBrowse,
+    /// FP4.5D.11A.2E: explicit Retry (footer button) re-arms the failed
+    /// continuation token; automatic proximity loading keeps using `LoadMoreBrowse`.
+    RetryBrowse,
     ApplyChip(ChipOption),
     SearchChannel {
         channel_id: String,

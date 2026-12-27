@@ -332,6 +332,10 @@ impl YtApp {
                 }
                 UiAction::RefreshBrowse => self.refresh_discovery(ctx),
                 UiAction::LoadMoreBrowse => self.load_next_browse_page(ctx),
+                UiAction::RetryBrowse => {
+                    self.discovery.failed_continuation = None;
+                    self.load_next_browse_page(ctx);
+                }
                 UiAction::ApplyChip(chip) => self.apply_discovery_chip(chip, ctx),
                 UiAction::SearchChannel {
                     channel_id,

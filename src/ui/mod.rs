@@ -25,7 +25,10 @@ pub use components::CardViewCtx;
 pub use controls::RepliesView;
 pub use discovery::{QueuePageProps, browse_controls, queue_page, remote_page, search_filter};
 pub use helpers::{LibraryFormState, LibrarySection, UiAction, fmt_time};
-pub use home::{HomeFeedProps, draw_home_feed_page as home_feed_page};
+pub use home::{
+    HomeFeedProps, draw_category_feed_page as category_feed_page,
+    draw_home_feed_page as home_feed_page,
+};
 pub use library_views::{LibraryPageProps, library_page};
 pub(crate) use pages::watch_comments_collapsed_id;
 pub use pages::{
