@@ -1655,3 +1655,144 @@ both tasks PENDING).
 - **Manual Windows verification (2026-12-27):** **PASS** — user manually tested and approved **FP4.5D.12A** (`WIN-FP4.5D11A2C-001`) on [dist/windows-fp45d12a/yt-rs.exe](dist/windows-fp45d12a/yt-rs.exe) (SHA-256 `31682768EAA47BAE668C5E6A1CB1CED1A21E634E231C8F412C7E0F627285997D`, `508/508` tests) and approved pushing.
 
 **VERDICT: PASS** (Windows automated gates, `508/508` tests, release build, `--version` & `--probe` smoke, staging, and user manual verification passed).
+
+## Signed-out Home Feed — Part A backend + region contract (2026-12-27)
+
+Base: `main` at `95bf98d76ed39c19c069fe08733dc0393d4bf0bb` plus the Part A
+working tree this ZIP was built from. Part A is **backend and configuration
+only**: no UI redesign, no playback/scrolling/animation changes, no
+Google-account changes, no new dependencies. FP4.5D.12B (scroll fix) remains
+OPEN at 0% and is untouched.
+
+### 1. Content-region configuration contract
+
+Precedence (applied once in `YtApp::new` via `api::region::resolve_region`):
+
+1. **Manual override** — `GlobalConfig.content_region: Option<String>`
+   (app-level config file, `None` = automatic; **no settings UI writes it yet**;
+   validated by `sanitized()`: only assigned ISO 3166-1 alpha-2 codes survive,
+   case-insensitive, `UK` folds to `GB`, anything else reverts to automatic).
+2. **Detected system country** — `api::region::detect_system_region()`:
+   Windows calls native `GetUserDefaultGeoName` (kernel32, the same raw
+   `#[link]` FFI pattern `win_shell.rs` already uses; no new crate); other
+   platforms parse the regional locale env (`LC_ALL` > `LC_MESSAGES` > `LANG`
+   > `LC_CTYPE`, e.g. `en_IN.UTF-8` → `IN`; `C`/`POSIX`/region-less/script-tagged
+   locales yield none). No GPS, no external IP-geolocation service, no extra server.
+3. **Safe fallback** — `api::region::FALLBACK_REGION` = `"US"` (also applied
+   whenever `InnerTubeSession::set_content_region` receives an invalid value).
+
+Where it applies:
+
+- `InnerTubeSession` carries the resolved region (`content_region()`,
+  `set_content_region()`). `post_web` sends `gl = <region>` **only for
+  signed-out requests**; signed-in requests keep the exact previous fixed
+  `"US"`. This covers signed-out discovery (`browse` Home/categories/channel,
+  `search`, `next`, `navigation/resolve_url`) and is the hook for the future
+  guest recommendation flow.
+- **Unchanged by design:** the playback resolver's own `gl: "US"` client
+  contexts (`src/streams/resolver.rs`), authentication/cookie handling, and
+  all signed-in recommendation behaviour.
+- **Compatibility:** existing profiles/configs are untouched —
+  `content_region` is a new optional GlobalConfig field (`#[serde(default)]`),
+  no DB schema change, no portability change. Offline feed cache keys remain
+  per-tab and signed-out-state-scoped (`feed:home_public`, …); a changed
+  region may serve previously cached cards until expiry (documented, unchanged
+  cache schema).
+- Validation is centralized in `api::region::normalize_region` (249 assigned
+  codes embedded; UN M.49 numeric answers like `244` rejected) — reuse it for
+  any future settings UI; do not hand-roll another validator.
+
+### 2. Guest Home backend-state contract (Part B consumption)
+
+The old behavior — redirecting an empty signed-out Home response to Music
+Discover — is **removed**. The user stays on Home in every case; the existing
+"No videos to show" surface renders until Part B replaces it.
+
+Read the states from `src/app/guest_home.rs` (methods on `YtApp`):
+
+| API | Meaning |
+| --- | --- |
+| `guest_home_signals() -> GuestHomeSignals` | Per-signal availability: `GuestSignal::{Unavailable, Empty, Present}` for `history` and `subscriptions`. |
+| `guest_home_state() -> GuestHomeState` | The four required combinations — `NoLocalSignals` (no local history AND no local subscriptions; the future welcome-screen state), `HistoryOnly`, `SubscriptionsOnly`, `HistoryAndSubscriptions` — plus `NeedsSignals` while the signals cannot be read or trusted. |
+| `guest_home_empty() -> bool` | The explicit empty Home state for the welcome screen: signed out, still on Home, the public Home response settled successfully (not loading, not failed) with no renderable cards after the existing local filters, no error surfaced, and both local sources genuinely empty. |
+
+Invariants Part B must preserve:
+
+- **Unknown ≠ empty.** `Unavailable` / `NeedsSignals` cover: storage snapshot
+  still loading, storage unavailable, probe not yet answered or failed
+  (failed probes stay silent by design), and watch-history recording disabled.
+  Never render the welcome screen on top of them.
+- **Privacy.** Private sessions (`private_mode` or `private_route`) never claim
+  profile data as guest signals — the probe is skipped and signals read
+  `Unavailable`.
+- **Profile isolation.** Signals come only from the active profile
+  (`StorageCmd::ProbeGuestHome { epoch: profile_epoch, profile_id }`; answers
+  whose epoch no longer matches are dropped; `clear_profile_view` resets them
+  to unknown).
+- **Live answers.** The probe is a pair of COUNT queries
+  (`repo_library::library_counts`), fired on every signed-out Home activation
+  (`open_discovery` top + the deferred post-snapshot `refresh_discovery`
+  path). Do not back it with `lib.watched_ids` (completed-watches only) or
+  `lib.history_items` (search-filtered view).
+- **Public feed preservation.** When local signals exist, any valid public
+  Home response keeps rendering until Part B supplies personalized
+  recommendations. `guest_home_empty()` is false whenever any local signal
+  exists (even with an empty public response) — Part B owns that state's
+  content then.
+- Known limitation for Part B: a profile switch while sitting on Home leaves
+  the signals `NeedsSignals` until the next Home activation (re-probe). Mid-session
+  mutations while on Home are picked up the same way.
+
+### 3. Part B boundaries (NOT implemented here)
+
+No recommendation ranking, no multi-source recommendation fetching, no
+welcome-screen UI, and no settings UI for the region override exist in
+Part A. `guest_home_empty()`/`guest_home_state()` currently have no production
+consumer — they are the tested backend contract for Part B (hence the
+documented `#[allow(dead_code)]` on `app::guest_home`).
+
+### 4. Regression coverage (16 new tests)
+
+Region: normalization/validation (`UK`→`GB`, `XX`/`USA`/`244`/malformed
+rejected, whitespace trimmed), all 249 assigned codes round-trip, regional
+locale parsing, pure `GetUserDefaultGeoName` buffer extraction, precedence
+(manual > detected > fallback). Config: legacy JSON (no `content_region`)
+loads as automatic; invalid values revert to automatic; save/load round-trip.
+Wire: loopback InnerTube server asserting request `context.client.gl` for
+signed-out (configured region) vs signed-in (`US`) and invalid-region fallback.
+Guest Home: the four combinations; profile isolation; loading/storage/private
+never empty; disabled history ≠ empty; the explicit empty Home state
+(settled + empty public response + no local signals, false while
+loading/on error/with cards/with signals); signed-in Home unchanged; e2e
+navigation now stays on Home (redirect removed). The headless constructors
+intentionally leave the region on the safe `US` default so tests stay
+deterministic regardless of the sandbox locale.
+
+### 5. Verification status
+
+Linux sandbox gates at the final edit: `cargo fmt --check` clean;
+`cargo check --locked --all-targets` clean apart from 8 pre-existing baseline
+warning lines; `cargo clippy --locked --all-targets -- -D warnings` identical
+to the pristine baseline (the 5 known Linux-only dead-code/unused-import
+errors in `src/platform/win_shell.rs` / `src/ui/mod.rs`; zero new
+diagnostics); `cargo test --locked` `523 passed; 0 failed` (baseline runs
+`507` on Linux); `cargo build --release --locked` passed with the documented
+environment-only memory fallback (`CARGO_PROFILE_RELEASE_LTO=off`,
+`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`; production profile untouched).
+
+Windows gates (2026-12-27, after fixing 2 Windows-only Clippy errors in
+`src/api/region.rs`: `//` comment on `extern "system"` block and
+`#[cfg(any(not(windows), test))]` on `region_from_locale`): `cargo fmt --check`
+clean; `cargo clippy --locked --all-targets -- -D warnings` `0` warnings / `0`
+errors; `cargo test --locked` `524 passed; 0 failed; 0 ignored` (`5.38s`);
+`cargo build --release --locked` passed (`7m 14s`, full `fat` LTO release
+profile). Staged `dist/windows-signedout-home-part-a/yt-rs.exe` (`19,085,312`
+B, SHA-256 `BFEA4EA19121A2AF33D0C34D3BB3ECBD1BE893385A2A4B08C07FB8531ED0CB6E`)
+beside pinned `libmpv-2.dll` (`123,267,584` B, SHA-256
+`0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+`--version` exited `0` (note cached `build.rs` SHA `d633aefe9427`).
+**Manual Windows verification (2026-12-27): PASS** — user manually tested and
+approved **Signed-out Home Feed — Part A** and approved pushing.
+
+**VERDICT: PASS** (Windows automated gates, `524/524` tests, release build,
+staging, `--version` smoke, and user manual verification passed).

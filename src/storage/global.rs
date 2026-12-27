@@ -221,6 +221,13 @@ pub struct GlobalConfig {
     pub auto_offline_fallback: bool,
     pub desktop: DesktopConfig,
     pub updates: UpdateConfig,
+    /// Signed-out Home Feed Part A: manual content-region override for
+    /// signed-out InnerTube discovery requests, as an ISO 3166-1 alpha-2 code
+    /// (`"IN"`, `"gb"`, `"UK"` …). `None` (or an invalid value) means the
+    /// automatic system-country detection decides, with the safe `US` fallback
+    /// when detection fails. No settings UI writes this yet — it is an
+    /// advanced, config-file-level override.
+    pub content_region: Option<String>,
 }
 
 impl Default for GlobalConfig {
@@ -239,6 +246,7 @@ impl Default for GlobalConfig {
             auto_offline_fallback: true,
             desktop: DesktopConfig::default(),
             updates: UpdateConfig::default(),
+            content_region: None,
         }
     }
 }
@@ -256,6 +264,13 @@ impl GlobalConfig {
         self.disk_thumb_budget_mb = self.disk_thumb_budget_mb.clamp(8, 512);
         self.desktop = self.desktop.sanitized();
         self.updates = self.updates.sanitized();
+        // Signed-out Home Feed Part A: keep only valid assigned ISO 3166-1
+        // alpha-2 overrides (normalized to canonical uppercase, `UK` folded to
+        // `GB`); anything else reverts to automatic detection.
+        self.content_region = self
+            .content_region
+            .take()
+            .and_then(|r| crate::api::normalize_region(&r));
         self
     }
 
@@ -327,6 +342,58 @@ mod tests {
         assert!(loaded.window.maximized);
         assert!(!loaded.desktop.notifications_enabled);
         assert!(!loaded.desktop.discord_rpc_enabled);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn content_region_is_validated_and_backward_compatible() {
+        // Existing configs have no `content_region` field at all: serde default
+        // keeps them loading as `None` (automatic detection), profile data and
+        // every other field untouched.
+        let legacy = r#"{
+            "version": 1,
+            "active_profile_id": 3,
+            "sidebar_visible": true,
+            "backup_retention": 5,
+            "disk_thumb_budget_mb": 64
+        }"#;
+        let loaded = serde_json::from_str::<GlobalConfig>(legacy)
+            .map(GlobalConfig::sanitized)
+            .unwrap();
+        assert_eq!(loaded.content_region, None);
+        assert_eq!(loaded.active_profile_id, 3);
+
+        // Valid overrides normalize to canonical uppercase codes; the UK alias
+        // folds to GB; invalid values revert to automatic (None).
+        for (raw, expected) in [
+            ("in", Some("IN")),
+            ("UK", Some("GB")),
+            ("244", None),
+            ("XX", None),
+            ("USA", None),
+        ] {
+            let cfg = GlobalConfig {
+                content_region: Some(raw.to_owned()),
+                ..Default::default()
+            };
+            assert_eq!(
+                cfg.sanitized().content_region.as_deref(),
+                expected,
+                "override {raw:?} must sanitize to {expected:?}"
+            );
+        }
+
+        // Round-trips through the config file byte-for-byte.
+        let cfg = GlobalConfig {
+            content_region: Some("IN".to_owned()),
+            ..Default::default()
+        };
+        let tmp = std::env::temp_dir().join(format!("yt-rs-region-{}.json", std::process::id()));
+        cfg.save(&tmp).unwrap();
+        assert_eq!(
+            GlobalConfig::load(&tmp).content_region.as_deref(),
+            Some("IN")
+        );
         let _ = std::fs::remove_file(&tmp);
     }
 }

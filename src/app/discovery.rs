@@ -7,7 +7,7 @@ use crate::api::{
     SearchFilter, VideoCard, is_video_id,
 };
 use crate::backend::BrowseTab;
-use crate::storage::{QueueEntry, RepeatMode};
+use crate::storage::{QueueEntry, RepeatMode, StorageCmd};
 
 use super::state::{Route, YtApp};
 
@@ -50,6 +50,26 @@ pub(super) fn flatten_search_entries(entries: &[FeedEntry]) -> Vec<FeedEntry> {
 }
 
 impl YtApp {
+    /// Signed-out Home Feed Part A: fire the cheap live probe for the guest
+    /// Home signals (watch-history / local-subscription emptiness of the
+    /// active profile). Self-guarded: only signed-out, non-private, on Home,
+    /// once the storage snapshot (and its profile identity) is available.
+    /// The silent-failure contract keeps unknown ≠ empty.
+    pub(super) fn probe_guest_home_signals(&mut self) {
+        let Some(st) = &self.storage else { return };
+        if !self.lib.snapshot_ready
+            || self.backend.api.account().is_some()
+            || self.lib.private_mode
+            || self.lib.private_route
+            || !matches!(self.current_route(), Route::Feed(BrowseTab::Home))
+        {
+            return;
+        }
+        st.send(StorageCmd::ProbeGuestHome {
+            epoch: self.lib.profile_epoch,
+            profile_id: self.lib.active_profile_id,
+        });
+    }
     /// FP4.5D.11A.2E: routes rendered by the Home mixed-feed renderer.
     pub(super) fn is_mixed_feed_route(&self) -> bool {
         matches!(
@@ -93,6 +113,10 @@ impl YtApp {
     }
 
     pub(super) fn open_discovery(&mut self, route: Route, ctx: &egui::Context) {
+        // Signed-out Home Feed Part A: every signed-out Home activation
+        // re-probes the guest signals (covers fresh loads, snapshot-restored
+        // revisits and Watch->Back returns alike).
+        self.probe_guest_home_signals();
         self.discovery.in_flight = None;
         self.discovery.failed_continuation = None;
         if self.discovery.owner.as_ref() == Some(&route) && self.discovery.loaded {
@@ -206,6 +230,10 @@ impl YtApp {
             return;
         }
         self.discovery.deferred_until_snapshot = false;
+        // Signed-out Home Feed Part A: the deferred startup path re-probes the
+        // guest signals once the snapshot identity is available (the direct
+        // activation path already probed in `open_discovery`).
+        self.probe_guest_home_signals();
         self.list_gen = self.list_gen.wrapping_add(1);
         self.error = None;
         self.loading_list = true;

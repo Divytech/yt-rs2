@@ -49,6 +49,13 @@ pub(super) struct LibraryState {
     pub history_request: u64,
     pub watched_ids: HashSet<String>,
 
+    /// Signed-out Home Feed Part A: live emptiness of the active profile's
+    /// watch history / local subscriptions, answered by
+    /// `StorageCmd::ProbeGuestHome` on signed-out Home activation. `None`
+    /// means "not probed (or probe failed)" and must never be read as empty.
+    pub guest_history_empty: Option<bool>,
+    pub guest_subs_empty: Option<bool>,
+
     pub subscriptions: Vec<LocalSubscription>,
     pub sub_feed: Vec<SubFeedItem>,
     pub subs_request: u64,
@@ -159,6 +166,8 @@ impl LibraryState {
             history_pending_append: false,
             history_request: 0,
             watched_ids: HashSet::new(),
+            guest_history_empty: None,
+            guest_subs_empty: None,
             subscriptions: Vec::new(),
             sub_feed: Vec::new(),
             subs_request: 0,
@@ -754,6 +763,10 @@ impl YtApp {
         self.lib.subs_request = self.lib.subs_request.wrapping_add(1);
         self.lib.collection_request = self.lib.collection_request.wrapping_add(1);
         self.lib.sub_refreshing = false;
+        // Signed-out Home Feed Part A: the previous profile's guest-Home
+        // answers are dropped; the new profile must re-probe.
+        self.lib.guest_history_empty = None;
+        self.lib.guest_subs_empty = None;
         self.lib.pending_resume_seek = None;
         self.lib.discard_watch_progress = true;
         self.lib.last_flushed_video = None;
@@ -1503,6 +1516,19 @@ impl YtApp {
                     self.refresh_subscriptions()
                 }
                 StorageEvent::SubscriptionsChanged(_) => {}
+                // Signed-out Home Feed Part A: live guest-Home answers. The
+                // epoch guard drops answers from a profile the app has already
+                // left; a silent failure keeps the previous (unknown) state.
+                StorageEvent::GuestHomeProbed {
+                    epoch,
+                    history_empty,
+                    subscriptions_empty,
+                } => {
+                    if epoch == self.lib.profile_epoch {
+                        self.lib.guest_history_empty = Some(history_empty);
+                        self.lib.guest_subs_empty = Some(subscriptions_empty);
+                    }
+                }
                 StorageEvent::CollectionItemsLoaded {
                     epoch,
                     request,

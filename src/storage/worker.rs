@@ -118,6 +118,14 @@ pub enum StorageCmd {
         query: String,
         sort: SubscriptionSort,
     },
+    /// Signed-out Home Feed Part A: live emptiness check of the active
+    /// profile's watch history and local subscriptions for the guest Home
+    /// states (never trust loading, storage failures or disabled history for
+    /// emptiness — the reply carries explicit boolean answers).
+    ProbeGuestHome {
+        epoch: u64,
+        profile_id: i64,
+    },
     SaveSubscriptionFeed {
         epoch: u64,
         profile_id: i64,
@@ -345,6 +353,15 @@ pub enum StorageEvent {
         sort: SubscriptionSort,
         subs: Vec<LocalSubscription>,
         feed: Vec<SubFeedItem>,
+    },
+    /// Reply to [`StorageCmd::ProbeGuestHome`]: `history_empty` /
+    /// `subscriptions_empty` are the live row-count answers for the guest
+    /// Home states. A failed probe sends no event (the caller keeps the
+    /// unknown state) so a storage failure is never mistaken for emptiness.
+    GuestHomeProbed {
+        epoch: u64,
+        history_empty: bool,
+        subscriptions_empty: bool,
     },
     SubscriptionsChanged(u64),
     CollectionItemsLoaded {
@@ -909,6 +926,21 @@ fn run_loop(
                     },
                     Err(e) => StorageEvent::Error(e),
                 });
+                wake();
+            }
+            StorageCmd::ProbeGuestHome { epoch, profile_id } => {
+                // Signed-out Home Feed Part A: live row-count answers for the
+                // guest Home states. A failed probe stays silent (no event) so
+                // an unavailable storage layer can never read as "empty".
+                if let Ok((history_count, subscription_count, _)) =
+                    repo_library::library_counts(lib, profile_id)
+                {
+                    let _ = tx.send(StorageEvent::GuestHomeProbed {
+                        epoch,
+                        history_empty: history_count == 0,
+                        subscriptions_empty: subscription_count == 0,
+                    });
+                }
                 wake();
             }
             StorageCmd::SaveSubscriptionFeed {

@@ -84,7 +84,9 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
         out
     }
 
-    // 1. Signed-out Home empty falls back to Music Discover with note.
+    // 1. Signed-out Home empty stays on Home (Signed-out Home Feed Part A:
+    //    the old Music Discover redirect is removed; the explicit empty guest
+    //    Home state is exposed for the future welcome screen).
     app.backend.send_test(BgMessage::Feed {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
@@ -96,8 +98,10 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
         ..Default::default()
     };
     let _ = run_app(&ctx, raw.clone(), &mut app);
-    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Music));
-    assert!(app.feed_note.is_some());
+    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+    assert!(app.feed_note.is_none());
+    assert!(app.feed_cards.is_empty());
+    assert!(app.discovery.loaded);
 
     // 2. Inject cards, open Watch, inject WatchLoad + SponsorBlock + Captions.
     let sample_card = VideoCard {
@@ -112,7 +116,7 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
     app.backend.send_test(BgMessage::Feed {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
-        tab: BrowseTab::Music,
+        tab: BrowseTab::Home,
         cards: Ok(crate::api::BrowsePage {
             videos: vec![sample_card.clone()],
             ..Default::default()
@@ -224,12 +228,14 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
     click_pos(&ctx, exit_pos, |ui| app.draw_app(ui, None));
     assert!(!app.fullscreen);
 
+    // The floating mini-player returns to the browsing page (Home — the old
+    // signed-out empty-Home redirect to Music is gone).
     app.go_back(&ctx);
     // The floating mini-player window's first frame is egui's invisible
     // sizing pass; run a warm-up frame before reading its controls.
     let _ = run_app(&ctx, raw.clone(), &mut app);
     let back_out = run_app(&ctx, raw.clone(), &mut app);
-    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Music));
+    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
     // FP4.5A: browsing with a loaded watch presents the floating mini-player's
     // live video unconditionally (the old `mini_video` opt-in is superseded).
     assert!(app.presentation_mode(false).shows_main_video());
@@ -250,7 +256,7 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
     assert_eq!(*app.current_route(), Route::Watch("5C_HPTJg5ek".into()));
     // Pressing I again restores the previous browsing page while playback continues.
     app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
-    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Music));
+    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
     // Expanding the floating mini-player restores Watch without a reload.
     let back_out = run_app(&ctx, raw.clone(), &mut app);
     let expand_pos = center_for_label(&back_out, "Expand").expect("mini-player expand missing");
@@ -9486,4 +9492,271 @@ mod fp45d11a1_mixed_feed_tests {
             app.discovery.scroll_y
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Signed-out Home Feed — Part A: guest Home foundation + content region
+// ---------------------------------------------------------------------------
+
+use super::guest_home::{GuestHomeState, GuestSignal};
+
+/// Seeds a fresh profile-1 library DB with `history_rows` watch-history rows
+/// and `subs` local subscriptions (all under profile 1, unless `profile_id`
+/// overrides), then boots a headless app with real storage on it.
+fn guest_app_with_seeds(tag: &str, history_rows: usize, subs: usize, profile_id: i64) -> YtApp {
+    use crate::storage::{StoragePaths, schema};
+
+    let dir = TestStorageDir::new(tag);
+    let paths = StoragePaths::for_root(&dir.0);
+    paths.ensure_dirs().unwrap();
+    let db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    {
+        let tx = db.unchecked_transaction().unwrap();
+        for i in 0..history_rows {
+            tx.execute(
+                "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    profile_id,
+                    format!("vidhist{i:06}"),
+                    format!("Video {i}"),
+                    i as i64
+                ],
+            )
+            .unwrap();
+        }
+        for i in 0..subs {
+            tx.execute(
+                "INSERT INTO subscriptions (profile_id, channel_id, channel_name, subscribed_at, last_checked_at)
+                 VALUES (?1, ?2, ?3, ?4, 0)",
+                rusqlite::params![profile_id, format!("UC{:022}", i), format!("Channel {i:02}"), i as i64],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    drop(db);
+
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+    // Fire the production probe path (open_discovery would on route activation)
+    // and pump the reply so the guest signals are known.
+    probe_guest_signals(&mut app);
+    app
+}
+
+/// Drives the production `probe_guest_home_signals` path and pumps the
+/// storage reply until the live answers arrive (bounded wait).
+fn probe_guest_signals(app: &mut YtApp) {
+    app.probe_guest_home_signals();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while (app.lib.guest_history_empty.is_none() || app.lib.guest_subs_empty.is_none())
+        && std::time::Instant::now() < deadline
+    {
+        app.drain_storage_for_test();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        app.lib.guest_history_empty.is_some() && app.lib.guest_subs_empty.is_some(),
+        "guest probe answers did not arrive (err={:?})",
+        app.error
+    );
+}
+
+#[test]
+fn guest_home_states_cover_all_four_local_signal_combinations() {
+    // No local history and no local subscriptions.
+    let app = guest_app_with_seeds("guest-none", 0, 0, 1);
+    assert_eq!(
+        app.guest_home_signals(),
+        super::guest_home::GuestHomeSignals {
+            history: GuestSignal::Empty,
+            subscriptions: GuestSignal::Empty,
+        }
+    );
+    assert_eq!(app.guest_home_state(), GuestHomeState::NoLocalSignals);
+
+    // Local history only.
+    let app = guest_app_with_seeds("guest-hist", 3, 0, 1);
+    assert_eq!(app.guest_home_state(), GuestHomeState::HistoryOnly);
+
+    // Local subscriptions only.
+    let app = guest_app_with_seeds("guest-subs", 0, 2, 1);
+    assert_eq!(app.guest_home_state(), GuestHomeState::SubscriptionsOnly);
+
+    // Both available.
+    let app = guest_app_with_seeds("guest-both", 3, 2, 1);
+    assert_eq!(
+        app.guest_home_state(),
+        GuestHomeState::HistoryAndSubscriptions
+    );
+}
+
+#[test]
+fn guest_home_signals_are_profile_scoped() {
+    // Another profile's history must never leak into the active profile's
+    // guest state: profile 2 is fully populated while active profile 1 stays
+    // genuinely empty.
+    let app = guest_app_with_seeds("guest-isolated", 0, 0, 2);
+    assert_eq!(app.guest_home_state(), GuestHomeState::NoLocalSignals);
+    assert_eq!(app.lib.active_profile_id, 1, "profile 1 stays active");
+}
+
+#[test]
+fn guest_home_signals_stay_unavailable_while_loading_or_without_storage_or_private() {
+    // No storage worker at all: never an empty signal.
+    let app = YtApp::new_headless();
+    assert_eq!(app.guest_home_state(), GuestHomeState::NeedsSignals);
+
+    // Storage attached but the snapshot has not been consumed yet: still
+    // NeedsSignals (loading is not emptiness).
+    let dir = TestStorageDir::new("guest-loading");
+    let app = YtApp::new_headless_with_storage(&dir.0);
+    assert_eq!(app.guest_home_state(), GuestHomeState::NeedsSignals);
+
+    // Private sessions never claim profile data as guest signals.
+    let mut app = guest_app_with_seeds("guest-private", 3, 2, 1);
+    assert_eq!(
+        app.guest_home_state(),
+        GuestHomeState::HistoryAndSubscriptions
+    );
+    app.lib.private_mode = true;
+    assert_eq!(app.guest_home_state(), GuestHomeState::NeedsSignals);
+    // A route opened while private behaves the same.
+    app.lib.private_mode = false;
+    app.lib.private_route = true;
+    assert_eq!(app.guest_home_state(), GuestHomeState::NeedsSignals);
+}
+
+#[test]
+fn guest_home_disabled_history_is_not_a_genuinely_empty_history() {
+    // Rows exist, but the user disabled history recording: the signal must be
+    // Unavailable, never Empty — and with subscriptions present the state
+    // degrades to NeedsSignals rather than SubscriptionsOnly.
+    let mut app = guest_app_with_seeds("guest-disabled-hist", 4, 2, 1);
+    app.lib.record_watch_history = false;
+    assert_eq!(app.guest_home_signals().history, GuestSignal::Unavailable);
+    assert_eq!(app.guest_home_state(), GuestHomeState::NeedsSignals);
+}
+
+#[test]
+fn guest_home_empty_requires_a_settled_empty_public_home_and_no_local_signals() {
+    let ctx = egui::Context::default();
+
+    // Brand-new profile: both local sources genuinely empty.
+    let mut app = guest_app_with_seeds("guest-welcome", 0, 0, 1);
+    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+    // Before the public response settles, the welcome state must not show.
+    assert!(!app.discovery.loaded);
+    assert!(!app.guest_home_empty());
+
+    // A failed public Home fetch is a network error, not an empty Home.
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Home,
+        cards: Err(AppError::Network("home unreachable".into())),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.error.is_some());
+    assert!(!app.guest_home_empty());
+
+    // A settled, successful, empty public response on a signal-less profile
+    // is the explicit empty Home state for the future welcome screen.
+    app.error = None;
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Home,
+        cards: Ok(crate::api::BrowsePage::default()),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+    assert!(app.discovery.loaded);
+    assert!(!app.loading_list);
+    assert!(app.guest_home_empty());
+
+    // While a reload is in flight the welcome state must not flash.
+    app.loading_list = true;
+    assert!(!app.guest_home_empty());
+    app.loading_list = false;
+
+    // A public response with cards is not the empty state.
+    let card = VideoCard {
+        id: "5C_HPTJg5ek".into(),
+        title: "Rust in 100 Seconds".into(),
+        ..Default::default()
+    };
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Home,
+        cards: Ok(crate::api::BrowsePage {
+            videos: vec![card],
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.feed_cards.len(), 1);
+    assert!(!app.guest_home_empty());
+
+    // Local signals present: keep showing the (valid or empty) public Home
+    // until Part B supplies personalized recommendations — never welcome.
+    let mut app = guest_app_with_seeds("guest-hist-welcome", 2, 0, 1);
+    assert_eq!(app.guest_home_state(), GuestHomeState::HistoryOnly);
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Home,
+        cards: Ok(crate::api::BrowsePage::default()),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+    assert!(app.feed_cards.is_empty());
+    assert!(!app.guest_home_empty());
+}
+
+#[test]
+fn signed_in_home_stays_on_home_without_the_guest_empty_state() {
+    let ctx = egui::Context::default();
+    // A signed-in session with an empty public Home response: signed-in Home
+    // behaviour is unchanged (stays on Home, no guest states apply).
+    let mut app = guest_app_with_seeds("signed-in-home", 0, 0, 1);
+    let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), Some("@alice".into()));
+    app.account_epoch = app.backend.api.set_account(Some(sess));
+    assert!(app.backend.api.account().is_some());
+
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Home,
+        cards: Ok(crate::api::BrowsePage::default()),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+    assert!(app.feed_cards.is_empty());
+    assert!(!app.guest_home_empty());
+}
+
+#[test]
+fn headless_backend_content_region_defaults_to_safe_fallback() {
+    // The headless constructors intentionally leave the InnerTube client on
+    // the safe US fallback so tests stay deterministic regardless of the
+    // sandbox locale; YtApp::new applies the resolved region at startup.
+    let app = YtApp::new_headless();
+    assert_eq!(app.backend.api.content_region(), "US");
+    assert_eq!(
+        crate::api::resolve_region(None, None),
+        crate::api::FALLBACK_REGION
+    );
+    assert_eq!(
+        crate::api::resolve_region(Some("IN"), Some("DE")),
+        "IN",
+        "validated manual override wins over the detected system country"
+    );
+    assert_eq!(
+        crate::api::resolve_region(Some("XX"), Some("DE")),
+        "DE",
+        "an invalid override falls back to the detected region"
+    );
 }

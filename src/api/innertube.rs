@@ -48,6 +48,11 @@ pub struct InnerTubeSession {
     base_url: String,
     epoch: AtomicU64,
     state: Mutex<AccountState>,
+    /// Signed-out Home Feed Part A: the content region (`gl`) used by signed-out
+    /// discovery requests. Signed-in requests keep the previous fixed `"US"`
+    /// geolocation (see [`InnerTubeSession::post_web`]); the playback resolver
+    /// has its own independent client context and is untouched.
+    content_region: Mutex<String>,
     /// FP4.6B: cached player `signatureTimestamp` for signed-in WEB player calls
     /// (watch-history stats URLs); see `api::watch_stats`.
     pub(crate) signature_timestamp: tokio::sync::Mutex<super::watch_stats::SignatureTimestampCache>,
@@ -176,12 +181,34 @@ impl InnerTubeSession {
                 visitor_data: None,
                 enrich: EnrichCache::default(),
             }),
+            content_region: Mutex::new(super::region::FALLBACK_REGION.to_owned()),
             signature_timestamp: tokio::sync::Mutex::default(),
         }
     }
 
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
+    }
+
+    /// Sets the content region applied to signed-out InnerTube discovery
+    /// requests. Invalid values are rejected and keep the safe `US` fallback
+    /// (validation is [`crate::api::region::normalize_region`], so only
+    /// assigned ISO 3166-1 alpha-2 codes pass).
+    pub fn set_content_region(&self, region: &str) {
+        let normalized = super::region::normalize_region(region)
+            .unwrap_or_else(|| super::region::FALLBACK_REGION.to_owned());
+        *self
+            .content_region
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = normalized;
+    }
+
+    /// The content region currently applied to signed-out discovery requests.
+    pub fn content_region(&self) -> String {
+        self.content_region
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The API origin this session talks to (overridden by loopback mocks in tests).
@@ -369,11 +396,21 @@ impl InnerTubeSession {
 
     pub async fn post_web(&self, endpoint: &str, mut body: Value) -> Result<Value, AppError> {
         let (req_epoch, signed_in, cached_vis) = self.snapshot_request_auth();
+        // Signed-out Home Feed Part A: signed-out discovery requests carry the
+        // configured content region (auto-detected system country or validated
+        // manual override); signed-in requests keep the exact previous fixed
+        // `"US"` geolocation so authenticated recommendation behaviour is
+        // unchanged.
+        let gl = if signed_in.is_some() {
+            "US".to_owned()
+        } else {
+            self.content_region()
+        };
         let mut client_ctx = json!({
             "clientName": "WEB",
             "clientVersion": WEB_VERSION,
             "hl": "en",
-            "gl": "US",
+            "gl": gl,
         });
         if let Some(vis) = cached_vis {
             client_ctx["visitorData"] = Value::String(vis);
@@ -875,5 +912,104 @@ mod tests {
             Ok(None),
             "a signed-out answer must map to Unknown, not a fabricated state"
         );
+    }
+
+    /// Signed-out Home Feed Part A: loopback server that captures the full raw
+    /// InnerTube request (headers + JSON body) and answers `{}`.
+    async fn serve_capture(captured: Arc<std::sync::Mutex<Vec<u8>>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // Read until the headers and the Content-Length body are present.
+                loop {
+                    let header_end = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+                    let complete = header_end.and_then(|h| {
+                        let headers = String::from_utf8_lossy(&buf[..h]).to_ascii_uppercase();
+                        headers
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(": ")?;
+                                (k == "CONTENT-LENGTH").then(|| v.trim().parse::<usize>().ok())
+                            })
+                            .flatten()
+                            .map(|cl| buf.len() >= h + cl)
+                    });
+                    if complete == Some(true) {
+                        break;
+                    }
+                    let n = match sock.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                *captured.lock().unwrap() = buf.clone();
+                let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn captured_gl(raw: &[u8]) -> String {
+        let body = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|p| &raw[p + 4..])
+            .expect("captured request has a body");
+        serde_json::from_slice::<Value>(body)
+            .expect("captured request body is JSON")
+            .pointer("/context/client/gl")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    #[test]
+    fn signed_out_post_web_carries_configured_content_region() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let captured: Arc<std::sync::Mutex<Vec<u8>>> = Arc::default();
+        let base = rt.block_on(serve_capture(Arc::clone(&captured)));
+        let api = InnerTubeSession::with_base_url(base, None);
+        assert_eq!(api.content_region(), "US");
+        api.set_content_region("in"); // validated + case-normalized
+        assert_eq!(api.content_region(), "IN");
+        rt.block_on(api.post_web("browse", json!({"browseId": "FEwhat_to_watch"})))
+            .unwrap();
+        assert_eq!(
+            captured_gl(&captured.lock().unwrap()),
+            "IN",
+            "signed-out discovery requests must use the configured region"
+        );
+    }
+
+    #[test]
+    fn signed_in_post_web_keeps_fixed_us_region_and_invalid_region_falls_back() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let captured: Arc<std::sync::Mutex<Vec<u8>>> = Arc::default();
+        let base = rt.block_on(serve_capture(Arc::clone(&captured)));
+        let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), None);
+        let api = InnerTubeSession::with_base_url(base, Some(sess));
+        let _ = api.set_account_with_vault_epoch(api.account(), 0);
+        api.set_content_region("IN");
+        rt.block_on(api.post_web("browse", json!({}))).unwrap();
+        assert_eq!(
+            captured_gl(&captured.lock().unwrap()),
+            "US",
+            "signed-in requests keep the previous fixed gl=US behaviour"
+        );
+
+        // An invalid stored region never reaches the wire; it falls back to US.
+        let captured2: Arc<std::sync::Mutex<Vec<u8>>> = Arc::default();
+        let base2 = rt.block_on(serve_capture(Arc::clone(&captured2)));
+        let api2 = InnerTubeSession::with_base_url(base2, None);
+        api2.set_content_region("XX"); // unassigned -> safe fallback
+        assert_eq!(api2.content_region(), "US");
+        rt.block_on(api2.post_web("search", json!({"query": "rust"})))
+            .unwrap();
+        assert_eq!(captured_gl(&captured2.lock().unwrap()), "US");
     }
 }

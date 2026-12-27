@@ -559,6 +559,16 @@ impl YtApp {
         if app.backend.api.account().is_some() && app.account_name.is_none() {
             app.backend.refresh_account_name(&cc.egui_ctx);
         }
+        // Signed-out Home Feed Part A: resolve the content region once at
+        // startup (validated manual override > detected system country > safe
+        // `US` fallback) and apply it to the InnerTube client. Only signed-out
+        // discovery requests consume it; signed-in requests, authentication and
+        // the playback resolver keep their exact previous geolocation behaviour.
+        let region = crate::api::resolve_region(
+            app.global_cfg.content_region.as_deref(),
+            crate::api::detect_system_region().as_deref(),
+        );
+        app.backend.api.set_content_region(&region);
         app.attach_storage(paths, Some(cc.egui_ctx.clone()));
         if let crate::platform::PortableStatus::ReadOnlyFallback { attempted } =
             &app.portable_status
@@ -2225,21 +2235,11 @@ impl YtApp {
                     {
                         self.loading_list = false;
                         match cards {
-                            Ok(page)
-                                if page.videos.is_empty()
-                                    && page.links.is_empty()
-                                    && self.feed_cards.is_empty()
-                                    && tab == BrowseTab::Home
-                                    && self.backend.api.account().is_none() =>
-                            {
-                                // Signed-out Home returns a watch-history-off nudge; load Music Discover instead.
-                                self.history[self.hist_idx] = Route::Feed(BrowseTab::Music);
-                                self.activate_route(Route::Feed(BrowseTab::Music), ctx);
-                                self.feed_note = Some(
-                                    "Signed-out Home feed is empty on YouTube — showing Music Discover."
-                                        .to_owned(),
-                                );
-                            }
+                            // Signed-out Home Feed Part A: an empty signed-out Home
+                            // response stays on Home — the explicit empty state for
+                            // the future welcome screen is exposed by
+                            // `YtApp::guest_home_empty` (see `app::guest_home`).
+                            // The old automatic redirect to Music Discover is gone.
                             Ok(page) => {
                                 self.apply_discovery_page(
                                     page,

@@ -5,6 +5,7 @@ mod enrich;
 mod innertube;
 mod links;
 mod media_parse;
+mod region;
 
 #[cfg(test)]
 pub(crate) use media_parse::advertised_quality_tier;
@@ -37,4 +38,9 @@ pub use links::{
 pub(crate) use media_parse::normalize_fps;
 pub use media_parse::{VISIONOS_UA, active_caption, parse_player, parse_yt_dlp_json};
 pub use models::*;
+pub use region::{detect_system_region, normalize_region, resolve_region};
+// The fallback constant is part of the Part B contract but is only referenced
+// by tests and `region.rs` itself in this crate.
+#[cfg(test)]
+pub use region::FALLBACK_REGION;
 pub(crate) use watch_stats::playback_nonce;
