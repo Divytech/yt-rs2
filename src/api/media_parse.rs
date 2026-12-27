@@ -49,6 +49,78 @@ fn parse_fps(val: &Value) -> u64 {
     normalize_fps(raw.round() as u64)
 }
 
+/// FP4.7: minimum/maximum plausible advertised tiers (YouTube's ladder runs
+/// 144p..4320p). Labels outside this range are treated as malformed.
+pub(crate) const MIN_QUALITY_TIER: u64 = 144;
+pub(crate) const MAX_QUALITY_TIER: u64 = 4320;
+
+/// FP4.7: parses the advertised tier out of an upstream quality label such as
+/// `"2160p"`, `"1080p60"` or `"720p60 HDR"` (InnerTube `qualityLabel`, yt-dlp
+/// `format_note`). Malformed labels (`"tiny"`, `"hd1080"`, `"Best"`, …) return
+/// `None` so the conservative dimension fallback classifies instead.
+fn parse_quality_label_tier(label: &str) -> Option<u64> {
+    let label = label.trim();
+    let digits_start = label.find(|c: char| c.is_ascii_digit())?;
+    let rest = &label[digits_start..];
+    let digits_end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let (digits, tail) = rest.split_at(digits_end);
+    let tier = digits.parse::<u64>().ok()?;
+    // The digit run must be the tier: either the whole remaining label
+    // (`"2160p"` stripped to `2160`) or immediately followed by the `p`
+    // marker, after which fps/HDR suffixes are free-form (`"1080p60 HDR"`).
+    // This rejects dimension-looking labels (`"1920x1080"`, `"h264 1080p"`)
+    // and fps-only notes (`"30fps"`).
+    let marker_ok = tail.is_empty() || tail.starts_with(['p', 'P']);
+    if !marker_ok {
+        return None;
+    }
+    (MIN_QUALITY_TIER..=MAX_QUALITY_TIER)
+        .contains(&tier)
+        .then_some(tier)
+}
+
+/// FP4.7: conservative aspect-aware classification from physical dimensions when
+/// no reliable upstream label exists. YouTube advertises the tier as the 16:9
+/// equivalent height: for wider-than-16:9 frames the tier follows the width
+/// (user-verified: 2:1 1080p = 1920x960, 2:1 2160p = 3840x1920, ultrawide 2160p
+/// = 3840x1608); for 16:9, 4:3, square and portrait frames the tier is the
+/// smaller dimension (4:3 2160p = 2880x2160, square/portrait 1080p =
+/// 1080x1080/1080x1920). Returns `0` when dimensions are unknown.
+pub(crate) fn dimension_fallback_tier(width: u64, height: u64) -> u64 {
+    if width == 0 || height == 0 {
+        return 0;
+    }
+    if width * 9 > height * 16 {
+        // Wider than 16:9: the advertised tier is this width's 16:9-equivalent
+        // height (1920 -> 1080, 3840 -> 2160).
+        (width * 9 + 8) / 16
+    } else {
+        width.min(height)
+    }
+}
+
+/// FP4.7: the advertised quality tier for one stream. Prefers a well-formed
+/// upstream label (`qualityLabel` / `format_note`) when it is consistent with
+/// the physical dimensions (sanity band: the tier cannot be far below the
+/// smaller dimension nor far above the larger one, e.g. a `4320p` label on a
+/// 640x360 stream is corrupt); otherwise falls back to the conservative
+/// dimension classification. Never invents a tier: unknown stays `0`.
+pub(crate) fn advertised_quality_tier(label: Option<&str>, width: u64, height: u64) -> u64 {
+    if let Some(tier) = label.and_then(parse_quality_label_tier) {
+        if width == 0 || height == 0 {
+            return tier;
+        }
+        let band_lo = width.min(height).saturating_sub(16);
+        let band_hi = width.max(height).saturating_add(16);
+        if (band_lo..=band_hi).contains(&tier) {
+            return tier;
+        }
+    }
+    dimension_fallback_tier(width, height)
+}
+
 fn short_codec(mime: &str) -> String {
     let codecs = mime
         .split("codecs=\"")
@@ -279,12 +351,17 @@ pub fn parse_player(video_id: &str, resp: &Value) -> Result<PlayerStreams, Strin
         } else {
             None
         };
+        let width = f["width"].as_u64().unwrap_or(0);
+        let height = f["height"].as_u64().unwrap_or(0);
         let item = MediaFormat {
             itag,
             is_video,
             codec: short_codec(mime),
-            width: f["width"].as_u64().unwrap_or(0),
-            height: f["height"].as_u64().unwrap_or(0),
+            width,
+            height,
+            // FP4.7: prefer the upstream `qualityLabel` (`"1080p60"`, `"2160p"`);
+            // conservative aspect-aware classification when absent/malformed.
+            quality_tier: advertised_quality_tier(f["qualityLabel"].as_str(), width, height),
             fps: parse_fps(&f["fps"]),
             bitrate: f["bitrate"]
                 .as_u64()
@@ -315,7 +392,11 @@ pub fn parse_player(video_id: &str, resp: &Value) -> Result<PlayerStreams, Strin
         }
     }
 
-    videos.sort_by_key(|a| std::cmp::Reverse((a.height, a.fps, codec_rank(&a.codec), a.bitrate)));
+    // FP4.7: order by advertised quality tier (physical height misclassifies
+    // non-16:9 frames) — tier 0 (unknown) sorts last.
+    videos.sort_by_key(|a| {
+        std::cmp::Reverse((a.quality_tier, a.fps, codec_rank(&a.codec), a.bitrate))
+    });
     audios.sort_by_key(|(pref, a)| {
         std::cmp::Reverse((*pref, u8::from(a.codec == "opus"), a.bitrate))
     });
@@ -395,12 +476,18 @@ pub fn parse_yt_dlp_json(
             let short = vcodec.split('.').next().unwrap_or(vcodec).to_owned();
             let dr = parse_dynamic_range(f);
             let bit_depth = infer_bit_depth(vcodec, dr);
+            let width = f["width"].as_u64().unwrap_or(0);
+            let height = f["height"].as_u64().unwrap_or(0);
             videos.push(MediaFormat {
                 itag,
                 is_video: true,
                 codec: short,
-                width: f["width"].as_u64().unwrap_or(0),
-                height: f["height"].as_u64().unwrap_or(0),
+                width,
+                height,
+                // FP4.7: yt-dlp's `format_note` carries the advertised tier
+                // (`"2160p"`, `"1080p60 HDR"`); fall back to the conservative
+                // aspect-aware classification when absent/malformed.
+                quality_tier: advertised_quality_tier(f["format_note"].as_str(), width, height),
                 fps: parse_fps(&f["fps"]),
                 bitrate,
                 content_length: size,
@@ -424,6 +511,7 @@ pub fn parse_yt_dlp_json(
                 codec: short,
                 width: 0,
                 height: 0,
+                quality_tier: 0,
                 fps: 0,
                 bitrate,
                 content_length: size,
@@ -436,7 +524,11 @@ pub fn parse_yt_dlp_json(
             });
         }
     }
-    videos.sort_by_key(|a| std::cmp::Reverse((a.height, a.fps, codec_rank(&a.codec), a.bitrate)));
+    // FP4.7: order by advertised quality tier (physical height misclassifies
+    // non-16:9 frames) — tier 0 (unknown) sorts last.
+    videos.sort_by_key(|a| {
+        std::cmp::Reverse((a.quality_tier, a.fps, codec_rank(&a.codec), a.bitrate))
+    });
     audios.sort_by_key(|a| std::cmp::Reverse((u8::from(a.codec == "opus"), a.bitrate)));
     if videos.is_empty() && audios.is_empty() && hls_manifest_url.is_none() {
         return Err("yt-dlp returned no playable streams".to_owned());
@@ -462,7 +554,7 @@ mod tests {
 
     use super::*;
     use crate::api::browse_parse::parse_cards;
-    use crate::streams::resolver::{available_heights, pick_audio, pick_video};
+    use crate::streams::resolver::{available_tiers, pick_audio, pick_video};
 
     #[test]
     fn parses_and_picks_player_video_audio_and_hls() {
@@ -481,7 +573,7 @@ mod tests {
             }
         });
         let parsed = parse_player("vid12345678", &fixture).unwrap();
-        assert_eq!(available_heights(&parsed), vec![2160, 1080]);
+        assert_eq!(available_tiers(&parsed), vec![2160, 1080]);
         assert_eq!(pick_video(&parsed, 2160).unwrap().itag, 401);
         assert_eq!(
             pick_video(&parsed, 2160).unwrap().content_length,

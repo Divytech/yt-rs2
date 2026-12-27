@@ -603,6 +603,7 @@ impl YtApp {
             buffer_profile: self.buffer_profile,
             power_mode: self.power_mode,
             video_variants: &self.cached_variants,
+            playing_tier: self.current_quality_tier,
             audio_tracks: &self.cached_audio_tracks,
             net: &self.net_telemetry,
             abr_note: self.abr_note.as_deref(),

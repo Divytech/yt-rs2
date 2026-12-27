@@ -57,12 +57,12 @@ pub struct AudioTrackChoice {
 }
 
 #[cfg(test)]
-pub fn available_heights(streams: &PlayerStreams) -> Vec<u64> {
+pub fn available_tiers(streams: &PlayerStreams) -> Vec<u64> {
     let set: BTreeSet<u64> = streams
         .videos
         .iter()
-        .map(|v| v.height)
-        .filter(|&h| h >= 144)
+        .map(|v| v.quality_tier)
+        .filter(|&t| t >= 144)
         .collect();
     set.into_iter().rev().collect()
 }
@@ -108,8 +108,10 @@ pub fn manual_fallback_mode(streams: &PlayerStreams, mode: QualityMode) -> Optio
 pub fn available_quality_variants(streams: &PlayerStreams) -> Vec<(u64, Vec<u64>)> {
     let mut map = std::collections::BTreeMap::<u64, BTreeSet<u64>>::new();
     for v in &streams.videos {
-        if v.height >= 144 {
-            map.entry(v.height)
+        // FP4.7: variants are advertised quality tiers (aspect-ratio independent);
+        // tier 0 = unknown, never advertised in the menu.
+        if v.quality_tier >= 144 {
+            map.entry(v.quality_tier)
                 .or_default()
                 .insert(normalize_fps(v.fps));
         }
@@ -165,12 +167,14 @@ pub fn pick_video_for_mode(
 
     match mode {
         QualityMode::Manual { height, fps } => {
+            // FP4.7: `height` is an advertised quality tier; a 2:1 1080p stream
+            // (1920x960) matches the 1080 tier exactly.
             let norm_target = fps.map(normalize_fps);
             let matching: Vec<&MediaFormat> = streams
                 .videos
                 .iter()
                 .filter(|v| {
-                    v.height == height
+                    v.quality_tier == height
                         && norm_target.is_none_or(|target| normalize_fps(v.fps) == target)
                 })
                 .collect();
@@ -190,7 +194,7 @@ pub fn pick_video_for_mode(
         }
         QualityMode::BestAvailable => Ok(streams.videos.iter().max_by_key(|v| {
             (
-                v.height,
+                v.quality_tier,
                 v.fps,
                 u8::from(v.dynamic_range.is_hdr()),
                 v.bit_depth,
@@ -202,16 +206,16 @@ pub fn pick_video_for_mode(
             let pool: Vec<&MediaFormat> = streams
                 .videos
                 .iter()
-                .filter(|v| v.height <= 480 && v.fps <= 30)
+                .filter(|v| v.quality_tier <= 480 && v.fps <= 30)
                 .collect();
             let chosen = if !pool.is_empty() {
                 pool.into_iter()
-                    .min_by_key(|v| (v.bitrate, v.height, v.fps))
+                    .min_by_key(|v| (v.bitrate, v.quality_tier, v.fps))
             } else {
                 streams
                     .videos
                     .iter()
-                    .min_by_key(|v| (v.height, v.bitrate, v.fps))
+                    .min_by_key(|v| (v.quality_tier, v.bitrate, v.fps))
             };
             Ok(chosen)
         }
@@ -219,7 +223,7 @@ pub fn pick_video_for_mode(
             let pool: Vec<&MediaFormat> = streams
                 .videos
                 .iter()
-                .filter(|v| v.height <= 1080 && v.fps <= 30)
+                .filter(|v| v.quality_tier <= 1080 && v.fps <= 30)
                 .collect();
             let slice: Vec<&MediaFormat> = if !pool.is_empty() {
                 pool
@@ -230,7 +234,7 @@ pub fn pick_video_for_mode(
                 (
                     u8::from(!v.dynamic_range.is_hdr()),
                     u8::from(v.bit_depth <= 8),
-                    v.height.min(1080),
+                    v.quality_tier.min(1080),
                     hw_codec_rank(&v.codec, hw, true),
                     std::cmp::Reverse(v.fps),
                 )
@@ -244,7 +248,7 @@ pub fn pick_video_for_mode(
             let pool: Vec<&MediaFormat> = streams
                 .videos
                 .iter()
-                .filter(|v| v.height <= max_h && v.fps <= max_fps)
+                .filter(|v| v.quality_tier <= max_h && v.fps <= max_fps)
                 .collect();
             let slice: Vec<&MediaFormat> = if !pool.is_empty() {
                 pool
@@ -254,7 +258,7 @@ pub fn pick_video_for_mode(
             let sw_mode = hw == HwProfile::SoftwareOnly;
             Ok(slice.into_iter().max_by_key(|v| {
                 (
-                    v.height,
+                    v.quality_tier,
                     v.fps,
                     if sw_mode {
                         u8::from(v.bit_depth <= 8)
@@ -270,11 +274,13 @@ pub fn pick_video_for_mode(
     }
 }
 
+/// FP4.7: `max_height` is an advertised quality tier (aspect-ratio
+/// independent). Used by the recovery reachability probe and CLI diagnostics.
 pub fn pick_video(streams: &PlayerStreams, max_height: u64) -> Option<&MediaFormat> {
     streams
         .videos
         .iter()
-        .find(|v| v.height <= max_height)
+        .find(|v| v.quality_tier <= max_height)
         .or_else(|| streams.videos.last())
 }
 
@@ -327,6 +333,40 @@ mod tests {
             codec: codec.into(),
             width: h * 16 / 9,
             height: h,
+            quality_tier: h,
+            fps,
+            bitrate: br,
+            content_length: Some(1_000_000),
+            dynamic_range: dr,
+            bit_depth: if dr.is_hdr() { 10 } else { 8 },
+            audio_lang: None,
+            audio_label: None,
+            is_default_audio: false,
+            url: format!("https://example.invalid/{itag}"),
+        }
+    }
+
+    /// FP4.7: a format with arbitrary physical dimensions and an advertised tier
+    /// (exactly what the parsers produce for non-16:9 uploads: the tier comes from
+    /// `qualityLabel`/`format_note`, the dimensions stay physical).
+    #[allow(clippy::too_many_arguments)]
+    fn vfmt_as(
+        itag: u64,
+        codec: &str,
+        w: u64,
+        h: u64,
+        tier: u64,
+        fps: u64,
+        br: u64,
+        dr: DynamicRange,
+    ) -> MediaFormat {
+        MediaFormat {
+            itag,
+            is_video: true,
+            codec: codec.into(),
+            width: w,
+            height: h,
+            quality_tier: tier,
             fps,
             bitrate: br,
             content_length: Some(1_000_000),
@@ -346,6 +386,7 @@ mod tests {
             codec: codec.into(),
             width: 0,
             height: 0,
+            quality_tier: 0,
             fps: 0,
             bitrate: br,
             content_length: Some(200_000),
@@ -662,6 +703,463 @@ mod tests {
                 }
             ),
             None
+        );
+    }
+
+    // ---- FP4.7: aspect-ratio-independent quality classification ----------------
+    //
+    // User-verified reference ladder:
+    //   2:1      1080p = 1920x960   2160p = 3840x1920
+    //   4:3      2160p = 2880x2160
+    //   ultrawide 2160p = 3840x1608
+    //   16:9 must not regress.
+
+    /// GjrDpMnb-x4 (2:1): 1080p = 1920x960, 2160p = 3840x1920. Raw-height
+    /// classification showed "960p"/"1920p", reported 1080p unavailable and
+    /// fell back to 960p; tiers must restore 1080p/2160p.
+    #[test]
+    fn fp47_two_to_one_video_advertises_tier_ladder() {
+        let s = PlayerStreams {
+            videos: vec![
+                vfmt_as(
+                    701,
+                    "av01",
+                    3840,
+                    1920,
+                    2160,
+                    60,
+                    22_000_000,
+                    DynamicRange::Hdr10,
+                ),
+                vfmt_as(
+                    313,
+                    "vp9",
+                    3840,
+                    1920,
+                    2160,
+                    30,
+                    15_000_000,
+                    DynamicRange::Sdr,
+                ),
+                vfmt_as(
+                    299,
+                    "avc1",
+                    1920,
+                    960,
+                    1080,
+                    60,
+                    4_500_000,
+                    DynamicRange::Sdr,
+                ),
+                vfmt_as(
+                    137,
+                    "avc1",
+                    1920,
+                    960,
+                    1080,
+                    30,
+                    2_800_000,
+                    DynamicRange::Sdr,
+                ),
+                vfmt_as(135, "avc1", 854, 480, 480, 30, 900_000, DynamicRange::Sdr),
+                vfmt_as(397, "av01", 854, 480, 480, 30, 500_000, DynamicRange::Sdr),
+            ],
+            ..sample_streams()
+        };
+
+        // The quality menu advertises the tier ladder, never 1920p/960p.
+        let variants = available_quality_variants(&s);
+        assert_eq!(
+            variants,
+            vec![(2160, vec![60, 30]), (1080, vec![60, 30]), (480, vec![30])]
+        );
+
+        // Manual 1080p resolves exactly (no more "1080p unavailable" fallback).
+        assert_eq!(
+            pick_video_for_mode(
+                &s,
+                QualityMode::Manual {
+                    height: 1080,
+                    fps: None
+                },
+                HwProfile::HwSupported
+            )
+            .unwrap()
+            .unwrap()
+            .itag,
+            299
+        );
+        assert_eq!(
+            manual_fallback_mode(
+                &s,
+                QualityMode::Manual {
+                    height: 1080,
+                    fps: None
+                }
+            ),
+            None
+        );
+        // Manual 2160p60 on the 2:1 video selects the real 3840x1920 stream.
+        assert_eq!(
+            pick_video_for_mode(
+                &s,
+                QualityMode::Manual {
+                    height: 2160,
+                    fps: Some(60)
+                },
+                HwProfile::HwSupported
+            )
+            .unwrap()
+            .unwrap()
+            .width,
+            3840
+        );
+        // Unavailable tier still falls back conservatively (FP4.2 semantics on tiers).
+        assert_eq!(
+            manual_fallback_mode(
+                &s,
+                QualityMode::Manual {
+                    height: 1440,
+                    fps: None
+                }
+            ),
+            Some(QualityMode::Manual {
+                height: 1080,
+                fps: None
+            })
+        );
+        // Best/Auto pick the 2160 tier despite height 1920.
+        assert_eq!(
+            pick_video_for_mode(&s, QualityMode::BestAvailable, HwProfile::HwSupported)
+                .unwrap()
+                .unwrap()
+                .itag,
+            701
+        );
+        assert_eq!(
+            pick_video_for_mode(&s, QualityMode::Auto, HwProfile::SoftwareOnly)
+                .unwrap()
+                .unwrap()
+                .itag,
+            137
+        );
+    }
+
+    /// OhHtIhUIBFo (4:3): 2160p = 2880x2160 — physical height already equals the
+    /// tier; classification and 16:9-style selection must not regress.
+    #[test]
+    fn fp47_four_to_three_2160p_advertises_2160_tier() {
+        let s = PlayerStreams {
+            videos: vec![
+                vfmt_as(
+                    701,
+                    "av01",
+                    2880,
+                    2160,
+                    2160,
+                    60,
+                    22_000_000,
+                    DynamicRange::Sdr,
+                ),
+                vfmt_as(
+                    299,
+                    "avc1",
+                    1440,
+                    1080,
+                    1080,
+                    60,
+                    4_500_000,
+                    DynamicRange::Sdr,
+                ),
+                vfmt_as(135, "avc1", 640, 480, 480, 30, 900_000, DynamicRange::Sdr),
+            ],
+            ..sample_streams()
+        };
+        assert_eq!(available_tiers(&s), vec![2160, 1080, 480]);
+        assert_eq!(
+            pick_video_for_mode(
+                &s,
+                QualityMode::Manual {
+                    height: 2160,
+                    fps: None
+                },
+                HwProfile::HwSupported
+            )
+            .unwrap()
+            .unwrap()
+            .itag,
+            701
+        );
+    }
+
+    /// GKWTG1YhOiA (ultrawide): 2160p = 3840x1608 — height 1608 is NOT the tier.
+    #[test]
+    fn fp47_ultrawide_2160p_advertises_2160_tier() {
+        let s = PlayerStreams {
+            videos: vec![
+                vfmt_as(
+                    701,
+                    "av01",
+                    3840,
+                    1608,
+                    2160,
+                    60,
+                    22_000_000,
+                    DynamicRange::Sdr,
+                ),
+                vfmt_as(
+                    299,
+                    "avc1",
+                    2560,
+                    1072,
+                    1440,
+                    60,
+                    6_500_000,
+                    DynamicRange::Sdr,
+                ),
+                vfmt_as(
+                    137,
+                    "avc1",
+                    1712,
+                    720,
+                    960,
+                    30,
+                    3_000_000,
+                    DynamicRange::Sdr,
+                ),
+            ],
+            ..sample_streams()
+        };
+        assert_eq!(available_tiers(&s), vec![2160, 1440, 960]);
+        // Manual 2160p resolves to the physical 3840x1608 stream.
+        let picked = pick_video_for_mode(
+            &s,
+            QualityMode::Manual {
+                height: 2160,
+                fps: Some(60),
+            },
+            HwProfile::HwSupported,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!((picked.width, picked.height), (3840, 1608));
+        // BatterySaver's <=1080 tier cap keeps the 960-tier stream, not 1080.
+        assert_eq!(
+            pick_video_for_mode(&s, QualityMode::BatterySaver, HwProfile::HwSupported)
+                .unwrap()
+                .unwrap()
+                .itag,
+            137
+        );
+    }
+
+    /// Standard 16:9, square and portrait ladders: tier equals the smaller
+    /// dimension; portrait 1080p is 1080x1920 (YouTube labels vertical by width).
+    #[test]
+    fn fp47_square_portrait_and_16x9_ladders_classify_by_tier() {
+        let square = PlayerStreams {
+            videos: vec![
+                vfmt_as(
+                    299,
+                    "avc1",
+                    1080,
+                    1080,
+                    1080,
+                    60,
+                    4_000_000,
+                    DynamicRange::Sdr,
+                ),
+                vfmt_as(135, "avc1", 480, 480, 480, 30, 800_000, DynamicRange::Sdr),
+            ],
+            ..sample_streams()
+        };
+        assert_eq!(available_tiers(&square), vec![1080, 480]);
+        assert_eq!(
+            pick_video_for_mode(
+                &square,
+                QualityMode::Manual {
+                    height: 1080,
+                    fps: None
+                },
+                HwProfile::HwSupported
+            )
+            .unwrap()
+            .unwrap()
+            .itag,
+            299
+        );
+
+        let portrait = PlayerStreams {
+            videos: vec![
+                vfmt_as(
+                    299,
+                    "avc1",
+                    1080,
+                    1920,
+                    1080,
+                    60,
+                    4_500_000,
+                    DynamicRange::Sdr,
+                ),
+                vfmt_as(135, "avc1", 480, 854, 480, 30, 900_000, DynamicRange::Sdr),
+            ],
+            ..sample_streams()
+        };
+        assert_eq!(available_tiers(&portrait), vec![1080, 480]);
+        assert_eq!(
+            pick_video_for_mode(
+                &portrait,
+                QualityMode::Manual {
+                    height: 1080,
+                    fps: Some(60)
+                },
+                HwProfile::HwSupported
+            )
+            .unwrap()
+            .unwrap()
+            .itag,
+            299
+        );
+
+        // 16:9 regression guard: unchanged classification.
+        assert_eq!(
+            available_quality_variants(&sample_streams())[0],
+            (2160, vec![60, 30])
+        );
+    }
+
+    /// 30/60 fps at the same tier stay distinct variants; HDR ranking keys off
+    /// dynamic range and bit depth exactly as before, on tiers.
+    #[test]
+    fn fp47_fps_and_hdr_variants_key_on_tier() {
+        let mut s = sample_streams();
+        s.videos
+            .retain(|v| v.quality_tier == 2160 || v.quality_tier == 480);
+        let variants = available_quality_variants(&s);
+        assert_eq!(variants[0], (2160, vec![60, 30]));
+        assert_eq!(variants.last(), Some(&(480, vec![30])));
+        // Manual 2160p30 on a ladder that also has 2160p60 HDR picks the 30fps one.
+        assert_eq!(
+            pick_video_for_mode(
+                &s,
+                QualityMode::Manual {
+                    height: 2160,
+                    fps: Some(30)
+                },
+                HwProfile::HwSupported
+            )
+            .unwrap()
+            .unwrap()
+            .itag,
+            313
+        );
+    }
+
+    /// Malformed, missing and dimension-inconsistent labels must never fabricate
+    /// a tier: the conservative dimension classification answers instead.
+    #[test]
+    fn fp47_missing_and_malformed_labels_fall_back_conservatively() {
+        use crate::api::advertised_quality_tier;
+
+        // Well-formed labels win (all user-verified reference shapes).
+        assert_eq!(advertised_quality_tier(Some("2160p"), 3840, 1920), 2160);
+        assert_eq!(advertised_quality_tier(Some("1080p"), 1920, 960), 1080);
+        assert_eq!(advertised_quality_tier(Some("2160p"), 2880, 2160), 2160);
+        assert_eq!(advertised_quality_tier(Some("2160p"), 3840, 1608), 2160);
+        assert_eq!(
+            advertised_quality_tier(Some("1080p60 HDR"), 1920, 1080),
+            1080
+        );
+        assert_eq!(advertised_quality_tier(Some("2160"), 3840, 2160), 2160);
+
+        // Malformed labels -> dimension fallback.
+        assert_eq!(advertised_quality_tier(Some("tiny"), 1920, 1080), 1080);
+        assert_eq!(advertised_quality_tier(Some("hd1080"), 1920, 1080), 1080);
+        assert_eq!(advertised_quality_tier(Some("1920x1080"), 1920, 1080), 1080);
+        assert_eq!(advertised_quality_tier(Some("30fps"), 1920, 1080), 1080);
+        assert_eq!(advertised_quality_tier(Some(""), 1920, 1080), 1080);
+        assert_eq!(advertised_quality_tier(None, 1920, 1080), 1080);
+
+        // Dimension fallback: user-verified ladder.
+        assert_eq!(advertised_quality_tier(None, 1920, 960), 1080);
+        assert_eq!(advertised_quality_tier(None, 3840, 1920), 2160);
+        assert_eq!(advertised_quality_tier(None, 2880, 2160), 2160);
+        assert_eq!(advertised_quality_tier(None, 3840, 1608), 2160);
+        assert_eq!(advertised_quality_tier(None, 1080, 1080), 1080);
+        assert_eq!(advertised_quality_tier(None, 1080, 1920), 1080);
+        assert_eq!(advertised_quality_tier(None, 640, 360), 360);
+        assert_eq!(advertised_quality_tier(None, 256, 144), 144);
+
+        // A corrupt label far outside the physical dimensions is rejected
+        // (4320p on a 640x360 stream); unknown stays 0, never invented.
+        assert_eq!(advertised_quality_tier(Some("4320p"), 640, 360), 360);
+        assert_eq!(advertised_quality_tier(Some("144p"), 640, 360), 360);
+        assert_eq!(advertised_quality_tier(None, 0, 0), 0);
+        assert_eq!(advertised_quality_tier(Some("2160p"), 0, 0), 2160);
+    }
+
+    /// Adaptive (ABR) decisions must compare tiers so the 2:1 ladder switches
+    /// between advertised 2160p/1080p, not physical 1920/960.
+    #[test]
+    fn fp47_adaptive_selection_compares_tiers() {
+        use crate::streams::abr::{AbrController, AbrInputs};
+
+        let s = PlayerStreams {
+            videos: vec![
+                vfmt_as(
+                    701,
+                    "av01",
+                    3840,
+                    1920,
+                    2160,
+                    60,
+                    18_000_000,
+                    DynamicRange::Sdr,
+                ),
+                vfmt_as(
+                    299,
+                    "avc1",
+                    1920,
+                    960,
+                    1080,
+                    60,
+                    4_500_000,
+                    DynamicRange::Sdr,
+                ),
+                vfmt_as(135, "avc1", 854, 480, 480, 30, 900_000, DynamicRange::Sdr),
+            ],
+            ..sample_streams()
+        };
+        let t0 = std::time::Instant::now();
+        let mut abr = AbrController::new();
+        let low = AbrInputs {
+            mode: QualityMode::Auto,
+            is_live: false,
+            paused: false,
+            recovery_hold: false,
+            hw: HwProfile::HwSupported,
+            current_height: 2160,
+            current_media_bps: 18_128_000,
+            audio_bps: 128_000,
+            est_bps: 6_000_000.0,
+            speed: 1.0,
+            cache_secs: 2.5,
+            rebuffer_count: 0,
+            decoder_drops: 0,
+            drop_frames: 0,
+            hwdec_fallbacks: 0,
+            downloaded_bytes: 1_000_000,
+        };
+        assert_eq!(abr.evaluate(&s, &low, t0), None);
+        // Sustained low throughput downgrades the 2160 tier -> 1080 tier
+        // (0.78*6M = 4.68M; the 1080-tier stream at ~4.6M fits).
+        assert_eq!(
+            abr.evaluate(&s, &low, t0 + std::time::Duration::from_secs(3)),
+            Some(crate::streams::abr::AbrDecision::Switch {
+                target_height: 1080,
+                is_upgrade: false,
+                reason: "low network throughput",
+            })
         );
     }
 }

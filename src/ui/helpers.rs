@@ -482,6 +482,9 @@ pub struct WatchControls<'a> {
     pub is_live: bool,
     pub quality: QualityMode,
     pub variants: &'a [(u64, Vec<u64>)],
+    /// FP4.7: advertised quality tier of the currently playing stream
+    /// (`current_quality_tier`); `0` = unknown (live HLS / audio-only).
+    pub playing_tier: u64,
     pub has_hls: bool,
     pub audio_tracks: &'a [AudioTrackChoice],
     pub selected_audio_lang: Option<&'a str>,

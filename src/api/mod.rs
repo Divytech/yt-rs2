@@ -5,6 +5,9 @@ mod enrich;
 mod innertube;
 mod links;
 mod media_parse;
+
+#[cfg(test)]
+pub(crate) use media_parse::advertised_quality_tier;
 mod models;
 mod watch_stats;
 

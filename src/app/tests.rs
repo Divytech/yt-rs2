@@ -135,6 +135,7 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
                 codec: "av01".into(),
                 width: 3840,
                 height: 2160,
+                quality_tier: 2160,
                 fps: 30,
                 bitrate: 10_000_000,
                 content_length: Some(50_000_000),
@@ -151,6 +152,7 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
                 codec: "opus".into(),
                 width: 0,
                 height: 0,
+                quality_tier: 0,
                 fps: 0,
                 bitrate: 160_000,
                 content_length: Some(2_000_000),
@@ -814,6 +816,7 @@ fn buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly() {
             codec: "av01".into(),
             width: 3840,
             height: 2160,
+            quality_tier: 2160,
             fps: 60,
             bitrate: 18_000_000,
             content_length: Some(50_000_000),
@@ -830,6 +833,7 @@ fn buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly() {
             codec: "av01".into(),
             width: 1920,
             height: 1080,
+            quality_tier: 1080,
             fps: 60,
             bitrate: 4_500_000,
             content_length: Some(15_000_000),
@@ -894,7 +898,7 @@ fn buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly() {
     assert!(app.rebuffer_ms >= 5);
 
     // Sustained low throughput must NOT trigger ABR during Seeking phase, only during Playing.
-    app.current_video_height = 2160;
+    app.current_quality_tier = 2160;
     app.video_bitrate = 18_000_000;
     app.audio_bitrate = 128_000;
     app.status.cache_secs = 2.0;
@@ -932,7 +936,7 @@ fn buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly() {
     );
     assert_eq!(app.abr_max_height, None);
     assert_eq!(app.abr_note, None);
-    app.current_video_height = 2160;
+    app.current_quality_tier = 2160;
     app.last_abr_eval = t0;
     app.evaluate_abr(t0 + std::time::Duration::from_secs(30));
     assert_eq!(app.abr_max_height, None);
@@ -1065,6 +1069,7 @@ fn expiring_stream_url_triggers_immediate_recovery_instead_of_stale_load() {
         codec: "av01".into(),
         width: 1920,
         height: 1080,
+        quality_tier: 1080,
         fps: 60,
         bitrate: 2_000_000,
         content_length: Some(1_000_000),
@@ -3636,6 +3641,7 @@ fn quality_switch_failure_preserves_active_playback_and_previous_quality() {
         codec: "avc1".into(),
         width: 1920,
         height: 1080,
+        quality_tier: 1080,
         fps: 60,
         bitrate: 4_000_000,
         content_length: Some(20_000_000),
@@ -3652,6 +3658,7 @@ fn quality_switch_failure_preserves_active_playback_and_previous_quality() {
         codec: "opus".into(),
         width: 0,
         height: 0,
+        quality_tier: 0,
         fps: 0,
         bitrate: 160_000,
         content_length: Some(2_000_000),
@@ -3725,6 +3732,7 @@ fn stale_4k_preference_falls_back_on_lower_max_video_and_restores_on_4k_video() 
         codec: codec.into(),
         width: h * 16 / 9,
         height: h,
+        quality_tier: h,
         fps,
         bitrate: 4_000_000,
         content_length: Some(20_000_000),
@@ -3744,6 +3752,7 @@ fn stale_4k_preference_falls_back_on_lower_max_video_and_restores_on_4k_video() 
             codec: "opus".into(),
             width: 0,
             height: 0,
+            quality_tier: 0,
             fps: 0,
             bitrate: 160_000,
             content_length: Some(2_000_000),
@@ -3874,6 +3883,116 @@ fn stale_4k_preference_falls_back_on_lower_max_video_and_restores_on_4k_video() 
 }
 
 #[test]
+fn fp47_two_to_one_video_advertises_and_selects_tier_ladder_end_to_end() {
+    // FP4.7 regression (user-reported: GjrDpMnb-x4, 2:1). Physical heights
+    // 960/1920 must classify as the advertised 1080p/2160p tiers end to end:
+    // menu variants, manual selection, carried-over preference (no false
+    // "1080p unavailable" fallback), the recorded playing tier, and the
+    // stream summary label. Physical decode stays 1920x960 (Stats for Nerds
+    // keeps actual dimensions).
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+
+    // 2:1 ladder exactly as the InnerTube parser produces it (qualityLabel
+    // tiers; physical dimensions untouched): 2160p = 3840x1920,
+    // 1080p = 1920x960, 480p = 854x480.
+    let wide = |itag: u64, codec: &str, w: u64, h: u64, tier: u64, fps: u64, br: u64| MediaFormat {
+        itag,
+        is_video: true,
+        codec: codec.into(),
+        width: w,
+        height: h,
+        quality_tier: tier,
+        fps,
+        bitrate: br,
+        content_length: Some(20_000_000),
+        dynamic_range: DynamicRange::Sdr,
+        bit_depth: 8,
+        audio_lang: None,
+        audio_label: None,
+        is_default_audio: false,
+        url: format!("https://example.invalid/{itag}"),
+    };
+    let mut load = mock_watch("GjrDpMnb-x4", "2:1 Aspect Test");
+    load.streams.videos = vec![
+        wide(701, "av01", 3840, 1920, 2160, 60, 18_000_000),
+        wide(299, "avc1", 1920, 960, 1080, 60, 4_500_000),
+        wide(137, "avc1", 1920, 960, 1080, 30, 2_800_000),
+        wide(135, "avc1", 854, 480, 480, 30, 900_000),
+    ];
+    load.streams.audios.push(MediaFormat {
+        itag: 251,
+        is_video: false,
+        codec: "opus".into(),
+        width: 0,
+        height: 0,
+        quality_tier: 0,
+        fps: 0,
+        bitrate: 160_000,
+        content_length: Some(2_000_000),
+        dynamic_range: DynamicRange::Sdr,
+        bit_depth: 0,
+        audio_lang: Some("en".into()),
+        audio_label: Some("English".into()),
+        is_default_audio: true,
+        url: "https://example.invalid/audio".into(),
+    });
+
+    app.navigate(Route::Watch("GjrDpMnb-x4".into()), &ctx);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "GjrDpMnb-x4".into(),
+        sub_seq: 0,
+        res: Ok(Box::new(load)),
+    });
+    app.drain_messages(&ctx);
+
+    // The quality menu advertises tiers, never 1920p/960p.
+    assert_eq!(
+        app.cached_variants,
+        vec![(2160, vec![60]), (1080, vec![60, 30]), (480, vec![30])]
+    );
+
+    // A carried-over manual 1080p preference applies exactly on this 2:1
+    // video — no "1080p unavailable" fallback note, playing tier 1080.
+    app.quality = QualityMode::Manual {
+        height: 1080,
+        fps: None,
+    };
+    let loaded = app.load_stream_quality(app.quality, None, false, false);
+    assert!(loaded);
+    assert!(app.error.is_none());
+    assert!(
+        app.status_note.is_none(),
+        "no fallback expected: {:?}",
+        app.status_note
+    );
+    assert_eq!(app.current_quality_tier, 1080);
+    assert!(app.stream_summary.contains("1080p"));
+    assert!(!app.stream_summary.contains("1920p"));
+
+    // Manual 2160p60 selects the physical 3840x1920 stream and records tier 2160.
+    app.apply_actions(
+        vec![UiAction::SelectQuality(QualityMode::Manual {
+            height: 2160,
+            fps: Some(60),
+        })],
+        &ctx,
+    );
+    assert_eq!(app.current_quality_tier, 2160);
+    assert!(app.stream_summary.contains("2160p"));
+    assert!(!app.stream_summary.contains("1920p"));
+    assert_eq!(
+        app.effective_quality,
+        QualityMode::Manual {
+            height: 2160,
+            fps: Some(60)
+        }
+    );
+}
+
+#[test]
 fn queue_transition_applies_quality_fallback_for_next_video() {
     // FP4.2 regression: the same fallback must apply when the queue advances
     // to a successor whose maximum resolution is below the preferred quality.
@@ -3887,6 +4006,7 @@ fn queue_transition_applies_quality_fallback_for_next_video() {
         codec: "avc1".into(),
         width: h * 16 / 9,
         height: h,
+        quality_tier: h,
         fps,
         bitrate: 4_000_000,
         content_length: Some(20_000_000),
@@ -4900,6 +5020,7 @@ fn quality_switch_restore_skips_redundant_confirm_seek_and_keeps_recovery_target
         codec: "av01".into(),
         width: 1920,
         height: 1080,
+        quality_tier: 1080,
         fps: 60,
         bitrate: 4_500_000,
         content_length: Some(15_000_000),
@@ -5118,6 +5239,7 @@ fn abr_starvation_window_survives_recovery_and_downgrades_after_reload_completes
             codec: "av01".into(),
             width: 3840,
             height: 2160,
+            quality_tier: 2160,
             fps: 60,
             bitrate: 18_000_000,
             content_length: Some(50_000_000),
@@ -5134,6 +5256,7 @@ fn abr_starvation_window_survives_recovery_and_downgrades_after_reload_completes
             codec: "av01".into(),
             width: 1920,
             height: 1080,
+            quality_tier: 1080,
             fps: 60,
             bitrate: 4_500_000,
             content_length: Some(15_000_000),
@@ -5155,7 +5278,7 @@ fn abr_starvation_window_survives_recovery_and_downgrades_after_reload_completes
     app.drain_messages(&ctx);
 
     // Auto mode, 4K playing, starved (7 Mbps estimate against an 18 Mbps stream).
-    app.current_video_height = 2160;
+    app.current_quality_tier = 2160;
     app.video_bitrate = 18_000_000;
     app.audio_bitrate = 128_000;
     app.status.cache_secs = 2.0;
@@ -5208,6 +5331,7 @@ fn auto_downgrade_reload_window_reports_no_false_audio_loss() {
             codec: "av01".into(),
             width: 3840,
             height: 2160,
+            quality_tier: 2160,
             fps: 60,
             bitrate: 18_000_000,
             content_length: Some(50_000_000),
@@ -5227,6 +5351,7 @@ fn auto_downgrade_reload_window_reports_no_false_audio_loss() {
             codec: "av01".into(),
             width: 1920,
             height: 1080,
+            quality_tier: 1080,
             fps: 60,
             bitrate: 4_500_000,
             content_length: Some(15_000_000),
@@ -5247,6 +5372,7 @@ fn auto_downgrade_reload_window_reports_no_false_audio_loss() {
         codec: "opus".into(),
         width: 0,
         height: 0,
+        quality_tier: 0,
         fps: 0,
         bitrate: 160_000,
         content_length: Some(12_000_000),
@@ -5283,7 +5409,7 @@ fn auto_downgrade_reload_window_reports_no_false_audio_loss() {
 
     // Auto mode playing 4K with audio selected, starved link -> ABR downgrade fires.
     app.quality = QualityMode::Auto;
-    app.current_video_height = 2160;
+    app.current_quality_tier = 2160;
     app.video_bitrate = 18_000_000;
     app.audio_bitrate = 160_000;
     app.status.duration = 634.57;
@@ -5357,6 +5483,7 @@ fn mock_av_watch(video_id: &str, title: &str) -> WatchLoad {
         codec: "avc1".into(),
         width: 1920,
         height: 1080,
+        quality_tier: 1080,
         fps: 60,
         bitrate: 4_000_000,
         content_length: Some(20_000_000),
@@ -5373,6 +5500,7 @@ fn mock_av_watch(video_id: &str, title: &str) -> WatchLoad {
         codec: "opus".into(),
         width: 0,
         height: 0,
+        quality_tier: 0,
         fps: 0,
         bitrate: 160_000,
         content_length: Some(2_000_000),
@@ -6687,6 +6815,7 @@ mod win_fp4_live_tests {
                 codec: "avc1".into(),
                 width: 1920,
                 height: 1080,
+                quality_tier: 1080,
                 fps: 60,
                 bitrate: 4_500_000,
                 content_length: Some(30_000_000),
@@ -8731,5 +8860,222 @@ mod fp45d11a1_mixed_feed_tests {
             "initial comments fetch must not start while collapsed"
         );
         assert_eq!(app.comments_token.as_deref(), Some("cmt-tok-1"));
+    }
+
+    // ---- FP4.7-TaskB: sidebar discovery category mixed-feed backend verification ----
+    //
+    // Music, Gaming, Live, Podcasts and Subscriptions browse through the same
+    // `discover_feed` parse as Home/Channel (FP4.5D.11A.1); these tests verify
+    // the backend keeps typed ordered entries for every category route: live
+    // loads, continuation appends (dedup + order), route-snapshot restore, and
+    // the documented offline card-only cache fallback.
+
+    fn mixed_category_page() -> BrowsePage {
+        let entries = vec![
+            video_entry("aaaaaaaaaaa"),
+            shorts_shelf_entry("Shorts", &["bbbbbbbbbb1", "bbbbbbbbbb2"]),
+            FeedEntry::Playlist(crate::api::DiscoveryLink {
+                title: "Playlist C".into(),
+                target: RemoteTarget::Playlist("PLcccccccc1".into()),
+                owner: "Owner".into(),
+                video_count: "12 videos".into(),
+                thumb_url: String::new(),
+            }),
+            FeedEntry::Mix(crate::api::DiscoveryLink {
+                title: "Mix D".into(),
+                target: RemoteTarget::Playlist("RDdddddddd1".into()),
+                owner: "Owner".into(),
+                video_count: "50 videos".into(),
+                thumb_url: String::new(),
+            }),
+            FeedEntry::Shelf(FeedShelf {
+                title: "Featured channels".into(),
+                entries: vec![FeedEntry::Channel(crate::api::DiscoveryLink {
+                    title: "Channel E".into(),
+                    target: RemoteTarget::Channel("UC0123456789012345678901".into()),
+                    owner: "Owner".into(),
+                    video_count: String::new(),
+                    thumb_url: String::new(),
+                })],
+            }),
+        ];
+        // Mirror the real API projection: the legacy card list includes the
+        // shelf leaves (individual shorts) in document order.
+        let videos = vec![
+            crate::api::VideoCard {
+                id: "aaaaaaaaaaa".into(),
+                title: "Video aaaaaaaaaaa".into(),
+                ..Default::default()
+            },
+            crate::api::VideoCard {
+                id: "bbbbbbbbbb1".into(),
+                title: "Short bbbbbbbbbb1".into(),
+                is_short: true,
+                ..Default::default()
+            },
+            crate::api::VideoCard {
+                id: "bbbbbbbbbb2".into(),
+                title: "Short bbbbbbbbbb2".into(),
+                is_short: true,
+                ..Default::default()
+            },
+        ];
+        BrowsePage {
+            entries,
+            videos,
+            ..BrowsePage::default()
+        }
+    }
+
+    /// Every sidebar category route keeps the typed ordered mixed entries the
+    /// upstream response produced — nothing is discarded for being requested by
+    /// a category feed — and the legacy card projection keeps feeding the
+    /// unchanged UI.
+    #[test]
+    fn category_feed_tabs_preserve_mixed_entries_and_order() {
+        let ctx = egui::Context::default();
+        let tabs = [
+            crate::backend::BrowseTab::Music,
+            crate::backend::BrowseTab::Gaming,
+            crate::backend::BrowseTab::Live,
+            crate::backend::BrowseTab::Podcasts,
+            crate::backend::BrowseTab::Subscriptions,
+        ];
+        for tab in tabs {
+            let mut app = YtApp::new_headless();
+            app.navigate(Route::Feed(tab), &ctx);
+            app.apply_discovery_page(mixed_category_page(), false, 0);
+            let entries = &app.discovery.page.entries;
+            assert_eq!(entries.len(), 5, "{tab:?}: nothing dropped");
+            assert!(
+                matches!(&entries[0], FeedEntry::Video(c) if c.id == "aaaaaaaaaaa"),
+                "{tab:?}: first entry stays the video"
+            );
+            assert!(
+                matches!(&entries[1], FeedEntry::ShortsShelf(s)
+                    if s.title == "Shorts" && s.videos.len() == 2),
+                "{tab:?}: shorts shelf boundary preserved"
+            );
+            assert!(
+                matches!(&entries[2], FeedEntry::Playlist(l)
+                    if l.title == "Playlist C"),
+                "{tab:?}: playlist preserved"
+            );
+            assert!(
+                matches!(&entries[3], FeedEntry::Mix(l) if l.title == "Mix D"),
+                "{tab:?}: mix preserved"
+            );
+            assert!(
+                matches!(&entries[4], FeedEntry::Shelf(s)
+                    if s.title == "Featured channels"
+                        && matches!(&s.entries[0], FeedEntry::Channel(_))),
+                "{tab:?}: generic shelf with channel leaf preserved"
+            );
+            // The legacy card projection still feeds the unchanged category UI.
+            assert_eq!(app.feed_cards.len(), 3, "{tab:?}: video cards projected");
+            assert!(app.discovery.loaded);
+        }
+    }
+
+    /// Category-feed continuations accumulate in upstream order with stable
+    /// identity dedup — the same guarantees Home/Search/Channel already have.
+    #[test]
+    fn category_feed_continuations_accumulate_dedup_in_order() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Feed(crate::backend::BrowseTab::Gaming), &ctx);
+        app.apply_discovery_page(mixed_category_page(), false, 0);
+
+        // Page 2 repeats the shelf anchor (dedup) and adds a new video + a
+        // second, separate shorts shelf.
+        let mut next = BrowsePage::default();
+        next.entries = vec![
+            shorts_shelf_entry("Shorts", &["bbbbbbbbbb1", "bbbbbbbbbb3"]),
+            video_entry("eeeeeeeeeee"),
+        ];
+        next.videos = next
+            .entries
+            .iter()
+            .filter_map(FeedEntry::video_card)
+            .cloned()
+            .collect();
+        app.apply_discovery_page(next, true, 0);
+
+        let keys: Vec<String> = app
+            .discovery
+            .page
+            .entries
+            .iter()
+            .map(FeedEntry::dedup_key)
+            .collect();
+        assert_eq!(
+            keys.len(),
+            6,
+            "dedup by stable identity, bounded order kept"
+        );
+        assert_eq!(keys[0], "v:aaaaaaaaaaa");
+        assert!(keys[1].starts_with("s:bbbbbbbbbb1"));
+        assert_eq!(keys[5], "v:eeeeeeeeeee");
+    }
+
+    /// Navigating away and back (route snapshot) restores the category's typed
+    /// entries exactly, so the mixed renderer gets the same data on Back.
+    #[test]
+    fn category_feed_snapshot_restores_mixed_entries() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Feed(crate::backend::BrowseTab::Music), &ctx);
+        app.apply_discovery_page(mixed_category_page(), false, 0);
+        assert_eq!(app.discovery.page.entries.len(), 5);
+
+        app.navigate(Route::Feed(crate::backend::BrowseTab::Home), &ctx);
+        assert!(
+            app.discovery.page.entries.is_empty(),
+            "switching tabs resets the previous category's entries"
+        );
+        app.navigate(Route::Feed(crate::backend::BrowseTab::Music), &ctx);
+        let restored = &app.discovery.page.entries;
+        assert_eq!(restored.len(), 5, "snapshot replay restores typed entries");
+        assert!(matches!(&restored[1], FeedEntry::ShortsShelf(s) if s.videos.len() == 2));
+        assert!(matches!(&restored[4], FeedEntry::Shelf(s) if s.title == "Featured channels"));
+        assert!(
+            app.discovery.loaded,
+            "restored route is marked loaded (no refetch)"
+        );
+    }
+
+    /// Offline feed cache rows are card-only by design: `FeedCached` populates
+    /// the legacy card list while the typed entries stay empty, exactly the
+    /// shape the Home mixed renderer already falls back from (legacy grid).
+    #[test]
+    fn category_feed_cached_cards_do_not_contaminate_entries() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Feed(crate::backend::BrowseTab::Music), &ctx);
+
+        let cached_cards = vec![crate::api::VideoCard {
+            id: "aaaaaaaaaaa".into(),
+            title: "Cached video".into(),
+            ..Default::default()
+        }];
+        app.backend.send_test(BgMessage::FeedCached {
+            epoch: app.account_epoch,
+            gen_id: app.list_gen,
+            tab: crate::backend::BrowseTab::Music,
+            cards: cached_cards,
+            is_stale: true,
+        });
+        app.drain_messages(&ctx);
+
+        assert_eq!(app.feed_cards.len(), 1);
+        assert_eq!(app.feed_cards[0].id, "aaaaaaaaaaa");
+        assert!(
+            app.discovery.page.entries.is_empty(),
+            "cache rows are card-only; the mixed renderer falls back to legacy cards"
+        );
+        assert!(
+            app.lib.offline_notice.is_some(),
+            "stale cache load shows the offline notice"
+        );
     }
 }

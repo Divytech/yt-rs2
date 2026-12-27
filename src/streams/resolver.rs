@@ -18,7 +18,7 @@ use crate::error::AppError;
 use crate::platform;
 
 #[cfg(test)]
-pub use super::quality::available_heights;
+pub use super::quality::available_tiers;
 pub use super::quality::{pick_audio, pick_video};
 
 const YOUTUBEI_GAPI: &str = "https://youtubei.googleapis.com";
@@ -1019,6 +1019,7 @@ mod tests {
                 codec: "av01".into(),
                 width: 1920,
                 height: 1080,
+                quality_tier: 1080,
                 fps: 60,
                 bitrate: 1_000_000,
                 content_length: Some(100),
@@ -1351,7 +1352,7 @@ mod tests {
             ))
             .ok()
             .unwrap();
-        let heights = super::super::quality::available_heights(&streams);
+        let heights = super::super::quality::available_tiers(&streams);
         assert_eq!(heights, vec![2160, 1440, 1080]);
         assert!(streams.videos.iter().any(|v| v.dynamic_range.is_hdr()));
         assert!(streams.audios.iter().any(|a| a.codec == "opus"));
@@ -1417,10 +1418,7 @@ mod tests {
             ))
             .ok()
             .unwrap();
-        assert_eq!(
-            super::super::quality::available_heights(&streams),
-            vec![1080]
-        );
+        assert_eq!(super::super::quality::available_tiers(&streams), vec![1080]);
         assert_eq!(streams.audios[0].codec, "mp4a");
         srv.abort();
     }

@@ -24,7 +24,7 @@ pub(super) struct DiscoveryState {
     pub scroll_y: f32,
     pub pending_scroll_y: Option<f32>,
     owner: Option<Route>,
-    loaded: bool,
+    pub(super) loaded: bool,
     consumed: HashSet<String>,
     pub(super) in_flight: Option<String>,
     pub(super) failed_continuation: Option<String>,

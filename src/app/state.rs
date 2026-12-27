@@ -290,7 +290,7 @@ pub struct YtApp {
     pub(super) abr: AbrController,
     pub(super) abr_max_height: Option<u64>,
     pub(super) abr_note: Option<String>,
-    pub(super) current_video_height: u64,
+    pub(super) current_quality_tier: u64,
     pub(super) rebuffer_count: u32,
     pub(super) rebuffer_ms: u64,
     pub(super) rebuffer_started_at: Option<Instant>,
@@ -514,7 +514,7 @@ impl YtApp {
             abr: AbrController::new(),
             abr_max_height: None,
             abr_note: None,
-            current_video_height: 0,
+            current_quality_tier: 0,
             rebuffer_count: 0,
             rebuffer_ms: 0,
             rebuffer_started_at: None,
@@ -709,7 +709,7 @@ impl YtApp {
             abr: AbrController::new(),
             abr_max_height: None,
             abr_note: None,
-            current_video_height: 0,
+            current_quality_tier: 0,
             rebuffer_count: 0,
             rebuffer_ms: 0,
             rebuffer_started_at: None,
@@ -903,7 +903,7 @@ impl YtApp {
                 self.audio_bitrate = 0;
                 self.dynamic_range = DynamicRange::Sdr;
                 self.bit_depth = 8;
-                self.current_video_height = 0;
+                self.current_quality_tier = 0;
                 self.abr.reset_for_video();
                 self.abr_max_height = None;
                 self.abr_note = None;
@@ -1377,9 +1377,9 @@ impl YtApp {
                     .retain(|v| v.codec.eq_ignore_ascii_case(wanted_codec));
             }
             if let Some(cap) = abr_cap
-                && copy.videos.iter().any(|v| v.height <= cap)
+                && copy.videos.iter().any(|v| v.quality_tier <= cap)
             {
-                copy.videos.retain(|v| v.height <= cap);
+                copy.videos.retain(|v| v.quality_tier <= cap);
             }
             filtered_streams = copy;
             &filtered_streams
@@ -1432,7 +1432,8 @@ impl YtApp {
                 audio_bitrate: u64,
                 dynamic_range: DynamicRange,
                 bit_depth: u8,
-                height: u64,
+                /// FP4.7: advertised quality tier of the selected stream.
+                tier: u64,
                 video_url: String,
                 video_size: Option<u64>,
                 audio_url: Option<String>,
@@ -1488,7 +1489,7 @@ impl YtApp {
                         audio_bitrate: 0,
                         dynamic_range: DynamicRange::Sdr,
                         bit_depth: 8,
-                        height: 0,
+                        tier: 0,
                         video_url: hls.to_owned(),
                         video_size: None,
                         audio_url: None,
@@ -1511,7 +1512,7 @@ impl YtApp {
                         audio_bitrate: 0,
                         dynamic_range: DynamicRange::Sdr,
                         bit_depth: 8,
-                        height: 0,
+                        tier: 0,
                         video_url: hls.to_owned(),
                         video_size: None,
                         audio_url: None,
@@ -1521,12 +1522,14 @@ impl YtApp {
                 }
                 _ => match pick_video_for_mode(s, mode, hw) {
                     Ok(Some(v)) => Ok(PlannedStream::Av {
-                        summary: format!("{} {}p{}", v.codec, v.height, v.fps),
+                        // FP4.7: advertise the tier (a 2:1 1080p stream reports
+                        // 1080p, not its physical 960 height).
+                        summary: format!("{} {}p{}", v.codec, v.quality_tier, v.fps),
                         video_bitrate: v.bitrate,
                         audio_bitrate: audio_bps,
                         dynamic_range: v.dynamic_range,
                         bit_depth: v.bit_depth,
-                        height: v.height,
+                        tier: v.quality_tier,
                         video_url: v.url.clone(),
                         video_size: v.content_length,
                         audio_url: audio.map(|a| a.url.clone()),
@@ -1540,7 +1543,7 @@ impl YtApp {
                             audio_bitrate: 0,
                             dynamic_range: DynamicRange::Sdr,
                             bit_depth: 8,
-                            height: 0,
+                            tier: 0,
                             video_url: hls.to_owned(),
                             video_size: None,
                             audio_url: None,
@@ -1565,6 +1568,19 @@ impl YtApp {
                     // WIN-FP4-LIVE-001: the headless/no-player path records the same live
                     // classification the real load records so supervisor decisions match.
                     self.playback.live_stream = live_play;
+                    // FP4.7: mirror the planned stream's advertised tier and summary
+                    // exactly as the real load records them, so headless supervisor
+                    // decisions and tests see the same classification.
+                    match &planned {
+                        PlannedStream::Av { summary, tier, .. } => {
+                            self.stream_summary = summary.clone();
+                            self.current_quality_tier = *tier;
+                        }
+                        PlannedStream::AudioOnly { summary, .. } => {
+                            self.stream_summary = summary.clone();
+                            self.current_quality_tier = 0;
+                        }
+                    }
                     // FP4.4 (headless/no player): mirror the recorded open position for the
                     // restore bookkeeping exactly as the real load path does.
                     self.stream_loaded_at =
@@ -1600,7 +1616,7 @@ impl YtApp {
                             self.audio_bitrate = audio_bitrate;
                             self.dynamic_range = DynamicRange::Sdr;
                             self.bit_depth = 8;
-                            self.current_video_height = 0;
+                            self.current_quality_tier = 0;
                             // FP4.5A.1: record where audio-only opened so post-load restore
                             // matches the video path and avoids a redundant confirm seek.
                             self.stream_loaded_at =
@@ -1614,7 +1630,7 @@ impl YtApp {
                         audio_bitrate,
                         dynamic_range,
                         bit_depth,
-                        height,
+                        tier,
                         video_url,
                         video_size,
                         audio_url,
@@ -1648,7 +1664,7 @@ impl YtApp {
                             self.audio_bitrate = audio_bitrate;
                             self.dynamic_range = dynamic_range;
                             self.bit_depth = bit_depth;
-                            self.current_video_height = height;
+                            self.current_quality_tier = tier;
                             // FP4.4: record where this stream was actually opened so the
                             // post-load restore can skip a redundant confirm seek
                             // (mpv::state::restore_seek_skippable).
@@ -1928,7 +1944,7 @@ impl YtApp {
             } else {
                 HwProfile::SoftwareOnly
             },
-            current_height: self.current_video_height,
+            current_height: self.current_quality_tier,
             current_media_bps: self.video_bitrate.saturating_add(self.audio_bitrate),
             audio_bps: self.audio_bitrate,
             est_bps: self.net_telemetry.est_bps,
@@ -1947,7 +1963,7 @@ impl YtApp {
             reason,
         }) = decision
         {
-            let prev_h = self.current_video_height;
+            let prev_h = self.current_quality_tier;
             self.abr_max_height = Some(target_height);
             self.abr_note = Some(format!("{prev_h}p -> {target_height}p ({reason})"));
             let keep_pos = (self.status.time_pos > 1.0).then_some(self.status.time_pos);

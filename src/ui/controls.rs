@@ -124,13 +124,21 @@ pub fn any_watch_popup_open(ctx: &egui::Context) -> bool {
         .is_some_and(|s| s.open.is_some())
 }
 
-/// Computes the actual decoded quality label (`1080p60`, `2160p30`, `Audio`, etc.).
-/// Returns `None` when video dimensions are not yet decoded and audio-only is off.
-pub fn decoded_quality_badge(status: &PlaybackStatus, audio_only: bool) -> Option<String> {
+/// Computes the playing quality label (`1080p60`, `2160p30`, `Audio`, etc.).
+/// FP4.7: shows the selected stream's advertised quality tier when it is known
+/// (a 2:1 1080p stream playing at 1920x960 labels `1080p`, matching the quality
+/// menu); falls back to the actually decoded dimensions when no progressive
+/// stream was selected (live HLS, unknown tier). Returns `None` when video
+/// dimensions are not yet decoded and audio-only is off.
+pub fn decoded_quality_badge(
+    status: &PlaybackStatus,
+    audio_only: bool,
+    playing_tier: u64,
+) -> Option<String> {
     if audio_only {
         return Some("Audio".to_owned());
     }
-    if status.height <= 0 {
+    if status.height <= 0 && playing_tier == 0 {
         return None;
     }
     let fps_rounded = status.fps.round() as i64;
@@ -141,21 +149,27 @@ pub fn decoded_quality_badge(status: &PlaybackStatus, audio_only: bool) -> Optio
         45..=125 => fps_rounded.to_string(),
         _ => String::new(),
     };
-    Some(format!("{}p{fps_suffix}", status.height))
+    let height = if playing_tier > 0 {
+        playing_tier
+    } else {
+        status.height.max(0) as u64
+    };
+    Some(format!("{height}p{fps_suffix}"))
 }
 
-/// Paints the top-right background-less decoded quality badge over the video stage.
+/// Paints the top-right background-less quality badge over the video stage.
 pub fn paint_quality_badge(
     painter: &egui::Painter,
     stage: Rect,
     status: &PlaybackStatus,
     audio_only: bool,
+    playing_tier: u64,
     alpha: f32,
 ) {
     if alpha <= 0.01 {
         return;
     }
-    let Some(text) = decoded_quality_badge(status, audio_only) else {
+    let Some(text) = decoded_quality_badge(status, audio_only, playing_tier) else {
         return;
     };
     let pos = egui::pos2(stage.right() - 18.0, stage.top() + 16.0);
@@ -281,7 +295,14 @@ pub fn watch_overlay_controls(
     let idle_alpha = overlay_visibility(ui, stage, bar, keep);
     let alpha = (idle_alpha * morph_alpha).clamp(0.0, 1.0);
 
-    paint_quality_badge(ui.painter(), stage, ctrl.status, ctrl.audio_only, alpha);
+    paint_quality_badge(
+        ui.painter(),
+        stage,
+        ctrl.status,
+        ctrl.audio_only,
+        ctrl.playing_tier,
+        alpha,
+    );
     ui.ctx()
         .data_mut(|d| d.insert_temp(egui::Id::unique("watch-overlay-alpha"), alpha));
 
@@ -1060,7 +1081,7 @@ fn draw_settings_page(
     match *page {
         SettingsPage::Main => {
             let q_val = if ctrl.quality == QualityMode::Auto {
-                match decoded_quality_badge(ctrl.status, ctrl.audio_only) {
+                match decoded_quality_badge(ctrl.status, ctrl.audio_only, ctrl.playing_tier) {
                     Some(actual) => format!("Auto · {actual}"),
                     None => "Auto".to_owned(),
                 }

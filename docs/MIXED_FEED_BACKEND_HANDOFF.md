@@ -205,3 +205,57 @@ The regression `mixed_feed_preserves_interleaved_upstream_order` in
   (old rows deserialize unchanged); Home/feed caches remain card-only; Watch
   video-meta cache rows written before this phase deserialize with an empty
   `related_entries` (render the legacy `related` projection in that case).
+
+## 10. Sidebar discovery categories — verified 2026-12-27 (FP4.7 Task B)
+
+The sidebar category routes parse through the same typed pipeline as
+Home/Channel, and the backend verification (2026-12-27) confirmed **no
+backend rewrite is needed** — every category preserves the typed ordered
+entries. Targeted regressions: `discovery_category_browse_modes_fill_typed_entries`
+(api) and `category_feed_*` (app).
+
+| Category | Browse target (`BrowseTab::browse_target`) | Parse mode | Mixed entries |
+| --- | --- | --- | --- |
+| Home + category chips | `FEwhat_to_watch` (+ chip continuation) | feed mode | Yes — same as FP4.5D.11A.1 (`home_feed_page` already consumes them) |
+| Music | `UC-9-kyTW8ZkZNDHQJ6FgpwQ` (topic channel) | channel mode | Yes — shelves (trending/shorts), playlists, mixes, channels, videos |
+| Gaming | `UCOpNcN46UbXVtpKMrmU4Abg` (topic channel) | channel mode | Yes |
+| Live | `UC4R8DWoMoI7CAwX8_LjQHig` (topic channel) | channel mode | Yes (live + video + shelf leaves) |
+| Podcasts | `FEpodcasts_destination` + params | feed mode | Yes — Home-style rich grid |
+| Subscriptions (signed in) | `FEsubscriptions` | feed mode | Yes, when upstream provides mixed content |
+
+How to consume, per category:
+
+- **Read `YtApp.discovery.page.entries: Vec<FeedEntry>`** on every
+  `Route::Feed(tab)` — exactly the same typed ordered list as Home. Nothing
+  is discarded for being requested by a category feed; upstream ordering,
+  shelf boundaries/titles, Shorts-shelf grouping and stable-identity dedup
+  (`FeedEntry::dedup_key()`, bounded at `MAX_BROWSE_ITEMS = 2048`) all apply.
+- **Pagination:** all category tabs keep `discovery.page.continuation` and
+  accumulate entries across `UiAction::LoadMoreBrowse` →
+  `load_next_browse_page()` → `BgMessage::Discovery { append: true }`.
+  Note: the automatic bottom-proximity infinite scroll (`auto_page`) is
+  currently armed only for Search/Home/Subscriptions/History/WatchLater;
+  Music/Gaming/Live/Podcasts paginate on the explicit Load-more action — the
+  mixed frontend may trigger `UiAction::LoadMoreBrowse` at bottom proximity
+  to reuse the existing button, or extend `auto_page` deliberately.
+  A failed category append records the error (it does not latch
+  `failed_continuation` outside Home/Subscriptions/WatchLater, so a manual
+  retry is possible — surface a Retry affordance on error).
+- **Route snapshots:** navigating away and back (Back/Forward) replays the
+  category's typed entries from the discovery snapshot — no refetch
+  (`discovery.loaded` stays `true`).
+- **Offline cache fallback:** feed cache rows are card-only by design
+  (`FeedCached` fills `feed_cards`; `discovery.page.entries` stays empty).
+  Render the legacy `feed_cards` grid in that case, exactly like Home's
+  `legacy_cards` fallback.
+- **Legacy projections stay maintained:** `feed_cards` (video cards incl.
+  individual shorts, document order) keeps feeding the current category UI
+  until the mixed renderer lands. Do not rebuild mixed order from it.
+- **Channel header fields:** Music/Gaming/Live are channel-mode pages — the
+  category page's header identity lives on `discovery.page` (`title`,
+  `channel_id`, `byline`, `artwork`, …) and is filled from the topic
+  channel's browse response; render or ignore it as the design requires.
+- **Do not manufacture mixed content** when upstream returned only videos,
+  and do not combine category feeds; do not remove user-configured local
+  filters (`filter_feed_entries` / `filter_cards` are already applied the
+  same way Home applies them — see `src/app/runner.rs`).

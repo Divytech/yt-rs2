@@ -163,6 +163,15 @@ pub struct MediaFormat {
     pub codec: String,
     pub width: u64,
     pub height: u64,
+    /// FP4.7: the advertised quality tier (the `1080` in `1080p60`) — independent of
+    /// physical dimensions. A 2:1 1080p stream is 1920x960, a 4:3 2160p stream is
+    /// 2880x2160 and an ultrawide 2160p stream is 3840x1608; raw pixel height
+    /// misclassifies all of these. Populated from the upstream `qualityLabel`
+    /// (`adaptiveFormats`) or `format_note` (yt-dlp) when present and sane, else from
+    /// a conservative aspect-aware dimension classification. `0` = unknown (audio
+    /// formats, video formats with neither a usable label nor dimensions). Physical
+    /// `width`/`height` always keep the actual decoded dimensions.
+    pub quality_tier: u64,
     pub fps: u64,
     pub bitrate: u64,
     pub content_length: Option<u64>,

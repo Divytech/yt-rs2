@@ -2868,6 +2868,107 @@ mod tests {
         );
     }
 
+    /// FP4.7-TaskB: the sidebar discovery categories parse through the same
+    /// typed-entry path as Home/Channel. Music/Gaming/Live browse topic
+    /// channels (`discover_feed` with a `UC…` browseId -> channel mode);
+    /// Podcasts browses `FEpodcasts_destination` and Subscriptions browses
+    /// `FEsubscriptions` (feed mode). Both modes keep the interleaved typed
+    /// entries — nothing is dropped for being requested by a category feed —
+    /// and category continuations parse through the same bounded walk.
+    #[test]
+    fn discovery_category_browse_modes_fill_typed_entries() {
+        // Topic-channel mode (Music `UC-9-kyTW8ZkZNDHQJ6FgpwQ`, Gaming, Live):
+        // the exact call shape `discover_feed` makes for `UC…` browseIds.
+        let topic_channel = json!({
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{
+                "tabRenderer": {
+                    "selected": true,
+                    "content": {"sectionListRenderer": {"contents": [
+                        {"itemSectionRenderer": {"contents": [
+                            {"shelfRenderer": {"title": {"simpleText": "Trending music"}, "content": {
+                                "horizontalListRenderer": {"items": [
+                                    lockup_video("aaaaaaaaaaa"),
+                                    lockup_video("bbbbbbbbbbb")
+                                ]}}}},
+                            {"shelfRenderer": {"title": {"simpleText": "Shorts"}, "content": {
+                                "horizontalListRenderer": {"items": [
+                                    short_item("cccccccccc1"), short_item("cccccccccc2")
+                                ]}}}}
+                        ]}}
+                    ]}}
+                }
+            }]}}
+        });
+        let page = parse_page_with_mode(
+            &topic_channel,
+            Some("UC-9-kyTW8ZkZNDHQJ6FgpwQ"),
+            false,
+            false,
+        );
+        assert_eq!(
+            page.entries.len(),
+            2,
+            "both shelves survive the channel-mode walk"
+        );
+        assert!(matches!(&page.entries[0], FeedEntry::Shelf(s)
+                if s.title == "Trending music" && s.entries.len() == 2));
+        assert!(matches!(&page.entries[1], FeedEntry::ShortsShelf(s)
+                if s.title == "Shorts" && s.videos.len() == 2
+                    && s.videos.iter().all(|v| v.is_short)));
+        // The channel-mode header identity is attached for the category page.
+        assert_eq!(page.channel_id.as_deref(), Some("UC-9-kyTW8ZkZNDHQJ6FgpwQ"));
+
+        // Feed mode (Podcasts `FEpodcasts_destination`, Subscriptions
+        // `FEsubscriptions`): the exact call shape `discover_feed` makes for
+        // non-`UC…` browseIds — same as the verified Home rich-grid shapes.
+        let feed_mode = json!({
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{
+                "tabRenderer": {
+                    "selected": true,
+                    "content": {"richGridRenderer": {"contents": [
+                        {"richItemRenderer": {"content": {
+                            "videoRenderer": {"videoId": "ddddddddddd", "title": {"simpleText": "Podcast D"}}
+                        }}},
+                        {"richSectionRenderer": {"content": {"richShelfRenderer": {
+                            "title": {"simpleText": "Shorts"},
+                            "contents": [{"richItemRenderer": {"content": short_item("eeeeeeeeee1")}}]
+                        }}}}
+                    ]}}
+                }
+            }]}}
+        });
+        let page = parse_page_with_mode(&feed_mode, None, false, false);
+        assert_eq!(page.entries.len(), 2);
+        assert!(matches!(&page.entries[0], FeedEntry::Video(c) if c.id == "ddddddddddd"));
+        assert!(matches!(&page.entries[1], FeedEntry::ShortsShelf(s)
+                if s.title == "Shorts" && s.videos.len() == 1));
+
+        // Category continuations (`discover_next` browse endpoint) parse the
+        // same typed walk with the page-level token preserved.
+        let continuation = parse_continuation_response(
+            &json!({
+                "onResponseReceivedEndpoints": [
+                    {"appendContinuationItemsAction": {"continuationItems": [
+                        lockup_video("fffffffffff"),
+                        {"reelShelfRenderer": {"title": {"simpleText": "Shorts"}, "items": [
+                            short_item("11111111111")
+                        ]}},
+                        {"continuationItemRenderer": {"continuationEndpoint": {
+                            "continuationCommand": {"token": "category-next"}}
+                        }}
+                    ]}}
+                ]
+            }),
+            "browse",
+        )
+        .expect("category continuation page");
+        assert_eq!(continuation.entries.len(), 2);
+        assert!(
+            matches!(&continuation.entries[1], FeedEntry::ShortsShelf(s) if s.videos.len() == 1)
+        );
+        assert_eq!(continuation.continuation.as_deref(), Some("category-next"));
+    }
+
     #[test]
     fn watch_related_entries_include_shorts_shelves() {
         // Live-verified watch `next` related shape: lockupViewModel results plus a

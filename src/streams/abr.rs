@@ -26,6 +26,8 @@ pub struct AbrInputs {
     /// Distinguished from `paused` (a user halt), which invalidates the window.
     pub recovery_hold: bool,
     pub hw: HwProfile,
+    /// FP4.7: the currently playing stream's advertised quality tier (the value
+    /// recorded in `current_quality_tier`, not the physical decoded height).
     pub current_height: u64,
     pub current_media_bps: u64,
     pub audio_bps: u64,
@@ -42,6 +44,7 @@ pub struct AbrInputs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbrDecision {
     Switch {
+        /// FP4.7: the advertised quality tier to switch to.
         target_height: u64,
         is_upgrade: bool,
         reason: &'static str,
@@ -232,6 +235,9 @@ fn collect_height_tiers(
     audio_bps: u64,
     speed: f64,
 ) -> Vec<(u64, f64)> {
+    // FP4.7: tiers are advertised quality tiers (aspect-ratio independent) —
+    // `AbrInputs::current_height` and `AbrDecision::Switch::target_height` are
+    // tiers as well, so comparisons stay consistent end to end.
     let (hw_max_h, hw_max_fps) = match hw {
         HwProfile::HwSupported => (2160, 60),
         HwProfile::SoftwareOnly => (1080, 30),
@@ -240,15 +246,15 @@ fn collect_height_tiers(
     for v in streams
         .videos
         .iter()
-        .filter(|v| v.height <= hw_max_h && v.fps <= hw_max_fps)
+        .filter(|v| v.quality_tier <= hw_max_h && v.fps <= hw_max_fps)
     {
         let req = (v.bitrate.saturating_add(audio_bps) as f64) * speed;
-        if let Some(existing) = tiers.iter_mut().find(|(h, _)| *h == v.height) {
+        if let Some(existing) = tiers.iter_mut().find(|(h, _)| *h == v.quality_tier) {
             if req < existing.1 {
                 existing.1 = req;
             }
         } else {
-            tiers.push((v.height, req));
+            tiers.push((v.quality_tier, req));
         }
     }
     tiers.sort_by_key(|&(h, _)| h);
@@ -269,6 +275,7 @@ mod tests {
             bitrate: bps,
             width: h * 16 / 9,
             height: h,
+            quality_tier: h,
             fps: 60,
             dynamic_range: DynamicRange::Sdr,
             bit_depth: 8,

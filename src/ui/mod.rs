@@ -1023,6 +1023,7 @@ mod tests {
             is_live: false,
             quality: QualityMode::Auto,
             variants: &[(2160, vec![60, 30]), (1080, vec![30])],
+            playing_tier: 0,
             has_hls: true,
             audio_tracks: &[],
             selected_audio_lang: None,
@@ -1122,7 +1123,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                super::controls::paint_quality_badge(ui.painter(), stage, &status, false, 1.0);
+                super::controls::paint_quality_badge(ui.painter(), stage, &status, false, 0, 1.0);
             },
         );
         out.textures_delta.clear();
@@ -1155,6 +1156,7 @@ mod tests {
             is_live: false,
             quality: QualityMode::Auto,
             variants: &variants,
+            playing_tier: 0,
             has_hls: false,
             audio_tracks: &[],
             selected_audio_lang: None,
@@ -1288,6 +1290,7 @@ mod tests {
             is_live: false,
             quality: QualityMode::Auto,
             variants: &[(2160, vec![60, 30]), (1080, vec![30])],
+            playing_tier: 0,
             has_hls: true,
             audio_tracks: &audio_tracks,
             selected_audio_lang: None,
@@ -1455,16 +1458,29 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            super::controls::decoded_quality_badge(&decoded, false).as_deref(),
+            super::controls::decoded_quality_badge(&decoded, false, 0).as_deref(),
+            Some("1080p60")
+        );
+        // FP4.7: a known playing tier labels the advertised tier (a 2:1 1080p
+        // stream decodes at 1920x960 but is advertised 1080p), with decoded fps.
+        decoded.height = 960;
+        assert_eq!(
+            super::controls::decoded_quality_badge(&decoded, false, 1080).as_deref(),
             Some("1080p60")
         );
         decoded.height = 0;
         assert_eq!(
-            super::controls::decoded_quality_badge(&decoded, false),
+            super::controls::decoded_quality_badge(&decoded, false, 0),
             None
         );
+        // Unknown tier (live HLS) keeps the decoded dimensions label.
+        decoded.height = 1080;
         assert_eq!(
-            super::controls::decoded_quality_badge(&decoded, true).as_deref(),
+            super::controls::decoded_quality_badge(&decoded, false, 0).as_deref(),
+            Some("1080p60")
+        );
+        assert_eq!(
+            super::controls::decoded_quality_badge(&decoded, true, 1080).as_deref(),
             Some("Audio")
         );
     }
@@ -1757,6 +1773,7 @@ mod tests {
                 buffer_profile: BufferProfile::Balanced,
                 power_mode: PowerMode::Balanced,
                 video_variants: &[],
+                playing_tier: 0,
                 audio_tracks: &[],
                 net: &crate::streams::net::NetTelemetry::default(),
                 abr_note: None,
@@ -1902,6 +1919,7 @@ mod tests {
             is_live: false,
             quality: QualityMode::Auto,
             variants: &[],
+            playing_tier: 0,
             has_hls: false,
             audio_tracks: &[],
             selected_audio_lang: None,
