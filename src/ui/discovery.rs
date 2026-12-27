@@ -3890,7 +3890,13 @@ fn paint_community_card(
     }
 }
 
-fn channel_head_skeleton(ui: &mut egui::Ui, avail_w: f32, compact: bool, narrow: bool) {
+fn channel_head_skeleton(
+    ui: &mut egui::Ui,
+    avail_w: f32,
+    compact: bool,
+    narrow: bool,
+    signed_in: bool,
+) {
     let base = ui.visuals().faint_bg_color;
     let p = |ui: &egui::Ui, offset: f32| {
         super::components::shimmer_color(ui, base, super::components::shimmer_phase(ui, offset))
@@ -3914,6 +3920,24 @@ fn channel_head_skeleton(ui: &mut egui::Ui, avail_w: f32, compact: bool, narrow:
     } else {
         super::design::CHANNEL_AVATAR_SIZE
     };
+    let title_size = if narrow {
+        super::design::CHANNEL_TITLE_NARROW
+    } else if compact {
+        super::design::CHANNEL_TITLE_COMPACT
+    } else {
+        (avail_w * super::design::CHANNEL_TITLE_VW).clamp(
+            super::design::CHANNEL_TITLE_MIN_SIZE,
+            super::design::CHANNEL_TITLE_MAX_SIZE,
+        )
+    };
+    let action_h = if narrow {
+        super::design::CHANNEL_ACTION_H_NARROW
+    } else {
+        super::design::CHANNEL_ACTION_H
+    };
+    let title_h = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(title_size)));
+    let meta_h = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.5)));
+
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = if narrow { 10.0 } else { 18.0 };
         let (av_r, _) =
@@ -3921,51 +3945,98 @@ fn channel_head_skeleton(ui: &mut egui::Ui, avail_w: f32, compact: bool, narrow:
         ui.painter()
             .circle_filled(av_r.center(), avatar_sz * 0.5, p(ui, 0.08));
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = if narrow { 5.0 } else { 7.0 };
+            ui.spacing_mut().item_spacing.y = if narrow { 3.0 } else { 5.0 };
             let col_w = ui.available_width().clamp(120.0, 460.0);
-            for (frac, h, off) in [
-                (0.46, if narrow { 20.0 } else { 26.0 }, 0.14),
-                (0.62, 13.0, 0.20),
-                (0.84, 13.0, 0.26),
-            ] {
-                let (r, _) =
-                    ui.allocate_exact_size(egui::vec2(col_w * frac, h), egui::Sense::hover());
-                ui.painter()
-                    .rect_filled(r, egui::CornerRadius::same(5), p(ui, off));
-            }
-            ui.horizontal(|ui| {
+            let (title_r, _) =
+                ui.allocate_exact_size(egui::vec2(col_w * 0.46, title_h), egui::Sense::hover());
+            let title_bar_h = (title_h - 4.0).max(14.0);
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(title_r.left(), title_r.center().y - title_bar_h * 0.5),
+                    egui::vec2(title_r.width(), title_bar_h),
+                ),
+                egui::CornerRadius::same(5),
+                p(ui, 0.14),
+            );
+            let (meta_r, _) =
+                ui.allocate_exact_size(egui::vec2(col_w * 0.62, meta_h), egui::Sense::hover());
+            let meta_bar_h = (meta_h - 2.0).max(11.0);
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(meta_r.left(), meta_r.center().y - meta_bar_h * 0.5),
+                    egui::vec2(meta_r.width(), meta_bar_h),
+                ),
+                egui::CornerRadius::same(5),
+                p(ui, 0.20),
+            );
+            let (desc_r, _) =
+                ui.allocate_exact_size(egui::vec2(col_w * 0.84, 20.0), egui::Sense::hover());
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(desc_r.left(), desc_r.center().y - 6.5),
+                    egui::vec2(desc_r.width(), 13.0),
+                ),
+                egui::CornerRadius::same(5),
+                p(ui, 0.26),
+            );
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
-                let btn_h = if narrow {
-                    super::design::CHANNEL_ACTION_H_NARROW
-                } else {
-                    super::design::CHANNEL_ACTION_H
-                };
-                for (w, off) in [(132.0, 0.32), (124.0, 0.38)] {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(w, btn_h), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(r, egui::CornerRadius::same(9), p(ui, off));
+                let widths: &[f32] = if signed_in { &[132.0, 156.0] } else { &[132.0] };
+                for (idx, &w) in widths.iter().enumerate() {
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(w, action_h), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        r,
+                        egui::CornerRadius::same(9),
+                        p(ui, 0.32 + idx as f32 * 0.06),
+                    );
                 }
             });
         });
     });
 
     ui.add_space(if narrow { 8.0 } else { 14.0 });
-    let bar_h = if narrow {
+    let tab_h = if narrow {
         super::design::CHANNEL_TAB_H_NARROW
+    } else {
+        super::design::CHANNEL_TAB_H
+    };
+    let bar_h = if narrow {
+        tab_h
     } else {
         super::design::CHANNEL_TAB_BAR_H
     };
     let (bar_r, _) = ui.allocate_exact_size(egui::vec2(avail_w, bar_h), egui::Sense::hover());
+    let gap = if narrow {
+        14.0
+    } else if compact {
+        15.0
+    } else {
+        21.0
+    };
+    let tab_center_y = bar_r.bottom() - tab_h * 0.5;
     let mut tx = bar_r.left();
     for (idx, w) in [58.0, 62.0, 56.0, 48.0, 74.0].into_iter().enumerate() {
-        let r =
-            egui::Rect::from_min_size(egui::pos2(tx, bar_r.center().y - 7.0), egui::vec2(w, 14.0));
+        let r = egui::Rect::from_min_size(egui::pos2(tx, tab_center_y - 7.0), egui::vec2(w, 14.0));
         ui.painter().rect_filled(
             r,
             egui::CornerRadius::same(5),
             p(ui, 0.42 + idx as f32 * 0.05),
         );
-        tx += w + if narrow { 14.0 } else { 21.0 };
+        tx += w;
+        if idx + 1 < 5 {
+            tx += gap;
+        }
+    }
+    let toggle_sz = super::design::CHANNEL_SEARCH_TOGGLE;
+    let toggle_x = tx + 8.0;
+    if toggle_x + toggle_sz <= bar_r.right() {
+        let r = egui::Rect::from_min_size(
+            egui::pos2(toggle_x, bar_r.bottom() - toggle_sz),
+            egui::vec2(toggle_sz, toggle_sz),
+        );
+        ui.painter()
+            .rect_filled(r, egui::CornerRadius::same(8), p(ui, 0.56));
     }
     ui.painter().line_segment(
         [
@@ -4039,6 +4110,18 @@ fn active_channel_tab_kind(page: &BrowsePage) -> ChannelTabKind {
     }
 }
 
+fn channel_tab_skeleton(ui: &mut egui::Ui, kind: ChannelTabKind, avail_w: f32, rows: usize) {
+    match kind {
+        ChannelTabKind::Home
+        | ChannelTabKind::Videos
+        | ChannelTabKind::Live
+        | ChannelTabKind::Posts
+        | ChannelTabKind::Other => super::home::skeleton_home_mixed(ui, avail_w, rows),
+        ChannelTabKind::Shorts => skeleton_channel_shorts(ui, avail_w, rows),
+        ChannelTabKind::Playlists => skeleton_channel_playlists(ui, avail_w, rows),
+    }
+}
+
 const CHANNEL_SHORTS_GAP_X: f32 = 12.0;
 const CHANNEL_SHORTS_GAP_Y: f32 = 25.0;
 const CHANNEL_SHORTS_RADIUS: u8 = 10;
@@ -4062,6 +4145,45 @@ fn channel_shorts_grid_metrics(avail_w: f32) -> (usize, f32) {
     };
     let card_w = ((safe_w - CHANNEL_SHORTS_GAP_X * (cols - 1) as f32) / cols as f32).max(100.0);
     (cols, card_w)
+}
+
+fn skeleton_channel_shorts(ui: &mut egui::Ui, avail_w: f32, rows: usize) {
+    let (cols, card_w) = channel_shorts_grid_metrics(avail_w);
+    let thumb_h = (card_w * 1.5).round();
+    let card_h = thumb_h + 8.0 + CHANNEL_SHORTS_META_H;
+    let text_w = (card_w - 27.0).max(36.0);
+    let base = ui.visuals().faint_bg_color;
+    for row in 0..rows {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = CHANNEL_SHORTS_GAP_X;
+            for col in 0..cols {
+                let (card, _) =
+                    ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
+                let p = super::components::shimmer_color(
+                    ui,
+                    base,
+                    super::components::shimmer_phase(ui, (row * cols + col) as f32 * 0.12),
+                );
+                let thumb = egui::Rect::from_min_size(card.min, egui::vec2(card_w, thumb_h));
+                ui.painter()
+                    .rect_filled(thumb, egui::CornerRadius::same(CHANNEL_SHORTS_RADIUS), p);
+                let info_top = thumb.bottom() + 8.0;
+                for (dy, frac, h) in [(3.0, 0.88, 12.0), (22.0, 0.58, 12.0), (44.0, 0.44, 10.0)] {
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(
+                            egui::pos2(thumb.left(), info_top + dy),
+                            egui::vec2(text_w * frac, h),
+                        ),
+                        egui::CornerRadius::same(4),
+                        p,
+                    );
+                }
+            }
+        });
+        if row + 1 < rows {
+            ui.add_space(CHANNEL_SHORTS_GAP_Y);
+        }
+    }
 }
 
 fn collect_channel_short_cards(page: &BrowsePage) -> Vec<&VideoCard> {
@@ -4331,11 +4453,12 @@ fn channel_page(
         let avail_w = ui.available_width();
         let compact = avail_w <= super::design::RAIL_BREAKPOINT;
         let narrow = avail_w <= super::design::HEADER_COMPACT_BREAKPOINT;
+        let tab_kind = active_channel_tab_kind(page);
 
         if loading && page.title.is_empty() {
-            channel_head_skeleton(ui, avail_w, compact, narrow);
+            channel_head_skeleton(ui, avail_w, compact, narrow, card_ctx.signed_in);
             ui.add_space(12.0);
-            super::components::skeleton_home_inline(ui, false, 2);
+            channel_tab_skeleton(ui, tab_kind, avail_w, 2);
             return;
         }
 
@@ -4395,7 +4518,6 @@ fn channel_page(
             });
         }
 
-        let tab_kind = active_channel_tab_kind(page);
         let use_mixed_home = tab_kind == ChannelTabKind::Home && !page.entries.is_empty();
         let (channel_links, playlist_links): (Vec<_>, Vec<_>) = page
             .links
@@ -4444,7 +4566,7 @@ fn channel_page(
             && page.videos.is_empty()
             && page.links.is_empty()
         {
-            super::components::skeleton_home_inline(ui, false, 2);
+            channel_tab_skeleton(ui, tab_kind, avail_w, 2);
         } else {
             match tab_kind {
                 ChannelTabKind::Home if use_mixed_home => {
@@ -4549,9 +4671,24 @@ fn channel_page(
             channel_playlist_grid(ui, &key, &playlist_links, thumbs, acts);
         }
 
-        if loading && (!page.videos.is_empty() || !page.entries.is_empty()) {
-            ui.add_space(12.0);
-            super::components::skeleton_home_inline(ui, false, 1);
+        let has_tab_content = !page.videos.is_empty()
+            || !page.entries.is_empty()
+            || (tab_kind == ChannelTabKind::Playlists && !playlist_links.is_empty());
+        if loading && has_tab_content {
+            let gap = match tab_kind {
+                ChannelTabKind::Home
+                | ChannelTabKind::Videos
+                | ChannelTabKind::Live
+                | ChannelTabKind::Posts
+                | ChannelTabKind::Other => super::home::HOME_GRID_GAP_Y,
+                ChannelTabKind::Shorts => CHANNEL_SHORTS_GAP_Y,
+                // channel_playlist_grid already leaves HOME_GRID_GAP_Y after its last row.
+                ChannelTabKind::Playlists => 0.0,
+            };
+            if gap > 0.0 {
+                ui.add_space(gap);
+            }
+            channel_tab_skeleton(ui, tab_kind, avail_w, 1);
         } else if loading && (!page.posts.is_empty() || !playlist_links.is_empty()) {
             ui.add_space(14.0);
             ui.vertical_centered(|ui| {
@@ -4619,6 +4756,68 @@ fn channel_playlist_grid_columns(avail_w: f32) -> (usize, f32) {
     };
     let card_w = ((safe_w - gap * (cols - 1) as f32) / cols as f32).max(150.0);
     (cols, card_w)
+}
+
+fn skeleton_channel_playlists(ui: &mut egui::Ui, avail_w: f32, rows: usize) {
+    let (cols, card_w) = channel_playlist_grid_columns(avail_w);
+    let pad = 7.0;
+    let inner_w = (card_w - pad * 2.0).max(80.0);
+    let cover_h = inner_w * 9.0 / 16.0;
+    let stack_headroom = 8.0;
+    let info_gap = 10.0;
+    let info_h = 42.0;
+    let card_h = pad + stack_headroom + cover_h + info_gap + info_h + pad;
+    let text_w = (inner_w - super::design::PLAYLIST_ICON_BTN - 6.0).max(20.0);
+    let base = ui.visuals().faint_bg_color;
+    for row in 0..rows {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = super::home::HOME_GRID_GAP_X;
+            for col in 0..cols {
+                let (card, _) =
+                    ui.allocate_exact_size(egui::vec2(card_w, card_h), egui::Sense::hover());
+                let p = super::components::shimmer_color(
+                    ui,
+                    base,
+                    super::components::shimmer_phase(ui, (row * cols + col) as f32 * 0.12),
+                );
+                let cover = egui::Rect::from_min_size(
+                    egui::pos2(card.left() + pad, card.top() + pad + stack_headroom),
+                    egui::vec2(inner_w, cover_h),
+                );
+                let inset = cover.width() * 0.06;
+                let cap = egui::Rect::from_min_max(
+                    egui::pos2(cover.left() + inset, cover.top() - 6.0),
+                    egui::pos2(cover.right() - inset, cover.top() + 18.0),
+                );
+                ui.painter()
+                    .rect_filled(cap, egui::CornerRadius::same(11), p);
+                ui.painter().rect_filled(
+                    cover,
+                    egui::CornerRadius::same(super::design::PLAYLIST_COVER_RADIUS as u8),
+                    p,
+                );
+                let info_top = cover.bottom() + info_gap;
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(cover.left(), info_top + 3.0),
+                        egui::vec2(text_w * 0.82, 12.0),
+                    ),
+                    egui::CornerRadius::same(4),
+                    p,
+                );
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(cover.left(), info_top + 25.0),
+                        egui::vec2(text_w * 0.5, 10.0),
+                    ),
+                    egui::CornerRadius::same(4),
+                    p,
+                );
+            }
+        });
+        // channel_playlist_grid leaves HOME_GRID_GAP_Y after every row, including the last.
+        ui.add_space(super::home::HOME_GRID_GAP_Y);
+    }
 }
 
 fn channel_playlist_meta_line(link: &crate::api::DiscoveryLink) -> String {
@@ -8862,6 +9061,723 @@ mod fp45d5_tests {
             .iter()
             .any(|a| matches!(a, UiAction::OpenWatch(id) if id == "ch_sh_0"));
         assert!(opened, "clicking channel Short must emit OpenWatch");
+    }
+
+    fn run_skeleton(
+        kind: ChannelTabKind,
+        avail_w: f32,
+        rows: usize,
+    ) -> (egui::FullOutput, Color32) {
+        let ctx = egui::Context::default();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let mut base = Color32::TRANSPARENT;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    vec2(avail_w + 80.0, 1600.0),
+                )),
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(avail_w);
+                base = ui.visuals().faint_bg_color;
+                channel_tab_skeleton(ui, kind, avail_w, rows);
+            },
+        );
+        out.textures_delta.clear();
+        (out, base)
+    }
+
+    fn fill_rects(out: &egui::FullOutput, fill: Color32) -> Vec<(Rect, egui::CornerRadius)> {
+        fn visit(shape: &Shape, fill: Color32, out: &mut Vec<(Rect, egui::CornerRadius)>) {
+            match shape {
+                Shape::Rect(r) if r.fill == fill => out.push((r.rect, r.corner_radius)),
+                Shape::Vec(v) => {
+                    for s in v {
+                        visit(s, fill, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rects = Vec::new();
+        for s in &out.shapes {
+            visit(&s.shape, fill, &mut rects);
+        }
+        rects
+    }
+
+    fn has_rect(rects: &[(Rect, egui::CornerRadius)], want: Rect, radius: u8) -> bool {
+        rects.iter().any(|(r, cr)| {
+            (r.min - want.min).length() < 0.75
+                && (r.max - want.max).length() < 0.75
+                && cr.nw == radius
+                && cr.ne == radius
+                && cr.sw == radius
+                && cr.se == radius
+        })
+    }
+
+    fn skeleton_thumbs(
+        rects: &[(Rect, egui::CornerRadius)],
+        radius: u8,
+        card_w: f32,
+        thumb_h: f32,
+    ) -> Vec<Rect> {
+        let mut out: Vec<Rect> = rects
+            .iter()
+            .filter_map(|(r, cr)| {
+                (cr.nw == radius
+                    && cr.ne == radius
+                    && cr.sw == radius
+                    && cr.se == radius
+                    && (r.width() - card_w).abs() < 1.0
+                    && (r.height() - thumb_h).abs() < 1.0)
+                    .then_some(*r)
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.top()
+                .partial_cmp(&b.top())
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    a.left()
+                        .partial_cmp(&b.left())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        });
+        out
+    }
+
+    #[test]
+    fn fp45d12a_channel_tab_skeleton_geometry_matches_responsive_grids() {
+        // Videos: landscape 16:9 cards in 3/2/1 columns.
+        for (w, want_cols) in [(1280.0_f32, 3usize), (800.0, 2), (520.0, 1)] {
+            let (out, base) = run_skeleton(ChannelTabKind::Videos, w, 2);
+            let rects = fill_rects(&out, base);
+            let (cols, card_w) = super::super::home::home_video_grid_metrics(w);
+            assert_eq!(cols, want_cols, "Videos cols at width {w}");
+            let thumb_h = (card_w * 9.0 / 16.0).round();
+            let card_h = thumb_h
+                + super::super::home::HOME_CARD_TEXT_GAP
+                + super::super::home::HOME_GRID_META_H;
+            let thumbs = skeleton_thumbs(
+                &rects,
+                super::super::home::HOME_THUMB_RADIUS as u8,
+                card_w,
+                thumb_h,
+            );
+            assert_eq!(thumbs.len(), cols * 2, "Videos thumbs at width {w}");
+            for row in 0..2 {
+                for col in 0..cols {
+                    let idx = row * cols + col;
+                    let thumb = thumbs[idx];
+                    if col > 0 {
+                        let prev = thumbs[idx - 1];
+                        assert!(
+                            (thumb.left() - prev.right() - super::super::home::HOME_GRID_GAP_X)
+                                .abs()
+                                < 0.75
+                        );
+                        assert!((thumb.top() - prev.top()).abs() < 0.75);
+                    }
+                    let lw = (card_w - super::super::home::HOME_AVATAR_SIZE - 11.0).max(40.0);
+                    let lx = thumb.left() + super::super::home::HOME_AVATAR_SIZE + 11.0;
+                    let info_top = thumb.bottom() + super::super::home::HOME_CARD_TEXT_GAP;
+                    assert!(has_rect(
+                        &rects,
+                        Rect::from_min_size(Pos2::new(lx, info_top + 2.0), vec2(lw * 0.92, 13.0)),
+                        4,
+                    ));
+                    assert!(has_rect(
+                        &rects,
+                        Rect::from_min_size(Pos2::new(lx, info_top + 22.0), vec2(lw * 0.62, 11.0)),
+                        4,
+                    ));
+                }
+                if row == 1 {
+                    let row_delta = thumbs[cols].top() - thumbs[0].top();
+                    assert!(
+                        (row_delta - (card_h + 6.0 + super::super::home::HOME_GRID_GAP_Y)).abs()
+                            < 0.75,
+                        "Videos row stride at width {w}: {row_delta}"
+                    );
+                }
+            }
+            assert_eq!(
+                circles(&out, super::super::home::HOME_AVATAR_SIZE * 0.5).len(),
+                cols * 2
+            );
+        }
+
+        // Shorts: portrait 2:3 cards in 6/5/4/3/2/1 columns with exact meta geometry.
+        for (w, want_cols) in [
+            (1320.0_f32, 6usize),
+            (1100.0, 5),
+            (900.0, 4),
+            (700.0, 3),
+            (500.0, 2),
+            (300.0, 1),
+        ] {
+            let (out, base) = run_skeleton(ChannelTabKind::Shorts, w, 2);
+            let rects = fill_rects(&out, base);
+            let (cols, card_w) = channel_shorts_grid_metrics(w);
+            assert_eq!(cols, want_cols, "Shorts cols at width {w}");
+            let thumb_h = (card_w * 1.5).round();
+            let card_h = thumb_h + 8.0 + CHANNEL_SHORTS_META_H;
+            let text_w = (card_w - 27.0).max(36.0);
+            let thumbs = skeleton_thumbs(&rects, CHANNEL_SHORTS_RADIUS, card_w, thumb_h);
+            assert_eq!(thumbs.len(), cols * 2, "Shorts thumbs at width {w}");
+            for row in 0..2 {
+                for col in 0..cols {
+                    let idx = row * cols + col;
+                    let thumb = thumbs[idx];
+                    if col > 0 {
+                        let prev = thumbs[idx - 1];
+                        assert!((thumb.left() - prev.right() - CHANNEL_SHORTS_GAP_X).abs() < 0.75);
+                        assert!((thumb.top() - prev.top()).abs() < 0.75);
+                    }
+                    let info_top = thumb.bottom() + 8.0;
+                    for (dy, frac, h) in [(3.0, 0.88, 12.0), (22.0, 0.58, 12.0), (44.0, 0.44, 10.0)]
+                    {
+                        let bar = Rect::from_min_size(
+                            Pos2::new(thumb.left(), info_top + dy),
+                            vec2(text_w * frac, h),
+                        );
+                        assert!(
+                            has_rect(&rects, bar, 4),
+                            "Shorts meta bar missing at width {w}: {bar:?}"
+                        );
+                        assert!(
+                            bar.right() <= thumb.right() - 25.0 + 0.75,
+                            "Shorts meta bar overlaps dots zone at width {w}"
+                        );
+                    }
+                }
+            }
+            let row_stride = thumbs[cols].top() - thumbs[0].top();
+            assert!(
+                (row_stride - (card_h + 6.0 + CHANNEL_SHORTS_GAP_Y)).abs() < 0.75,
+                "Shorts row stride at width {w}: {row_stride}"
+            );
+        }
+
+        // Playlists: stacked-cover cards in 3/2/1 columns with exact internal geometry.
+        for (w, want_cols) in [(1280.0_f32, 3usize), (800.0, 2), (520.0, 1)] {
+            let (out, base) = run_skeleton(ChannelTabKind::Playlists, w, 2);
+            let rects = fill_rects(&out, base);
+            let (cols, card_w) = channel_playlist_grid_columns(w);
+            assert_eq!(cols, want_cols, "Playlists cols at width {w}");
+            let pad = 7.0;
+            let inner_w = (card_w - pad * 2.0).max(80.0);
+            let cover_h = inner_w * 9.0 / 16.0;
+            let card_h = pad + 8.0 + cover_h + 10.0 + 42.0 + pad;
+            let text_w = (inner_w - super::super::design::PLAYLIST_ICON_BTN - 6.0).max(20.0);
+            let covers = skeleton_thumbs(
+                &rects,
+                super::super::design::PLAYLIST_COVER_RADIUS as u8,
+                inner_w,
+                cover_h,
+            );
+            assert_eq!(covers.len(), cols * 2, "Playlist covers at width {w}");
+            for row in 0..2 {
+                for col in 0..cols {
+                    let idx = row * cols + col;
+                    let cover = covers[idx];
+                    if col > 0 {
+                        let prev = covers[idx - 1];
+                        assert!(
+                            (cover.left()
+                                - prev.left()
+                                - (card_w + super::super::home::HOME_GRID_GAP_X))
+                                .abs()
+                                < 0.75
+                        );
+                        assert!((cover.top() - prev.top()).abs() < 0.75);
+                    }
+                    let inset = inner_w * 0.06;
+                    let cap = Rect::from_min_max(
+                        Pos2::new(cover.left() + inset, cover.top() - 6.0),
+                        Pos2::new(cover.right() - inset, cover.top() + 18.0),
+                    );
+                    assert!(
+                        has_rect(&rects, cap, 11),
+                        "Playlist stack cap missing at width {w}: {cap:?}"
+                    );
+                    let info_top = cover.bottom() + 10.0;
+                    assert!(has_rect(
+                        &rects,
+                        Rect::from_min_size(
+                            Pos2::new(cover.left(), info_top + 3.0),
+                            vec2(text_w * 0.82, 12.0)
+                        ),
+                        4,
+                    ));
+                    assert!(has_rect(
+                        &rects,
+                        Rect::from_min_size(
+                            Pos2::new(cover.left(), info_top + 25.0),
+                            vec2(text_w * 0.5, 10.0)
+                        ),
+                        4,
+                    ));
+                }
+            }
+            let row_stride = covers[cols].top() - covers[0].top();
+            assert!(
+                (row_stride - (card_h + 6.0 + super::super::home::HOME_GRID_GAP_Y)).abs() < 0.75,
+                "Playlist row stride at width {w}: {row_stride}"
+            );
+        }
+    }
+
+    fn ak_rects_containing(out: &egui::FullOutput, needle: &str) -> Vec<Rect> {
+        out.platform_output
+            .accesskit_update
+            .as_ref()
+            .map(|up| {
+                up.nodes
+                    .iter()
+                    .filter_map(|(_, node)| {
+                        let label = node.label()?;
+                        if !label.contains(needle) {
+                            return None;
+                        }
+                        let b = node.bounds()?;
+                        Some(Rect::from_min_max(
+                            Pos2::new(b.x0 as f32, b.y0 as f32),
+                            Pos2::new(b.x1 as f32, b.y1 as f32),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn largest_ak_rect(out: &egui::FullOutput, needle: &str) -> Rect {
+        ak_rects_containing(out, needle)
+            .into_iter()
+            .max_by(|a, b| {
+                (a.width() * a.height())
+                    .partial_cmp(&(b.width() * b.height()))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .unwrap_or_else(|| panic!("missing accessibility rect containing {needle:?}"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_remote_loading_sized(
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        target: &RemoteTarget,
+        page: &BrowsePage,
+        loading: bool,
+        card_ctx: &CardViewCtx<'_>,
+        query: &mut String,
+        thumbs: &mut ThumbCache,
+        acts: &mut Vec<UiAction>,
+    ) -> egui::FullOutput {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ui| {
+                remote_page(
+                    ui,
+                    target,
+                    page,
+                    loading,
+                    &[],
+                    query,
+                    None,
+                    card_ctx,
+                    &mut 0.0,
+                    None,
+                    thumbs,
+                    acts,
+                );
+            },
+        );
+        out.textures_delta.clear();
+        out
+    }
+
+    fn thumbnail_like_rects(
+        rects: &[(Rect, egui::CornerRadius)],
+        radius: u8,
+        ratio: f32,
+    ) -> Vec<Rect> {
+        let mut out: Vec<Rect> = rects
+            .iter()
+            .filter_map(|(r, cr)| {
+                (cr.nw == radius
+                    && cr.ne == radius
+                    && cr.sw == radius
+                    && cr.se == radius
+                    && r.width() >= 40.0
+                    && (r.height() - r.width() * ratio).abs() <= 1.5)
+                    .then_some(*r)
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.top()
+                .partial_cmp(&b.top())
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    a.left()
+                        .partial_cmp(&b.left())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        });
+        out
+    }
+
+    #[test]
+    fn fp45d12a_channel_loading_keeps_loaded_header_and_switches_tab_skeleton() {
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+        let card_ctx = CardViewCtx::default();
+        let (_rt, mut thumbs) = test_cache();
+        for (tab, w, want_cols, radius, ratio, gap_x) in [
+            ("Videos", 1280.0_f32, 3usize, 11u8, 9.0 / 16.0, 16.0_f32),
+            ("Videos", 760.0, 2, 11, 9.0 / 16.0, 16.0),
+            ("Videos", 520.0, 1, 11, 9.0 / 16.0, 16.0),
+            ("Shorts", 1300.0, 6, 10, 1.5, 12.0),
+            ("Shorts", 1100.0, 5, 10, 1.5, 12.0),
+            ("Shorts", 900.0, 4, 10, 1.5, 12.0),
+            ("Shorts", 700.0, 3, 10, 1.5, 12.0),
+            ("Shorts", 500.0, 2, 10, 1.5, 12.0),
+            ("Shorts", 300.0, 1, 10, 1.5, 12.0),
+            ("Playlists", 1280.0, 3, 10, 9.0 / 16.0, 30.0),
+            ("Playlists", 800.0, 2, 10, 9.0 / 16.0, 30.0),
+            ("Playlists", 520.0, 1, 10, 9.0 / 16.0, 30.0),
+        ] {
+            let ctx = egui::Context::default();
+            super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+            let base = ctx.style_of(egui::Theme::Dark).visuals.faint_bg_color;
+            let mut page = sample_channel_page();
+            page.banner = None;
+            page.tabs = tab_with_selected(tab);
+            let mut query = String::new();
+            let mut acts = Vec::new();
+            let out = run_remote_loading_sized(
+                &ctx,
+                vec2(w, 1600.0),
+                &target,
+                &page,
+                true,
+                &card_ctx,
+                &mut query,
+                &mut thumbs,
+                &mut acts,
+            );
+            let header = deep_text_pos(&out, "Northbound")
+                .unwrap_or_else(|| panic!("{tab} loading lost loaded channel header"));
+            let tab_pos = deep_text_pos(&out, tab)
+                .unwrap_or_else(|| panic!("{tab} loading lost tab bar label"));
+            assert!(deep_text_pos(&out, "No items").is_none());
+            let cards = thumbnail_like_rects(&fill_rects(&out, base), radius, ratio);
+            assert_eq!(
+                cards.len(),
+                want_cols * 2,
+                "{tab} skeleton at width {w} should render 2 rows of {want_cols} cards"
+            );
+            assert!(
+                cards[0].top() > header.y && cards[0].top() > tab_pos.y,
+                "{tab} skeleton content must sit below the preserved header/tab bar"
+            );
+            for col in 1..want_cols {
+                assert!(
+                    (cards[col].top() - cards[0].top()).abs() < 0.75,
+                    "{tab} width {w}: first row must share a top"
+                );
+                assert!(
+                    (cards[col].left() - cards[col - 1].right() - gap_x).abs() < 0.75,
+                    "{tab} width {w}: column gap mismatch"
+                );
+            }
+            assert!(
+                (cards[want_cols].top() - cards[0].top() - cards[0].height()) > 0.0,
+                "{tab} width {w}: second row must not overlap first"
+            );
+            assert!(
+                cards[want_cols].top() > cards[0].bottom() + 10.0,
+                "{tab} width {w}: second skeleton row must follow row gap"
+            );
+        }
+    }
+
+    #[test]
+    fn fp45d12a_channel_initial_load_skeleton_matches_header_and_home_grid() {
+        let ctx = egui::Context::default();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let base = ctx.style_of(egui::Theme::Dark).visuals.faint_bg_color;
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+        let card_ctx = CardViewCtx {
+            signed_in: true,
+            ..CardViewCtx::default()
+        };
+        let page = BrowsePage::default();
+        let mut query = String::new();
+        let mut acts = Vec::new();
+        let (_rt, mut thumbs) = test_cache();
+        let out = run_remote_loading_sized(
+            &ctx,
+            vec2(1280.0, 1600.0),
+            &target,
+            &page,
+            true,
+            &card_ctx,
+            &mut query,
+            &mut thumbs,
+            &mut acts,
+        );
+        let rects = fill_rects(&out, base);
+        assert!(
+            rects.iter().any(|(r, cr)| {
+                cr.nw == super::super::design::CHANNEL_BANNER_RADIUS as u8
+                    && r.width() > 1000.0
+                    && (r.height() - super::super::design::CHANNEL_BANNER_MAX_H).abs() < 1.0
+            }),
+            "initial load must show full-width channel banner skeleton"
+        );
+        assert_eq!(
+            circles(&out, super::super::design::CHANNEL_AVATAR_SIZE * 0.5).len(),
+            1,
+            "initial load must show the 80px channel avatar skeleton"
+        );
+        let action_pills: Vec<Rect> = rects
+            .iter()
+            .filter_map(|(r, cr)| {
+                (cr.nw == 9
+                    && cr.ne == 9
+                    && cr.sw == 9
+                    && cr.se == 9
+                    && (r.height() - super::super::design::CHANNEL_ACTION_H).abs() < 0.75)
+                    .then_some(*r)
+            })
+            .collect();
+        assert_eq!(
+            action_pills.len(),
+            2,
+            "signed-in initial load should reserve both channel action pills"
+        );
+        let tab_bars = rects
+            .iter()
+            .filter(|(r, cr)| {
+                cr.nw == 5
+                    && cr.ne == 5
+                    && cr.sw == 5
+                    && cr.se == 5
+                    && (r.height() - 14.0).abs() < 0.75
+            })
+            .count();
+        assert!(
+            tab_bars >= 5,
+            "initial load must show channel tab-bar skeleton"
+        );
+        let cards = thumbnail_like_rects(
+            &rects,
+            super::super::home::HOME_THUMB_RADIUS as u8,
+            9.0 / 16.0,
+        );
+        assert_eq!(
+            cards.len(),
+            6,
+            "initial channel load should show 3x2 home skeleton cards"
+        );
+        assert_eq!(cards[1].top(), cards[0].top());
+        assert_eq!(cards[2].top(), cards[0].top());
+        assert!(
+            (cards[3].top()
+                - cards[0].bottom()
+                - 12.0
+                - super::super::home::HOME_GRID_META_H
+                - 6.0
+                - super::super::home::HOME_GRID_GAP_Y)
+                .abs()
+                < 1.5
+        );
+    }
+
+    #[test]
+    fn fp45d12a_channel_loading_more_footer_matches_next_grid_row() {
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+        let card_ctx = CardViewCtx::default();
+        let (_rt, mut thumbs) = test_cache();
+
+        // Videos: one real landscape card, footer row sits where the next grid row would start.
+        {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+            let base = ctx.style_of(egui::Theme::Dark).visuals.faint_bg_color;
+            let mut page = sample_channel_page();
+            page.banner = None;
+            page.tabs = tab_with_selected("Videos");
+            page.entries = vec![crate::api::FeedEntry::Video(sample_video("vid_footer_1"))];
+            let mut query = String::new();
+            let mut acts = Vec::new();
+            let out = run_remote_loading_sized(
+                &ctx,
+                vec2(1280.0, 1400.0),
+                &target,
+                &page,
+                true,
+                &card_ctx,
+                &mut query,
+                &mut thumbs,
+                &mut acts,
+            );
+            assert!(deep_text_pos(&out, "Along the northern coast").is_some());
+            let card = largest_ak_rect(&out, "Along the northern coast");
+            let card_w = card.width();
+            let card_h = (card_w * 9.0 / 16.0).round()
+                + super::super::home::HOME_CARD_TEXT_GAP
+                + super::super::home::HOME_GRID_META_H;
+            assert!(
+                (card.height() - card_h).abs() < 1.5,
+                "Videos real card height {card:?}"
+            );
+            let base_rects = fill_rects(&out, base);
+            let footer: Vec<Rect> = thumbnail_like_rects(
+                &base_rects,
+                super::super::home::HOME_THUMB_RADIUS as u8,
+                9.0 / 16.0,
+            )
+            .into_iter()
+            .filter(|r| r.top() > card.bottom() + 2.0 && (r.width() - card_w).abs() < 1.5)
+            .collect();
+            assert_eq!(
+                footer.len(),
+                3,
+                "Videos footer skeleton should show 3 cards in one row"
+            );
+            assert!(
+                (footer[0].top()
+                    - (card.top() + card_h + 6.0 + super::super::home::HOME_GRID_GAP_Y))
+                    .abs()
+                    < 1.5,
+                "Videos footer should align with the next grid row: card {card:?}, footer {:?}",
+                footer[0]
+            );
+        }
+
+        // Shorts: footer row sits after the 25px portrait row gap.
+        {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+            let base = ctx.style_of(egui::Theme::Dark).visuals.faint_bg_color;
+            let mut page = sample_channel_page();
+            page.banner = None;
+            page.tabs = tab_with_selected("Shorts");
+            page.entries = vec![crate::api::FeedEntry::Short(sample_short(
+                "sh_footer_1",
+                "Footer Short One",
+            ))];
+            let mut query = String::new();
+            let mut acts = Vec::new();
+            let out = run_remote_loading_sized(
+                &ctx,
+                vec2(1320.0, 1400.0),
+                &target,
+                &page,
+                true,
+                &card_ctx,
+                &mut query,
+                &mut thumbs,
+                &mut acts,
+            );
+            assert!(deep_text_pos(&out, "Footer Short One").is_some());
+            let card = largest_ak_rect(&out, "Footer Short One");
+            let card_w = card.width();
+            let card_h = (card_w * 1.5).round() + 8.0 + CHANNEL_SHORTS_META_H;
+            assert!(
+                (card.height() - card_h).abs() < 1.5,
+                "Shorts real card height {card:?}"
+            );
+            let base_rects = fill_rects(&out, base);
+            let footer: Vec<Rect> = thumbnail_like_rects(&base_rects, CHANNEL_SHORTS_RADIUS, 1.5)
+                .into_iter()
+                .filter(|r| r.top() > card.bottom() + 2.0)
+                .collect();
+            assert_eq!(
+                footer.len(),
+                6,
+                "Shorts footer skeleton should show 6 portrait cards"
+            );
+            assert!(
+                (footer[0].top() - (card.top() + card_h + 6.0 + CHANNEL_SHORTS_GAP_Y)).abs() < 1.5,
+                "Shorts footer should align with the next portrait row: card {card:?}, footer {:?}",
+                footer[0]
+            );
+        }
+
+        // Playlists: channel_playlist_grid leaves its row gap already; footer row must not double it.
+        {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+            let base = ctx.style_of(egui::Theme::Dark).visuals.faint_bg_color;
+            let mut page = sample_channel_page();
+            page.banner = None;
+            page.tabs = tab_with_selected("Playlists");
+            page.entries = vec![crate::api::FeedEntry::Playlist(crate::api::DiscoveryLink {
+                title: "Footer Series".to_owned(),
+                target: RemoteTarget::Playlist("PL_FOOTER".to_owned()),
+                owner: "Northbound".to_owned(),
+                video_count: "5 videos".to_owned(),
+                thumb_url: String::new(),
+            })];
+            let mut query = String::new();
+            let mut acts = Vec::new();
+            let out = run_remote_loading_sized(
+                &ctx,
+                vec2(1280.0, 1400.0),
+                &target,
+                &page,
+                true,
+                &card_ctx,
+                &mut query,
+                &mut thumbs,
+                &mut acts,
+            );
+            assert!(deep_text_pos(&out, "Footer Series").is_some());
+            let cover = largest_ak_rect(&out, "Footer Series");
+            let inner_w = cover.width();
+            let cover_h = inner_w * 9.0 / 16.0;
+            assert!(
+                (cover.height() - cover_h).abs() < 1.5,
+                "Playlist real cover {cover:?}"
+            );
+            let card_top = cover.top() - 7.0 - 8.0;
+            let card_h = 7.0 + 8.0 + cover_h + 10.0 + 42.0 + 7.0;
+            let base_rects = fill_rects(&out, base);
+            let footer: Vec<Rect> = thumbnail_like_rects(
+                &base_rects,
+                super::super::design::PLAYLIST_COVER_RADIUS as u8,
+                9.0 / 16.0,
+            )
+            .into_iter()
+            .filter(|r| r.top() > cover.bottom() + 10.0 && (r.width() - inner_w).abs() < 1.5)
+            .collect();
+            assert_eq!(
+                footer.len(),
+                3,
+                "Playlist footer skeleton should show 3 stacked covers"
+            );
+            let expected_cover_top =
+                card_top + card_h + 6.0 + super::super::home::HOME_GRID_GAP_Y + 15.0;
+            assert!(
+                (footer[0].top() - expected_cover_top).abs() < 1.5,
+                "Playlist footer should align with the next stacked-cover row: cover {cover:?}, footer {:?}",
+                footer[0]
+            );
+        }
     }
 
     #[test]

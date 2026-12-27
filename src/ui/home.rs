@@ -1718,12 +1718,12 @@ fn draw_home_blocks_salted(
     }
 }
 
-fn skeleton_home_mixed(ui: &mut Ui, avail_w: f32) {
+pub(super) fn skeleton_home_mixed(ui: &mut Ui, avail_w: f32, rows: usize) {
     let (cols, card_w) = home_video_grid_metrics(avail_w);
     let thumb_h = (card_w * 9.0 / 16.0).round();
     let card_h = thumb_h + HOME_CARD_TEXT_GAP + HOME_GRID_META_H;
     let base = ui.visuals().faint_bg_color;
-    for row in 0..2 {
+    for row in 0..rows {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = HOME_GRID_GAP_X;
             for col in 0..cols {
@@ -1756,7 +1756,7 @@ fn skeleton_home_mixed(ui: &mut Ui, avail_w: f32) {
                 );
             }
         });
-        if row == 0 {
+        if row + 1 < rows {
             ui.add_space(HOME_GRID_GAP_Y);
         }
     }
@@ -1854,7 +1854,7 @@ fn draw_home_feed_page_salted(
                 }
 
                 if props.loading && !has_items {
-                    skeleton_home_mixed(ui, inner_w);
+                    skeleton_home_mixed(ui, inner_w, 2);
                 } else if !has_items {
                     egui::Frame::NONE
                         .fill(ui.visuals().faint_bg_color)

@@ -798,57 +798,6 @@ pub fn skeleton_home(ui: &mut Ui) {
     }
 }
 
-/// Channel/grid shimmer skeleton rendered inline inside an outer `ScrollArea`.
-pub(super) fn skeleton_home_inline(ui: &mut Ui, show_avatar: bool, rows: usize) {
-    let avail = ui.available_width().max(240.0);
-    let (cols, card_w) = home_grid_layout(ui);
-    let thumb_w = (card_w - HOME_CARD_PAD * 2.0).max(80.0);
-    let thumb_h = (thumb_w * 9.0 / 16.0).round();
-    let card_h = thumb_h + HOME_CARD_META + HOME_CARD_PAD * 2.0;
-    let base = ui.visuals().faint_bg_color;
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = HOME_GAP_Y;
-        for row in 0..rows {
-            let (row_rect, _) = ui.allocate_exact_size(vec2(avail, card_h), Sense::hover());
-            for col in 0..cols {
-                let origin = row_rect.min
-                    + vec2(
-                        col as f32 * (card_w + HOME_GAP_X) + HOME_CARD_PAD,
-                        HOME_CARD_PAD,
-                    );
-                let tile = Rect::from_min_size(origin, vec2(thumb_w, thumb_h));
-                if !ui.is_rect_visible(tile) {
-                    continue;
-                }
-                let p = shimmer_color(ui, base, shimmer_phase(ui, (col + row * 2) as f32 * 0.11));
-                ui.painter().rect_filled(tile, HOME_THUMB_RADIUS, p);
-                let (lx, lw, ly) = if show_avatar {
-                    let av = Rect::from_min_size(
-                        tile.left_bottom() + vec2(0.0, 12.0),
-                        vec2(HOME_AVATAR_SIZE, HOME_AVATAR_SIZE),
-                    );
-                    ui.painter()
-                        .circle_filled(av.center(), HOME_AVATAR_SIZE * 0.5, p);
-                    (
-                        av.right() + 9.0,
-                        (thumb_w - HOME_AVATAR_SIZE - 9.0).max(30.0),
-                        av.top(),
-                    )
-                } else {
-                    (tile.left(), thumb_w.max(30.0), tile.bottom() + 12.0)
-                };
-                for (dy, frac) in [(0.0, 0.92), (18.0, 0.64), (36.0, 0.44)] {
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(Pos2::new(lx, ly + dy), vec2(lw * frac, 11.0)),
-                        4,
-                        p,
-                    );
-                }
-            }
-        }
-    });
-}
-
 pub fn skeleton_search(ui: &mut Ui) {
     let full_w = ui.available_width().max(240.0);
     let (avail, narrow, pad, gap, thumb_w, thumb_h, row_h) = search_row_metrics(full_w);
