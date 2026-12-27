@@ -1,12 +1,13 @@
 mod actions;
 mod desktop;
 mod discovery;
-// Signed-out Home Feed Part A: the guest-Home states are the Part B backend
-// contract (see the module docs); their in-crate consumers are the Part A
-// regression tests — production consumption (welcome screen / guest
-// recommendations) lands with Part B.
-#[allow(dead_code)]
+// Signed-out Home Feed Part A: the guest-Home states are the backend contract
+// consumed by Part B's guest feed (`app::guest_feed`) and the future welcome
+// screen.
 mod guest_home;
+// Signed-out Home Feed Part B1: the personalized guest Home feed built from
+// the local signals (see the module docs).
+mod guest_feed;
 mod library;
 mod runner;
 mod shortcuts;

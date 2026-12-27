@@ -9,11 +9,12 @@ use serde_json::{Value, json};
 use crate::auth::Session;
 use crate::error::AppError;
 
-use super::browse_parse::{parse_account_handle, parse_cards, parse_comments};
+use super::browse_parse::{parse_account_handle, parse_cards, parse_comments, parse_watch};
+use super::discovery::FeedEntry;
 use super::enrich::{DeArrowInfo, RydVotes};
 use super::links::is_channel_id;
 use super::media_parse::parse_json3_cues;
-use super::models::{CaptionCue, Comment, VideoCard};
+use super::models::{CaptionCue, Comment, VideoCard, is_video_id};
 
 pub(crate) const YOUTUBE: &str = "https://www.youtube.com";
 pub(crate) const CONSENT: &str = "SOCS=CAISAiAD";
@@ -565,6 +566,56 @@ impl InnerTubeSession {
         Ok(parse_comments(&json))
     }
 
+    /// Signed-out Home Feed Part B1: fetches one video's genuine related
+    /// recommendations as typed mixed-content entries (videos, Shorts,
+    /// Shorts shelves, playlists, mixes, live — genuine upstream metadata and
+    /// shelf boundaries) using ONLY the watch-page `next` metadata endpoint.
+    /// The playback stream resolver (`player` + signature solving) is never
+    /// invoked; the seed `videoId` is the only local data sent.
+    pub async fn fetch_related_entries(&self, video_id: &str) -> Result<Vec<FeedEntry>, AppError> {
+        if !is_video_id(video_id) {
+            return Err(AppError::Parse("invalid seed video id".into()));
+        }
+        let json = self.post_web("next", json!({"videoId": video_id})).await?;
+        Ok(parse_watch(&json).related_entries)
+    }
+
+    /// Signed-out Home Feed Part B1: fetches related entries for a bounded set
+    /// of seeds (most relevant seed first). Returns one entry list per seed,
+    /// aligned with the input order — an empty list means that seed
+    /// contributed nothing (a failed or empty watch page). The whole batch is
+    /// `Err` only when every seed request failed, so partial upstream trouble
+    /// degrades gracefully instead of emptying the feed.
+    pub async fn fetch_related_entries_batch(
+        &self,
+        seeds: &[String],
+    ) -> Result<Vec<Vec<FeedEntry>>, AppError> {
+        // Hard API-side cap keeps the guest request budget bounded even if a
+        // future caller passes a larger seed list.
+        const MAX_GUEST_RELATED_SEEDS: usize = 4;
+        let mut out = Vec::new();
+        let mut ok = 0usize;
+        let mut last_err: Option<AppError> = None;
+        for seed in seeds.iter().take(MAX_GUEST_RELATED_SEEDS) {
+            match self.fetch_related_entries(seed).await {
+                Ok(entries) => {
+                    ok += 1;
+                    out.push(entries);
+                }
+                Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                Err(e) => {
+                    last_err = Some(e);
+                    out.push(Vec::new());
+                }
+            }
+        }
+        if ok == 0 {
+            Err(last_err.unwrap_or_else(|| AppError::Unavailable("no related answers".into())))
+        } else {
+            Ok(out)
+        }
+    }
+
     #[cfg(test)]
     pub async fn fetch_captions(&self, base_url: &str) -> Result<Vec<CaptionCue>, AppError> {
         self.fetch_captions_translated(base_url, None).await
@@ -1011,5 +1062,164 @@ mod tests {
         rt.block_on(api2.post_web("search", json!({"query": "rust"})))
             .unwrap();
         assert_eq!(captured_gl(&captured2.lock().unwrap()), "US");
+    }
+
+    /// Signed-out Home Feed Part B1: loopback watch-page server. Every request
+    /// path is recorded; a `next` request for the seed `seed0000bad` is
+    /// answered with HTTP 500 (a failed seed), every other seed gets a
+    /// genuine watch page whose related column carries one lockup video and
+    /// one Shorts shelf.
+    async fn serve_guest_related(paths: Arc<std::sync::Mutex<Vec<String>>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 8192];
+                let mut path = String::new();
+                let mut body: Vec<u8> = Vec::new();
+                loop {
+                    let header_end = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+                    let complete = header_end.and_then(|h| {
+                        let head = String::from_utf8_lossy(&buf[..h]).to_string();
+                        if path.is_empty() {
+                            path = head
+                                .lines()
+                                .next()
+                                .and_then(|l| l.split_whitespace().nth(1))
+                                .unwrap_or_default()
+                                .to_owned();
+                        }
+                        head.lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(": ")?;
+                                (k.eq_ignore_ascii_case("Content-Length"))
+                                    .then(|| v.trim().parse::<usize>().ok())
+                            })
+                            .flatten()
+                            .map(|cl| buf.len() >= h + cl)
+                    });
+                    if complete == Some(true) {
+                        body = header_end.map(|h| buf[h..].to_vec()).unwrap_or_default();
+                        break;
+                    }
+                    let n = match sock.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                paths.lock().unwrap().push(path.clone());
+                let req_video = serde_json::from_slice::<Value>(&body)
+                    .ok()
+                    .and_then(|v| v["videoId"].as_str().map(str::to_owned));
+                let resp = if req_video.as_deref() == Some("seed0000bad") {
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                } else {
+                    let related = json!({
+                        "contents": {"twoColumnWatchNextResults": {"secondaryResults": {"secondaryResults": {
+                            "contents": [
+                                {"lockupViewModel": {
+                                    "contentId": "rel00000001",
+                                    "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                    "metadata": {"lockupMetadataViewModel": {
+                                        "title": {"content": "Related One"}
+                                    }},
+                                    "contentImage": {"thumbnailViewModel": {"image": {"sources": [
+                                        {"url": "https://i.ytimg.com/vi/hq.jpg", "width": 360}
+                                    ]}}}
+                                }},
+                                {"reelShelfRenderer": {"title": {"simpleText": "Shorts"}, "items": [
+                                    {"shortsLockupViewModel": {
+                                        "onTap": {"innertubeCommand": {"reelWatchEndpoint": {"videoId": "short000001"}}},
+                                        "overlayMetadata": {
+                                            "primaryText": {"content": "A short"},
+                                            "secondaryText": {"content": "1M views"}
+                                        },
+                                        "thumbnail": {"sources": [
+                                            {"url": "https://i.ytimg.com/vi/vertical.jpg", "width": 360}
+                                        ]}
+                                    }}
+                                ]}}
+                            ]
+                        }}}}
+                    });
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{related}",
+                        related.to_string().len()
+                    )
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn fetch_related_entries_batch_uses_next_metadata_only_and_degrades_gracefully() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let paths: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let base = rt.block_on(serve_guest_related(Arc::clone(&paths)));
+        let api = InnerTubeSession::with_base_url(base, None);
+
+        // Two healthy seeds: one entry list per seed, aligned with the seed
+        // order, each carrying the genuine typed entries (video + Shorts shelf).
+        let out =
+            rt.block_on(api.fetch_related_entries_batch(&[
+                "seed0000001".to_owned(),
+                "seed0000002".to_owned(),
+            ]))
+            .expect("batch with healthy seeds");
+        assert_eq!(out.len(), 2, "one answer per seed, aligned with input");
+        for (idx, per_seed) in out.iter().enumerate() {
+            assert_eq!(per_seed.len(), 2, "seed {idx} kept its two entries");
+            assert!(matches!(per_seed[0], FeedEntry::Video(_)));
+            assert!(matches!(per_seed[1], FeedEntry::ShortsShelf(_)));
+        }
+
+        // A failed seed degrades gracefully: the healthy seed still answers,
+        // the failed one contributes an empty list — the batch stays Ok.
+        let out =
+            rt.block_on(api.fetch_related_entries_batch(&[
+                "seed0000bad".to_owned(),
+                "seed0000001".to_owned(),
+            ]))
+            .expect("partial failure stays Ok");
+        assert_eq!(out.len(), 2);
+        assert!(out[0].is_empty(), "the failed seed contributed nothing");
+        assert_eq!(out[1].len(), 2);
+
+        // Every request hit the watch-page `next` metadata endpoint — the
+        // playback stream resolver (`player`) is never invoked.
+        let seen = paths.lock().unwrap().clone();
+        assert!(!seen.is_empty());
+        assert!(
+            seen.iter().all(|p| p.contains("/youtubei/v1/next")),
+            "only next requests were made: {seen:?}"
+        );
+
+        // Every seed failed: the whole batch is an honest error.
+        let err =
+            rt.block_on(api.fetch_related_entries_batch(&[
+                "seed0000bad".to_owned(),
+                "seed0000bad".to_owned(),
+            ]))
+            .unwrap_err();
+        assert!(
+            matches!(err, AppError::Network(_) | AppError::Unavailable(_)),
+            "got {err:?}"
+        );
+
+        // Invalid seed ids never reach the network.
+        let paths_before = paths.lock().unwrap().len();
+        let err = rt
+            .block_on(api.fetch_related_entries_batch(&["not-a-video-id".to_owned()]))
+            .unwrap_err();
+        assert!(matches!(err, AppError::Parse(_)), "got {err:?}");
+        assert_eq!(
+            paths.lock().unwrap().len(),
+            paths_before,
+            "no request was made for an invalid seed id"
+        );
     }
 }

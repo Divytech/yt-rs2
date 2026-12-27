@@ -767,6 +767,10 @@ impl YtApp {
         // answers are dropped; the new profile must re-probe.
         self.lib.guest_history_empty = None;
         self.lib.guest_subs_empty = None;
+        // Signed-out Home Feed Part B1: the previous profile's in-flight guest
+        // build and its applied-state memory are dropped with it (the new
+        // profile re-probes on its next Home activation).
+        self.reset_guest_feed();
         self.lib.pending_resume_seek = None;
         self.lib.discard_watch_progress = true;
         self.lib.last_flushed_video = None;
@@ -1527,6 +1531,47 @@ impl YtApp {
                     if epoch == self.lib.profile_epoch {
                         self.lib.guest_history_empty = Some(history_empty);
                         self.lib.guest_subs_empty = Some(subscriptions_empty);
+                        // Signed-out Home Feed Part B1: fresh guest-signal
+                        // answers just arrived — evaluate the personalized
+                        // build (self-guarded; it only starts when the local
+                        // signals own the Home content and the rendered
+                        // content does not already match them).
+                        self.maybe_start_guest_feed(ctx);
+                    }
+                }
+                // Signed-out Home Feed Part B1: the bounded recent seeds (+
+                // watched filter set) for the guest related flow. The guards
+                // reject answers from a profile the app left, a private
+                // session, or a Home the user already navigated away from.
+                StorageEvent::GuestHistorySeedsLoaded { epoch, result } => {
+                    if epoch == self.lib.profile_epoch
+                        && matches!(
+                            self.current_route(),
+                            Route::Feed(crate::backend::BrowseTab::Home)
+                        )
+                        && self.backend.api.account().is_none()
+                        && !self.lib.private_mode
+                        && !self.lib.private_route
+                    {
+                        self.on_guest_history_seeds(result, ctx);
+                        self.settle_guest_feed_if_ready();
+                    }
+                }
+                StorageEvent::GuestSubFeedLoaded { epoch, result } => {
+                    if epoch == self.lib.profile_epoch
+                        && matches!(
+                            self.current_route(),
+                            Route::Feed(crate::backend::BrowseTab::Home)
+                        )
+                        && self.backend.api.account().is_none()
+                        && !self.lib.private_mode
+                        && !self.lib.private_route
+                    {
+                        match result {
+                            Ok(feed) => self.on_guest_sub_feed(feed, ctx),
+                            Err(_) => self.on_guest_sub_feed_failed(),
+                        }
+                        self.settle_guest_feed_if_ready();
                     }
                 }
                 StorageEvent::CollectionItemsLoaded {

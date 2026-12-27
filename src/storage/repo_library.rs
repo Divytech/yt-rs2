@@ -1653,6 +1653,80 @@ pub fn library_counts(conn: &Connection, profile_id: i64) -> Result<(u64, u64, u
     ))
 }
 
+/// Signed-out Home Feed Part B1: the bounded set of recent watch-history video
+/// ids used as related-recommendation seeds, most recently watched first
+/// (recency is B1's relevance proxy; `watch_history` is one row per video so
+/// the ids are distinct by construction).
+pub fn guest_history_seeds(
+    conn: &Connection,
+    profile_id: i64,
+    limit: usize,
+) -> Result<Vec<String>, AppError> {
+    let lim = limit.clamp(1, 50);
+    let mut stmt = conn
+        .prepare(
+            "SELECT video_id FROM watch_history
+             WHERE profile_id = ?1
+             ORDER BY last_watched_at DESC, video_id ASC LIMIT ?2",
+        )
+        .map_err(|e| map_err("prepare guest_history_seeds", e))?;
+    let seeds = stmt
+        .query_map(params![profile_id, lim as i64], |r| r.get::<_, String>(0))
+        .map_err(|e| map_err("query guest_history_seeds", e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| map_err("collect guest_history_seeds", e))?;
+    Ok(seeds)
+}
+
+/// Signed-out Home Feed Part B1: the bounded already-watched id filter set for
+/// the guest feed (any watch state counts — a half-watched video is still not
+/// something to recommend again), most recent first. This set never leaves the
+/// device; it only filters results locally.
+pub fn guest_watched_ids(
+    conn: &Connection,
+    profile_id: i64,
+    limit: usize,
+) -> Result<HashSet<String>, AppError> {
+    let lim = limit.clamp(1, 1000);
+    let mut stmt = conn
+        .prepare(
+            "SELECT video_id FROM watch_history
+             WHERE profile_id = ?1
+             ORDER BY last_watched_at DESC, video_id ASC LIMIT ?2",
+        )
+        .map_err(|e| map_err("prepare guest_watched_ids", e))?;
+    let ids = stmt
+        .query_map(params![profile_id, lim as i64], |r| r.get::<_, String>(0))
+        .map_err(|e| map_err("query guest_watched_ids", e))?
+        .collect::<Result<HashSet<_>, _>>()
+        .map_err(|e| map_err("collect guest_watched_ids", e))?;
+    Ok(ids)
+}
+
+/// Signed-out Home Feed Part B1: the subscribed channels the guest feed should
+/// re-check for uploads, oldest-checked first (the same ordering the existing
+/// Subscriptions auto-refresh uses), bounded to the small guest request budget.
+pub fn guest_sub_refresh_channels(
+    conn: &Connection,
+    profile_id: i64,
+    limit: usize,
+) -> Result<Vec<String>, AppError> {
+    let lim = limit.clamp(1, 50);
+    let mut stmt = conn
+        .prepare(
+            "SELECT channel_id FROM subscriptions
+             WHERE profile_id = ?1
+             ORDER BY last_checked_at ASC, channel_id ASC LIMIT ?2",
+        )
+        .map_err(|e| map_err("prepare guest_sub_channels", e))?;
+    let ids = stmt
+        .query_map(params![profile_id, lim as i64], |r| r.get::<_, String>(0))
+        .map_err(|e| map_err("query guest_sub_channels", e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| map_err("collect guest_sub_channels", e))?;
+    Ok(ids)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{list_subscription_feed, upsert_subscription, upsert_subscription_feed};

@@ -9681,7 +9681,10 @@ fn guest_home_empty_requires_a_settled_empty_public_home_and_no_local_signals() 
     assert!(!app.guest_home_empty());
     app.loading_list = false;
 
-    // A public response with cards is not the empty state.
+    // Signed-out Home Feed Part B1: with no local signals, a public response
+    // with cards is NOT applied — no unrelated generic recommendations are
+    // populated for the signal-less guest; the explicit empty Home state owns
+    // the content region (the future welcome screen).
     let card = VideoCard {
         id: "5C_HPTJg5ek".into(),
         title: "Rust in 100 Seconds".into(),
@@ -9697,13 +9700,19 @@ fn guest_home_empty_requires_a_settled_empty_public_home_and_no_local_signals() 
         }),
     });
     app.drain_messages(&ctx);
-    assert_eq!(app.feed_cards.len(), 1);
-    assert!(!app.guest_home_empty());
+    assert_eq!(app.feed_cards.len(), 0, "generic public cards stay out");
+    assert!(app.discovery.loaded, "the public response still settles");
+    assert!(!app.loading_list);
+    assert!(app.guest_home_empty(), "the empty Home state is exposed");
 
-    // Local signals present: keep showing the (valid or empty) public Home
-    // until Part B supplies personalized recommendations — never welcome.
+    // Local signals present: the personalized guest feed owns the Home
+    // content — the public cards are discarded while the guest build is in
+    // flight, and the welcome state never shows for it.
     let mut app = guest_app_with_seeds("guest-hist-welcome", 2, 0, 1);
     assert_eq!(app.guest_home_state(), GuestHomeState::HistoryOnly);
+    // The probe answer already started a guest build with the (stubbed)
+    // related source pending.
+    assert!(app.guest_feed.fetch.is_some());
     app.backend.send_test(BgMessage::Feed {
         epoch: app.account_epoch,
         gen_id: app.list_gen,
@@ -9759,4 +9768,682 @@ fn headless_backend_content_region_defaults_to_safe_fallback() {
         "DE",
         "an invalid override falls back to the detected region"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Signed-out Home Feed — Part B1: the personalized guest Home feed
+// ---------------------------------------------------------------------------
+
+use super::guest_feed::GuestSubsPhase;
+
+/// Pumps the guest flow's storage answers and backend messages for a bounded
+/// time (the in-process storage worker answers within microseconds; the bound
+/// only protects against a stuck worker).
+fn pump_guest(app: &mut YtApp, msecs: u64) {
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(msecs);
+    while std::time::Instant::now() < deadline {
+        app.drain_storage_for_test();
+        app.drain_messages(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// The applied guest feed's video-like ids, top-level, in render order.
+fn guest_feed_entry_ids(app: &YtApp) -> Vec<String> {
+    app.feed_cards.iter().map(|c| c.id.clone()).collect()
+}
+
+/// A plain video FeedEntry with an 11-char id and the given channel.
+fn gvid(id: &str, channel: &str) -> FeedEntry {
+    FeedEntry::Video(VideoCard {
+        id: id.into(),
+        title: format!("Video {id}"),
+        channel: channel.into(),
+        channel_id: format!("UC{channel}"),
+        ..Default::default()
+    })
+}
+
+/// Seeds `history` watch-history rows (and `subs` subscriptions) for the given
+/// profile, creating the profile row if needed, then boots a headless app and
+/// drives the production probe path until the guest signals are known.
+fn guest_b1_app(tag: &str, history: usize, subs: usize, profile_id: i64) -> YtApp {
+    use crate::storage::{StoragePaths, schema};
+
+    let dir = TestStorageDir::new(tag);
+    let paths = StoragePaths::for_root(&dir.0);
+    paths.ensure_dirs().unwrap();
+    let db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    {
+        let tx = db.unchecked_transaction().unwrap();
+        tx.execute(
+            "INSERT OR IGNORE INTO profiles (name, created_at, updated_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["Extra", 1700000000_i64, 1700000000_i64],
+        )
+        .unwrap();
+        for i in 0..history {
+            tx.execute(
+                "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    profile_id,
+                    format!("seedhist{i:06}"),
+                    format!("Watched {i}"),
+                    1000 + i as i64
+                ],
+            )
+            .unwrap();
+        }
+        for i in 0..subs {
+            tx.execute(
+                "INSERT INTO subscriptions (profile_id, channel_id, channel_name, subscribed_at, last_checked_at)
+                 VALUES (?1, ?2, ?3, ?4, 0)",
+                rusqlite::params![profile_id, format!("UC{:022}", i), format!("Sub {i:02}"), i as i64],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    drop(db);
+
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+    probe_guest_signals(&mut app);
+    // Consume the guest-feed storage answers triggered by the probe (the
+    // transports are stubbed, so the build then waits on injected messages).
+    pump_guest(&mut app, 250);
+    app
+}
+
+/// Sends a related-source answer through the real guarded message path.
+fn send_guest_related(app: &YtApp, result: Result<Vec<Vec<FeedEntry>>, AppError>) {
+    app.backend.send_test(BgMessage::GuestRelated {
+        epoch: app.account_epoch,
+        guest_gen: app.guest_feed.request_gen,
+        profile_epoch: app.lib.profile_epoch,
+        result,
+    });
+}
+
+/// The seeded guest subscription channel id for index `i` (24-char UC id).
+fn guest_sub_channel(i: usize) -> String {
+    format!("UC{:022}", i)
+}
+
+/// Drives the (stubbed) guest channel refresh to completion with the given
+/// per-channel outcomes, then finishes it like the backend would. Each entry
+/// is `(channel, Ok(upload video id))` or `(channel, Err(()))`.
+fn finish_guest_sub_refresh(app: &mut YtApp, channel_results: &[(&str, Result<&str, ()>)]) {
+    let epoch = app.account_epoch;
+    let profile_epoch = app.lib.profile_epoch;
+    for (channel_id, outcome) in channel_results {
+        let items = match outcome {
+            Ok(upload_id) => Ok(vec![VideoCard {
+                id: (*upload_id).into(),
+                title: format!("Upload from {channel_id}"),
+                channel: "Sub".into(),
+                channel_id: (*channel_id).into(),
+                ..Default::default()
+            }]),
+            Err(()) => Err(AppError::Network("channel unreachable".into())),
+        };
+        app.backend.send_test(BgMessage::SubChannelRefreshed {
+            epoch,
+            profile_epoch,
+            channel_id: (*channel_id).into(),
+            avatar_url: None,
+            items,
+        });
+    }
+    app.backend
+        .send_test(BgMessage::SubscriptionRefreshFinished(profile_epoch));
+}
+
+#[test]
+fn guest_feed_source_selection_covers_all_four_combinations() {
+    // (1) No local history or subscriptions: nothing is fetched and no generic
+    // recommendations are populated — the explicit empty Home state owns the
+    // content region.
+    let app = guest_b1_app("b1-none", 0, 0, 1);
+    assert_eq!(app.guest_home_state(), GuestHomeState::NoLocalSignals);
+    assert!(app.guest_feed.fetch.is_none());
+    assert!(app.guest_feed.applied_state.is_none());
+
+    // (2) Local history only: the related source is selected (bounded recent
+    // seeds pending on the stubbed transport), no subscription source.
+    let app = guest_b1_app("b1-hist", 10, 0, 1);
+    assert_eq!(app.guest_home_state(), GuestHomeState::HistoryOnly);
+    let fetch = app
+        .guest_feed
+        .fetch
+        .as_ref()
+        .expect("history starts a build");
+    let related = fetch.related.as_ref().expect("related source selected");
+    assert!(
+        related
+            .pending_seeds
+            .as_ref()
+            .is_some_and(|s| !s.is_empty()),
+        "seeds are pending the (stubbed) related transport"
+    );
+    assert!(
+        fetch.subs.is_none(),
+        "no subscription source without subscriptions"
+    );
+    // The seed budget is bounded to the three most recent watched videos
+    // (most recently watched first).
+    let seeds = related.pending_seeds.as_ref().unwrap().clone();
+    assert_eq!(seeds.len(), 3, "the seed set is bounded");
+    assert_eq!(
+        seeds,
+        vec![
+            "seedhist000009".to_owned(),
+            "seedhist000008".to_owned(),
+            "seedhist000007".to_owned(),
+        ],
+        "recency is the seed ordering"
+    );
+    assert!(!app.lib.sub_refreshing, "no channel refresh fires");
+
+    // (3) Local subscriptions only: the subscription source is selected and
+    // the bounded channel refresh is triggered through the existing
+    // subscription-feed functionality; no related source.
+    let app = guest_b1_app("b1-subs", 0, 2, 1);
+    assert_eq!(app.guest_home_state(), GuestHomeState::SubscriptionsOnly);
+    let fetch = app.guest_feed.fetch.as_ref().expect("subs start a build");
+    assert!(fetch.related.is_none(), "no related source without history");
+    let subs = fetch.subs.as_ref().expect("subs source selected");
+    assert_eq!(subs.phase, GuestSubsPhase::Refreshing);
+    assert_eq!(
+        subs.refresh_channels.len(),
+        2,
+        "the bounded refresh covers the subs"
+    );
+    assert!(
+        app.lib.sub_refreshing,
+        "the existing refresh path was triggered"
+    );
+
+    // (4) Both available: both sources are selected in one build.
+    let app = guest_b1_app("b1-both", 3, 2, 1);
+    assert_eq!(
+        app.guest_home_state(),
+        GuestHomeState::HistoryAndSubscriptions
+    );
+    let fetch = app.guest_feed.fetch.as_ref().expect("both start a build");
+    assert!(fetch.related.is_some());
+    assert!(fetch.subs.is_some());
+}
+
+#[test]
+fn guest_feed_history_only_applies_related_recommendations() {
+    let ctx = egui::Context::default();
+    let mut app = guest_b1_app("b1-hist-apply", 3, 0, 1);
+
+    // The public Home response is discarded while the guest build is in flight.
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Home,
+        cards: Ok(crate::api::BrowsePage {
+            videos: vec![VideoCard {
+                id: "generic00001".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert!(
+        app.feed_cards.iter().all(|c| c.id != "generic00001"),
+        "unrelated generic recommendations are not populated"
+    );
+    assert!(app.loading_list, "the loading surface stays while building");
+
+    // The genuine related answer (per seed, upstream order) settles the feed:
+    // watched videos are filtered, shelves keep their boundaries, the mixed
+    // entries land on the Home surfaces, and no continuation is carried.
+    send_guest_related(
+        &app,
+        Ok(vec![
+            vec![
+                gvid("rel00000001", "chan1"),
+                gvid("seedhist000002", "chan1"), // already watched -> filtered
+                FeedEntry::ShortsShelf(crate::api::ShortsShelf {
+                    title: "Shorts".into(),
+                    videos: vec![VideoCard {
+                        id: "short0000001".into(),
+                        is_short: true,
+                        ..Default::default()
+                    }],
+                }),
+            ],
+            vec![gvid("rel00000001", "chan1")], // duplicate -> deduped
+            vec![gvid("rel00000002", "chan2")],
+        ]),
+    );
+    app.drain_messages(&ctx);
+
+    assert!(app.guest_feed.fetch.is_none(), "the build settled");
+    assert_eq!(
+        app.guest_feed.applied_state,
+        Some(GuestHomeState::HistoryOnly)
+    );
+    assert!(app.discovery.loaded);
+    assert!(!app.loading_list);
+    assert!(app.error.is_none());
+    assert!(
+        app.discovery.page.continuation.is_none(),
+        "no guest pagination"
+    );
+    // Entries: video, shorts shelf, video (watched + duplicate removed).
+    let entries = &app.discovery.page.entries;
+    assert_eq!(
+        entries.len(),
+        3,
+        "watched and duplicate entries are removed"
+    );
+    assert!(matches!(&entries[0], FeedEntry::Video(c) if c.id == "rel00000001"));
+    assert!(matches!(entries[1], FeedEntry::ShortsShelf(_)));
+    assert!(matches!(&entries[2], FeedEntry::Video(c) if c.id == "rel00000002"));
+    // The legacy card projection carries the top-level video-like entries.
+    assert_eq!(guest_feed_entry_ids(&app), ["rel00000001", "rel00000002"]);
+    // The welcome state never shows while local signals exist.
+    assert!(!app.guest_home_empty());
+
+    // A late public response cannot overwrite the applied guest feed.
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Home,
+        cards: Ok(crate::api::BrowsePage {
+            videos: vec![VideoCard {
+                id: "generic00002".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.feed_cards.iter().all(|c| c.id != "generic00002"));
+    assert_eq!(guest_feed_entry_ids(&app), ["rel00000001", "rel00000002"]);
+}
+
+#[test]
+fn guest_feed_subscriptions_only_uses_cached_rows_and_refresh() {
+    let mut app = guest_b1_app("b1-subs-apply", 0, 2, 1);
+    let ch0 = guest_sub_channel(0);
+    let ch1 = guest_sub_channel(1);
+
+    // No cached rows yet: the build waits for the (stubbed) refresh. The
+    // initial rows read answered with the two cached channels to re-check.
+    {
+        let fetch = app.guest_feed.fetch.as_ref().expect("subs build active");
+        let subs = fetch.subs.as_ref().unwrap();
+        assert_eq!(subs.phase, GuestSubsPhase::Refreshing);
+        assert!(subs.rows.is_empty());
+    }
+
+    // Drive the existing refresh flow: one channel answers with a fresh
+    // upload, the other fails; the refresh finishes and the build re-reads
+    // the rows the successful channel stored.
+    finish_guest_sub_refresh(
+        &mut app,
+        &[(ch0.as_str(), Ok("subupload0001")), (ch1.as_str(), Err(()))],
+    );
+    pump_guest(&mut app, 400);
+
+    assert!(app.guest_feed.fetch.is_none(), "the build settled");
+    assert_eq!(
+        app.guest_feed.applied_state,
+        Some(GuestHomeState::SubscriptionsOnly)
+    );
+    // The successful channel's upload is the feed; the failed channel
+    // contributed nothing but did not empty the profile (one channel ok).
+    let ids = guest_feed_entry_ids(&app);
+    assert_eq!(
+        ids,
+        ["subupload0001"],
+        "fresh uploads from the refreshed channel"
+    );
+    assert!(
+        app.error.is_none(),
+        "partial refresh failure is not an error when content exists"
+    );
+    assert!(!app.guest_home_empty());
+}
+
+#[test]
+fn guest_feed_combines_related_and_subs_balanced() {
+    let mut app = guest_b1_app("b1-both-apply", 3, 2, 1);
+
+    // Related source: two entries from distinct channels (seed 1), one entry
+    // (seed 2).
+    send_guest_related(
+        &app,
+        Ok(vec![
+            vec![gvid("rel00000001", "chana"), gvid("rel00000002", "chanb")],
+            vec![gvid("rel00000003", "chanc")],
+        ]),
+    );
+    // Subs source: one fresh upload from a fourth channel.
+    finish_guest_sub_refresh(
+        &mut app,
+        &[(guest_sub_channel(0).as_str(), Ok("subupload0002"))],
+    );
+    pump_guest(&mut app, 400);
+
+    assert!(app.guest_feed.fetch.is_none(), "the combined build settled");
+    assert_eq!(
+        app.guest_feed.applied_state,
+        Some(GuestHomeState::HistoryAndSubscriptions)
+    );
+    // Balanced interleave: related, upload, related, related.
+    assert_eq!(
+        guest_feed_entry_ids(&app),
+        ["rel00000001", "subupload0002", "rel00000002", "rel00000003"]
+    );
+    // The mixed frontend surfaces both carry the combined feed.
+    assert_eq!(app.discovery.page.entries.len(), 4);
+    assert_eq!(app.feed_cards.len(), 4);
+}
+
+#[test]
+fn guest_feed_rejects_stale_answers_after_account_profile_or_route_changes() {
+    let ctx = egui::Context::default();
+
+    // A stale guest generation (abandoned build) is rejected.
+    let mut app = guest_b1_app("b1-stale-gen", 3, 0, 1);
+    let stale_gen = app.guest_feed.request_gen;
+    app.cancel_guest_feed_fetch(); // route re-activation semantics
+    let new_gen = app.guest_feed.request_gen;
+    assert_ne!(stale_gen, new_gen);
+    app.backend.send_test(BgMessage::GuestRelated {
+        epoch: app.account_epoch,
+        guest_gen: stale_gen,
+        profile_epoch: app.lib.profile_epoch,
+        result: Ok(vec![vec![gvid("rel00000001", "chan1")]]),
+    });
+    app.drain_messages(&ctx);
+    assert!(
+        app.feed_cards.is_empty(),
+        "the abandoned generation's answer is dropped"
+    );
+    assert!(app.guest_feed.fetch.is_none());
+
+    // A profile switch rejects the old profile's answers (epoch + reset).
+    let mut app = guest_b1_app("b1-stale-profile", 3, 0, 1);
+    let old_gen = app.guest_feed.request_gen;
+    let old_profile_epoch = app.lib.profile_epoch;
+    app.switch_profile(2);
+    app.drain_messages(&ctx);
+    assert!(
+        app.guest_feed.fetch.is_none(),
+        "the profile switch reset the build"
+    );
+    assert!(app.guest_feed.applied_state.is_none());
+    app.backend.send_test(BgMessage::GuestRelated {
+        epoch: app.account_epoch,
+        guest_gen: old_gen,
+        profile_epoch: old_profile_epoch,
+        result: Ok(vec![vec![gvid("rel00000001", "chan1")]]),
+    });
+    app.drain_messages(&ctx);
+    assert!(
+        app.feed_cards.is_empty(),
+        "the old profile's answer is rejected"
+    );
+
+    // A sign-in rejects the signed-out guest answers (account epoch bump).
+    let mut app = guest_b1_app("b1-stale-account", 3, 0, 1);
+    let old_epoch = app.account_epoch;
+    let old_gen = app.guest_feed.request_gen;
+    let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), Some("@alice".into()));
+    app.account_epoch = app.backend.api.set_account(Some(sess));
+    app.backend.send_test(BgMessage::GuestRelated {
+        epoch: old_epoch,
+        guest_gen: old_gen,
+        profile_epoch: app.lib.profile_epoch,
+        result: Ok(vec![vec![gvid("rel00000001", "chan1")]]),
+    });
+    app.drain_messages(&ctx);
+    assert!(
+        app.feed_cards.is_empty(),
+        "the pre-sign-in answer is rejected"
+    );
+
+    // Leaving Home rejects answers that arrive for another route.
+    let mut app = guest_b1_app("b1-stale-route", 3, 0, 1);
+    let current_gen = app.guest_feed.request_gen;
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::GuestRelated {
+        epoch: app.account_epoch,
+        guest_gen: current_gen,
+        profile_epoch: app.lib.profile_epoch,
+        result: Ok(vec![vec![gvid("rel00000001", "chan1")]]),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.feed_cards.is_empty(), "the off-Home answer is rejected");
+}
+
+#[test]
+fn guest_feed_private_mode_never_fetches_or_applies_local_data() {
+    let ctx = egui::Context::default();
+
+    // A private session never starts a build (signals stay unavailable).
+    let mut app = guest_b1_app("b1-private-idle", 3, 2, 1);
+    app.lib.private_mode = true;
+    app.maybe_start_guest_feed(&ctx);
+    // The build that started before the toggle is canceled by hand here only
+    // because the test toggles private mid-session; production always starts
+    // from a clean route activation.
+    app.cancel_guest_feed_fetch();
+    app.lib.guest_history_empty = None;
+    app.lib.guest_subs_empty = None;
+    app.maybe_start_guest_feed(&ctx);
+    assert!(app.guest_feed.fetch.is_none());
+    assert_eq!(app.guest_home_state(), GuestHomeState::NeedsSignals);
+
+    // A build in flight when the session turns private is never applied.
+    let mut app = guest_b1_app("b1-private-mid", 3, 0, 1);
+    assert!(app.guest_feed.fetch.is_some());
+    app.lib.private_mode = true;
+    send_guest_related(&app, Ok(vec![vec![gvid("rel00000001", "chan1")]]));
+    app.drain_messages(&ctx);
+    assert!(
+        app.feed_cards.is_empty(),
+        "private sessions never apply local data"
+    );
+}
+
+#[test]
+fn guest_feed_disabled_history_keeps_the_public_feed_unchanged() {
+    let ctx = egui::Context::default();
+    // Disabled history recording makes the history signal Unavailable — the
+    // state degrades to NeedsSignals (Part A contract) and the public Home
+    // keeps rendering exactly as before; no personalization runs.
+    let mut app = guest_b1_app("b1-disabled-hist", 3, 2, 1);
+    app.lib.record_watch_history = false;
+    // Drop the build that started while history was still enabled, forget the
+    // probe answers, and re-evaluate exactly as the next Home activation
+    // would (production reaches this state before any build ever starts).
+    app.cancel_guest_feed_fetch();
+    app.lib.guest_history_empty = None;
+    app.lib.guest_subs_empty = None;
+    assert_eq!(app.guest_home_state(), GuestHomeState::NeedsSignals);
+    app.maybe_start_guest_feed(&ctx);
+    assert!(app.guest_feed.fetch.is_none());
+
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Home,
+        cards: Ok(crate::api::BrowsePage {
+            videos: vec![VideoCard {
+                id: "public000001".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.feed_cards.len(), 1, "the public feed renders unchanged");
+    assert!(!app.guest_home_empty());
+}
+
+#[test]
+fn guest_feed_failures_surface_errors_never_the_empty_state() {
+    let ctx = egui::Context::default();
+
+    // History-only: the related batch fails — an error surfaces, the feed is
+    // not the welcome state (signals exist), and it is not treated as empty.
+    let mut app = guest_b1_app("b1-fail-related", 3, 0, 1);
+    send_guest_related(&app, Err(AppError::Network("related unreachable".into())));
+    app.drain_messages(&ctx);
+    assert!(app.error.is_some(), "the failure surfaces honestly");
+    assert!(!app.loading_list);
+    assert!(app.feed_cards.is_empty());
+    assert!(
+        !app.guest_home_empty(),
+        "a failure is never the empty state"
+    );
+
+    // A storage failure answering the seeds read also fails the source
+    // instead of reading as an empty profile.
+    let mut app = guest_b1_app("b1-fail-seeds", 3, 0, 1);
+    // Arm a fresh related source awaiting its seeds answer (the normal build
+    // already consumed one).
+    if let Some(related) = app
+        .guest_feed
+        .fetch
+        .as_mut()
+        .and_then(|f| f.related.as_mut())
+    {
+        related.pending_seeds = None;
+        related.result = None;
+    }
+    app.on_guest_history_seeds(Err(AppError::Storage("db gone".into())), &ctx);
+    app.settle_guest_feed_if_ready();
+    assert!(app.error.is_some(), "the storage failure surfaces");
+    assert!(app.feed_cards.is_empty());
+    assert!(!app.guest_home_empty());
+
+    // Subs-only with every channel refresh failing and nothing cached: a
+    // network failure, not an empty feed.
+    let mut app = guest_b1_app("b1-fail-subs", 0, 2, 1);
+    finish_guest_sub_refresh(
+        &mut app,
+        &[
+            (guest_sub_channel(0).as_str(), Err(())),
+            (guest_sub_channel(1).as_str(), Err(())),
+        ],
+    );
+    pump_guest(&mut app, 400);
+    assert!(app.error.is_some(), "the all-channels failure surfaces");
+    assert!(app.feed_cards.is_empty());
+    assert!(!app.guest_home_empty());
+
+    // A storage failure answering the sub-feed read fails the source too.
+    let mut app = guest_b1_app("b1-fail-subread", 0, 2, 1);
+    // Arm a fresh subs source awaiting its initial cached read.
+    if let Some(subs) = app.guest_feed.fetch.as_mut().and_then(|f| f.subs.as_mut()) {
+        subs.phase = super::guest_feed::GuestSubsPhase::ReadingCached;
+        subs.failed = false;
+    }
+    app.on_guest_sub_feed_failed();
+    app.settle_guest_feed_if_ready();
+    assert!(app.error.is_some());
+    assert!(!app.guest_home_empty());
+}
+
+#[test]
+fn guest_feed_signed_in_home_applies_public_feed_despite_local_signals() {
+    let ctx = egui::Context::default();
+    // Signed-in Home behaviour is preserved completely: with local history
+    // and subscriptions present, signing in keeps the public Home semantics.
+    let mut app = guest_b1_app("b1-signed-in", 3, 2, 1);
+    assert!(
+        app.guest_feed.fetch.is_some(),
+        "guest build was active while signed out"
+    );
+    let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), Some("@alice".into()));
+    app.account_epoch = app.backend.api.set_account(Some(sess));
+
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Home,
+        cards: Ok(crate::api::BrowsePage {
+            videos: vec![VideoCard {
+                id: "public000002".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.feed_cards.len(), 1, "the signed-in public feed applies");
+    assert!(!app.guest_home_empty());
+}
+
+#[test]
+fn guest_feed_public_error_surfaces_only_when_guest_does_not_own_content() {
+    let ctx = egui::Context::default();
+    // NoLocalSignals: a public fetch failure is a network error, not an empty
+    // Home (Part A invariant, kept).
+    let mut app = guest_b1_app("b1-public-err-none", 0, 0, 1);
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Home,
+        cards: Err(AppError::Network("home unreachable".into())),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.error.is_some());
+    assert!(!app.guest_home_empty());
+
+    // Local signals present: the public fetch error is swallowed (the guest
+    // sources surface their own honest failures).
+    let mut app = guest_b1_app("b1-public-err-hist", 3, 0, 1);
+    app.error = None;
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Home,
+        cards: Err(AppError::Network("home unreachable".into())),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.error.is_none(), "the guest flow owns its own failures");
+    assert!(
+        app.guest_feed.fetch.is_some(),
+        "the guest build stays in flight"
+    );
+}
+
+#[test]
+fn guest_feed_refresh_restarts_the_build_from_known_signals() {
+    let ctx = egui::Context::default();
+    let mut app = guest_b1_app("b1-refresh", 3, 0, 1);
+    // The first build settled with related content.
+    send_guest_related(&app, Ok(vec![vec![gvid("rel00000001", "chan1")]]));
+    app.drain_messages(&ctx);
+    assert_eq!(guest_feed_entry_ids(&app), ["rel00000001"]);
+    assert!(app.guest_feed.fetch.is_none());
+
+    // A fresh Home build (what `refresh_discovery` drives for a signed-out
+    // Home): the guest controller resets and, with the signals already known,
+    // a new build starts immediately.
+    app.reset_guest_feed();
+    app.maybe_start_guest_feed(&ctx);
+    app.drain_messages(&ctx);
+    assert!(
+        app.guest_feed.fetch.is_some(),
+        "the reset restarted the guest build"
+    );
+    assert!(app.guest_feed.applied_state.is_none());
+    // The rebuilt feed replaces the stale applied content once it settles.
+    send_guest_related(&app, Ok(vec![vec![gvid("rel00000009", "chan2")]]));
+    app.drain_messages(&ctx);
+    assert_eq!(guest_feed_entry_ids(&app), ["rel00000009"]);
 }

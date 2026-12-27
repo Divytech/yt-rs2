@@ -147,9 +147,15 @@ impl YtApp {
     /// successfully (not loading, not failed) with no renderable cards, and
     /// both local history and local subscriptions are genuinely empty.
     ///
-    /// False whenever any local signal exists (Part B will supply personalized
+    /// False whenever any local signal exists (Part B supplies personalized
     /// recommendations there), while loading, on storage/network failures, in
     /// private sessions, or when an offline cached feed is showing.
+    ///
+    /// Part B1 keeps this as the tested backend contract for the Part B2
+    /// welcome screen (no UI ships in B1, so there is no production consumer
+    /// yet — the B1 guest feed produces exactly this state via the empty
+    /// `NoLocalSignals` branch of the `BgMessage::Feed` gate).
+    #[allow(dead_code)]
     pub(super) fn guest_home_empty(&self) -> bool {
         self.backend.api.account().is_none()
             && matches!(self.current_route(), Route::Feed(BrowseTab::Home))

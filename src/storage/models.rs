@@ -545,6 +545,31 @@ pub struct SubFeedItem {
     pub discovered_at: i64,
 }
 
+/// Signed-out Home Feed Part B1: the bounded guest-feed inputs read from the
+/// active profile — recent watch-history seeds plus the bounded
+/// already-watched id filter set. Both stay on-device; only the seed ids ever
+/// travel to YouTube (one `videoId` per related request).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GuestHistorySeeds {
+    /// Recent watched video ids, most recently watched first (B1 recency is
+    /// the relevance proxy), bounded by the guest seed budget.
+    pub seeds: Vec<String>,
+    /// Bounded recent watched ids used to suppress already-watched
+    /// recommendations locally.
+    pub watched: HashSet<String>,
+}
+
+/// Signed-out Home Feed Part B1: the cached recent subscription-feed rows for
+/// the guest feed plus the bounded channel list a guest refresh should check.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GuestSubFeed {
+    /// Recent uploads from locally subscribed channels, latest first.
+    pub items: Vec<SubFeedItem>,
+    /// Subscribed channels to re-check, oldest-checked first (may be empty
+    /// when nothing needs a check).
+    pub refresh_channels: Vec<String>,
+}
+
 /// Parses a relative upload age (e.g. `"34 minutes ago"`, `"1h ago"`,
 /// `"Streamed live 2 hours ago"`, `"14K views · 2 days ago"`, `"just now"`)
 /// into elapsed seconds.

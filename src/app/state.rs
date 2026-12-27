@@ -33,6 +33,8 @@ use crate::ui::LibrarySection;
 
 use super::desktop::DesktopState;
 use super::discovery::DiscoveryState;
+use super::guest_feed::GuestFeedState;
+use super::guest_home::GuestHomeState;
 use super::library::LibraryState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,6 +222,17 @@ pub struct YtApp {
     pub(super) feed_note: Option<String>,
     pub(super) loading_list: bool,
     pub(super) discovery: DiscoveryState,
+    /// Signed-out Home Feed Part B1: the personalized guest-feed controller
+    /// (source selection, generation guards, applied-state memory). See
+    /// `app::guest_feed`.
+    pub(super) guest_feed: GuestFeedState,
+    /// Signed-out Home Feed Part B1 test seam: headless apps never fire the
+    /// real guest network tasks (the related batch and the bounded channel
+    /// refresh) — tests answer them through `BgMessage::GuestRelated` /
+    /// `BgMessage::SubChannelRefreshed` + `SubscriptionRefreshFinished`
+    /// instead, exactly as the backend transport would.
+    #[cfg(test)]
+    pub(super) guest_stub_transports: bool,
 
     pub(super) watch: Option<WatchLoad>,
     pub(super) loading_watch: bool,
@@ -448,6 +461,9 @@ impl YtApp {
             feed_note: None,
             loading_list: false,
             discovery: DiscoveryState::default(),
+            guest_feed: GuestFeedState::default(),
+            #[cfg(test)]
+            guest_stub_transports: false,
             watch: None,
             loading_watch: false,
             loading_related: false,
@@ -653,6 +669,9 @@ impl YtApp {
             feed_note: None,
             loading_list: false,
             discovery: DiscoveryState::default(),
+            guest_feed: GuestFeedState::default(),
+            #[cfg(test)]
+            guest_stub_transports: true,
             watch: None,
             loading_watch: false,
             loading_related: false,
@@ -2234,21 +2253,73 @@ impl YtApp {
                         && *self.current_route() == Route::Feed(tab)
                     {
                         self.loading_list = false;
-                        match cards {
-                            // Signed-out Home Feed Part A: an empty signed-out Home
-                            // response stays on Home — the explicit empty state for
-                            // the future welcome screen is exposed by
-                            // `YtApp::guest_home_empty` (see `app::guest_home`).
-                            // The old automatic redirect to Music Discover is gone.
-                            Ok(page) => {
-                                self.apply_discovery_page(
-                                    page,
-                                    false,
-                                    self.backend.account_sub_seq(),
-                                );
-                                self.lib.offline_notice = None;
+                        // Signed-out Home Feed Part B1: for a signed-out Home
+                        // the guest states own the content decision once the
+                        // local signals are known. Unknown (`NeedsSignals`)
+                        // keeps the exact previous behaviour — including the
+                        // Part A removal of the Music Discover redirect — so
+                        // loading, storage trouble, private sessions and
+                        // signed-in Home never change.
+                        let guest_gate =
+                            if tab == BrowseTab::Home && self.backend.api.account().is_none() {
+                                Some(self.guest_home_state())
+                            } else {
+                                None
+                            };
+                        match guest_gate {
+                            // The guest feed owns the Home content: discard
+                            // the generic public cards (the personalized build
+                            // settles into `discovery.page.entries` +
+                            // `feed_cards`); keep the loading surface while
+                            // the build is in flight, and swallow the public
+                            // fetch error — the guest sources surface their
+                            // own honest failures.
+                            Some(
+                                GuestHomeState::HistoryOnly
+                                | GuestHomeState::SubscriptionsOnly
+                                | GuestHomeState::HistoryAndSubscriptions,
+                            ) => {
+                                if cards.is_ok() {
+                                    self.loading_list = self.guest_feed.fetch.is_some();
+                                    self.lib.offline_notice = None;
+                                }
                             }
-                            Err(e) => self.record_error(e),
+                            // No local signals: expose the explicit empty Home
+                            // state — apply the public page mechanics (chips,
+                            // settled/loaded state) without any cards, so
+                            // `guest_home_empty()` can be true. A public fetch
+                            // error is a network error, not an empty Home.
+                            Some(GuestHomeState::NoLocalSignals) => match cards {
+                                Ok(page) => {
+                                    let emptied = crate::api::BrowsePage {
+                                        topic_chips: page.topic_chips,
+                                        ..Default::default()
+                                    };
+                                    self.apply_discovery_page(
+                                        emptied,
+                                        false,
+                                        self.backend.account_sub_seq(),
+                                    );
+                                    self.lib.offline_notice = None;
+                                }
+                                Err(e) => self.record_error(e),
+                            },
+                            None | Some(GuestHomeState::NeedsSignals) => match cards {
+                                // Signed-out Home Feed Part A: an empty signed-out Home
+                                // response stays on Home — the explicit empty state for
+                                // the future welcome screen is exposed by
+                                // `YtApp::guest_home_empty` (see `app::guest_home`).
+                                // The old automatic redirect to Music Discover is gone.
+                                Ok(page) => {
+                                    self.apply_discovery_page(
+                                        page,
+                                        false,
+                                        self.backend.account_sub_seq(),
+                                    );
+                                    self.lib.offline_notice = None;
+                                }
+                                Err(e) => self.record_error(e),
+                            },
                         }
                     }
                 }
@@ -2617,6 +2688,28 @@ impl YtApp {
                             }
                             Err(error) => self.record_error(error),
                         }
+                    }
+                }
+                // Signed-out Home Feed Part B1: the personalized related
+                // answer for the guest Home. Stale answers — an account or
+                // profile switch, an abandoned guest generation, a private
+                // session, or the user leaving Home — are rejected outright.
+                BgMessage::GuestRelated {
+                    epoch,
+                    guest_gen,
+                    profile_epoch,
+                    result,
+                } => {
+                    if epoch == self.account_epoch
+                        && profile_epoch == self.lib.profile_epoch
+                        && guest_gen == self.guest_feed.request_gen
+                        && self.backend.api.account().is_none()
+                        && !self.lib.private_mode
+                        && !self.lib.private_route
+                        && matches!(self.current_route(), Route::Feed(BrowseTab::Home))
+                    {
+                        self.on_guest_related(result);
+                        self.settle_guest_feed_if_ready();
                     }
                 }
                 BgMessage::RecoveredStreams {
@@ -3034,12 +3127,22 @@ impl YtApp {
                 } => {
                     if epoch == self.account_epoch && profile_epoch == self.lib.profile_epoch {
                         match items {
-                            Ok(cards) => self.save_sub_channel_feed(
-                                &channel_id,
-                                avatar_url.as_deref(),
-                                &cards,
-                            ),
-                            Err(_) => self.mark_sub_channel_checked(&channel_id),
+                            Ok(cards) => {
+                                self.save_sub_channel_feed(
+                                    &channel_id,
+                                    avatar_url.as_deref(),
+                                    &cards,
+                                );
+                                // Signed-out Home Feed Part B1: a successful
+                                // channel check counts for the active guest
+                                // build (distinguishes an honest "no uploads"
+                                // from an all-channels-failed refresh).
+                                self.note_guest_sub_refresh_channel(true);
+                            }
+                            Err(_) => {
+                                self.mark_sub_channel_checked(&channel_id);
+                                self.note_guest_sub_refresh_channel(false);
+                            }
                         }
                     }
                 }
@@ -3047,6 +3150,17 @@ impl YtApp {
                     if profile_epoch == self.lib.profile_epoch {
                         self.lib.sub_refreshing = false;
                         self.refresh_subscriptions();
+                        // Signed-out Home Feed Part B1: an active guest build
+                        // re-reads the refreshed sub-feed rows and settles if
+                        // that was its last source.
+                        if matches!(self.current_route(), Route::Feed(BrowseTab::Home))
+                            && self.backend.api.account().is_none()
+                            && !self.lib.private_mode
+                            && !self.lib.private_route
+                        {
+                            self.on_guest_sub_refresh_finished();
+                            self.settle_guest_feed_if_ready();
+                        }
                     }
                 }
                 BgMessage::UpdateCheckDone(res) => {

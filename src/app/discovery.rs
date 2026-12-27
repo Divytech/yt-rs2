@@ -117,6 +117,11 @@ impl YtApp {
         // re-probes the guest signals (covers fresh loads, snapshot-restored
         // revisits and Watch->Back returns alike).
         self.probe_guest_home_signals();
+        // Signed-out Home Feed Part B1: every activation cancels any in-flight
+        // guest build (its answers are generation-rejected); snapshot restores
+        // keep the guest-built content that rode the discovery snapshot, and
+        // the fresh path below starts a new build through `refresh_discovery`.
+        self.cancel_guest_feed_fetch();
         self.discovery.in_flight = None;
         self.discovery.failed_continuation = None;
         if self.discovery.owner.as_ref() == Some(&route) && self.discovery.loaded {
@@ -234,6 +239,18 @@ impl YtApp {
         // guest signals once the snapshot identity is available (the direct
         // activation path already probed in `open_discovery`).
         self.probe_guest_home_signals();
+        // Signed-out Home Feed Part B1: this is a fresh build of the route's
+        // content — a signed-out Home restarts the personalized guest build
+        // (from the known signals now, or from the probe answer when the
+        // signals are still unknown; `maybe_start_guest_feed` is self-guarded
+        // and a no-op for every other route, signed-in sessions, private
+        // sessions and unknown-signal states).
+        if matches!(self.current_route(), Route::Feed(BrowseTab::Home))
+            && self.backend.api.account().is_none()
+        {
+            self.reset_guest_feed();
+            self.maybe_start_guest_feed(ctx);
+        }
         self.list_gen = self.list_gen.wrapping_add(1);
         self.error = None;
         self.loading_list = true;
@@ -262,6 +279,10 @@ impl YtApp {
         self.loading_list = false;
         self.discovery = DiscoveryState::default();
         self.discovery.deferred_until_snapshot = false;
+        // Signed-out Home Feed Part B1: the route content is being wiped
+        // (account switch, profile switch, profile-search clear) — drop the
+        // in-flight guest build and its applied-state memory with it.
+        self.reset_guest_feed();
         self.feed_cards.clear();
         self.search_cards.clear();
     }

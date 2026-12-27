@@ -17,9 +17,10 @@ use super::dirs::StoragePaths;
 use super::disk_cache::{self, CachedFeed, CachedSearch, CachedWatchMeta, DiskThumbBacking};
 use super::global::GlobalConfig;
 use super::models::{
-    CollectionItem, CollectionKind, HistoryEntry, LocalSubscription, ProfileSettings,
-    ProfileSnapshot, QueueEntry, RepeatMode, ResumeEntry, SearchHistoryItem, StorageStats,
-    SubFeedItem, SubscriptionSort, VideoLibraryFlags, WatchRecordInput,
+    CollectionItem, CollectionKind, GuestHistorySeeds, GuestSubFeed, HistoryEntry,
+    LocalSubscription, ProfileSettings, ProfileSnapshot, QueueEntry, RepeatMode, ResumeEntry,
+    SearchHistoryItem, StorageStats, SubFeedItem, SubscriptionSort, VideoLibraryFlags,
+    WatchRecordInput,
 };
 use super::portability;
 use super::repo_library;
@@ -27,6 +28,15 @@ use super::schema::{now_unix, open_cache_db, open_library_db};
 
 const QUEUE_CAP: usize = 256;
 pub const COLLECTION_PAGE_SIZE: usize = 100;
+
+/// Signed-out Home Feed Part B1 storage budgets (small, bounded request budget
+/// by design): recent watch-history seeds read for the related flow, the
+/// watched-id filter set size, cached sub-feed rows read for the guest Home,
+/// and how many subscribed channels a guest refresh re-checks.
+const GUEST_SEED_LIMIT: usize = 3;
+const GUEST_WATCHED_LIMIT: usize = 250;
+const GUEST_SUB_FEED_ROWS: usize = 24;
+const GUEST_SUB_REFRESH_CHANNELS: usize = 12;
 
 pub enum StorageCmd {
     LoadSnapshot {
@@ -123,6 +133,21 @@ pub enum StorageCmd {
     /// states (never trust loading, storage failures or disabled history for
     /// emptiness — the reply carries explicit boolean answers).
     ProbeGuestHome {
+        epoch: u64,
+        profile_id: i64,
+    },
+    /// Signed-out Home Feed Part B1: bounded recent watch-history seeds (plus
+    /// the bounded watched-id filter set) for the guest related flow. Replies
+    /// with `StorageEvent::GuestHistorySeedsLoaded`; a storage failure replies
+    /// `Err` (never an empty success — failures are not emptiness).
+    GuestHistorySeeds {
+        epoch: u64,
+        profile_id: i64,
+    },
+    /// Signed-out Home Feed Part B1: cached recent subscription-feed rows plus
+    /// the bounded channel list a guest refresh should re-check. Replies with
+    /// `StorageEvent::GuestSubFeedLoaded`.
+    GuestSubFeed {
         epoch: u64,
         profile_id: i64,
     },
@@ -362,6 +387,19 @@ pub enum StorageEvent {
         epoch: u64,
         history_empty: bool,
         subscriptions_empty: bool,
+    },
+    /// Reply to [`StorageCmd::GuestHistorySeeds`]: the bounded recent seeds and
+    /// watched filter set, or the storage error (an error is a failure, never
+    /// an empty success).
+    GuestHistorySeedsLoaded {
+        epoch: u64,
+        result: Result<GuestHistorySeeds, AppError>,
+    },
+    /// Reply to [`StorageCmd::GuestSubFeed`]: the cached recent sub-feed rows
+    /// and the bounded guest refresh channel list, or the storage error.
+    GuestSubFeedLoaded {
+        epoch: u64,
+        result: Result<GuestSubFeed, AppError>,
     },
     SubscriptionsChanged(u64),
     CollectionItemsLoaded {
@@ -941,6 +979,38 @@ fn run_loop(
                         subscriptions_empty: subscription_count == 0,
                     });
                 }
+                wake();
+            }
+            StorageCmd::GuestHistorySeeds { epoch, profile_id } => {
+                // Signed-out Home Feed Part B1: bounded recent seeds + the
+                // watched filter set. Failures reply Err (never empty Ok) so
+                // a storage failure can't read as an empty profile.
+                let result = repo_library::guest_history_seeds(lib, profile_id, GUEST_SEED_LIMIT)
+                    .and_then(|seeds| {
+                        repo_library::guest_watched_ids(lib, profile_id, GUEST_WATCHED_LIMIT)
+                            .map(|watched| GuestHistorySeeds { seeds, watched })
+                    });
+                let _ = tx.send(StorageEvent::GuestHistorySeedsLoaded { epoch, result });
+                wake();
+            }
+            StorageCmd::GuestSubFeed { epoch, profile_id } => {
+                // Signed-out Home Feed Part B1: cached recent sub-feed rows and
+                // the bounded refresh channel list (the same repo query the
+                // Subscriptions view uses, at a guest budget).
+                let result =
+                    repo_library::list_subscription_feed(lib, profile_id, GUEST_SUB_FEED_ROWS)
+                        .and_then(|items| {
+                            repo_library::guest_sub_refresh_channels(
+                                lib,
+                                profile_id,
+                                GUEST_SUB_REFRESH_CHANNELS,
+                            )
+                            .map(|refresh_channels| GuestSubFeed {
+                                items,
+                                refresh_channels,
+                            })
+                        });
+                let _ = tx.send(StorageEvent::GuestSubFeedLoaded { epoch, result });
                 wake();
             }
             StorageCmd::SaveSubscriptionFeed {

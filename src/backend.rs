@@ -150,6 +150,16 @@ pub enum BgMessage {
         token: String,
         result: Result<BrowsePage, AppError>,
     },
+    /// Signed-out Home Feed Part B1: the personalized guest Home's related
+    /// recommendations. `guest_gen` is the guest-feed generation the answer
+    /// belongs to; `profile_epoch` the profile it was read for. Dropped unless
+    /// both still match (stale-response rejection).
+    GuestRelated {
+        epoch: u64,
+        guest_gen: u64,
+        profile_epoch: u64,
+        result: Result<Vec<Vec<FeedEntry>>, AppError>,
+    },
     RecoveredStreams {
         epoch: u64,
         gen_id: u64,
@@ -247,6 +257,7 @@ struct TaskSlots {
     watch_stats: Option<AbortHandle>,
     account_sub: Option<AbortHandle>,
     channel_about: Option<AbortHandle>,
+    guest_related: Option<AbortHandle>,
 }
 
 fn replace_slot(slot: &mut Option<AbortHandle>, handle: JoinHandle<()>) {
@@ -378,6 +389,10 @@ impl Backend {
     pub fn abort_list(&self) {
         let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         abort_slot(&mut slots.list);
+        // Signed-out Home Feed Part B1: a list reset abandons any in-flight
+        // guest related build as well (its answers are generation-guarded
+        // anyway; this also stops the network work).
+        abort_slot(&mut slots.guest_related);
     }
 
     pub fn abort_suggestions(&self) {
@@ -1156,6 +1171,38 @@ impl Backend {
         });
         let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         replace_slot(&mut slots.watch, h);
+    }
+
+    /// Signed-out Home Feed Part B1: fetches the personalized guest Home's
+    /// related recommendations for the bounded seed list (metadata `next`
+    /// requests only — never the playback stream resolver). `guest_gen` lets the
+    /// app drop answers from an abandoned guest build; `profile_epoch` drops
+    /// answers from a profile the app has already left.
+    pub fn fetch_guest_related(
+        &self,
+        guest_gen: u64,
+        profile_epoch: u64,
+        seeds: Vec<String>,
+        ctx: &egui::Context,
+    ) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let result = api.fetch_related_entries_batch(&seeds).await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::GuestRelated {
+                    epoch,
+                    guest_gen,
+                    profile_epoch,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.guest_related, h);
     }
 
     pub fn fetch_related(&self, gen_id: u64, token: String, ctx: &egui::Context) {

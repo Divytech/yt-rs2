@@ -1796,3 +1796,183 @@ approved **Signed-out Home Feed — Part A** and approved pushing.
 
 **VERDICT: PASS** (Windows automated gates, `524/524` tests, release build,
 staging, `--version` smoke, and user manual verification passed).
+
+## Signed-out Home Feed — Part B1: the initial personalized guest Home feed (2026-12-27)
+
+Base: `main` at `b44ed41d7ad39174c3b434b9c7a13153b9be65b2` (Signed-out Home
+Feed Part A, Windows-verified) plus the Part B1 working tree this ZIP was
+built from. Part B1 is **backend only**: no new UI (the existing mixed Home
+renderer surfaces the feed), no playback/scrolling/animation changes, no
+persistent recommendation caching, no pagination (the guest feed carries no
+continuation), no new dependencies. FP4.5D.12B (scroll fix) remains OPEN at
+0% and is untouched.
+
+### 1. What B1 delivers
+
+The signed-out Home is now the **personalized guest feed**, built from the
+active profile's local signals through Part A's states
+(`YtApp::guest_home_state()`, `src/app/guest_home.rs` — reused, not
+reimplemented):
+
+| Part A state | B1 Home content |
+| --- | --- |
+| `NoLocalSignals` | The explicit empty Home state (`YtApp::guest_home_empty()`): the user stays on Home, the public response settles (chips kept), **no cards are applied — no unrelated generic recommendations are ever populated**. The Part B2 welcome screen owns this region. |
+| `NeedsSignals` | The public Home feed keeps rendering exactly as in Part A (loading / storage trouble / private sessions / disabled history are never emptiness). |
+| `HistoryOnly` | Genuine related recommendations of a bounded set of recent watched videos. |
+| `SubscriptionsOnly` | Recent uploads from locally subscribed channels, via the existing subscription-feed refresh + storage rows. |
+| `HistoryAndSubscriptions` | Both sources combined, balanced. |
+
+The public `FEwhat_to_watch` fetch still fires on Home activation (it also
+settles the loaded state and keeps the offline cache warm), but for states 2–4
+its cards are **discarded at apply time** — the guest feed owns the Home
+content (`BgMessage::Feed` handler gate, `src/app/state.rs`). The public
+fetch's error is swallowed for those states (the guest sources surface their
+own honest failures). `FeedCached` (offline) is untouched: a cached public
+feed still renders while checking for updates (Part A invariant).
+
+### 2. Source selection, request budget, ranking
+
+New small dedicated module **`src/app/guest_feed.rs`** (controller +
+generation guards + pure ranking functions), with:
+
+- **Related source (history)**: `StorageCmd::GuestHistorySeeds` reads the 3
+  most recently watched video ids (`repo_library::guest_history_seeds`, B1's
+  recency-is-relevance proxy) plus a bounded 250-id on-device watched filter
+  set (`guest_watched_ids`). `Backend::fetch_guest_related` then issues one
+  `InnerTubeSession::fetch_related_entries_batch` (≤4 seeds honored) where
+  each seed is a single watch-page `next` metadata request — **the playback
+  stream resolver is never invoked**, and the only local data sent to YouTube
+  is one seed `videoId` per request (never the complete history). Per-seed
+  failures degrade gracefully (empty contribution); all seeds failing is an
+  honest `Err`. `gl` comes from Part A's content region automatically
+  (signed-out `post_web`).
+- **Subscriptions source**: `StorageCmd::GuestSubFeed` reads cached
+  `subscription_feed` rows (the existing `list_subscription_feed` query, 24
+  rows) plus the bounded channel list to re-check
+  (`guest_sub_refresh_channels`: oldest-checked first, 12 channels), then
+  triggers the **existing** `Backend::refresh_local_subscriptions` path; when
+  it finishes (`SubscriptionRefreshFinished`) the rows are re-read so the feed
+  reflects fresh uploads.
+- **Ranking/mixing** (pure functions, directly unit-tested): related — seeds
+  in recency order, upstream order inside each seed, ≤8 kept per seed, ≤24
+  total; sub uploads — latest-first, ≤18 total; combined — balanced
+  round-robin interleave (related first, then one upload at a time) with a
+  cross-source stable-identity dedup (`FeedEntry::dedup_key`), a per-channel
+  diversity cap (≤3 entries per channel) and a total bound of 36. Already
+  watched videos are removed locally — top-level entries **and shelf
+  internals** (emptied shelves are dropped); genuine upstream shelf
+  boundaries, Shorts shelves, playlists, mixes, live and channel entries pass
+  through unchanged.
+- **Apply**: the settled feed lands on the existing mixed-feed surfaces —
+  `discovery.page.entries` (authoritative typed ordered entries) plus the
+  `feed_cards` video-only projection (legacy fallback); no continuation, no
+  chips. The existing local content filters keep applying at render time.
+
+### 3. State, privacy and staleness
+
+- **Generation guards**: every build bumps `GuestFeedState::request_gen`;
+  answers carrying an older generation are dropped (route re-activations
+  cancel in-flight builds). Every answer is additionally checked against the
+  account epoch, profile epoch, the route (must still be Home) and the
+  signed-out + non-private state — stale answers following an account or
+  profile switch are rejected outright.
+- **Profile isolation**: all seeds/rows/refresh reads are profile-scoped
+  storage commands; `clear_profile_view` (called on every profile switch,
+  profile deletion and backup restore) resets the in-flight build and the
+  applied-state memory with the previous profile.
+- **Private mode**: private sessions never start a build (signals stay
+  `Unavailable`/`NeedsSignals`) and never apply one; the public feed renders.
+- **Disabled history**: the history signal reads `Unavailable` → state
+  `NeedsSignals` (Part A contract) → no personalization; the public Home
+  renders unchanged.
+- **Failure honesty**: a storage or network failure never reads as an empty
+  profile — the sub-feed read failure and the seeds read failure fail their
+  sources; an all-channels-failed refresh with nothing cached is a network
+  failure; when the whole feed would be empty *and* a source failed, the
+  error surfaces through the existing error surface (so `guest_home_empty()`
+  stays false). A partial failure with content from the other source
+  renders that content silently.
+- **No shared-cache pollution**: the guest flow never writes the public feed
+  cache (only the public fetch does, with public cards as before).
+
+### 4. Superseded Part A transitional invariants (deliberate B1 changes)
+
+- *"Any valid public Home response keeps rendering until Part B supplies
+  personalized recommendations"* — Part B (B1) now supplies them: for
+  `HistoryOnly`/`SubscriptionsOnly`/`HistoryAndSubscriptions` the public
+  cards are discarded at apply time (the public fetch itself still runs; see
+  limitations).
+- *"`guest_home_empty()` is false whenever any local signal exists (even
+  with an empty public response)"* — still true.
+- *"A public response with cards is not the empty state"* — for
+  `NoLocalSignals` it now **is** the empty state by design (REQUIRED
+  BEHAVIOUR 1: no unrelated generic recommendations); the updated Part A
+  regression asserts the new contract.
+
+### 5. Known limitations (documented for Part B2)
+
+- The public `FEwhat_to_watch` request still fires on every signed-out Home
+  activation even when its cards are then discarded (one extra request;
+  B2 may defer it until the guest state is known).
+- A guest build is only re-evaluated when the Part A **state** changes
+  (probe answers / route activation / refresh), not when the underlying
+  history rows change mid-visit; the newest watches land on the next Home
+  activation.
+- Sub-feed rows are plain `FeedEntry::Video` mappings (the cached rows carry
+  no live/short classification); related entries keep all genuine types.
+- The per-channel cap bypasses shelves/playlists/mixes (no single channel
+  identity), and `guest_home_empty()` remains consumed only by tests (the
+  B2 welcome screen is its production consumer) — hence its method-level
+  `#[allow(dead_code)]`.
+
+### 6. Contract required by Part B2 (frontend)
+
+- **Read the feed** from the existing surfaces: `discovery.page.entries`
+  (typed `FeedEntry`s, mixed-content renderer) with `feed_cards` as the
+  legacy video-only projection; `loading_list` is the loading surface; no
+  continuation — no Load-more for the guest feed in B1.
+- **The empty state** is `YtApp::guest_home_empty()` (Part A contract,
+  unchanged): render the welcome screen there.
+- **B1 keeps a test seam**: headless apps (`new_headless*`) stub the two
+  guest network transports (`YtApp::guest_stub_transports`, `#[cfg(test)]`)
+  and answer them through `BgMessage::GuestRelated` /
+  `SubChannelRefreshed`+`SubscriptionRefreshFinished` injections — B2 UI
+  tests should do the same rather than hitting the network.
+- Budgets (storage): seeds 3, watched filter 250, sub rows 24, guest refresh
+  channels 12; ranking: 8/seed, 24 related, 18 subs, 3/channel, 36 total.
+  Tune in `src/app/guest_feed.rs` / `src/storage/worker.rs` if B2's design
+  needs more.
+
+### 7. Verification status
+
+Linux sandbox: `cargo fmt --check` clean; `cargo check --locked --all-targets` shows only
+the 8 pre-existing baseline warning lines; `cargo clippy --locked
+--all-targets -- -D warnings` fails with exactly the 5 known Linux-only
+baseline errors (`src/platform/win_shell.rs` dead code ×4,
+`src/ui/mod.rs` unused import ×1) — zero new diagnostics; `cargo test
+--locked` **539 passed; 0 failed** (`+16` new focused tests: 4 pure ranking
+tests in `app::guest_feed`, 1 loopback wire test in `api::innertube` asserting
+`next`-only traffic + graceful degradation, 11 app-level flow tests covering
+the four combinations, source selection, bounded seeds, related/sub refresh
+apply, balanced mixing, stale rejection (generation / profile / account /
+route), private mode, disabled history, network/storage failures, signed-in
+Home unchanged, public-error gating and refresh restart);
+`cargo build --release --locked` passed with the documented environment-only
+memory fallback (`CARGO_PROFILE_RELEASE_LTO=off`,
+`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`; production profile untouched).
+
+Windows gates (2026-12-27, zero source edits needed): `cargo fmt --check`
+clean; `cargo clippy --locked --all-targets -- -D warnings` `0` warnings / `0`
+errors (`48.57s`); `cargo test --locked` **`540 passed; 0 failed; 0 ignored`**
+(`5.47s`); `cargo build --release --locked` passed (`6m 30s`, full `fat` LTO
+release profile). Staged `dist/windows-signedout-home-part-b1/yt-rs.exe`
+(`19,197,440` B, SHA-256
+`E94CB08D4BDC3C5012E18B3FE07AA23FE0B7E1A799726A646A5900D39AE92CD2`) beside
+pinned `libmpv-2.dll` (`123,267,584` B, SHA-256
+`0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+`--version` exited `0` (note cached `build.rs` SHA `d633aefe9427`).
+**Manual Windows verification (2026-12-27): PASS** — user manually tested and
+approved **Signed-out Home Feed — Part B1** and approved pushing.
+
+**VERDICT: PASS** (Windows automated gates, `540/540` tests, release build,
+staging, `--version` smoke, and user manual verification passed).

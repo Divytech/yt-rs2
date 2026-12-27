@@ -1828,3 +1828,71 @@ VERDICT: PASS
 - **Manual Windows verification (2026-12-27):** **PASS** — user manually tested and approved **Signed-out Home Feed — Part A** (including Windows `GetUserDefaultGeoName` / signed-out Home behavior) on `dist/windows-signedout-home-part-a/yt-rs.exe` (`19,085,312` B, SHA-256 `BFEA4EA19121A2AF33D0C34D3BB3ECBD1BE893385A2A4B08C07FB8531ED0CB6E`, `524/524` tests) and approved pushing.
 
 **VERDICT: PASS** (Windows automated gates, `524/524` tests, release build, staging, `--version` smoke, and user manual verification passed).
+
+### Signed-out Home Feed — Part B1 (2026-12-27)
+
+**Scope:** the initial personalized guest Home feed — backend only, no new
+UI, no persistent recommendation caching, no pagination, no playback /
+quality / audio / scroll / animation / auth changes, no new dependencies.
+FP4.5D.12B (scroll jerk) remains OPEN at 0% and is intentionally untouched.
+
+- **Base:** `main` at `b44ed41d7ad39174c3b434b9c7a13153b9be65b2` (Part A,
+  Windows-verified and pushed) + this working tree. Part A's
+  `GuestHomeState`/`GuestHomeSignals`/`guest_home_empty()` and the storage
+  probes + content-region contract are reused, not reimplemented.
+- **Delivered:** the signed-out Home now renders the personalized guest feed
+  built from the active profile's local signals: history-only → genuine
+  related recommendations for the 3 most recently watched seeds (watch-page
+  `next` metadata requests only — the playback stream resolver is never
+  invoked; one seed `videoId` per request, never the complete history);
+  subscriptions-only → recent uploads via the existing subscription-feed
+  refresh + cached rows; both → balanced interleaved mix (relevance, recency,
+  diversity: stable-identity dedup, per-channel cap ≤3, totals 24/18/36).
+  Already-watched videos are filtered locally (shelf internals included).
+  `NoLocalSignals` keeps the explicit empty Home state with **no unrelated
+  generic recommendations**; `NeedsSignals` (loading, storage trouble,
+  private sessions, disabled history) keeps the public feed exactly as in
+  Part A. Public Home cards are discarded at apply time for the personalized
+  states; profile isolation, generation/epoch guards, private-mode isolation
+  and honest failure surfaces (never empty) are regression-tested.
+- **Key files:** new `src/app/guest_feed.rs` (dedicated module: controller +
+  pure ranking); `src/api/innertube.rs`
+  (`fetch_related_entries`/`fetch_related_entries_batch`); `src/backend.rs`
+  (`fetch_guest_related` + `BgMessage::GuestRelated` + guest task slot);
+  `src/storage/{models,worker,repo_library}.rs` (`GuestHistorySeeds` /
+  `GuestSubFeed` commands + bounded queries); gates/hooks in
+  `src/app/{state,library,discovery}.rs`; `src/app/tests.rs` (+16 tests).
+- **Linux sandbox gates:** `cargo fmt --check` pass; `cargo check --locked
+  --all-targets` pass (only the 8 pre-existing baseline warning lines);
+  `cargo clippy --locked --all-targets -- -D warnings` identical to the
+  pristine baseline — exactly the 5 known Linux-only errors
+  (`win_shell.rs` dead code ×4, `ui/mod.rs` unused import ×1), zero new
+  diagnostics; `cargo test --locked` **`539 passed; 0 failed; 0 ignored`**
+  (`+16` over Part A's `523`); `cargo build --release --locked` pass
+  (`6m 57s`, env-only `CARGO_PROFILE_RELEASE_LTO=off` /
+  `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` memory fallback; production
+  profile unchanged).
+- **Windows verification:** **PENDING** (to follow the Part A process:
+  Windows clippy gates, `cargo test`, release staging + manual sign-off).
+- **Not started (by scope):** persistent recommendation caching, advanced
+  pagination, welcome-screen UI, region settings UI — Part B2 owns the
+  presentation layer; the B2 contract is documented in `HANDOFF.md`
+  ("Signed-out Home Feed — Part B1" §6).
+
+**VERDICT: PASS on Linux (all five gates); Windows runtime verification
+PENDING; not pushed.**
+
+#### Windows full gates & release staging (2026-12-27)
+
+- **Windows verification gates (no source edits needed):**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors, `48.57s`).
+  - `cargo test --locked`: **`540 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.47s`; `+16` over Part A's `524`).
+  - `cargo build --release --locked`: pass (`6m 30s`, full repo release profile with `fat` LTO).
+- **Staged release package:** `dist/windows-signedout-home-part-b1/`
+  - `yt-rs.exe`: `19,197,440` B, SHA-256 `E94CB08D4BDC3C5012E18B3FE07AA23FE0B7E1A799726A646A5900D39AE92CD2` (matches `target/release/yt-rs.exe`).
+  - `libmpv-2.dll`: `123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A` (pinned).
+- **Smoke check:** `yt-rs.exe --version` exited `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — note cached `build.rs` commit string; actual source base is HEAD `b44ed41` + uncommitted Signed-out Home Feed Part B1 changes).
+- **Manual Windows verification (2026-12-27):** **PASS** — user manually tested and approved **Signed-out Home Feed — Part B1** on `dist/windows-signedout-home-part-b1/yt-rs.exe` (`19,197,440` B, SHA-256 `E94CB08D4BDC3C5012E18B3FE07AA23FE0B7E1A799726A646A5900D39AE92CD2`, `540/540` tests) and approved pushing.
+
+**VERDICT: PASS** (Windows automated gates, `540/540` tests, release build, staging, `--version` smoke, and user manual verification passed).

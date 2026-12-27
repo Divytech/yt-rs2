@@ -13,8 +13,8 @@ pub use dirs::StoragePaths;
 pub use disk_cache::{CachedFeed, CachedSearch, CachedWatchMeta, DiskThumbBacking};
 pub use global::{CloseBehavior, DesktopConfig, GlobalConfig};
 pub use models::{
-    AutoplayPolicy, CollectionItem, CollectionKind, CollectionSummary, HistoryEntry,
-    LocalSubscription, ProfileSummary, QueueEntry, RepeatMode, SearchHistoryItem, StorageStats,
-    SubFeedItem, SubscriptionSort, VideoLibraryFlags,
+    AutoplayPolicy, CollectionItem, CollectionKind, CollectionSummary, GuestHistorySeeds,
+    GuestSubFeed, HistoryEntry, LocalSubscription, ProfileSummary, QueueEntry, RepeatMode,
+    SearchHistoryItem, StorageStats, SubFeedItem, SubscriptionSort, VideoLibraryFlags,
 };
 pub use worker::{COLLECTION_PAGE_SIZE, StorageCmd, StorageEvent, StorageWorker};
