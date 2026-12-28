@@ -11852,3 +11852,551 @@ fn account_metadata_updates_name_and_avatar_with_stale_rejection() {
     assert!(app.account_name.is_none());
     assert!(app.account_avatar.is_none());
 }
+
+// ---------------------------------------------------------------------------
+// Dedicated Shorts discovery feed (backend + application state)
+// ---------------------------------------------------------------------------
+
+mod shorts_feed_tests {
+    use super::*;
+    use crate::api::{ShortsFeedPage, ShortsFeedSeed, VideoCard};
+
+    fn shorts_card(id: &str) -> VideoCard {
+        VideoCard {
+            id: id.into(),
+            title: format!("Short {id}"),
+            is_short: true,
+            ..Default::default()
+        }
+    }
+
+    /// Sends a seed answer through the real guarded message path.
+    fn send_shorts_seed(app: &YtApp, result: Result<ShortsFeedSeed, AppError>) {
+        app.backend.send_test(BgMessage::ShortsFeedSeed {
+            epoch: app.account_epoch,
+            gen_id: app.shorts_feed.gen_id,
+            result,
+        });
+    }
+
+    /// Sends a sequence-page answer through the real guarded message path.
+    fn send_shorts_page(app: &YtApp, cards: Vec<VideoCard>, continuation: Option<&str>) {
+        app.backend.send_test(BgMessage::ShortsFeedPage {
+            epoch: app.account_epoch,
+            gen_id: app.shorts_feed.gen_id,
+            result: Ok(ShortsFeedPage {
+                cards,
+                continuation: continuation.map(str::to_owned),
+            }),
+        });
+    }
+
+    /// Opens the dedicated feed route the way the sidebar's action will
+    /// (the headless constructor never activates routes itself).
+    fn open_feed(app: &mut YtApp, ctx: &egui::Context) {
+        app.apply_actions(vec![UiAction::OpenShortsFeed], ctx);
+    }
+
+    #[test]
+    fn shorts_feed_initial_discovery_loads_seed_and_arms_pagination() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+
+        open_feed(&mut app, &ctx);
+        assert_eq!(*app.current_route(), Route::ShortsFeed);
+        assert!(
+            app.shorts_feed.in_flight && !app.shorts_feed.loaded,
+            "the seedless discovery starts without a selected video"
+        );
+        assert!(app.shorts_feed_loading());
+        assert!(app.route_is_empty(&Route::ShortsFeed));
+
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("aaaaaaaaaaa"),
+                continuation: Some("seq-token-1".into()),
+            }),
+        );
+        app.drain_messages(&ctx);
+        assert!(app.shorts_feed_has_content());
+        assert!(!app.shorts_feed.failed);
+        assert_eq!(app.shorts_feed.entries.len(), 1);
+        assert_eq!(app.shorts_feed.entries[0].id, "aaaaaaaaaaa");
+        assert_eq!(app.shorts_feed.continuation.as_deref(), Some("seq-token-1"));
+        assert!(!app.shorts_feed.exhausted());
+        assert!(!app.route_is_empty(&Route::ShortsFeed));
+    }
+
+    #[test]
+    fn shorts_feed_initial_discovery_failure_is_retryable() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        open_feed(&mut app, &ctx);
+
+        send_shorts_seed(&app, Err(AppError::Network("offline".into())));
+        app.drain_messages(&ctx);
+        assert!(
+            app.shorts_feed.failed,
+            "a failed seed latches the retry state"
+        );
+        assert!(!app.shorts_feed.loaded);
+        assert!(
+            app.error.is_some(),
+            "the seed failure surfaces the global error surface"
+        );
+
+        // Retry restarts the build (a fresh generation).
+        let dead_gen = app.shorts_feed.gen_id;
+        app.apply_actions(vec![UiAction::RetryShortsFeed], &ctx);
+        assert_eq!(app.shorts_feed.gen_id, dead_gen.wrapping_add(1));
+        assert!(app.shorts_feed.in_flight && !app.shorts_feed.failed);
+
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("bbbbbbbbbbb"),
+                continuation: None,
+            }),
+        );
+        app.drain_messages(&ctx);
+        assert!(app.shorts_feed_has_content());
+        assert!(
+            app.shorts_feed.exhausted(),
+            "a seed without a continuation is an honest single-item feed"
+        );
+    }
+
+    #[test]
+    fn shorts_feed_pagination_appends_in_order_and_dedups_across_pages() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        open_feed(&mut app, &ctx);
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("aaaaaaaaaaa"),
+                continuation: Some("tok-1".into()),
+            }),
+        );
+        app.drain_messages(&ctx);
+
+        // Page 1 (one duplicate of the seed's entry + two new ones).
+        app.shorts_feed_load_more(&ctx);
+        assert!(app.shorts_feed.in_flight, "one page at a time");
+        app.shorts_feed_load_more(&ctx); // single-flight guard: still one.
+        send_shorts_page(
+            &app,
+            vec![
+                shorts_card("aaaaaaaaaaa"), // duplicate across pages
+                shorts_card("ccccccccccc"),
+                shorts_card("ddddddddddd"),
+            ],
+            Some("tok-2"),
+        );
+        app.drain_messages(&ctx);
+        let ids: Vec<&str> = app
+            .shorts_feed
+            .entries
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(ids, ["aaaaaaaaaaa", "ccccccccccc", "ddddddddddd"]);
+        assert_eq!(app.shorts_feed.continuation.as_deref(), Some("tok-2"));
+        assert!(app.shorts_feed.consumed.contains("tok-1"));
+
+        // Page 2 ends the feed with no continuation (exhausted).
+        app.shorts_feed_load_more(&ctx);
+        send_shorts_page(&app, vec![shorts_card("eeeeeeeeeee")], None);
+        app.drain_messages(&ctx);
+        assert!(app.shorts_feed.exhausted());
+        app.shorts_feed_load_more(&ctx); // no-op on an exhausted feed
+        assert!(!app.shorts_feed.in_flight);
+        assert_eq!(app.shorts_feed.entries.len(), 4);
+    }
+
+    #[test]
+    fn shorts_feed_network_failure_is_retryable_with_content_preserved() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        open_feed(&mut app, &ctx);
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("aaaaaaaaaaa"),
+                continuation: Some("tok-1".into()),
+            }),
+        );
+        app.drain_messages(&ctx);
+
+        app.shorts_feed_load_more(&ctx);
+        app.backend.send_test(BgMessage::ShortsFeedPage {
+            epoch: app.account_epoch,
+            gen_id: app.shorts_feed.gen_id,
+            result: Err(AppError::Network("connection reset".into())),
+        });
+        app.drain_messages(&ctx);
+        assert!(app.shorts_feed.failed);
+        assert_eq!(
+            app.shorts_feed.entries.len(),
+            1,
+            "applied content is preserved"
+        );
+        // A failed page does not consume its token: Retry re-issues it.
+        assert!(!app.shorts_feed.consumed.contains("tok-1"));
+        app.shorts_feed_load_more(&ctx); // failed latch blocks auto-loading
+        assert!(!app.shorts_feed.in_flight);
+
+        app.apply_actions(vec![UiAction::RetryShortsFeed], &ctx);
+        assert!(!app.shorts_feed.failed);
+        assert!(app.shorts_feed.in_flight);
+        assert!(app.shorts_feed.consumed.contains("tok-1"));
+        send_shorts_page(&app, vec![shorts_card("fffffffffff")], Some("tok-2"));
+        app.drain_messages(&ctx);
+        assert!(!app.shorts_feed.failed);
+        assert_eq!(app.shorts_feed.entries.len(), 2);
+    }
+
+    #[test]
+    fn shorts_feed_repeated_continuation_token_is_an_honest_terminal_state() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        open_feed(&mut app, &ctx);
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("aaaaaaaaaaa"),
+                continuation: Some("tok-1".into()),
+            }),
+        );
+        app.drain_messages(&ctx);
+        app.shorts_feed_load_more(&ctx);
+        send_shorts_page(&app, vec![shorts_card("bbbbbbbbbbb")], Some("tok-1"));
+        app.drain_messages(&ctx);
+        // The next page echoes the already-consumed token: loop prevention
+        // ends the feed instead of fetching it again.
+        app.shorts_feed_load_more(&ctx);
+        assert!(
+            app.shorts_feed.exhausted(),
+            "a repeated upstream token ends pagination honestly"
+        );
+        assert!(!app.shorts_feed.in_flight);
+    }
+
+    #[test]
+    fn shorts_feed_stale_answers_are_rejected_by_generation() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        open_feed(&mut app, &ctx);
+        let stale_gen = app.shorts_feed.gen_id;
+
+        // A rebuild (route refresh / dead-seed retry) bumps the generation:
+        // the old seed's late answer must be dropped.
+        app.start_shorts_feed(&ctx);
+        app.backend.send_test(BgMessage::ShortsFeedSeed {
+            epoch: app.account_epoch,
+            gen_id: stale_gen,
+            result: Ok(ShortsFeedSeed {
+                first: shorts_card("aaaaaaaaaaa"),
+                continuation: Some("tok-1".into()),
+            }),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            app.shorts_feed.entries.is_empty(),
+            "the abandoned generation's answer is dropped"
+        );
+        assert!(!app.shorts_feed.loaded);
+
+        // The live generation still applies.
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("bbbbbbbbbbb"),
+                continuation: None,
+            }),
+        );
+        app.drain_messages(&ctx);
+        assert!(app.shorts_feed_has_content());
+    }
+
+    #[test]
+    fn shorts_feed_profile_switch_isolates_sessions_and_rejects_late_answers() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        let target_profile = app.lib.active_profile_id + 1;
+        open_feed(&mut app, &ctx);
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("aaaaaaaaaaa"),
+                continuation: Some("tok-1".into()),
+            }),
+        );
+        app.drain_messages(&ctx);
+        assert!(app.shorts_feed_has_content());
+        let old_gen = app.shorts_feed.gen_id;
+        let old_epoch = app.account_epoch;
+
+        app.switch_profile(target_profile);
+        app.drain_messages(&ctx);
+        assert!(
+            app.shorts_feed.entries.is_empty(),
+            "the previous profile's feed never survives a switch"
+        );
+        // The late page answer for the old session is rejected (generation).
+        app.backend.send_test(BgMessage::ShortsFeedPage {
+            epoch: old_epoch,
+            gen_id: old_gen,
+            result: Ok(ShortsFeedPage {
+                cards: vec![shorts_card("bbbbbbbbbbb")],
+                continuation: None,
+            }),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            app.shorts_feed.entries.is_empty(),
+            "another profile's personalized feed is never reused"
+        );
+
+        // The new profile builds its own feed.
+        app.navigate(Route::ShortsFeed, &ctx);
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("ccccccccccc"),
+                continuation: None,
+            }),
+        );
+        app.drain_messages(&ctx);
+        assert_eq!(app.shorts_feed.entries.len(), 1);
+        assert_eq!(app.shorts_feed.entries[0].id, "ccccccccccc");
+    }
+
+    #[test]
+    fn shorts_feed_private_session_is_anonymous_and_isolated() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        open_feed(&mut app, &ctx);
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("aaaaaaaaaaa"),
+                continuation: Some("tok-1".into()),
+            }),
+        );
+        app.drain_messages(&ctx);
+        assert!(!app.shorts_feed.anonymous);
+
+        // Entering a private session removes the feed immediately.
+        app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+        assert!(
+            app.shorts_feed.entries.is_empty() && !app.shorts_feed.loaded,
+            "private sessions remove the feed immediately"
+        );
+
+        // A private re-entry builds over the anonymous request path.
+        app.navigate(Route::ShortsFeed, &ctx);
+        assert!(app.shorts_feed.anonymous);
+        assert!(app.shorts_feed.in_flight);
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("bbbbbbbbbbb"),
+                continuation: None,
+            }),
+        );
+        app.drain_messages(&ctx);
+        assert!(app.shorts_feed_has_content());
+
+        // Leaving private mode drops the anonymous feed too.
+        app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+        assert!(app.shorts_feed.entries.is_empty());
+    }
+
+    #[test]
+    fn shorts_feed_player_context_spans_the_feed_and_auto_extends_near_end() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        open_feed(&mut app, &ctx);
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("aaaaaaaaaaa"),
+                continuation: Some("tok-1".into()),
+            }),
+        );
+        app.drain_messages(&ctx);
+        app.shorts_feed_load_more(&ctx);
+        send_shorts_page(
+            &app,
+            vec![
+                shorts_card("bbbbbbbbbbb"),
+                shorts_card("ccccccccccc"),
+                shorts_card("ddddddddddd"),
+            ],
+            Some("tok-2"),
+        );
+        app.drain_messages(&ctx);
+        app.shorts_feed_load_more(&ctx);
+        send_shorts_page(
+            &app,
+            vec![
+                shorts_card("eeeeeeeeeee"),
+                shorts_card("ffffffffff1"),
+                shorts_card("ggggggggg11"),
+                shorts_card("hhhhhhhhhh1"),
+            ],
+            Some("tok-3"),
+        );
+        app.drain_messages(&ctx);
+        assert_eq!(app.shorts_feed.entries.len(), 8);
+
+        // Opening a Short from the feed makes the feed itself the player
+        // context (the existing immersive player, unchanged contracts).
+        app.apply_actions(vec![UiAction::OpenWatch("aaaaaaaaaaa".into())], &ctx);
+        assert_eq!(*app.current_route(), Route::Shorts("aaaaaaaaaaa".into()));
+        assert_eq!(app.shorts.context.len(), 8);
+        assert!(app.shorts.feed_sourced);
+
+        // Stepping forward: far from the end, nothing is fetched.
+        app.apply_actions(vec![UiAction::ShortsNext], &ctx);
+        assert_eq!(*app.current_route(), Route::Shorts("bbbbbbbbbbb".into()));
+        assert!(
+            !app.shorts_feed.in_flight,
+            "mid-list steps do not fetch (remaining {})",
+            app.shorts.remaining()
+        );
+        assert_eq!(app.shorts.remaining(), 6);
+
+        // Near the end (remaining <= SHORTS_FEED_PREFETCH_AHEAD), the
+        // automatic retrieval fires.
+        while app.shorts.remaining() > 3 {
+            app.apply_actions(vec![UiAction::ShortsNext], &ctx);
+        }
+        assert_eq!(app.shorts.remaining(), 3);
+        assert!(
+            app.shorts_feed.in_flight,
+            "the near-end step armed the fetch"
+        );
+        send_shorts_page(
+            &app,
+            vec![
+                shorts_card("iiiiiiiiii1"),
+                shorts_card("jjjjjjjjjj1"),
+                shorts_card("kkkkkkkkkk1"),
+                shorts_card("llllllllll1"),
+            ],
+            Some("tok-4"),
+        );
+        app.drain_messages(&ctx);
+        assert_eq!(
+            app.shorts.context.len(),
+            12,
+            "the live player context grew with the feed"
+        );
+        assert_eq!(app.shorts.remaining(), 7);
+        assert!(app.shorts.can_next(), "stepping continues seamlessly");
+    }
+
+    #[test]
+    fn shorts_feed_page_contexts_keep_their_exact_finite_behavior() {
+        // Existing Shorts opened through Home keep the exact finite page
+        // context: no feed sourcing, no automatic extension.
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.feed_cards = vec![
+            shorts_card("aaaaaaaaaaa"),
+            crate::api::VideoCard {
+                id: "vidNORM0001".into(),
+                title: "Normal".into(),
+                is_short: false,
+                ..Default::default()
+            },
+            shorts_card("bbbbbbbbbbb"),
+        ];
+        app.discovery.owner = Some(Route::Feed(BrowseTab::Home));
+
+        app.apply_actions(vec![UiAction::OpenWatch("aaaaaaaaaaa".into())], &ctx);
+        assert_eq!(*app.current_route(), Route::Shorts("aaaaaaaaaaa".into()));
+        assert_eq!(app.shorts.context.len(), 2);
+        assert!(
+            !app.shorts.feed_sourced,
+            "page contexts are never feed-sourced"
+        );
+
+        // Even at the last entry, no shorts-feed fetch is issued.
+        app.apply_actions(vec![UiAction::ShortsNext], &ctx);
+        assert_eq!(*app.current_route(), Route::Shorts("bbbbbbbbbbb".into()));
+        assert!(app.shorts.remaining() == 0);
+        assert!(!app.shorts.can_next());
+        assert!(
+            !app.shorts_feed.in_flight,
+            "the finite Home context never auto-extends"
+        );
+        assert!(app.shorts_feed.entries.is_empty());
+    }
+
+    #[test]
+    fn shorts_feed_bounded_session_ends_honestly_at_the_cap() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        open_feed(&mut app, &ctx);
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("aaaaaaaaaaa"),
+                continuation: Some("tok-1".into()),
+            }),
+        );
+        app.drain_messages(&ctx);
+
+        let mut page_no = 0usize;
+        while !app.shorts_feed.capped && page_no < 40 {
+            app.shorts_feed_load_more(&ctx);
+            if !app.shorts_feed.in_flight {
+                break;
+            }
+            let cards: Vec<VideoCard> = (0..50)
+                .map(|i| shorts_card(&format!("p{page_no:02}i{i:07}")))
+                .collect();
+            let next = format!("tok-{}", page_no + 2);
+            send_shorts_page(&app, cards, Some(&next));
+            app.drain_messages(&ctx);
+            page_no += 1;
+        }
+        assert!(
+            app.shorts_feed.capped,
+            "the session reaches the honest bound"
+        );
+        assert!(app.shorts_feed.exhausted());
+        assert!(app.shorts_feed.entries.len() <= super::super::shorts_feed::SHORTS_FEED_MAX_ITEMS);
+        app.shorts_feed_load_more(&ctx);
+        assert!(!app.shorts_feed.in_flight, "the cap stops pagination");
+    }
+
+    #[test]
+    fn shorts_feed_route_replay_keeps_a_valid_session_without_refetch() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        open_feed(&mut app, &ctx);
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("aaaaaaaaaaa"),
+                continuation: None,
+            }),
+        );
+        app.drain_messages(&ctx);
+        let settled_gen = app.shorts_feed.gen_id;
+
+        // Navigate away and back: the settled session replays without a
+        // refetch (Back/Forward semantics like the discovery snapshots).
+        app.navigate(Route::Feed(BrowseTab::Home), &ctx);
+        app.navigate(Route::ShortsFeed, &ctx);
+        assert_eq!(app.shorts_feed.gen_id, settled_gen, "no rebuild happened");
+        assert!(app.shorts_feed_has_content());
+        assert_eq!(app.shorts_feed.entries.len(), 1);
+    }
+}

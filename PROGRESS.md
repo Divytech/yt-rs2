@@ -2254,3 +2254,91 @@ PENDING; not pushed.**
 - **User manual verification (2026-12-28):** Marked **TESTED & PASS** by user and pushed (unavailable routes honestly remain disabled as documented above: `Shorts` feed, account `Playlists`, account `Liked videos`, and `Downloads (Upcoming)`).
 
 **VERDICT: PASS**
+
+## Dedicated Shorts feed backend (2026-12-28)
+
+Base: `main` at `fcd14f2d8ffe5c3718dee8f61c5c574f4832486e` (adaptive navigation
+sidebar redesign). Full phase record: [docs/SHORTS_FEED_BACKEND_HANDOFF.md](docs/SHORTS_FEED_BACKEND_HANDOFF.md).
+
+**Goal:** the backend and application-state support required for the sidebar's
+disabled Shorts entry to eventually open a continuous Shorts recommendation
+feed — no player redesign, no sidebar changes, no frontend work.
+
+- **Verified upstream mechanism (live-probed against `www.youtube.com`, WEB
+  client `2.20261222.00.00`, 2026-12-28; nothing invented):**
+  - Seedless discovery: the WEB `guide`'s Shorts entry (`TAB_SHORTS_CAIRO`)
+    carries a `reelWatchEndpoint` with `inputType:
+    REEL_WATCH_INPUT_TYPE_SEEDLESS`; POSTed to `reel/reel_item_watch` it
+    answers `replacementEndpoint` (the first Short) + `sequenceContinuation`.
+  - Pagination: `reel/reel_watch_sequence` with `sequenceParams = <token>`
+    returns ordered `entries` (each a `command.reelWatchEndpoint`) + the next
+    `continuationEndpoint` token (`CONTINUATION_REQUEST_TYPE_REEL_WATCH_SEQUENCE`).
+  - Verified dead/invalid and never used: `browse` + `FEshorts` (400
+    INVALID_ARGUMENT on WEB/MWEB/ANDROID), legacy `/reel/reel_watch` (404).
+  - Verified live behaviours the design accounts for: `gl` controls the feed
+    (JP vs US differ); re-POSTing a token re-rolls entries (dedup mandatory);
+    duplicates occur across pages; invalid tokens answer `{"error": …}`.
+- **[src/api/shorts_feed.rs](src/api/shorts_feed.rs) (new):** the
+  `ShortsFeedSeed` / `ShortsFeedPage` types, the seedless request builder,
+  the seed/sequence parsers (structural Shorts classification — reel watch
+  endpoint `videoId` only, never duration/aspect heuristics), and
+  `InnerTubeSession::fetch_shorts_feed_seed` / `fetch_shorts_feed_page`.
+  11 parser regressions with live-captured fixture shapes.
+- **[src/api/innertube.rs](src/api/innertube.rs):**
+  `post_web_anonymous` — the isolated anonymous InnerTube POST for private
+  sessions (no Authorization header, no account cookies, no cached
+  visitorData; content region respected; bounded read + epoch cancellation
+  identical to `post_web`). Regression asserts nothing leaks.
+- **[src/backend.rs](src/backend.rs):** one `shorts_feed` task slot (at most
+  one request in flight), `fetch_shorts_feed` / `fetch_shorts_feed_continuation`
+  / `abort_shorts_feed`, and the `ShortsFeedSeed` / `ShortsFeedPage`
+  `BgMessage` variants (epoch- and generation-guarded).
+- **[src/app/shorts_feed.rs](src/app/shorts_feed.rs) (new):** the session
+  state — ordered, cross-page-deduplicated, 512-bounded entries; genuine
+  token pagination with consumed-token loop prevention; automatic retrieval
+  near the end (`SHORTS_FEED_PREFETCH_AHEAD = 3`, wired into `step_shorts`
+  for feed-sourced player contexts and exposed as `shorts_feed_load_more`
+  for the future renderer); retryable failures (`RetryShortsFeed` re-issues
+  the same genuine token); honest empty/exhausted/capped states; generation
+  rejection of stale answers; identity keys (profile / account / region /
+  privacy) that never serve another profile's personalized feed. 12
+  app-level regressions.
+- **Integration:** `Route::ShortsFeed` (activation, route-empty, retry and
+  trace label), `UiAction::OpenShortsFeed` (the sidebar's connection point,
+  `#[allow(dead_code)]` until the frontend wires it — same pattern as
+  `Stop`) and `UiAction::RetryShortsFeed`; `collect_shorts_context` serves
+  the whole feed so the existing immersive player opens a feed Short with
+  the growing feed as its context (`ShortsSession::feed_sourced` +
+  `remaining()` + `extend_context_from_feed`, additive only — page contexts
+  keep their exact finite behavior, covered by regression); resets on
+  profile switch, account switch and private-session entry/exit (an active
+  feed route rebuilds immediately, the same no-manual-refresh contract as
+  the guest Home); a state-honest placeholder page renders the backend
+  states for the future renderer.
+- **Privacy:** private sessions build over `post_web_anonymous` (anonymous,
+  isolated, isolated from the account's visitor); nothing about the Shorts
+  feed is ever persisted to disk.
+- **Verification gates (Linux sandbox; sandbox-only env overrides
+  `CARGO_BUILD_JOBS=2`, `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`,
+  `CARGO_PROFILE_TEST_DEBUG=0`, `CARGO_PROFILE_RELEASE_LTO=off`,
+  `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` — production Cargo.toml
+  untouched):**
+  - `cargo fmt --check`: pass.
+  - `cargo check --locked --all-targets`: exit 0; only the 5 pre-existing
+    Linux-only warnings (win_shell dead code + `ui/mod.rs` unused import).
+  - `cargo clippy --locked --all-targets -- -D warnings`: fails on exactly
+    the 5 pre-existing Linux-only baseline findings (unchanged from the
+    fresh-`main` baseline recorded before any edit); **zero new findings**.
+  - `cargo test --locked`: **602 passed; 0 failed; 0 ignored** (578 prior +
+    24 new: 11 API parsing, 12 app state, 1 anonymous-request isolation).
+  - `cargo build --release --locked`: pass (see the handoff for the artifact).
+- **Windows verification gates (2026-12-28):**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors).
+  - `cargo test --locked -- --test-threads=4`: **`603 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`12.88s`, +24 new Shorts feed tests + Windows-only updater test).
+  - `cargo build --release --locked`: pass (`4m 31s`, full `fat` LTO release profile).
+  - Staged [dist/windows-shorts-feed-backend/](dist/windows-shorts-feed-backend/): `yt-rs.exe` (`19,573,760` B, SHA-256 `D48A72E691670E3128002409738A30AE05E454C07041868E53944F34F1010DA9`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+  - Interactive Windows UI/runtime verification was not performed for this backend-only build (the sidebar entry remains wired as `Unavailable` until the frontend phase lands).
+
+**VERDICT: PASS**

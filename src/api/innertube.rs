@@ -468,6 +468,56 @@ impl InnerTubeSession {
         Ok(json)
     }
 
+    /// Isolated anonymous InnerTube POST for private sessions (Shorts feed):
+    /// never attaches the signed-in session's credentials, its rotated
+    /// cookies, or the account's cached `visitorData` — only the mandatory
+    /// consent cookie. The request carries the configured content region
+    /// (`gl`, the same preference signed-out discovery uses) and the answer
+    /// never feeds the account's visitor cache. Cancellation and the bounded
+    /// read are identical to [`InnerTubeSession::post_web`].
+    pub(crate) async fn post_web_anonymous(
+        &self,
+        endpoint: &str,
+        mut body: Value,
+    ) -> Result<Value, AppError> {
+        let req_epoch = self.epoch();
+        let gl = self.content_region();
+        body["context"] = json!({
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": WEB_VERSION,
+                "hl": "en",
+                "gl": gl,
+            }
+        });
+
+        let resp = self
+            .api_http
+            .post(format!(
+                "{}/youtubei/v1/{endpoint}?prettyPrint=false",
+                self.base_url
+            ))
+            .header("User-Agent", WEB_UA)
+            .header("Origin", &self.base_url)
+            .header("Referer", format!("{}/", self.base_url))
+            .header("X-YouTube-Client-Name", "1")
+            .header("X-YouTube-Client-Version", WEB_VERSION)
+            .header("Cookie", CONSENT)
+            .timeout(TIMEOUT)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| AppError::from_reqwest(endpoint, e))?
+            .error_for_status()
+            .map_err(|e| AppError::from_reqwest(endpoint, e))?;
+
+        let json = read_bounded_json(resp, endpoint, MAX_INNERTUBE_JSON).await?;
+        if self.epoch() != req_epoch {
+            return Err(AppError::Cancelled);
+        }
+        Ok(json)
+    }
+
     /// Google account metadata (the account-menu response): the active
     /// account's display handle/name plus its genuine profile-picture URL
     /// (Part C — `None` when the response carries no usable artwork; nothing
@@ -1112,6 +1162,55 @@ mod tests {
         rt.block_on(api2.post_web("search", json!({"query": "rust"})))
             .unwrap();
         assert_eq!(captured_gl(&captured2.lock().unwrap()), "US");
+    }
+
+    /// Dedicated Shorts feed (private sessions): the anonymous request path
+    /// never carries the signed-in session's authorization headers, ignores
+    /// the cached visitor data, and keeps the configured content region —
+    /// isolated anonymous requests only.
+    #[test]
+    fn post_web_anonymous_never_leaks_signed_in_credentials_and_keeps_region() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let captured: Arc<std::sync::Mutex<Vec<u8>>> = Arc::default();
+        let base = rt.block_on(serve_capture(Arc::clone(&captured)));
+        let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), None);
+        let api = InnerTubeSession::with_base_url(base, Some(sess));
+        let _ = api.set_account_with_vault_epoch(api.account(), 0);
+        api.set_content_region("IN");
+        // Pre-arm the visitor cache the way a prior authenticated call would.
+        api.remember_visitor(&json!({"responseContext": {"visitorData": "CgsTESTVISITOR"}}));
+        rt.block_on(api.post_web_anonymous(
+            "reel/reel_watch_sequence",
+            json!({"sequenceParams": "KgIYBVAZaAA="}),
+        ))
+        .unwrap();
+        let raw = captured.lock().unwrap().clone();
+        let text = String::from_utf8_lossy(&raw).to_ascii_uppercase();
+        let headers = &text[..text.find("\r\n\r\n").unwrap_or(text.len())];
+        assert!(
+            !headers.contains("AUTHORIZATION"),
+            "anonymous requests must not carry the account's authorization header"
+        );
+        assert!(
+            !headers.contains("SAPISID"),
+            "anonymous requests must not carry the account's cookies"
+        );
+        assert_eq!(
+            captured_gl(&raw),
+            "IN",
+            "anonymous requests still respect the configured content region"
+        );
+        // The anonymous context never attaches the cached visitor data.
+        let body = &raw[raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|p| p + 4)
+            .expect("captured request has a body")..];
+        let parsed: Value = serde_json::from_slice(body).expect("anonymous body is JSON");
+        assert!(
+            parsed.pointer("/context/client/visitorData").is_none(),
+            "the anonymous path never reuses the account's visitor data"
+        );
     }
 
     /// Signed-out Home Feed Part B1: loopback watch-page server. Every request

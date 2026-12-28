@@ -1089,6 +1089,40 @@ impl YtApp {
                             &mut self.thumbs,
                             &mut acts,
                         ),
+                        // Dedicated Shorts feed (backend-only phase): a
+                        // state-honest placeholder the future feed renderer
+                        // replaces (see docs/SHORTS_FEED_BACKEND_HANDOFF.md).
+                        // It exposes the backend session states — loading,
+                        // failed (+Retry), settled count — and never a
+                        // fabricated feed layout.
+                        Route::ShortsFeed => {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(ui.available_height() * 0.4);
+                                // Direct field access (not helper methods) keeps
+                                // this closure's borrows disjoint from the
+                                // mutable `offline_ui` capture in the same panel.
+                                let loading =
+                                    self.shorts_feed.in_flight && !self.shorts_feed.loaded;
+                                let has_content =
+                                    self.shorts_feed.loaded && !self.shorts_feed.entries.is_empty();
+                                if loading {
+                                    ui.spinner();
+                                    ui.label("Loading the Shorts feed…");
+                                } else if self.shorts_feed.failed {
+                                    ui.label("The Shorts feed could not be loaded.");
+                                    if ui.button("Retry").clicked() {
+                                        acts.push(UiAction::RetryShortsFeed);
+                                    }
+                                } else if has_content {
+                                    ui.label(format!(
+                                        "{} Shorts ready for the feed renderer.",
+                                        self.shorts_feed.entries.len()
+                                    ));
+                                } else {
+                                    ui.label("No Shorts are available right now.");
+                                }
+                            });
+                        }
                         Route::Watch(_) | Route::WatchLink(_) => {
                             if let Some(Route::WatchLink(link)) = self.history.get(self.hist_idx)
                                 && let Some(id) = &link.playlist
@@ -1747,6 +1781,7 @@ impl eframe::App for YtApp {
                         Route::Search(_) => "search",
                         Route::Watch(_) | Route::WatchLink(_) => "watch",
                         Route::Shorts(_) => "shorts",
+                        Route::ShortsFeed => "shorts_feed",
                         Route::Remote(_, _) => "remote",
                         Route::Queue => "queue",
                         Route::Library(_) => "library",

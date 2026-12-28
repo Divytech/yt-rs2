@@ -742,6 +742,9 @@ impl YtApp {
 
     fn clear_profile_view(&mut self) {
         // Clear previous profile's private UI slices synchronously on switch.
+        // Dedicated Shorts feed: profiles never share a feed — the previous
+        // profile's session (content, pagination, in-flight fetch) goes now.
+        self.reset_shorts_feed();
         self.lib.form = LibraryFormState::default();
         self.lib.history_has_next = false;
         self.lib.history_loading = false;
@@ -2103,6 +2106,11 @@ impl YtApp {
                     // the rendered guest content all go now; a fresh public
                     // Home loads without any manual refresh).
                     self.guest_feed_private_session_started(ctx);
+                    // Dedicated Shorts feed: private sessions remove the feed
+                    // immediately (content, in-flight fetch, pagination
+                    // session); a private re-entry rebuilds it over the
+                    // isolated anonymous request path.
+                    self.reset_shorts_feed();
                 } else {
                     exited_search = matches!(self.current_route(), Route::Search(_));
                     self.clear_profile_search();
@@ -2113,6 +2121,16 @@ impl YtApp {
                     // reevaluates the guest recommendations without a manual
                     // refresh.
                     self.guest_feed_private_session_ended(ctx);
+                    // Dedicated Shorts feed: leaving private mode drops the
+                    // anonymous private feed; the next activation rebuilds
+                    // over the normal (signed-in or guest) client context.
+                    self.reset_shorts_feed();
+                }
+                // Dedicated Shorts feed: an active feed route rebuilds over
+                // the now-current privacy shape immediately (the same
+                // no-manual-refresh contract as the guest Home).
+                if matches!(self.current_route(), Route::ShortsFeed) {
+                    self.start_shorts_feed(ctx);
                 }
                 self.sync_privacy_and_global();
                 if exited_search {

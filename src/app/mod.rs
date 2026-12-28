@@ -10,7 +10,10 @@ mod guest_home;
 mod guest_feed;
 mod library;
 mod runner;
+// Dedicated Shorts discovery feed: the backend + application-state support
+// behind the sidebar's Shorts entry (see the module docs).
 mod shortcuts;
+mod shorts_feed;
 mod state;
 #[cfg(test)]
 mod tests;

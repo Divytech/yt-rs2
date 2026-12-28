@@ -131,6 +131,11 @@ pub struct ShortsSession {
     pub index: usize,
     /// Local loop toggle — defaults `true`; never mutates global `loop_enabled` or `repeat_mode`.
     pub local_loop: bool,
+    /// The current context came from the dedicated Shorts feed route
+    /// (`Route::ShortsFeed`): the session extends automatically near the end
+    /// of the available list. Page contexts (Home / Search / Channel) keep
+    /// their exact finite behavior and never set this.
+    pub feed_sourced: bool,
     pub comments_open: bool,
     pub desc_expanded: bool,
     pub slide: Option<ShortsSlideAnim>,
@@ -148,6 +153,7 @@ impl Default for ShortsSession {
             context: Vec::new(),
             index: 0,
             local_loop: true,
+            feed_sourced: false,
             comments_open: false,
             desc_expanded: false,
             slide: None,
@@ -164,7 +170,10 @@ impl Default for ShortsSession {
 impl ShortsSession {
     /// Load a deduplicated ordered Shorts list and position the cursor at `active_id`.
     /// When `cards` is empty or omits `active_id`, falls back to a single-item context.
+    /// A new context always drops the dedicated-feed source marker (the feed
+    /// open path re-marks it for its own context).
     pub fn load_context(&mut self, cards: Vec<VideoCard>, active_id: &str) {
+        self.feed_sourced = false;
         let mut seen = HashSet::new();
         let mut dedup: Vec<VideoCard> = cards
             .into_iter()
@@ -211,6 +220,24 @@ impl ShortsSession {
 
     pub fn can_next(&self) -> bool {
         self.index + 1 < self.context.len()
+    }
+
+    /// Entries remaining after the cursor (`0` when the list is exhausted).
+    pub fn remaining(&self) -> usize {
+        self.context.len().saturating_sub(self.index + 1)
+    }
+
+    /// Dedicated Shorts feed: extends a feed-sourced context with newly
+    /// applied feed entries (appending never shifts the cursor index) and
+    /// keeps it deduplicated in first-seen order. Never called for page
+    /// contexts (`feed_sourced` is false there).
+    pub fn extend_context_from_feed(&mut self, cards: &[VideoCard]) {
+        let mut known: HashSet<String> = self.context.iter().map(|c| c.id.clone()).collect();
+        for card in cards {
+            if is_video_id(&card.id) && card.is_short && known.insert(card.id.clone()) {
+                self.context.push(card.clone());
+            }
+        }
     }
 
     pub fn current_card(&self) -> Option<&VideoCard> {

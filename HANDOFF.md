@@ -2205,3 +2205,50 @@ Windows gates (2026-12-28):
 - **Approval:** Marked **TESTED & PASS** by user and pushed (2026-12-28). Unavailable routes (`Shorts` feed, account `Playlists`, account `Liked videos`, `Downloads (Upcoming)`) remain disabled by design.
 
 **VERDICT: PASS (automated + live signed-out verification + user-tested; pushed).**
+
+# Dedicated Shorts feed backend handoff (2026-12-28)
+
+Base: `main` at `fcd14f2d8ffe5c3718dee8f61c5c574f4832486e` plus this phase's
+working tree. Full contract for the frontend agent:
+[docs/SHORTS_FEED_BACKEND_HANDOFF.md](docs/SHORTS_FEED_BACKEND_HANDOFF.md).
+
+## What was built (backend + application state only)
+
+1. **A verified upstream Shorts discovery mechanism** (live-probed against
+   `www.youtube.com`, WEB client, 2026-12-28): seedless `guide` ->
+   `reel/reel_item_watch` (`replacementEndpoint` + `sequenceContinuation`),
+   then `reel/reel_watch_sequence` pagination with genuine tokens only.
+   `FEshorts` is invalid (400 on WEB/MWEB/ANDROID) and is never used; the
+   legacy `/reel/reel_watch` path is dead (404). Shorts classification is
+   structural (reel watch endpoint `videoId`), never duration/aspect
+   heuristics.
+2. **The feed session** (`src/app/shorts_feed.rs`): ordered, cross-page
+   deduplicated, 512-bounded entries behind `Route::ShortsFeed`; automatic
+   retrieval near the end (both for the immersive player through
+   feed-sourced contexts and via `shorts_feed_load_more` for the future
+   renderer); retryable failures; honest empty/exhausted/capped states;
+   generation-rejected stale answers; profile/account/region/privacy
+   isolation. Private sessions use the new isolated anonymous request path
+   (`post_web_anonymous`) and nothing about the feed is ever persisted.
+3. **The sidebar/player connection points** (the frontend agent's work is
+   exactly these): `UiAction::OpenShortsFeed` on the disabled sidebar entry,
+   and replacing the state-honest placeholder page with the real feed
+   renderer. The immersive player needs no changes — feed contexts
+   auto-extend.
+
+## Gates (Linux sandbox)
+
+`cargo fmt --check` pass; `cargo check --locked --all-targets` exit 0 (only
+the 5 pre-existing Linux-only warnings); `cargo clippy --locked --all-targets
+-- -D warnings` fails on exactly the 5 pre-existing Linux-only baseline
+findings recorded on fresh `main` before any edit (win_shell dead code +
+`ui/mod.rs` unused import) — **zero new findings**; `cargo test --locked`
+**602 passed / 0 failed / 0 ignored** (578 prior + 24 new); `cargo build
+--release --locked` pass.
+
+Windows runtime verification is **PENDING** (no Windows runner in this
+sandbox; do not claim it). The known limitation set (session bound, no
+offline cache, token-less entry metadata, the placeholder page) is recorded
+in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) and the handoff doc.
+
+**VERDICT: PASS (backend scope; frontend connection pending)**

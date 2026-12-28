@@ -36,6 +36,7 @@ use super::discovery::DiscoveryState;
 use super::guest_feed::GuestFeedState;
 use super::guest_home::GuestHomeState;
 use super::library::LibraryState;
+use super::shorts_feed::ShortsFeedState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
@@ -44,6 +45,11 @@ pub enum Route {
     Watch(String),
     WatchLink(VideoLink),
     Shorts(String),
+    /// The dedicated Shorts discovery feed page (sidebar destination). The
+    /// ordered, growing recommendation list lives on `YtApp.shorts_feed`;
+    /// opening a Short from it routes through the existing `Route::Shorts(id)`
+    /// player unchanged.
+    ShortsFeed,
     Remote(RemoteTarget, Option<String>),
     Queue,
     Library(LibrarySection),
@@ -232,11 +238,17 @@ pub struct YtApp {
     /// (source selection, generation guards, applied-state memory). See
     /// `app::guest_feed`.
     pub(super) guest_feed: GuestFeedState,
+    /// Dedicated Shorts discovery feed: the ordered, deduplicated,
+    /// paginated recommendation session behind the sidebar's Shorts entry
+    /// (see `app::shorts_feed`).
+    pub(super) shorts_feed: ShortsFeedState,
     /// Signed-out Home Feed Part B1 test seam: headless apps never fire the
-    /// real guest network tasks (the related batch and the bounded channel
-    /// refresh) — tests answer them through `BgMessage::GuestRelated` /
-    /// `BgMessage::SubChannelRefreshed` + `SubscriptionRefreshFinished`
-    /// instead, exactly as the backend transport would.
+    /// real guest network tasks (the related batch, the bounded channel
+    /// refresh and the dedicated Shorts feed) — tests answer them through
+    /// `BgMessage::GuestRelated` / `BgMessage::SubChannelRefreshed` +
+    /// `SubscriptionRefreshFinished` / `BgMessage::ShortsFeedSeed` +
+    /// `BgMessage::ShortsFeedPage` instead, exactly as the backend transport
+    /// would.
     #[cfg(test)]
     pub(super) guest_stub_transports: bool,
 
@@ -473,6 +485,7 @@ impl YtApp {
             discovery: DiscoveryState::default(),
             offline_ui: crate::ui::OfflineUiState::default(),
             guest_feed: GuestFeedState::default(),
+            shorts_feed: ShortsFeedState::default(),
             #[cfg(test)]
             guest_stub_transports: false,
             watch: None,
@@ -683,6 +696,7 @@ impl YtApp {
             discovery: DiscoveryState::default(),
             offline_ui: crate::ui::OfflineUiState::default(),
             guest_feed: GuestFeedState::default(),
+            shorts_feed: ShortsFeedState::default(),
             #[cfg(test)]
             guest_stub_transports: true,
             watch: None,
@@ -873,6 +887,7 @@ impl YtApp {
             Route::Feed(_) | Route::Search(_) | Route::Remote(_, _) => {
                 self.open_discovery(route, ctx)
             }
+            Route::ShortsFeed => self.open_shorts_feed(ctx),
             Route::Watch(video_id)
             | Route::WatchLink(VideoLink { id: video_id, .. })
             | Route::Shorts(video_id) => {
@@ -1015,6 +1030,10 @@ impl YtApp {
         self.pending_autoplay = None;
         self.feed_note = None;
         self.reset_discovery();
+        // Dedicated Shorts feed: account sessions never share content —
+        // the session, its in-flight fetch and its pagination state go with
+        // the account change.
+        self.reset_shorts_feed();
         self.thumbs.clear();
     }
 
@@ -3252,6 +3271,40 @@ impl YtApp {
                     }
                 }
                 BgMessage::Error(e) => self.record_error(e),
+                BgMessage::ShortsFeedSeed {
+                    epoch,
+                    gen_id,
+                    result,
+                } => {
+                    // Dedicated Shorts feed: answers from an abandoned
+                    // session are rejected by generation; the seed applies
+                    // regardless of the current route (the session survives
+                    // route changes by design — see `app::shorts_feed`).
+                    if epoch == self.account_epoch && gen_id == self.shorts_feed.gen_id {
+                        match result {
+                            Ok(seed) => self.apply_shorts_feed_seed(seed),
+                            // A failed seed surfaces the same global error
+                            // surface every initial feed load uses (offline
+                            // recovery re-enters through retry_current_route).
+                            Err(e) => {
+                                self.record_error(e);
+                                self.record_shorts_feed_failure();
+                            }
+                        }
+                    }
+                }
+                BgMessage::ShortsFeedPage {
+                    epoch,
+                    gen_id,
+                    result,
+                } => {
+                    if epoch == self.account_epoch && gen_id == self.shorts_feed.gen_id {
+                        match result {
+                            Ok(page) => self.apply_shorts_feed_page(page),
+                            Err(_e) => self.record_shorts_feed_failure(),
+                        }
+                    }
+                }
             }
         }
     }
@@ -3268,6 +3321,7 @@ impl YtApp {
                     && self.discovery.page.links.is_empty()
             }
             Route::Watch(_) | Route::WatchLink(_) | Route::Shorts(_) => self.watch.is_none(),
+            Route::ShortsFeed => !self.shorts_feed_has_content(),
             Route::Queue | Route::Library(_) => false,
         }
     }
@@ -3277,6 +3331,7 @@ impl YtApp {
             Route::Feed(_) | Route::Search(_) | Route::Remote(_, _) => {
                 self.refresh_discovery(ctx);
             }
+            Route::ShortsFeed => self.retry_shorts_feed(ctx),
             r @ (Route::Watch(_) | Route::WatchLink(_) | Route::Shorts(_)) => {
                 self.activate_route(r, ctx);
             }

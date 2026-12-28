@@ -6,6 +6,7 @@ mod innertube;
 mod links;
 mod media_parse;
 mod region;
+mod shorts_feed;
 
 #[cfg(test)]
 pub(crate) use media_parse::advertised_quality_tier;
@@ -39,6 +40,7 @@ pub(crate) use media_parse::normalize_fps;
 pub use media_parse::{VISIONOS_UA, active_caption, parse_player, parse_yt_dlp_json};
 pub use models::*;
 pub use region::{detect_system_region, normalize_region, resolve_region};
+pub use shorts_feed::{ShortsFeedPage, ShortsFeedSeed};
 // The fallback constant is part of the Part B contract but is only referenced
 // by tests and `region.rs` itself in this crate.
 #[cfg(test)]

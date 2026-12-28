@@ -157,6 +157,9 @@ impl YtApp {
                 .filter(|c| c.is_short)
                 .cloned()
                 .collect(),
+            // Dedicated Shorts feed: the whole ordered, growing feed is the
+            // player context — stepping through it continues the feed.
+            Route::ShortsFeed => self.shorts_feed.entries.clone(),
             Route::Watch(_) | Route::WatchLink(_) => self
                 .watch
                 .as_ref()
@@ -253,14 +256,23 @@ impl YtApp {
                 self.hist_idx = self.history.len() - 1;
             }
             self.activate_route(route, ctx);
+            // Dedicated Shorts feed: automatically retrieve more
+            // recommendations when a feed-sourced player approaches the end
+            // of the available list (self-guarded; page contexts never fire).
+            self.maybe_extend_shorts_feed(ctx);
         }
     }
 
     /// Shared `OpenWatch` / `OpenWatchMorph` navigation: syncs the queue cursor
     /// and routes Shorts cards to `Route::Shorts`, normal videos to `Route::Watch`.
     fn open_watch(&mut self, id: String, ctx: &egui::Context) {
+        // Dedicated Shorts feed: a Short opened from the feed route makes
+        // the feed itself the player context (auto-extending near the end);
+        // every page source keeps its exact finite behavior.
+        let from_shorts_feed = matches!(self.current_route(), Route::ShortsFeed);
         if let Some(cards) = self.collect_shorts_context(&id) {
             self.shorts.load_context(cards, &id);
+            self.shorts.feed_sourced = from_shorts_feed;
             self.morph_seed = None;
             self.exit_morph = None;
             self.navigate(Route::Shorts(id), ctx);
@@ -301,6 +313,9 @@ impl YtApp {
                 UiAction::Back => self.go_back(ctx),
                 UiAction::Forward => self.go_forward(ctx),
                 UiAction::SelectTab(tab) => self.navigate(Route::Feed(tab), ctx),
+                // Dedicated Shorts feed: the sidebar's connection point —
+                // opens the feed route (backend session + future renderer).
+                UiAction::OpenShortsFeed => self.navigate(Route::ShortsFeed, ctx),
                 UiAction::EditSearch => {
                     self.clear_suggestions();
                     let query = self.search_input.trim();
@@ -345,6 +360,9 @@ impl YtApp {
                     self.guest_feed_retry_clear();
                     self.load_next_browse_page(ctx);
                 }
+                // Dedicated Shorts feed: re-arm the failed seed/page through
+                // the same genuine token (see `app::shorts_feed`).
+                UiAction::RetryShortsFeed => self.retry_shorts_feed(ctx),
                 UiAction::ApplyChip(chip) => self.apply_discovery_chip(chip, ctx),
                 UiAction::SearchChannel {
                     channel_id,

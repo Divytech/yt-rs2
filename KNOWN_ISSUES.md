@@ -613,3 +613,26 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 | Dedicated `Shorts` feed, account `Playlists`, and account `Liked videos` routes missing | Low | **Known limitation (shown as unavailable in sidebar, never redirected).** Only single-video `Route::Shorts(id)` exists (no Shorts browse/feed route); `BrowseTab` has no account Playlists or Liked videos target (local Playlists remain strictly under `On this device`). `Downloads` is intentionally disabled with `"Upcoming"`. |
 | Adaptive sidebar (`src/ui/sidebar.rs`) verification | Low | **CLOSED — TESTED & PASS (user-approved 2026-12-28).** Automated gates (`fmt` clean, `clippy -D warnings` `0` warnings, `579/579` tests with `--test-threads=4`, release `3m 22s`) and live signed-out screenshot checks passed on `dist/windows-adaptive-sidebar/yt-rs.exe` (SHA-256 `E03CE196EC468E375079825CAFFD044A0DB7E8A5D05B688AB0A18971CAA553BA`). Pushed to `origin/main`. |
 | Default-parallel `guest_*` test timing flake (`400 ms` `pump_guest`) | Low | **Pre-existing test flake noted (untouched).** Under default high test parallelism during `cargo test --locked`, `app::tests::guest_*` `400 ms` SQLite poll windows occasionally time out; all 579 tests pass consistently in isolation and under `--test-threads=4`. |
+
+## 9. Dedicated Shorts feed backend limitations (2026-12-28)
+
+- **Session bound:** one continuous shorts-feed session holds at most 512
+  entries (`SHORTS_FEED_MAX_ITEMS`); reaching the bound ends pagination
+  honestly (a fresh route activation rebuilds from current upstream
+  recommendations). Bounded memory by design.
+- **Token-less entry metadata:** the verified reel sequence payload carries
+  only `videoId` + portrait thumbnail per Short (no title/author upstream);
+  cards stay honestly empty until the player's watch load fills the surface.
+- **No offline cache:** the Shorts feed is never persisted (by design:
+  private-safe and simple); offline shows the retryable failed state.
+- **Retry re-rolls recommendations:** re-POSTing the same genuine sequence
+  token returns different entries (verified upstream behaviour); dedup keeps
+  the list clean, but retry is not idempotent.
+- **Placeholder feed page:** `Route::ShortsFeed` renders a state-honest
+  placeholder (loading / failed + Retry / settled count) until the frontend
+  renderer lands; the sidebar entry stays disabled until the frontend wires
+  `UiAction::OpenShortsFeed`.
+- **Signed-in feed personalization unverified live:** the endpoint and
+  request shapes are identical to every other authenticated feed call, but
+  no signed-in Shorts run was possible in the sandbox (no account
+  credentials). Guest and anonymous-private behaviour was live-verified.

@@ -10,7 +10,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 use crate::api::{
     AccountActionKind, BrowsePage, CaptionCue, Comment, DeArrowInfo, FeedEntry, GuestRelatedPage,
     InnerTubeSession, LiveChatMessage, PlayerStreams, PlaylistAction, RemoteTarget, RydVotes,
-    SearchFilter, SkipSegment, VideoCard, WatchDetails, WatchLoad,
+    SearchFilter, ShortsFeedPage, ShortsFeedSeed, SkipSegment, VideoCard, WatchDetails, WatchLoad,
 };
 use crate::auth::{self, Session};
 use crate::error::AppError;
@@ -170,6 +170,23 @@ pub enum BgMessage {
         profile_epoch: u64,
         result: Result<GuestRelatedPage, AppError>,
     },
+    /// Dedicated Shorts feed: the seedless initial discovery answer (the
+    /// first Short plus the genuine sequence continuation). `gen` is the
+    /// shorts-feed generation the answer belongs to; answers from an
+    /// abandoned session are rejected app-side by generation.
+    ShortsFeedSeed {
+        epoch: u64,
+        gen_id: u64,
+        result: Result<ShortsFeedSeed, AppError>,
+    },
+    /// Dedicated Shorts feed: one continuation page of the reel sequence,
+    /// fetched with a genuine upstream token. Same generation guards as
+    /// `ShortsFeedSeed`.
+    ShortsFeedPage {
+        epoch: u64,
+        gen_id: u64,
+        result: Result<ShortsFeedPage, AppError>,
+    },
     RecoveredStreams {
         epoch: u64,
         gen_id: u64,
@@ -277,6 +294,7 @@ struct TaskSlots {
     channel_about: Option<AbortHandle>,
     guest_related: Option<AbortHandle>,
     connectivity: Option<AbortHandle>,
+    shorts_feed: Option<AbortHandle>,
 }
 
 fn replace_slot(slot: &mut Option<AbortHandle>, handle: JoinHandle<()>) {
@@ -1276,6 +1294,70 @@ impl Backend {
         });
         let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         replace_slot(&mut slots.guest_related, h);
+    }
+
+    /// Dedicated Shorts feed: the seedless initial discovery (guide ->
+    /// `reel/reel_item_watch`, upstream's own sidebar contract). `gen` is the
+    /// shorts-feed generation; `anonymous` routes the requests through the
+    /// isolated anonymous path (private sessions: no signed-in credentials,
+    /// no cached visitor data). The single task slot means at most one
+    /// shorts-feed request is ever in flight; abandoned generations are
+    /// rejected app-side.
+    pub fn fetch_shorts_feed(&self, gen_id: u64, anonymous: bool, ctx: &egui::Context) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let result = api.fetch_shorts_feed_seed(anonymous).await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::ShortsFeedSeed {
+                    epoch,
+                    gen_id,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.shorts_feed, h);
+    }
+
+    /// Dedicated Shorts feed: the next page of the reel sequence, fetched
+    /// with a genuine upstream token (never a fabricated one). Replaces the
+    /// shorts-feed task slot; abandoned generations are rejected app-side.
+    pub fn fetch_shorts_feed_continuation(
+        &self,
+        gen_id: u64,
+        token: String,
+        anonymous: bool,
+        ctx: &egui::Context,
+    ) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let result = api.fetch_shorts_feed_page(&token, anonymous).await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::ShortsFeedPage {
+                    epoch,
+                    gen_id,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.shorts_feed, h);
+    }
+
+    /// Dedicated Shorts feed: prompt cancellation for a session reset
+    /// (profile/account switch, privacy change). Answers from the aborted
+    /// task are also rejected app-side by generation.
+    pub fn abort_shorts_feed(&self) {
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        abort_slot(&mut slots.shorts_feed);
     }
 
     pub fn fetch_related(&self, gen_id: u64, token: String, ctx: &egui::Context) {

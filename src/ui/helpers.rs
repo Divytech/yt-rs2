@@ -129,6 +129,13 @@ pub enum UiAction {
     Back,
     Forward,
     SelectTab(BrowseTab),
+    /// Dedicated Shorts feed: open the Shorts discovery feed route (the
+    /// sidebar's connection point — the future feed renderer renders
+    /// `YtApp.shorts_feed`; see `docs/SHORTS_FEED_BACKEND_HANDOFF.md`).
+    /// Unconstructed until the sidebar frontend wires it up (the same
+    /// forward-contract pattern as `Stop`).
+    #[allow(dead_code)]
+    OpenShortsFeed,
     OpenLibrary(LibrarySection),
     TogglePrivateSession,
     SwitchProfile(i64),
@@ -139,6 +146,9 @@ pub enum UiAction {
     /// FP4.5D.11A.2E: explicit Retry (footer button) re-arms the failed
     /// continuation token; automatic proximity loading keeps using `LoadMoreBrowse`.
     RetryBrowse,
+    /// Dedicated Shorts feed: re-arm the failed shorts seed/page (the same
+    /// genuine upstream token is re-issued).
+    RetryShortsFeed,
     ApplyChip(ChipOption),
     SearchChannel {
         channel_id: String,
