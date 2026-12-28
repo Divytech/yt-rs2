@@ -647,6 +647,8 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
   and Windows release build (`dist/windows-shorts-feed-frontend/yt-rs.exe`,
   SHA-256 `54BAE211A848DB1614EA7FEFBC7D8EB8AD01F81420245D3BC994A9EE60F89E70`)
   all pass. **Marked PASS & tested by user (2026-12-28) and pushed.**
+- **Intermittent Shorts `"requested 2160p is unavailable for this video"` on recovery (CLOSED — PASS, user-tested 2026-12-28):**
+  `load_stream_quality` (`src/app/state.rs:1459`) skipped `manual_fallback_mode` on `is_recovery == true` while `BgMessage::RecoveredStreams` (`src/app/state.rs:2825`) reloaded using saved `self.quality` (`2160p`). Fixed by removing `&& !is_recovery` (keeping strict `WIN-FP1-006` error handling for explicit `SelectQuality` switches only) and adding `shorts_vertical_quality_fallback_survives_transitions_and_recovery`. Gates: `fmt` clean, `clippy -D warnings` `0` warnings, `608/608` tests (`--test-threads=4`), staged `dist/windows-shorts-quality-fallback-fix/yt-rs.exe` (SHA-256 `2C342F33329D7FB778C92F3EA51C54BE5D9851DE12F6383AA3AE656613BE2327`). *Remaining untouched scope:* `SelectAudioLang` (`src/app/actions.rs:840`) and `toggle_audio_only` (`src/app/desktop.rs:548`) still pass `self.quality` with `is_quality_switch = true`; `WIN-FP4.2-002` and separate Shorts default quality preferences remain open/deferred. Pushed to `origin/main`.
 - **Pre-existing `Dependency & License Policy Audit` CI failure:**
   `cargo-audit`/`cargo-deny` already fails on baseline `main`
   (`1e4ef1155da51c20efe3383dc2189571c194b9d9`); `Cargo.toml`, `Cargo.lock`,

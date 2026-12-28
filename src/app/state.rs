@@ -1448,27 +1448,26 @@ impl YtApp {
             raw_s
         };
         // FP4.2: a manual quality preference carried over from a previous video
-        // must not block a newly opened video that cannot satisfy it. Fall back
-        // to the closest variant within the preferred limit, keep the stored
+        // must not block a newly opened video or automatic recovery reload that
+        // cannot satisfy it (e.g. a 1080p/720p-max Short hitting URL refresh,
+        // CDN 403 recovery, or lower-resolution client failover). Fall back to
+        // the closest variant within the preferred limit, keep the stored
         // preference for later videos that support it, and surface the actual
-        // selection. Explicit in-video requests (is_quality_switch) and
-        // same-video recovery reloads (is_recovery) keep the strict WIN-FP1-006
-        // error handling.
+        // selection. Only explicit in-video requests (`is_quality_switch`) keep
+        // the strict WIN-FP1-006 error handling.
         let requested_mode = mode;
         let mut fallback_note = None;
-        let mode = if !is_quality_switch
-            && !is_recovery
-            && let Some(fallback) = manual_fallback_mode(s, requested_mode)
-        {
-            fallback_note = Some(format!(
-                "{} unavailable on this video; playing {}",
-                requested_mode.label(),
-                fallback.label()
-            ));
-            fallback
-        } else {
-            requested_mode
-        };
+        let mode =
+            if !is_quality_switch && let Some(fallback) = manual_fallback_mode(s, requested_mode) {
+                fallback_note = Some(format!(
+                    "{} unavailable on this video; playing {}",
+                    requested_mode.label(),
+                    fallback.label()
+                ));
+                fallback
+            } else {
+                requested_mode
+            };
         let hw = if self.hwdec_on {
             HwProfile::HwSupported
         } else {

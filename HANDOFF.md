@@ -2294,3 +2294,14 @@ Zero changes to `src/api/*`, `src/backend.rs`, mpv/playback/audio/quality/ABR, a
 
 **VERDICT: PASS (1-line fix applied in `src/app/tests.rs:2741`; `fmt`/`clippy`/`607/607` tests/release build PASS on `dist/windows-shorts-feed-frontend/yt-rs.exe`, SHA-256 `54BAE211A848DB1614EA7FEFBC7D8EB8AD01F81420245D3BC994A9EE60F89E70`; marked PASS & tested by user and pushed 2026-12-28)**
 
+## Shorts quality fallback recovery fix (2026-12-28, on top of `de1142e`)
+
+- **Confirmed root cause:** `load_stream_quality` (`src/app/state.rs:1459`) skipped `manual_fallback_mode` when `is_recovery == true`, while `BgMessage::RecoveredStreams` (`src/app/state.rs:2825`) reloaded using saved `self.quality` (`2160p`) with `is_recovery = true`. Any `1080p`/`720p`-max Short (or lower-res failover response) hitting URL expiry, CDN `403`, or transient I/O recovery failed with `"Playback failed: requested 2160p is unavailable for this video"`. Live `--probe` confirmed `FP4.7` vertical Shorts dimensions (`2160x3840`, `1440x2560`, `1080x1920`, `720x1280`) already classify accurately.
+- **Changed files:** [src/app/state.rs](src/app/state.rs) (removed `&& !is_recovery`, updated comment; explicit `SelectQuality` stays strict per `WIN-FP1-006`) and [src/app/tests.rs](src/app/tests.rs) (added `shorts_vertical_quality_fallback_survives_transitions_and_recovery`). Zero changes to UI, ABR, buffering, Shorts feed/pagination, audio, HDR, rendering, hwdec, or preference storage.
+- **Windows gates:** `fmt` clean, `clippy -D warnings` `0` warnings (`5.34s`), `608/608` tests (`11.74s`, `--test-threads=4`), release build `3m 32s`.
+- **Staged EXE:** [dist/windows-shorts-quality-fallback-fix/yt-rs.exe](dist/windows-shorts-quality-fallback-fix/yt-rs.exe) (`19,580,416` B, SHA-256 `2C342F33329D7FB778C92F3EA51C54BE5D9851DE12F6383AA3AE656613BE2327`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Remaining limits:** `SelectAudioLang` (`src/app/actions.rs:840`) and `toggle_audio_only` (`src/app/desktop.rs:548`) still pass `self.quality` with `is_quality_switch = true` (untouched for strict scope); `WIN-FP4.2-002` unchanged; label-less `0x0` formats stay tier `0`; separate Shorts quality preferences deferred.
+- **Approval:** Marked **PASS & TESTED** by user and pushed (2026-12-28).
+
+**VERDICT: PASS (automated gates + release build + user-tested; pushed)**
+

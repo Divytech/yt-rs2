@@ -2379,3 +2379,28 @@ feed — no player redesign, no sidebar changes, no frontend work.
 
 **VERDICT: PASS**
 
+## Shorts quality fallback recovery fix (2026-12-28, on top of `de1142e`)
+
+- **Reported issue:** With `2160p` selected, most Shorts fell back to their available resolution, while some failed with `"Playback failed: requested 2160p is unavailable for this video"`.
+- **Investigation & confirmed root cause:**
+  - Live `--probe` confirmed real vertical Shorts resolve with standard portrait dimensions (`k8K1jLzRAu0` `2160x3840`, `mepGTXCn118` `1440x2560`, `IRwgcgRb4AU`/`XqHxtyrpBUU`/`hHuWI_rnqMY` `1080x1920`, `clffde_hkDk` `720x1280` + `608x1080`). `FP4.7` `advertised_quality_tier` / `dimension_fallback_tier` classify them accurately as `2160`/`1440`/`1080`/`720`.
+  - Root cause is in [src/app/state.rs](src/app/state.rs): `BgMessage::RecoveredStreams` (line 2825) calls `self.load_stream_quality(self.quality, pos, false, true)` — passing the saved `2160p` preference (`self.quality`) with `is_recovery = true` — while `load_stream_quality` (line 1459) guarded `manual_fallback_mode` with `if !is_quality_switch && !is_recovery`. Any `1080p`/`720p`-max Short (or lower-res failover client response) that hit a recovery reload (proactive `expire=` refresh, CDN `403`, or transient I/O error) bypassed fallback, returned `Err("requested 2160p is unavailable for this video")`, entered `PlaybackPhase::Error`, and overwrote `effective_quality` back to `2160p`.
+- **Surgical fix:**
+  - [src/app/state.rs](src/app/state.rs): removed `&& !is_recovery` from the `manual_fallback_mode` guard (kept `if !is_quality_switch`) and updated the comment. Explicit in-video `SelectQuality` switches still keep strict `WIN-FP1-006` error handling; saved `self.quality` stays unchanged; `self.effective_quality` and `status_note` track the actual selected stream; genuinely empty stream sets still fail honestly.
+  - [src/app/tests.rs](src/app/tests.rs): added `shorts_vertical_quality_fallback_survives_transitions_and_recovery` covering vertical Shorts classification (`2160x3840`, `1440x2560`, `1080x1920`, `720x1280`, corrupt `"2160p"` label on `1080x1920`), transitions (`1080p` → `720p` → `2160p`), `BgMessage::RecoveredStreams` (`is_recovery = true`) on `1080p`/`720p`-max Shorts and `2160p`→`1080p` failover, strict `SelectQuality(4320p)` rejection while playing, and genuinely empty stream failure.
+- **Remaining / out-of-scope notes:**
+  - `SelectAudioLang` (`src/app/actions.rs:840`) and `toggle_audio_only` (`src/app/desktop.rs:548`) still pass `self.quality` with `is_quality_switch = true` (left untouched for strict scope).
+  - Pre-existing `WIN-FP4.2-002` (failed explicit switch rolls `effective_quality` to `prev_quality`) remains unchanged.
+  - Formats with neither `qualityLabel` nor dimensions stay `quality_tier = 0` per FP4.7 (never guessed).
+  - Separate default quality preferences for normal videos vs Shorts are out of scope (future phase).
+- **Windows verification gates:**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors, `5.34s`).
+  - `cargo test --locked -- --test-threads=4`: **`608 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`11.74s`).
+  - `cargo build --release --locked`: pass (`3m 32s`, full `fat` LTO release profile).
+  - Staged [dist/windows-shorts-quality-fallback-fix/](dist/windows-shorts-quality-fallback-fix/): `yt-rs.exe` (`19,580,416` B, SHA-256 `2C342F33329D7FB778C92F3EA51C54BE5D9851DE12F6383AA3AE656613BE2327`, matches `target/release/yt-rs.exe`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+- **Manual Windows verification (2026-12-28):** Marked **PASS & TESTED** by user and pushed.
+
+**VERDICT: PASS**
+

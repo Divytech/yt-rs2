@@ -3905,6 +3905,212 @@ fn stale_4k_preference_falls_back_on_lower_max_video_and_restores_on_4k_video() 
 }
 
 #[test]
+fn shorts_vertical_quality_fallback_survives_transitions_and_recovery() {
+    use crate::api::advertised_quality_tier;
+
+    // Vertical Shorts aspect-ratio-independent tier classification (with and without label).
+    assert_eq!(advertised_quality_tier(Some("2160p60"), 2160, 3840), 2160);
+    assert_eq!(advertised_quality_tier(None, 2160, 3840), 2160);
+    assert_eq!(advertised_quality_tier(None, 1440, 2560), 1440);
+    assert_eq!(advertised_quality_tier(Some("1080p"), 1080, 1920), 1080);
+    assert_eq!(advertised_quality_tier(None, 1080, 1920), 1080);
+    assert_eq!(advertised_quality_tier(Some("720p"), 720, 1280), 720);
+    assert_eq!(advertised_quality_tier(None, 720, 1280), 720);
+    // Out-of-band corrupt label falls back to physical vertical tier instead of guessing 2160p.
+    assert_eq!(advertised_quality_tier(Some("2160p"), 1080, 1920), 1080);
+
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+
+    let svfmt =
+        |itag: u64, codec: &str, w: u64, h: u64, label: Option<&str>, fps: u64| MediaFormat {
+            itag,
+            is_video: true,
+            codec: codec.into(),
+            width: w,
+            height: h,
+            quality_tier: advertised_quality_tier(label, w, h),
+            fps,
+            bitrate: 4_000_000,
+            content_length: Some(10_000_000),
+            dynamic_range: DynamicRange::Sdr,
+            bit_depth: 8,
+            audio_lang: None,
+            audio_label: None,
+            is_default_audio: false,
+            url: format!("https://example.invalid/{itag}"),
+        };
+    let make_short = |id: &str, videos: Vec<MediaFormat>| {
+        let mut load = mock_watch(id, id);
+        load.streams.videos = videos;
+        load.streams.audios.push(MediaFormat {
+            itag: 251,
+            is_video: false,
+            codec: "opus".into(),
+            width: 0,
+            height: 0,
+            quality_tier: 0,
+            fps: 0,
+            bitrate: 160_000,
+            content_length: Some(1_000_000),
+            dynamic_range: DynamicRange::Sdr,
+            bit_depth: 0,
+            audio_lang: Some("en".into()),
+            audio_label: Some("English".into()),
+            is_default_audio: true,
+            url: "https://example.invalid/audio".into(),
+        });
+        load
+    };
+    let open_short = |app: &mut YtApp, ctx: &egui::Context, id: &str, videos: Vec<MediaFormat>| {
+        app.navigate(Route::Shorts(id.into()), ctx);
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: id.into(),
+            sub_seq: 0,
+            res: Ok(Box::new(make_short(id, videos))),
+        });
+        app.drain_messages(ctx);
+    };
+
+    let pref = QualityMode::Manual {
+        height: 2160,
+        fps: None,
+    };
+    app.quality = pref;
+    app.effective_quality = pref;
+
+    // 1) 1080p-max vertical Short falls back cleanly to 1080p.
+    let v1080 = vec![
+        svfmt(399, "av01", 1080, 1920, Some("1080p"), 30),
+        svfmt(398, "av01", 720, 1280, Some("720p"), 30),
+    ];
+    open_short(&mut app, &ctx, "IRwgcgRb4AU", v1080.clone());
+    assert_eq!(app.quality, pref);
+    assert_eq!(
+        app.effective_quality,
+        QualityMode::Manual {
+            height: 1080,
+            fps: None
+        }
+    );
+    assert_eq!(app.current_quality_tier, 1080);
+    assert!(app.stream_summary.contains("1080p"));
+    assert!(app.error.is_none());
+
+    // 2) Recovery reload (`BgMessage::RecoveredStreams` -> `is_recovery = true`) on that
+    //    1080p-max Short must NOT fail with "requested 2160p is unavailable for this video".
+    app.playback.recovery_in_flight = true;
+    app.playback.recovery_pos = Some(6.0);
+    app.backend.send_test(BgMessage::RecoveredStreams {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "IRwgcgRb4AU".into(),
+        res: Ok(Box::new(make_short("IRwgcgRb4AU", v1080).streams)),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.quality, pref);
+    assert_eq!(
+        app.effective_quality,
+        QualityMode::Manual {
+            height: 1080,
+            fps: None
+        }
+    );
+    assert_eq!(app.current_quality_tier, 1080);
+    assert!(app.error.is_none());
+    assert!(
+        app.status_note
+            .as_deref()
+            .is_some_and(|n| n.contains("2160p") && n.contains("1080p"))
+    );
+
+    // 3) Explicit manual quality switch while playing still enforces strict WIN-FP1-006.
+    app.playback.phase = PlaybackPhase::Playing;
+    app.apply_actions(
+        vec![UiAction::SelectQuality(QualityMode::Manual {
+            height: 4320,
+            fps: None,
+        })],
+        &ctx,
+    );
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    assert!(
+        app.status_note
+            .as_deref()
+            .is_some_and(|n| n.contains("4320p") && n.contains("unavailable"))
+    );
+
+    // 4) 720p-max vertical Short falls back cleanly to 720p on load and recovery.
+    let v720 = vec![
+        svfmt(398, "av01", 720, 1280, Some("720p"), 30),
+        svfmt(788, "av01", 608, 1080, None, 30),
+    ];
+    open_short(&mut app, &ctx, "clffde_hkDk", v720.clone());
+    assert_eq!(app.quality, pref);
+    assert_eq!(
+        app.effective_quality,
+        QualityMode::Manual {
+            height: 720,
+            fps: None
+        }
+    );
+    assert_eq!(app.current_quality_tier, 720);
+    assert!(app.load_stream_quality(app.quality, Some(3.0), false, true));
+    assert_eq!(app.current_quality_tier, 720);
+    assert!(app.error.is_none());
+
+    // 5) Subsequent 2160p vertical Short uses saved 2160p preference; if recovery failover
+    //    only returns 1080p streams, recovery falls back cleanly to 1080p.
+    open_short(
+        &mut app,
+        &ctx,
+        "k8K1jLzRAu0",
+        vec![
+            svfmt(401, "av01", 2160, 3840, Some("2160p60"), 60),
+            svfmt(399, "av01", 1080, 1920, Some("1080p60"), 60),
+        ],
+    );
+    assert_eq!(app.quality, pref);
+    assert_eq!(app.effective_quality, pref);
+    assert_eq!(app.current_quality_tier, 2160);
+    assert!(app.status_note.is_none());
+
+    app.playback.recovery_in_flight = true;
+    app.backend.send_test(BgMessage::RecoveredStreams {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "k8K1jLzRAu0".into(),
+        res: Ok(Box::new(
+            make_short(
+                "k8K1jLzRAu0",
+                vec![svfmt(399, "av01", 1080, 1920, Some("1080p60"), 60)],
+            )
+            .streams,
+        )),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.quality, pref);
+    assert_eq!(
+        app.effective_quality,
+        QualityMode::Manual {
+            height: 1080,
+            fps: None
+        }
+    );
+    assert_eq!(app.current_quality_tier, 1080);
+    assert!(app.error.is_none());
+
+    // 6) Genuine empty stream set on recovery still fails honestly (never fabricates a tier).
+    if let Some(w) = &mut app.watch {
+        w.streams.videos.clear();
+        w.streams.hls_manifest_url = None;
+    }
+    assert!(!app.load_stream_quality(app.quality, Some(1.0), false, true));
+}
+
+#[test]
 fn fp47_two_to_one_video_advertises_and_selects_tier_ladder_end_to_end() {
     // FP4.7 regression (user-reported: GjrDpMnb-x4, 2:1). Physical heights
     // 960/1920 must classify as the advertised 1080p/2160p tiers end to end:
