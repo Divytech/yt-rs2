@@ -11,8 +11,8 @@
 use std::sync::OnceLock;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontId, Key, Margin, Modifiers, Order, Pos2, Rect, ScrollArea,
-    Sense, Shadow, Stroke, StrokeKind, TextEdit, Ui,
+    self, Color32, CornerRadius, FontId, Key, Margin, Modifiers, Pos2, Rect, ScrollArea, Sense,
+    Shadow, Stroke, StrokeKind, TextEdit, Ui,
     text::{LayoutJob, TextWrapping},
     vec2,
 };
@@ -648,7 +648,7 @@ fn draw_region_popup(
                                 vec2((iw - 16.0).max(100.0), 20.0),
                                 TextEdit::singleline(&mut state.query)
                                     .id(egui::Id::unique("part-c-region-search-input"))
-                                    .frame(false)
+                                    .frame(egui::Frame::NONE)
                                     .font(FontId::proportional(13.0))
                                     .text_color(Color32::from_rgb(0xEC, 0xED, 0xF0))
                                     .hint_text(

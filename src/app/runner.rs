@@ -448,6 +448,7 @@ impl YtApp {
                 .morph_seed
                 .as_ref()
                 .is_some_and(|m| route.watch_id() == Some(m.video_id.as_str()));
+        let guest_home_empty = self.guest_home_empty();
         let viewport_fx = {
             let vid = route.watch_id();
             let seed = self
@@ -776,7 +777,7 @@ impl YtApp {
                                 pagination_failed: pagination_failed || guest_pagination_failed,
                                 guest_more,
                                 guest_empty: tab == crate::backend::BrowseTab::Home
-                                    && self.guest_home_empty(),
+                                    && guest_home_empty,
                                 card_ctx: &card_ctx,
                             };
                             if mixed_tab {
