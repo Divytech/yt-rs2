@@ -372,6 +372,7 @@ pub enum UiAction {
     SetDiskThumbBudgetMb(u64),
     SetMetaCacheEnabled(bool),
     SetAutoOfflineFallback(bool),
+    SetContentRegion(Option<String>),
     SetBackupRetention(usize),
     ClearCachesOnly,
     ClearProfileActivityData,

@@ -68,6 +68,10 @@ pub struct HomeFeedProps<'a> {
     /// Kept separate from `continuation` so no guest marker can ever be
     /// mistaken for a public continuation token.
     pub guest_more: bool,
+    /// Signed-out Home Feed Part C: true only when the backend contract
+    /// `YtApp::guest_home_empty()` confirms Home is signed out, settled without
+    /// errors, and both local watch history and local subscriptions are empty.
+    pub guest_empty: bool,
     pub card_ctx: &'a CardViewCtx<'a>,
 }
 
@@ -1815,6 +1819,20 @@ fn draw_home_feed_page_salted(
     let total_w = ui.available_width();
     let horiz_pad = if total_w < 640.0 { 16.0 } else { 24.0 };
 
+    let use_mixed = !props.entries.is_empty();
+    let has_items = use_mixed || !props.legacy_cards.is_empty();
+
+    if props.guest_empty
+        && !props.loading
+        && !has_items
+        && !props.pagination_failed
+        && props.feed_note.is_none()
+    {
+        *scroll_y = 0.0;
+        super::guest_welcome::draw_guest_welcome(ui);
+        return;
+    }
+
     // Sticky single-line category strip above the scrollable feed body.
     draw_home_topic_strip(
         ui,
@@ -1825,9 +1843,6 @@ fn draw_home_feed_page_salted(
         acts,
         salt,
     );
-
-    let use_mixed = !props.entries.is_empty();
-    let has_items = use_mixed || !props.legacy_cards.is_empty();
 
     let mut scroll = egui::ScrollArea::vertical()
         .id_salt(("home-mixed-feed-scroll", salt))
@@ -2143,6 +2158,7 @@ mod tests {
             in_flight: false,
             pagination_failed: false,
             guest_more: false,
+            guest_empty: false,
             card_ctx: &card_ctx,
         };
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 2400.0));
@@ -2241,6 +2257,7 @@ mod tests {
             in_flight: false,
             pagination_failed: failed,
             guest_more: false,
+            guest_empty: false,
             card_ctx: &card_ctx,
         };
 
@@ -2365,6 +2382,7 @@ mod tests {
             in_flight: false,
             pagination_failed: false,
             guest_more: false,
+            guest_empty: false,
             card_ctx: &card_ctx,
         };
         let mut scroll_y = 0.0;
@@ -2411,6 +2429,7 @@ mod tests {
             in_flight: false,
             pagination_failed: false,
             guest_more: false,
+            guest_empty: false,
             card_ctx: &card_ctx,
         };
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
@@ -2620,6 +2639,7 @@ mod tests {
             in_flight: false,
             pagination_failed: false,
             guest_more: false,
+            guest_empty: false,
             card_ctx: &card_ctx,
         };
         let raw = egui::RawInput {
@@ -2770,6 +2790,7 @@ mod tests {
             in_flight: false,
             pagination_failed: false,
             guest_more: false,
+            guest_empty: false,
             card_ctx: &card_ctx,
         };
         let mut fb_acts = Vec::new();
@@ -2822,6 +2843,7 @@ mod tests {
                 in_flight: false,
                 pagination_failed: failed,
                 guest_more: false,
+                guest_empty: false,
                 card_ctx: &card_ctx,
             };
             let mut acts = Vec::new();
@@ -2899,6 +2921,7 @@ mod tests {
             in_flight: false,
             pagination_failed: false,
             guest_more: false,
+            guest_empty: false,
             card_ctx: &card_ctx,
         };
         let raw = || egui::RawInput {
@@ -2961,5 +2984,77 @@ mod tests {
             card_y0 > HOME_STRIP_MIN_H,
             "video card top ({card_y0}) overlaps strip bottom ({HOME_STRIP_MIN_H})"
         );
+    }
+
+    #[test]
+    fn part_c_welcome_screen_only_when_empty_settled_without_errors() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let card_ctx = CardViewCtx::default();
+        let sample = vec![FeedEntry::Video(vid("vid00000001"))];
+
+        let has_welcome = |out: &egui::FullOutput| {
+            out.shapes.iter().any(|s| {
+                matches!(
+                    &s.shape,
+                    egui::Shape::Text(t)
+                        if t.galley.job.text.contains(super::super::guest_welcome::WELCOME_HEADING)
+                )
+            })
+        };
+
+        let mut render = |guest_empty: bool,
+                          loading: bool,
+                          entries: &[FeedEntry],
+                          failed: bool,
+                          note: Option<&str>| {
+            let ctx = egui::Context::default();
+            let props = HomeFeedProps {
+                feed_note: note,
+                loading,
+                entries,
+                legacy_cards: &[],
+                topic_chips: &[],
+                continuation: None,
+                in_flight: false,
+                pagination_failed: failed,
+                guest_more: false,
+                guest_empty,
+                card_ctx: &card_ctx,
+            };
+            let mut scroll_y = 0.0;
+            let mut acts = Vec::new();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        draw_home_feed_page(
+                            ui,
+                            &props,
+                            &mut scroll_y,
+                            None,
+                            &mut thumbs,
+                            &mut acts,
+                        );
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            has_welcome(&out)
+        };
+
+        // True empty signed-out Home shows welcome screen.
+        assert!(render(true, false, &[], false, None));
+        // Loading, errors, offline notices, valid items, and signed-in/non-empty never show it.
+        assert!(!render(true, true, &[], false, None));
+        assert!(!render(true, false, &[], true, None));
+        assert!(!render(true, false, &[], false, Some("Offline cached feed")));
+        assert!(!render(true, false, &sample, false, None));
+        assert!(!render(false, false, &[], false, None));
     }
 }

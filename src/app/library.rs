@@ -2456,6 +2456,17 @@ impl YtApp {
                 self.global_cfg.auto_offline_fallback = on;
                 self.sync_privacy_and_global();
             }
+            UiAction::SetContentRegion(region) => {
+                // Signed-out Home Feed Part C: save only; apply on next launch
+                // until live switching and region-aware cache invalidation land.
+                self.global_cfg.content_region =
+                    region.as_deref().and_then(crate::api::normalize_region);
+                self.sync_privacy_and_global();
+                self.lib.storage_notice = Some(
+                    "Content region saved. Restart yt-rs to apply it to signed-out feeds."
+                        .to_owned(),
+                );
+            }
             UiAction::SetBackupRetention(r) => {
                 self.global_cfg.backup_retention = r;
                 self.sync_privacy_and_global();

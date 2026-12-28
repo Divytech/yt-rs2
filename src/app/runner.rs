@@ -775,6 +775,8 @@ impl YtApp {
                                 in_flight: self.discovery.in_flight.is_some(),
                                 pagination_failed: pagination_failed || guest_pagination_failed,
                                 guest_more,
+                                guest_empty: tab == crate::backend::BrowseTab::Home
+                                    && self.guest_home_empty(),
                                 card_ctx: &card_ctx,
                             };
                             if mixed_tab {

@@ -50,7 +50,10 @@ const STORAGE_CATEGORIES: [(&str, &str); 6] = [
     ),
     (
         "Content filters",
-        "hide shorts watched upcoming premieres channel keyword block",
+        concat!(
+            "hide shorts watched upcoming premieres channel keyword block ",
+            "content region country locale gl automatic manual",
+        ),
     ),
     (
         "Storage and cache",
@@ -1635,6 +1638,13 @@ fn filters_page(
             acts.push(UiAction::SetHideUpcoming(!props.hide_upcoming));
         }
     });
+
+    super::region_settings::draw_content_region_group(
+        ui,
+        props.global_cfg.content_region.as_deref(),
+        pal,
+        acts,
+    );
 
     settings_group(ui, "Blocked keywords", pal, |ui| {
         let can_add = props.blocked_keywords.len() < MAX_BLOCKED_KEYWORDS;
@@ -3449,5 +3459,55 @@ mod tests {
         let out = run_frame(&ctx, vec2(1180.0, 820.0), vec![], &p, &mut form, &mut acts);
         assert!(has_text(&out, "Private Session active"));
         assert!(has_text(&out, "Backup saved."));
+    }
+
+    #[test]
+    fn part_c_content_region_group_renders_and_is_searchable() {
+        for q in ["content region", "region", "country", "automatic"] {
+            assert_eq!(
+                storage_resolve_section(0, q),
+                Some(2),
+                "query {q:?} must resolve to Content filters"
+            );
+        }
+
+        let profiles = sample_profiles();
+        let cfg = GlobalConfig {
+            content_region: Some("IN".to_owned()),
+            ..Default::default()
+        };
+        let stats = StorageStats::default();
+        let backups = sample_backups();
+        let portable = PortableStatus::Standard;
+        let props = base_props(
+            &profiles,
+            1,
+            &cfg,
+            &stats,
+            &backups,
+            None,
+            &[],
+            &[],
+            &portable,
+        );
+        for dark in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            ctx.set_visuals(if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            });
+            set_category(&ctx, 2);
+            let mut form = LibraryFormState::default();
+            let mut acts = Vec::new();
+            let out = run_frame(&ctx, vec2(1180.0, 1400.0), vec![], &props, &mut form, &mut acts);
+            assert!(has_text(&out, "Content region"));
+            assert!(has_text(&out, "Restart required"));
+            assert!(
+                find_label(&out, "Content region: India (IN)").is_some(),
+                "expected India (IN) trigger (dark={dark})"
+            );
+        }
     }
 }

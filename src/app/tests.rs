@@ -11312,3 +11312,36 @@ fn guest_initial_seed_budget_is_bounded_and_ordered() {
         "the full bounded pool stays eligible for pagination"
     );
 }
+
+#[test]
+fn part_c_set_content_region_persists_without_live_switch() {
+    let mut app = guest_b1_app("part-c-region", 0, 0, 1);
+    let initial_live = app.backend.api.content_region();
+    let ctx = egui::Context::default();
+
+    app.handle_library_action(UiAction::SetContentRegion(Some("in".to_owned())), &ctx);
+    assert_eq!(app.global_cfg.content_region.as_deref(), Some("IN"));
+    assert_eq!(
+        app.backend.api.content_region(),
+        initial_live,
+        "live session region must stay unchanged until restart"
+    );
+    assert!(
+        app.lib
+            .storage_notice
+            .as_deref()
+            .is_some_and(|n| n.contains("Restart")),
+        "expected restart-required notice"
+    );
+
+    // Invalid override normalizes to None (Automatic).
+    app.handle_library_action(UiAction::SetContentRegion(Some("ZZ".to_owned())), &ctx);
+    assert_eq!(app.global_cfg.content_region, None);
+
+    // Manual override followed by Automatic clears it cleanly.
+    app.handle_library_action(UiAction::SetContentRegion(Some("gb".to_owned())), &ctx);
+    assert_eq!(app.global_cfg.content_region.as_deref(), Some("GB"));
+    app.handle_library_action(UiAction::SetContentRegion(None), &ctx);
+    assert_eq!(app.global_cfg.content_region, None);
+    assert_eq!(app.backend.api.content_region(), initial_live);
+}
