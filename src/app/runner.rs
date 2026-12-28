@@ -1149,20 +1149,20 @@ impl YtApp {
                                 .then(|| self.mpv.as_ref().map(|m| m.retained_video_size()))
                                 .flatten()
                                 .filter(|&(w, h)| w > 0 && h > 0);
-                            let feed_status =
-                                if self.shorts.feed_sourced && self.shorts_feed.loaded {
-                                    if self.shorts_feed.in_flight {
-                                        Some(crate::ui::ShortsFeedStatus::LoadingMore)
-                                    } else if self.shorts_feed.failed {
-                                        Some(crate::ui::ShortsFeedStatus::Failed)
-                                    } else if self.shorts_feed.continuation.is_none() {
-                                        Some(crate::ui::ShortsFeedStatus::Exhausted)
-                                    } else {
-                                        None
-                                    }
+                            let feed_status = if self.shorts.feed_sourced && self.shorts_feed.loaded
+                            {
+                                if self.shorts_feed.in_flight {
+                                    Some(crate::ui::ShortsFeedStatus::LoadingMore)
+                                } else if self.shorts_feed.failed {
+                                    Some(crate::ui::ShortsFeedStatus::Failed)
+                                } else if self.shorts_feed.continuation.is_none() {
+                                    Some(crate::ui::ShortsFeedStatus::Exhausted)
                                 } else {
                                     None
-                                };
+                                }
+                            } else {
+                                None
+                            };
                             let mut shorts_props = ShortsPageProps {
                                 active_video_id: video_id,
                                 tex_id,
