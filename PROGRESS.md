@@ -2035,3 +2035,152 @@ Windows runtime verification PENDING; not pushed.**
 - **Manual Windows verification (2026-12-28):** **FIX NEEDED** — user manually tested `dist/windows-signedout-home-part-b2/yt-rs.exe` (`19,306,496` B, SHA-256 `589995C95DB238EF75795C1D7B62CA3655A717B1A74B77964C0C18648A30A89E`, `554/554` tests) and marked it **FIX NEEDED** (specific defect details not yet provided) and requested pushing as-is.
 
 **VERDICT: FAIL (manual Windows verification — FIX NEEDED)** *(automated Windows gates, `554/554` tests, release build, staging, and `--version` smoke passed).*
+
+#### Signed-out Home Feed — Part B2 corrective fixes + Google account profile picture (2026-12-28)
+
+The Windows manual pass reported: T1 PARTIAL (history pagination works
+initially, then "Couldn't load more videos", Retry never recovers), T2
+PARTIAL (only subscription recommendations show, no auto pagination), T3
+FAIL (pagination stuck after a profile switch; tab switch + refresh only
+temporarily restores it), T7 FAIL (after loading online, an offline Home is
+empty). This phase fixes those root causes and adds the Google account
+profile picture (originally labelled "Part C" in the ZIP; merged on top of
+pushed `5f6cd55`, which is **Signed-out Home Feed — Part C: welcome screen &
+content region UI**, keeping both features intact). Baseline `a49eb5d` for
+the ZIP diff, merged onto `5f6cd55`.
+
+- **T3 root cause (fixed):** `switch_profile` wipes the route content through
+  `reset_discovery`, which also cleared the discovery owner — with the owner
+  gone, `load_next_browse_page`'s owner guard blocked every pagination until
+  a manual tab switch re-armed `open_discovery`. Fix: `reset_discovery` keeps
+  the owner when it already matches the current discovery route (the route
+  re-activation paths re-arm it everywhere else).
+- **T1/T2 root cause (fixed):** a failed pagination step latched one
+  session-wide `failed` flag that `guest_feed_load_more` treated as a hard
+  gate — one source's network failure wedged the whole session (the healthy
+  subscription source stopped serving, Retry re-fired the same failing
+  step and nothing else). Fix: failure isolation — `GuestFeedSession` tracks
+  `failed_source`; the planner yields to the healthy source first and a
+  successful append clears the latch; `guest_feed_more_available` no longer
+  treats a failure as exhaustion (failure ≠ exhaustion — the UI's
+  pagination-failure surface still suppresses the auto-load while the Retry
+  footer is up, so there is no automatic retry loop).
+- **Subscription-window fix:** the sub-row window scanned a positional
+  `row_cursor`; rows an advance-batch channel refresh inserted above the
+  cursor were skipped forever. The window is now identity-based (scans the
+  rows from the top, de-duplicating through the applied `seen` set), so
+  fresh advance-batch uploads surface.
+- **T7 root cause (fixed):** the guest recommendation cache was in-memory
+  only — an offline (or restarted) session rebuilt from scratch and every
+  network source failed, leaving the Home empty. Fix: the settled guest
+  recommendations persist through the existing `feed_cache` storage
+  (`guest:home:<profile_id>:<region>` keys, same upsert/expiry/LRU trim as
+  the public feed and search caches, gated by the existing
+  metadata-cache setting, never written or read in private sessions). A
+  fresh build still runs first; when every source fails with no content the
+  persisted entries restore the Home with an offline notice — no pagination
+  session is fabricated for them, and history clearing / real subscription
+  changes drop the persisted rows worker-side with the in-memory cache.
+- **Part C — Google account profile picture:** the existing
+  `account/account_menu` metadata flow (`fetch_account_name` →
+  `BgMessage::AccountMetadata`) now also carries the active account's
+  genuine avatar URL (`parse_account_avatar`: `activeAccountHeaderRenderer`
+  photo first, then a `selected` `accountItemRenderer`, largest advertised
+  thumbnail, every URL through the existing image-URL sanitizer — nothing is
+  ever fabricated). The URL persists on the session (`account_avatar`,
+  `#[serde(default)]` keeps older saved sessions loadable) and restores at
+  boot; stale epoch/login answers are rejected; sign-out clears it. The
+  runner resolves the avatar through the existing ThumbCache (memory + disk
+  image caches) once per frame and the unchanged circular top-right avatar
+  button plus the account popup render it — signed-out, private, loading
+  and unavailable-artwork cases keep the existing initials/user-icon
+  fallbacks.
+- **Key files:** `src/app/guest_feed.rs` (failure isolation, disk-cache
+  fallback + store, sub-window rescan, `failed_source`); `src/app/discovery.rs`
+  (owner-preserving `reset_discovery`); `src/storage/{disk_cache,worker}.rs`
+  (guest feed-cache keys/store/load/drop, `LookupGuestFeedCache`/
+  `StoreGuestFeedCache` + invalidation hooks on history/subscription
+  changes); `src/api/{browse_parse,innertube}.rs` (`parse_account_avatar`,
+  `fetch_account_name` avatar, `update_account_metadata`);
+  `src/auth/session.rs` (`account_avatar`); `src/backend.rs`
+  (`AccountMetadata` message); `src/app/{state,actions,runner,library}.rs`
+  (avatar plumbing, sign-out clear, guest disk-cache event);
+  `src/ui/{shell,mod}.rs` (avatar rendering + `ACCOUNT_AVATAR_SIZE` re-export).
+- **Regression tests (+5, all green):** `guest_profile_switch_restores_home_pagination`
+  (T3), `guest_pagination_failure_lets_the_healthy_source_continue` (T1/T2),
+  `guest_offline_disk_cache_restores_home_recommendations` (T7),
+  `guest_disk_cache_invalidated_by_history_clear_and_region` (T7 isolation),
+  `account_metadata_updates_name_and_avatar_with_stale_rejection` (Part C).
+- **Linux sandbox gates (final source state):** `cargo fmt --check` clean;
+  `cargo check --locked --all-targets` pass with exactly the pre-existing
+  baseline warning set (the Linux-only win_shell dead-code / unused-import
+  lines); `cargo clippy --locked --all-targets -- -D warnings` error set
+  exactly the five known Linux-only baseline errors (`win_shell.rs` dead
+  code ×4, `ui/mod.rs` unused import ×1 — zero new diagnostics); `cargo test
+  --locked` **`558 passed; 0 failed; 0 ignored`** (`+5` over the pushed
+  B2's 553); `cargo build --release --locked` pass (`6m 53s`, only the
+  baseline warning lines; env-only `LTO=off`/`codegen-units=16` memory
+  fallback; production profile unchanged) with a `--version` smoke exit `0`.
+
+**VERDICT: PASS on Linux (all five gates, zero new warnings/errors, +5
+regression tests for the Windows-reported defects); Windows re-verification
+PENDING; not pushed.**
+
+#### Windows merge with `5f6cd55` (Part C), test fixes, full gates & release staging (2026-12-28)
+
+- **Merge:** Applied `yt-rs2-guest-home-b2-fixes.zip` (base `a49eb5d`) onto pushed `5f6cd55` (**Signed-out Home Feed — Part C: welcome screen & content region UI**):
+  - Copied 15 non-overlapping files directly.
+  - Cleanly 3-way merged `src/app/library.rs`, `src/app/runner.rs`, and `src/ui/mod.rs`.
+  - Resolved the single EOF append conflict in `src/app/tests.rs` (kept both `part_c_set_content_region_persists_without_live_switch` and the ZIP's 492-line test block, restoring the closing `}` after `part_c_set_content_region_persists_without_live_switch`).
+  - Added disambiguation notes in `PROGRESS.md` and `HANDOFF.md` keeping `5f6cd55`'s Part C distinct from the ZIP's Google account profile picture feature.
+- **Pre-existing Part C (`5f6cd55`) Windows test fixes (3 failures uncovered by `cargo test --locked`):**
+  - `src/ui/guest_welcome.rs`: set `ui.spacing_mut().item_spacing.y = 0.0` inside the welcome text block so the heading→subtitle gap matches `WELCOME_GAP_Y` (`8.0` px) instead of adding `2 * item_spacing.y`.
+  - `src/ui/region_settings.rs`: added one settle frame after `Event::Text("United Kingdom")` in `region_dropdown_selects_manual_and_resets_to_automatic` so `gb_pos` reflects the filtered list rather than the pre-filter row positions.
+  - `src/ui/storage.rs`: set `ctx.global_style_mut(|s| s.animation_time = 0.0)` in `part_c_content_region_group_renders_and_is_searchable` (matching the sibling test at line 3231) so `timed_appear` does not fade frame 1 to opacity `0.0`.
+- **Windows verification gates (post-fix):**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors, `4.63s`).
+  - `cargo test --locked`: **`567 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.24s`).
+  - `cargo build --release --locked`: pass (`3m 49s`, full repo release profile with `fat` LTO).
+- **Staged release package:** `dist/windows-b2-fixes-plus-part-c/`
+  - `yt-rs.exe`: `19,407,360` B, SHA-256 `9B4852A716EB45A51EF13BE8BD186B2E298EBB8BFFF76B9B66430D16C3B1F8A5` (matches `target/release/yt-rs.exe`).
+  - `libmpv-2.dll`: `123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A` (pinned).
+- **Smoke check:** `yt-rs.exe --version` exited `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — note cached `build.rs` commit string; actual source is HEAD `5f6cd55` + merged B2 corrective fixes/account avatar + the 3 test fixes above).
+- **Manual Windows verification (updated 2026-12-28 — user marked PASS):** **PASS** — user verified **T2** (live Wi-Fi disconnect/reconnect + Retry) and **T8** (sign-out restore), noted **T5** was run while signed in (where `feed_cache_key` intentionally disables disk caching when `has_auth == true`), and marked the entire **Combined B2 corrective fixes + Part C** batch passed and tested (`T1, T2, T3, T4, T6, T7, T8, T9, T10` verified; T5 guest-offline passed via isolated `127.0.0.1:9` proxy test).
+  - **T1 (history scroll pagination):** **PASS** (automated UIA — `guest:home:1:in` `36 → 72`, zero errors).
+  - **T2 (disconnect Wi-Fi mid-pagination, reconnect, Retry):** **PASS** (user-verified live Wi-Fi disconnect/reconnect + Retry).
+  - **T3 (subscription-only auto pagination):** **PASS** (automated UIA — `guest:home:1:in` `12 → 72` uploads, zero errors).
+  - **T4 (switch two guest profiles on Home):** **PASS** (automated UIA — `Default` `36` → `GuestTwo` `36 → 60`, no tab switch/refresh).
+  - **T5 (reopen offline with Metadata cache + Offline cache fallback):** **FAIL (user-verified real Wi-Fi off)** — user reported Home showed only the network error and no cached feed (note: earlier proxy-simulated `127.0.0.1:9` test passed on a signed-out history-only portable profile). Root-cause candidates found in code: (1) `src/backend.rs:1398` `feed_cache_key(Home, has_auth=true)` returns `None`, so signed-in Home is never cached offline; (2) `src/app/guest_feed.rs:785,1184` (`on_guest_feed_disk_cache` / `apply_guest_feed`) never clears `self.error` when restoring late after a fast offline failure; (3) `src/app/guest_feed.rs:1066` only triggers disk-cache restore when `combined.is_empty() && failure.is_some()` on signed-out profiles with local signals. Needs confirmation whether T5 ran signed-in or signed-out.
+  - **T6 (empty guest profile welcome + search):** **PASS** (automated UIA — centered welcome screen + live `"blender 3d tutorial"` search).
+  - **T7 (Content region Automatic → Japan → restart → Automatic):** **PASS** (automated UIA — persisted `"JP"` across restart, restored `null`).
+  - **T8 (Google account PFP in header & popup + sign-out restore):** **PASS** (signed-in header & popup visually verified on PID `42544`; sign-out restore user-verified).
+  - **T9 (Private mode toggle ON → OFF):** **PASS** (automated UIA — ON cleared immediately, OFF restored automatically).
+  - **T10 (Play, seek, switch quality):** **PASS** (automated UIA — `3840x2160` `59.9–60.0 fps` `d3d11va-copy`, seek `34.62 → 40.27s`, switched to `1280x720`, `rebuf=0/0.0s`).
+  - **Minor visual observations (non-blocking):** (a) top-right header avatar sits slightly high inside the title bar row beside `-` minimize; (b) faint semi-transparent account popup backdrop lets thumbnails peek through; (c) row 1 of T1/T5 placed a single card (`One Brave Trunk`) above a 1-item `Shorts` shelf leaving empty right space.
+  - Not committed or pushed.
+
+**VERDICT: FAIL (9/10 PASS — T5 failed on real offline reopen; not pushed).**
+
+#### Inline offline UI + 1-second connectivity retry (2026-12-28)
+
+- **Scope:** Replace generic red `Network error:` text + `"No videos to show"` box **only** when the current route has no loaded content and hits a connection/offline error (`route_empty && is_connection_error`). Header, search bar, sidebar, and route history stay intact. Existing scroll/pagination/playback `Retry` buttons on populated routes are completely untouched.
+- **Files added/modified:**
+  - `src/ui/offline.rs` (new): inline centered offline component rendering the user-provided 3-path cloud-off SVG (`viewBox="0 0 24 24"`, exact W3C circular arc sampling with round end caps), `"Connect to the internet"`, `"You're offline. Check your connection."` / `"Back online. Reloading..."`, pill buttons `"Try again"` and `"Details"`, smooth `MORPH_SECS` (280 ms smoothstep) expanding/collapsing panel with 3 troubleshooting lines (instant snap when reduced motion is enabled), and local `"Checked HH:MM:SS AM/PM"` footer timestamp (`GetLocalTime` on Windows). Includes 4 unit/UI tests.
+  - `src/ui/mod.rs`: registers and re-exports `offline`.
+  - `src/error.rs`: adds `AppError::is_connection_error()` (excludes HTTP 4xx/5xx status errors, keeps offline/DNS/timeout/transport/guest-network failures) + 1 unit test.
+  - `src/backend.rs`: adds `BgMessage::ConnectivityProbe { online }`, `TaskSlots::connectivity`, and `Backend::probe_connectivity()` (lightweight 900 ms `HEAD https://www.youtube.com/generate_204` with zero body and no cookies/auth).
+  - `src/app/state.rs` & `src/app/runner.rs`: wires `OfflineUiState`, `route_is_empty()`, `retry_current_route()`, 1-second `request_repaint_after` probe loop (stops immediately at `0 Hz` once online or when leaving an empty failed route), and `"Back online. Reloading..."` continuity until reload settles.
+- **Windows verification gates:**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors).
+  - `cargo test --locked`: **`572 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.21s`; `+5` new tests).
+  - `cargo build --release --locked`: pass (`4m 47s`, full repo `fat` LTO release profile).
+- **Staged release package:** `dist/windows-offline-ui/`
+  - `yt-rs.exe`: `19,451,904` B, SHA-256 `26CD322856D665E1C9ACE3304EE4A1E117AC9D64429F82C6F109BCEE57115722` (matches `target/release/yt-rs.exe`).
+  - `libmpv-2.dll`: `123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A` (pinned).
+- **Smoke & live visual verification:** `--version` exited `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA). Live isolated run with invalid process proxy `127.0.0.1:9` verified `offline_collapsed.png` (exact cloud-off SVG, heading, subtitle, pill buttons, live timestamp ticking `06:43:01 PM → 06:43:03 PM → 06:43:05 PM`) and `offline_expanded.png` (all 3 troubleshooting lines).
+- **Manual Windows verification (2026-12-28):** **PASS (user-approved)** on `dist/windows-offline-ui/yt-rs.exe` (SHA-256 `26CD322856D665E1C9ACE3304EE4A1E117AC9D64429F82C6F109BCEE57115722`, `572/572` tests).
+- **SVG arc math follow-up fix (2026-12-28, uncompiled per user instruction):** Fixed the W3C SVG F.6.5 center sign bug in `src/ui/offline.rs::svg_arc_points` (`(-dy, dx)` → `(dy, -dx)`) so all 3 cloud arcs bow outward, and added outward-curvature assertions to `svg_arc_points_start_and_end_at_exact_endpoints`. **Not recompiled or re-tested yet** per user instruction ("do not recompile that arc math fix untill further update"). Not committed or pushed.
+
+**VERDICT: PASS (prior build `572/572` & user sign-off; `svg_arc_points` fix pending next compile/verify).**

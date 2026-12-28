@@ -201,6 +201,11 @@ pub struct YtApp {
 
     pub(super) signing_in: bool,
     pub(super) account_name: Option<String>,
+    /// Google account profile picture (Part C): the signed-in account's
+    /// genuine avatar URL from the `account/account_menu` metadata (None =
+    /// not signed in or no genuine artwork known — the existing initials
+    /// fallback renders then).
+    pub(super) account_avatar: Option<String>,
     pub(super) account_epoch: u64,
     pub(super) list_gen: u64,
     pub(super) watch_gen: u64,
@@ -222,6 +227,7 @@ pub struct YtApp {
     pub(super) feed_note: Option<String>,
     pub(super) loading_list: bool,
     pub(super) discovery: DiscoveryState,
+    pub(super) offline_ui: crate::ui::OfflineUiState,
     /// Signed-out Home Feed Part B1: the personalized guest-feed controller
     /// (source selection, generation guards, applied-state memory). See
     /// `app::guest_feed`.
@@ -373,6 +379,9 @@ impl YtApp {
             None
         };
         let account_name = saved_session.as_ref().and_then(|s| s.account_name.clone());
+        let account_avatar = saved_session
+            .as_ref()
+            .and_then(|s| s.account_avatar.clone());
         let backend = Backend::new(saved_session);
         let account_epoch = backend.api.epoch();
         let rt_handle = backend.runtime_handle();
@@ -446,6 +455,7 @@ impl YtApp {
             signing_in: false,
             upstream_watch_reported: true,
             account_name,
+            account_avatar,
             account_epoch,
             list_gen: 0,
             watch_gen: 0,
@@ -461,6 +471,7 @@ impl YtApp {
             feed_note: None,
             loading_list: false,
             discovery: DiscoveryState::default(),
+            offline_ui: crate::ui::OfflineUiState::default(),
             guest_feed: GuestFeedState::default(),
             #[cfg(test)]
             guest_stub_transports: false,
@@ -654,6 +665,7 @@ impl YtApp {
             signing_in: false,
             upstream_watch_reported: true,
             account_name: None,
+            account_avatar: None,
             account_epoch,
             list_gen: 0,
             watch_gen: 0,
@@ -669,6 +681,7 @@ impl YtApp {
             feed_note: None,
             loading_list: false,
             discovery: DiscoveryState::default(),
+            offline_ui: crate::ui::OfflineUiState::default(),
             guest_feed: GuestFeedState::default(),
             #[cfg(test)]
             guest_stub_transports: true,
@@ -3085,6 +3098,10 @@ impl YtApp {
                                 .set_account_with_vault_epoch(Some(sess.clone()), vault_ep);
                             self.backend.abort_all();
                             self.account_name = sess.account_name.clone();
+                            // Part C: the saved session's known avatar URL
+                            // (if any) shows immediately; the metadata refresh
+                            // below replaces it with the live answer.
+                            self.account_avatar = sess.account_avatar.clone();
                             self.reset_account_session_ui();
                             self.backend.save_session_for_epoch(sess, vault_ep, ctx);
                             self.backend.refresh_account_name(ctx);
@@ -3108,17 +3125,28 @@ impl YtApp {
                         Err(e) => self.record_error(e),
                     }
                 }
-                BgMessage::AccountName {
+                // Google account metadata (Part C): the display name and the
+                // genuine profile-picture URL from the same
+                // `account/account_menu` answer. A stale epoch or a
+                // different login rejects the update (late answers from an
+                // account the app already left never win).
+                BgMessage::AccountMetadata {
                     epoch,
                     login_id,
                     name,
+                    avatar,
                 } => {
                     if epoch == self.account_epoch
                         && let Some(n) = name
                     {
                         self.account_name = Some(n.clone());
-                        if let Some((updated, vault_ep)) =
-                            self.backend.api.update_account_name(epoch, login_id, n)
+                        if let Some(a) = avatar.clone() {
+                            self.account_avatar = Some(a);
+                        }
+                        if let Some((updated, vault_ep)) = self
+                            .backend
+                            .api
+                            .update_account_metadata(epoch, login_id, n, avatar)
                         {
                             self.backend.save_session_for_epoch(updated, vault_ep, ctx);
                         }
@@ -3206,8 +3234,53 @@ impl YtApp {
                         Err(e) => format!("Update check failed: {e}"),
                     });
                 }
+                BgMessage::ConnectivityProbe { online } => {
+                    self.offline_ui.checking = false;
+                    self.offline_ui.last_checked_label = crate::ui::format_offline_checked_label();
+                    self.offline_ui.last_checked_at = Some(std::time::Instant::now());
+                    if online
+                        && self
+                            .error
+                            .as_ref()
+                            .is_some_and(AppError::is_connection_error)
+                        && self.route_is_empty(self.current_route())
+                    {
+                        self.offline_ui.back_online = true;
+                        self.retry_current_route(ctx);
+                    } else if !online {
+                        self.offline_ui.back_online = false;
+                    }
+                }
                 BgMessage::Error(e) => self.record_error(e),
             }
+        }
+    }
+
+    pub(super) fn route_is_empty(&self, route: &Route) -> bool {
+        match route {
+            Route::Feed(_) => self.discovery.page.entries.is_empty() && self.feed_cards.is_empty(),
+            Route::Search(_) => {
+                self.discovery.page.entries.is_empty() && self.search_cards.is_empty()
+            }
+            Route::Remote(_, _) => {
+                self.discovery.page.entries.is_empty()
+                    && self.discovery.page.videos.is_empty()
+                    && self.discovery.page.links.is_empty()
+            }
+            Route::Watch(_) | Route::WatchLink(_) | Route::Shorts(_) => self.watch.is_none(),
+            Route::Queue | Route::Library(_) => false,
+        }
+    }
+
+    pub(super) fn retry_current_route(&mut self, ctx: &egui::Context) {
+        match self.current_route().clone() {
+            Route::Feed(_) | Route::Search(_) | Route::Remote(_, _) => {
+                self.refresh_discovery(ctx);
+            }
+            r @ (Route::Watch(_) | Route::WatchLink(_) | Route::Shorts(_)) => {
+                self.activate_route(r, ctx);
+            }
+            Route::Queue | Route::Library(_) => {}
         }
     }
 }

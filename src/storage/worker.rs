@@ -298,6 +298,21 @@ pub enum StorageCmd {
         cache_key: String,
         reply: SyncSender<Option<CachedSearch>>,
     },
+    /// Signed-out Home Feed Part B2 corrective (T7): persists the guest
+    /// recommendations (typed mixed entries) in the shared `feed_cache`
+    /// table under the profile- and region-scoped key. Quiet — a storage
+    /// failure is a cache miss, never a user-visible error.
+    StoreGuestFeedCache {
+        cache_key: String,
+        entries: Vec<FeedEntry>,
+    },
+    /// Signed-out Home Feed Part B2 corrective (T7): answers with
+    /// [`StorageEvent::GuestFeedCacheLoaded`] (empty entries = no usable
+    /// cache) for the profile- and region-scoped key.
+    LookupGuestFeedCache {
+        epoch: u64,
+        cache_key: String,
+    },
     ClearAllCaches {
         epoch: u64,
         profile_id: i64,
@@ -403,6 +418,14 @@ pub enum StorageEvent {
     GuestSubFeedLoaded {
         epoch: u64,
         result: Result<GuestSubFeed, AppError>,
+    },
+    /// Signed-out Home Feed Part B2 corrective (T7): reply to
+    /// [`StorageCmd::LookupGuestFeedCache`] — the persisted guest
+    /// recommendations for the requested profile/region key (empty = no
+    /// usable cache; a storage failure is a cache miss, never an error).
+    GuestFeedCacheLoaded {
+        epoch: u64,
+        entries: Vec<FeedEntry>,
     },
     SubscriptionsChanged(u64),
     CollectionItemsLoaded {
@@ -890,6 +913,10 @@ fn run_loop(
                     repo_library::clear_history(lib, profile_id),
                     StorageEvent::HistoryChanged(epoch),
                 );
+                // Signed-out Home Feed Part B2 corrective (T7): the persisted
+                // guest recommendations were seeded from the cleared history —
+                // drop them with it.
+                let _ = disk_cache::drop_guest_feed_cache(cache, profile_id);
                 wake();
             }
             StorageCmd::LookupResume {
@@ -930,6 +957,10 @@ fn run_loop(
                     repo_library::upsert_subscription(lib, profile_id, &sub),
                     StorageEvent::SubscriptionsChanged(epoch),
                 );
+                // Signed-out Home Feed Part B2 corrective (T7): the persisted
+                // guest recommendations were built from the old subscription
+                // set — drop them with the change.
+                let _ = disk_cache::drop_guest_feed_cache(cache, profile_id);
                 wake();
             }
             StorageCmd::Unsubscribe {
@@ -942,6 +973,7 @@ fn run_loop(
                     repo_library::remove_subscription(lib, profile_id, &channel_id),
                     StorageEvent::SubscriptionsChanged(epoch),
                 );
+                let _ = disk_cache::drop_guest_feed_cache(cache, profile_id);
                 wake();
             }
             StorageCmd::QuerySubscriptions {
@@ -1401,6 +1433,17 @@ fn run_loop(
                     .ok()
                     .flatten();
                 let _ = reply.send(res);
+            }
+            // Signed-out Home Feed Part B2 corrective (T7): the persisted guest
+            // recommendations — quiet upsert; a storage failure is a cache miss.
+            StorageCmd::StoreGuestFeedCache { cache_key, entries } => {
+                let _ = disk_cache::store_guest_feed_cache(cache, &cache_key, &entries, now_unix());
+            }
+            StorageCmd::LookupGuestFeedCache { epoch, cache_key } => {
+                let entries = disk_cache::load_guest_feed_cache(cache, &cache_key, now_unix())
+                    .unwrap_or_default();
+                let _ = tx.send(StorageEvent::GuestFeedCacheLoaded { epoch, entries });
+                wake();
             }
             StorageCmd::ClearAllCaches { epoch, profile_id } => {
                 pending_touches.clear();

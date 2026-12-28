@@ -594,6 +594,141 @@ pub fn search_cache_key(query: &str, filter_tag: &str, params: Option<&str>) -> 
     format!("search:{hex}")
 }
 
+/// Signed-out Home Feed Part B2 corrective (T7): the persisted guest
+/// recommendations' cache key — isolated per local profile and content region
+/// (`guest:home:<profile_id>:<region>`). The region is normalized defensively
+/// (ASCII alphanumerics, lowercase, bounded) so it can never break out of the
+/// key namespace.
+pub fn guest_feed_cache_key(profile_id: i64, region: &str) -> String {
+    let clean_region: String = region
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let clean_region = if clean_region.is_empty() {
+        "default".to_owned()
+    } else {
+        clean_region
+    };
+    format!("guest:home:{profile_id}:{clean_region}")
+}
+
+/// True for the guest recommendation keys ([`guest_feed_cache_key`] shape) —
+/// used to drop exactly one profile's persisted guest rows.
+pub fn is_guest_feed_cache_key(key: &str) -> bool {
+    let Some(rest) = key.strip_prefix("guest:home:") else {
+        return false;
+    };
+    let Some((profile, region)) = rest.split_once(':') else {
+        return false;
+    };
+    !profile.is_empty()
+        && profile.bytes().all(|b| b.is_ascii_digit())
+        && !region.is_empty()
+        && region.len() <= 8
+        && region.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// Signed-out Home Feed Part B2 corrective (T7): persists the guest
+/// recommendations (typed mixed entries) in the shared `feed_cache` table
+/// under the profile- and region-scoped key, with the same upsert, expiry and
+/// LRU trim as the public feed and search caches.
+pub fn store_guest_feed_cache(
+    conn: &Connection,
+    cache_key: &str,
+    entries: &[FeedEntry],
+    now: i64,
+) -> Result<(), AppError> {
+    if !is_guest_feed_cache_key(cache_key) || entries.is_empty() {
+        return Ok(());
+    }
+    let entries_json = serde_json::to_string(entries)
+        .map_err(|e| AppError::Storage(format!("serialize guest feed cache: {e}")))?;
+    let expires_at = now.saturating_add(FEED_MAX_AGE_SECS);
+    conn.execute(
+        "INSERT INTO feed_cache(cache_key, cards_json, created_at, last_accessed, expires_at)
+         VALUES(?1, ?2, ?3, ?3, ?4)
+         ON CONFLICT(cache_key) DO UPDATE SET
+            cards_json = excluded.cards_json,
+            created_at = excluded.created_at,
+            last_accessed = excluded.last_accessed,
+            expires_at = excluded.expires_at",
+        params![cache_key, entries_json, now, expires_at],
+    )
+    .map_err(|e| AppError::Storage(format!("upsert guest feed cache: {e}")))?;
+    conn.execute(
+        "DELETE FROM feed_cache WHERE cache_key IN (
+            SELECT cache_key FROM feed_cache
+            ORDER BY last_accessed DESC, created_at DESC
+            LIMIT -1 OFFSET ?1
+         )",
+        params![MAX_FEED_ENTRIES],
+    )
+    .map_err(|e| AppError::Storage(format!("trim guest feed cache: {e}")))?;
+    Ok(())
+}
+
+/// Signed-out Home Feed Part B2 corrective (T7): loads the persisted guest
+/// recommendations for a profile/region key. Expired or unparseable rows are
+/// dropped as cache misses (the empty `Vec`).
+pub fn load_guest_feed_cache(
+    conn: &Connection,
+    cache_key: &str,
+    now: i64,
+) -> Result<Vec<FeedEntry>, AppError> {
+    if !is_guest_feed_cache_key(cache_key) {
+        return Ok(Vec::new());
+    }
+    let row = conn
+        .query_row(
+            "SELECT cards_json, expires_at FROM feed_cache WHERE cache_key = ?1",
+            params![cache_key],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .map_err(|e| AppError::Storage(format!("query guest feed cache: {e}")))?;
+    let Some((json, expires_at)) = row else {
+        return Ok(Vec::new());
+    };
+    if expires_at <= now {
+        let _ = conn.execute(
+            "DELETE FROM feed_cache WHERE cache_key = ?1",
+            params![cache_key],
+        );
+        return Ok(Vec::new());
+    }
+    match serde_json::from_str::<Vec<FeedEntry>>(&json) {
+        Ok(entries) => {
+            let _ = conn.execute(
+                "UPDATE feed_cache SET last_accessed = MAX(last_accessed, ?2) WHERE cache_key = ?1",
+                params![cache_key, now],
+            );
+            Ok(entries)
+        }
+        Err(_) => {
+            let _ = conn.execute(
+                "DELETE FROM feed_cache WHERE cache_key = ?1",
+                params![cache_key],
+            );
+            Ok(Vec::new())
+        }
+    }
+}
+
+/// Signed-out Home Feed Part B2 corrective (T7): drops one profile's persisted
+/// guest recommendations (history clearing, real subscription changes) — the
+/// cached feed was built from the now-changed local data.
+pub fn drop_guest_feed_cache(conn: &Connection, profile_id: i64) -> Result<(), AppError> {
+    conn.execute(
+        "DELETE FROM feed_cache WHERE cache_key LIKE ?1",
+        params![format!("guest:home:{profile_id}:%")],
+    )
+    .map_err(|e| AppError::Storage(format!("drop guest feed cache: {e}")))?;
+    Ok(())
+}
+
 pub fn store_feed_cache(
     conn: &Connection,
     cache_key: &str,

@@ -612,10 +612,11 @@ fn stale_async_generations_a_b_a_and_signout_epoch_are_dropped() {
     assert!(app.account_name.is_none());
     assert!(app.backend.api.account().is_none());
 
-    app.backend.send_test(BgMessage::AccountName {
+    app.backend.send_test(BgMessage::AccountMetadata {
         epoch: pre_signout_epoch,
         login_id: 1,
         name: Some("@stale_alice".into()),
+        avatar: None,
     });
     app.backend.send_test(BgMessage::Feed {
         epoch: pre_signout_epoch,
@@ -11344,4 +11345,495 @@ fn part_c_set_content_region_persists_without_live_switch() {
     app.handle_library_action(UiAction::SetContentRegion(None), &ctx);
     assert_eq!(app.global_cfg.content_region, None);
     assert_eq!(app.backend.api.content_region(), initial_live);
+}
+
+// ---------------------------------------------------------------------------
+// Signed-out Home Feed — Part B2 corrective fixes (T1/T2/T3/T7 regression
+// tests for the Windows manual-verification findings).
+// ---------------------------------------------------------------------------
+
+/// T3: a profile switch wiped the route content together with the discovery
+/// owner, leaving every Load-more blocked until a manual tab switch re-armed
+/// `open_discovery`. The snapshot-driven rebuild now re-arms the owner, so
+/// the rebuilt guest feed paginates again right after the switch.
+#[test]
+fn guest_profile_switch_restores_home_pagination() {
+    let ctx = egui::Context::default();
+    use crate::storage::{StoragePaths, schema};
+
+    let dir = TestStorageDir::new("b2-fix-t3-owner");
+    let paths = StoragePaths::for_root(&dir.0);
+    paths.ensure_dirs().unwrap();
+    let db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    {
+        let tx = db.unchecked_transaction().unwrap();
+        tx.execute(
+            "INSERT OR IGNORE INTO profiles (name, created_at, updated_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["Extra", 1700000000_i64, 1700000000_i64],
+        )
+        .unwrap();
+        for i in 0..3 {
+            tx.execute(
+                "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    1,
+                    format!("seedhist{i:06}"),
+                    format!("Watched {i}"),
+                    1000 + i as i64
+                ],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    2,
+                    format!("otherseed{i:06}"),
+                    format!("Other {i}"),
+                    2000 + i as i64
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    drop(db);
+
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+    probe_guest_signals(&mut app);
+    pump_guest(&mut app, 250);
+    open_home_for_pagination(&mut app);
+    send_guest_related_pages(
+        &app,
+        vec![(vec![gvid("rel00000001", "chana")], Some("cont-profile-a"))],
+    );
+    app.drain_messages(&ctx);
+    assert_eq!(guest_feed_entry_ids(&app), ["rel00000001"]);
+
+    // The switch wipes the route content but keeps the discovery owner for
+    // the current route — the rebuilt page keeps answering Load-more (the
+    // corrective fix; losing the owner here dead-ended every pagination
+    // until a manual tab switch).
+    app.switch_profile(2);
+    assert_eq!(
+        app.discovery.owner,
+        Some(Route::Feed(BrowseTab::Home)),
+        "the switch kept the discovery owner armed for the current route"
+    );
+
+    // The snapshot lands and the rebuild runs — no tab switch needed.
+    pump_guest(&mut app, 400);
+    assert_eq!(
+        app.discovery.owner,
+        Some(Route::Feed(BrowseTab::Home)),
+        "the snapshot-driven rebuild kept the discovery owner"
+    );
+
+    // The new profile's guest build runs and its pagination works.
+    send_guest_related_pages(
+        &app,
+        vec![(vec![gvid("relnewprof01", "chanc")], Some("cont-profile-b"))],
+    );
+    app.drain_messages(&ctx);
+    assert_eq!(guest_feed_entry_ids(&app), ["relnewprof01"]);
+    app.load_next_browse_page(&ctx);
+    assert_eq!(
+        app.guest_feed.page.as_ref().and_then(|s| s.paging.clone()),
+        Some(GuestPaging::RelatedContinuation {
+            seed: "otherseed000002".into()
+        }),
+        "Load-more paginates the new profile's feed right after the switch"
+    );
+    send_guest_related_continuation(&app, vec![gvid("relnewprof02", "chand")], None);
+    app.drain_messages(&ctx);
+    let ids = guest_feed_entry_ids(&app);
+    assert!(
+        ids.contains(&"relnewprof02".to_owned()),
+        "the page appended"
+    );
+    assert_eq!(ids.first().map(String::as_str), Some("relnewprof01"));
+}
+
+/// T1/T2: a failed pagination step wedged the whole session — one source's
+/// network failure blocked the other, healthy source and Retry could not
+/// re-arm it. The failure is now isolated to its source: the Retry footer
+/// still surfaces, and Retry (or any Load-more) serves the healthy source
+/// first, keeping the feed alive.
+#[test]
+fn guest_pagination_failure_lets_the_healthy_source_continue() {
+    let ctx = egui::Context::default();
+    // Both sources: related (with a genuine continuation) and subscriptions
+    // with cached rows; the initial channel refresh already succeeded.
+    let mut app = guest_b2_app_with_sub_rows("b2-fix-fail-isolation", 2, 3, 8, false, 1);
+    open_home_for_pagination(&mut app);
+    send_guest_related_pages(
+        &app,
+        vec![
+            (vec![gvid("rel00000001", "chana")], Some("cont-seed-a")),
+            (vec![gvid("rel00000002", "chanb")], None),
+        ],
+    );
+    let channels: Vec<String> = (0..3).map(guest_sub_channel).collect();
+    let chan_results: Vec<(&str, Result<&str, ()>)> = channels
+        .iter()
+        .map(|c| (c.as_str(), Ok("freshupload01")))
+        .collect();
+    finish_guest_sub_refresh(&mut app, &chan_results);
+    pump_guest(&mut app, 400);
+    assert!(app.guest_feed.fetch.is_none(), "the initial build settled");
+    let initial = guest_feed_entry_ids(&app);
+    assert!(initial.iter().any(|id| id == "rel00000001"));
+    assert!(initial.iter().any(|id| id == "freshupload01"));
+
+    // First Load-more draws the related continuation (the round-robin
+    // prefers related after the settle); the request fails.
+    app.load_next_browse_page(&ctx);
+    assert!(
+        matches!(
+            app.guest_feed.page.as_ref().and_then(|s| s.paging.clone()),
+            Some(GuestPaging::RelatedContinuation { .. })
+        ),
+        "the related continuation fired first"
+    );
+    app.backend.send_test(BgMessage::GuestRelatedContinuation {
+        epoch: app.account_epoch,
+        guest_gen: app.guest_feed.request_gen,
+        profile_epoch: app.lib.profile_epoch,
+        result: Err(AppError::Network("continuation unreachable".into())),
+    });
+    app.drain_messages(&ctx);
+    assert!(
+        app.guest_feed_pagination_failed(),
+        "the related failure surfaces the Retry footer"
+    );
+    assert!(
+        app.guest_feed_more_available(),
+        "a failed step is not exhaustion — the session can still produce more"
+    );
+    let before = guest_feed_entry_ids(&app);
+
+    // Retry: the healthy subscription source serves first (failure
+    // isolation) instead of wedging the whole session behind the failed
+    // related request.
+    app.guest_feed_retry_clear();
+    app.load_next_browse_page(&ctx);
+    let after = guest_feed_entry_ids(&app);
+    assert!(
+        after.len() > before.len(),
+        "the healthy subs window appended ({} -> {})",
+        before.len(),
+        after.len()
+    );
+    assert_eq!(&after[..before.len()], &before[..], "entries preserved");
+    assert!(
+        !app.guest_feed_pagination_failed(),
+        "the successful append cleared the failure latch"
+    );
+}
+
+/// T7: the guest recommendations were cached in memory only — after loading
+/// online, an offline restart left the Home empty. The settled
+/// recommendations now persist through the existing feed-cache storage
+/// (profile- and region-scoped) and restore the Home when every fresh
+/// source fails with no content. No pagination session is fabricated for
+/// the restored entries.
+#[test]
+fn guest_offline_disk_cache_restores_home_recommendations() {
+    let ctx = egui::Context::default();
+    use crate::storage::{StoragePaths, schema};
+
+    let dir = TestStorageDir::new("b2-fix-offline-restore");
+    let paths = StoragePaths::for_root(&dir.0);
+    paths.ensure_dirs().unwrap();
+    let db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    {
+        let tx = db.unchecked_transaction().unwrap();
+        tx.execute(
+            "INSERT OR IGNORE INTO profiles (name, created_at, updated_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["Extra", 1700000000_i64, 1700000000_i64],
+        )
+        .unwrap();
+        for i in 0..3 {
+            tx.execute(
+                "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    1,
+                    format!("seedhist{i:06}"),
+                    format!("W {i}"),
+                    1000 + i as i64
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    drop(db);
+
+    // Online: the guest feed builds, paginates once and settles — the
+    // recommendations persist through the storage worker.
+    let persisted;
+    {
+        let mut app = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app);
+        probe_guest_signals(&mut app);
+        pump_guest(&mut app, 250);
+        open_home_for_pagination(&mut app);
+        send_guest_related_pages(
+            &app,
+            vec![(
+                vec![gvid("rel00000001", "chana"), gvid("rel00000002", "chanb")],
+                Some("cont-offline-a"),
+            )],
+        );
+        app.drain_messages(&ctx);
+        let after_settle = guest_feed_entry_ids(&app);
+        assert_eq!(after_settle.len(), 2);
+        app.load_next_browse_page(&ctx);
+        send_guest_related_continuation(
+            &app,
+            vec![gvid("rel00000003", "chanc"), gvid("rel00000004", "chand")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        persisted = guest_feed_entry_ids(&app);
+        assert_eq!(persisted.len(), 4, "the paginated feed settled");
+        // Let the quiet disk-cache store flush.
+        pump_guest(&mut app, 300);
+        drop(app);
+    }
+
+    // Offline restart: every fresh source fails — the persisted
+    // recommendations restore the Home instead of an empty error surface.
+    {
+        let mut app = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app);
+        probe_guest_signals(&mut app);
+        pump_guest(&mut app, 250);
+        // The related transport fails (offline).
+        send_guest_related(
+            &app,
+            Err(AppError::Network("guest related unreachable".into())),
+        );
+        app.drain_messages(&ctx);
+        assert_eq!(
+            guest_feed_entry_ids(&app),
+            persisted,
+            "the offline build restored the persisted recommendations"
+        );
+        assert_eq!(
+            app.lib.offline_notice.as_deref(),
+            Some("Offline — showing your cached recommendations.")
+        );
+        assert!(
+            app.guest_feed.page.is_none(),
+            "no pagination session is fabricated for offline entries"
+        );
+        assert!(
+            !app.guest_feed_more_available(),
+            "offline restored entries honestly do not advertise more pages"
+        );
+    }
+}
+
+/// T7 invalidation: clearing the watch history drops the persisted guest
+/// recommendations with it (they were seeded from the cleared history) — an
+/// offline restart then shows no cached content, and a different content
+/// region never serves another region's cache.
+#[test]
+fn guest_disk_cache_invalidated_by_history_clear_and_region() {
+    let ctx = egui::Context::default();
+    use crate::storage::{StoragePaths, schema};
+
+    let dir = TestStorageDir::new("b2-fix-offline-invalidate");
+    let paths = StoragePaths::for_root(&dir.0);
+    paths.ensure_dirs().unwrap();
+    let db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    {
+        let tx = db.unchecked_transaction().unwrap();
+        tx.execute(
+            "INSERT OR IGNORE INTO profiles (name, created_at, updated_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["Extra", 1700000000_i64, 1700000000_i64],
+        )
+        .unwrap();
+        for i in 0..3 {
+            tx.execute(
+                "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    1,
+                    format!("seedhist{i:06}"),
+                    format!("W {i}"),
+                    1000 + i as i64
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    drop(db);
+
+    // Online: settle + persist.
+    {
+        let mut app = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app);
+        probe_guest_signals(&mut app);
+        pump_guest(&mut app, 250);
+        send_guest_related_pages(&app, vec![(vec![gvid("rel00000001", "chana")], None)]);
+        app.drain_messages(&ctx);
+        assert_eq!(guest_feed_entry_ids(&app), ["rel00000001"]);
+        pump_guest(&mut app, 300);
+        // Clearing the watch history drops the persisted recommendations
+        // (worker-side, with the in-memory invalidation).
+        app.handle_library_action(UiAction::ClearAllHistory, &ctx);
+        pump_guest(&mut app, 300);
+    }
+
+    // Offline restart: no history (cleared) means no guest build at all —
+    // the explicit empty state owns the Home, not stale recommendations.
+    {
+        let mut app = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app);
+        probe_guest_signals(&mut app);
+        pump_guest(&mut app, 250);
+        assert_eq!(
+            app.guest_home_state(),
+            GuestHomeState::NoLocalSignals,
+            "the cleared history is honestly empty"
+        );
+        assert!(
+            guest_feed_entry_ids(&app).is_empty(),
+            "no persisted recommendations serve after the history clear"
+        );
+    }
+
+    // Region isolation: a persisted cache for one region never serves
+    // another region's lookup key.
+    {
+        let dir = TestStorageDir::new("b2-fix-offline-region");
+        let paths = StoragePaths::for_root(&dir.0);
+        paths.ensure_dirs().unwrap();
+        let db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+        {
+            let tx = db.unchecked_transaction().unwrap();
+            tx.execute(
+                "INSERT OR IGNORE INTO profiles (name, created_at, updated_at) VALUES (?1, ?2, ?3)",
+                rusqlite::params!["Extra", 1700000000_i64, 1700000000_i64],
+            )
+            .unwrap();
+            for i in 0..3 {
+                tx.execute(
+                    "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        1,
+                        format!("seedhist{i:06}"),
+                        format!("W {i}"),
+                        1000 + i as i64
+                    ],
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        drop(db);
+        let mut app = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app);
+        app.backend.api.set_content_region("US");
+        probe_guest_signals(&mut app);
+        pump_guest(&mut app, 250);
+        send_guest_related_pages(&app, vec![(vec![gvid("relregion0001", "chana")], None)]);
+        app.drain_messages(&ctx);
+        assert_eq!(guest_feed_entry_ids(&app), ["relregion0001"]);
+        pump_guest(&mut app, 300);
+        drop(app);
+
+        let mut app = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app);
+        app.backend.api.set_content_region("IN");
+        probe_guest_signals(&mut app);
+        pump_guest(&mut app, 250);
+        send_guest_related(
+            &app,
+            Err(AppError::Network("guest related unreachable".into())),
+        );
+        app.drain_messages(&ctx);
+        assert!(
+            guest_feed_entry_ids(&app).is_empty(),
+            "a region-mismatched cache never serves"
+        );
+        assert!(
+            app.lib.offline_notice.is_none(),
+            "no offline restore notice for a mismatched key"
+        );
+    }
+}
+
+/// Part C (Google account profile picture): the account-metadata answer
+/// updates the display name and the avatar, rejects stale epochs, and the
+/// sign-out clears both (the local profile initials avatar returns).
+#[test]
+fn account_metadata_updates_name_and_avatar_with_stale_rejection() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let sess = Session::new("SAPISID=abc".into(), Some("@alice".into()));
+    let epoch = app
+        .backend
+        .api
+        .set_account_with_vault_epoch(Some(sess), Session::bump_epoch());
+    app.account_epoch = epoch;
+
+    // The signed-in metadata answer applies the name and the genuine avatar.
+    app.backend.send_test(BgMessage::AccountMetadata {
+        epoch,
+        login_id: app.backend.api.account().unwrap().login_id,
+        name: Some("@alice".into()),
+        avatar: Some("https://yt3.googleusercontent.com/alice=s176-c".into()),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.account_name.as_deref(), Some("@alice"));
+    assert_eq!(
+        app.account_avatar.as_deref(),
+        Some("https://yt3.googleusercontent.com/alice=s176-c")
+    );
+    // The update persisted onto the API session (restart restore path).
+    assert_eq!(
+        app.backend
+            .api
+            .account()
+            .and_then(|s| s.account_avatar.clone())
+            .as_deref(),
+        Some("https://yt3.googleusercontent.com/alice=s176-c")
+    );
+
+    // A stale-epoch answer never wins.
+    app.backend.send_test(BgMessage::AccountMetadata {
+        epoch: epoch.wrapping_add(1),
+        login_id: app.backend.api.account().unwrap().login_id,
+        name: Some("@stale".into()),
+        avatar: Some("https://yt3.googleusercontent.com/stale=s176-c".into()),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.account_name.as_deref(), Some("@alice"));
+
+    // A response without artwork keeps the last known avatar.
+    app.backend.send_test(BgMessage::AccountMetadata {
+        epoch,
+        login_id: app.backend.api.account().unwrap().login_id,
+        name: Some("@alice".into()),
+        avatar: None,
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(
+        app.account_avatar.as_deref(),
+        Some("https://yt3.googleusercontent.com/alice=s176-c")
+    );
+
+    // Sign-out drops the account avatar with the name (the local profile
+    // initials avatar returns).
+    app.apply_actions(vec![UiAction::SignOut], &ctx);
+    assert!(app.account_name.is_none());
+    assert!(app.account_avatar.is_none());
 }

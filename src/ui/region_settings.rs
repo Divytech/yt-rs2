@@ -861,8 +861,8 @@ mod tests {
         let out = run(&ctx, size, vec![], None, Some("IN"), true, &mut acts);
         let trig = find_label(&out, "Content region: Automatic (India)").expect("trigger missing");
         let _ = click(&ctx, size, trig, None, Some("IN"), &mut acts);
-        // Filter to United Kingdom and select it.
-        let opened = run(
+        // Filter to United Kingdom (let the filtered list settle one frame) and select it.
+        let _ = run(
             &ctx,
             size,
             vec![Event::Text("United Kingdom".into())],
@@ -871,6 +871,7 @@ mod tests {
             true,
             &mut acts,
         );
+        let opened = run(&ctx, size, vec![], None, Some("IN"), true, &mut acts);
         let gb_pos = find_label(&opened, "United Kingdom (GB)").expect("GB option missing");
         let _ = click(&ctx, size, gb_pos, None, Some("IN"), &mut acts);
         assert_eq!(acts, vec![UiAction::SetContentRegion(Some("GB".into()))]);

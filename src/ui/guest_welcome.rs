@@ -45,6 +45,7 @@ pub(super) fn draw_guest_welcome(ui: &mut Ui) {
                 Layout::top_down(Align::Center),
                 |ui| {
                     ui.set_max_width(max_w);
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(
                         RichText::new(WELCOME_HEADING)
                             .size(WELCOME_HEADING_SIZE)

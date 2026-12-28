@@ -4,8 +4,8 @@ mod icons;
 mod shell;
 mod timeline;
 pub use design::{
-    MORPH_BACK_CARD_SECS, MORPH_SECS, MORPH_THUMB_XFADE_SECS, appear_on_change,
-    install as install_design, morph_controls_alpha, morph_progress,
+    ACCOUNT_AVATAR_SIZE, MORPH_BACK_CARD_SECS, MORPH_SECS, MORPH_THUMB_XFADE_SECS,
+    appear_on_change, install as install_design, morph_controls_alpha, morph_progress,
 };
 pub use shell::{NavBarProps, last_header_chrome_map_id, nav_bar};
 mod collections;
@@ -16,6 +16,7 @@ mod helpers;
 mod history;
 mod home;
 mod library_views;
+mod offline;
 mod pages;
 mod pip;
 mod region_settings;
@@ -32,6 +33,10 @@ pub use home::{
     draw_home_feed_page as home_feed_page,
 };
 pub use library_views::{LibraryPageProps, library_page};
+pub use offline::{
+    OFFLINE_RETRY_SECS, OfflineAction, OfflineUiState, draw_offline_view,
+    format_checked_label as format_offline_checked_label,
+};
 pub(crate) use pages::watch_comments_collapsed_id;
 pub use pages::{
     SearchPageProps, ViewportFx, WatchPageProps, account_history_page, account_subscriptions_page,

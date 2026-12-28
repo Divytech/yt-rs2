@@ -511,6 +511,13 @@ pub struct NavBarProps<'a> {
     pub signed_in: bool,
     pub signing_in: bool,
     pub account_name: Option<&'a str>,
+    /// Google account profile picture (Part C): the signed-in account's
+    /// genuine avatar, already resolved through the existing image/texture
+    /// cache for this frame (`None` while loading, unavailable or signed out —
+    /// the existing initials fallback renders then). The texture id is only
+    /// used within the frame it was resolved in; private sessions keep the
+    /// existing private icon.
+    pub account_avatar: Option<egui::TextureId>,
     pub suggestions: &'a [String],
     pub focus_search: bool,
     pub always_on_top: bool,
@@ -1896,12 +1903,26 @@ fn paint_account_avatar_button_at(
             painter.circle_filled(r.center(), radius, pal.private_bg);
             Icon::Private.paint_at(painter, r.center(), pal.private_fg);
         } else {
-            let name = active_profile_name(p);
-            if name.is_empty() {
-                painter.circle_filled(r.center(), radius, Color32::from_rgb(0x48, 0x67, 0x77));
-                Icon::User.paint_at(painter, r.center(), Color32::from_rgb(0xE3, 0xF3, 0xF8));
+            // Part C: the signed-in account's genuine Google avatar (already
+            // resolved through the existing image/texture cache) paints in the
+            // unchanged circular size/design; every other case keeps the
+            // existing fallbacks (local profile initials / generic user icon).
+            if p.signed_in
+                && let Some(tex_id) = p.account_avatar
+            {
+                let mesh_uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                egui::Image::new((tex_id, r.size()))
+                    .uv(mesh_uv)
+                    .corner_radius(CornerRadius::same(radius.ceil() as u8))
+                    .paint_at(ui, r);
             } else {
-                design::paint_initials_avatar(ui, r, name);
+                let name = active_profile_name(p);
+                if name.is_empty() {
+                    painter.circle_filled(r.center(), radius, Color32::from_rgb(0x48, 0x67, 0x77));
+                    Icon::User.paint_at(painter, r.center(), Color32::from_rgb(0xE3, 0xF3, 0xF8));
+                } else {
+                    design::paint_initials_avatar(ui, r, name);
+                }
             }
         }
         painter.circle_stroke(
@@ -2023,6 +2044,27 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                                 FontId::proportional(11.0),
                                 POPUP_SUBTEXT,
                             );
+                            // Part C: the signed-in account's genuine Google
+                            // avatar beside the summary (same resolved texture
+                            // as the top-right button; nothing renders when it
+                            // is unavailable — the row keeps its text-only
+                            // design). Private sessions show no account
+                            // artwork.
+                            if !p.private_mode
+                                && p.signed_in
+                                && let Some(tex_id) = p.account_avatar
+                            {
+                                let av_r = Rect::from_min_max(
+                                    pos2(sum_r.right() - 26.0 - 10.0, sum_r.center().y - 13.0),
+                                    pos2(sum_r.right() - 10.0, sum_r.center().y + 13.0),
+                                );
+                                let mesh_uv =
+                                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                                egui::Image::new((tex_id, av_r.size()))
+                                    .uv(mesh_uv)
+                                    .corner_radius(CornerRadius::same(13))
+                                    .paint_at(ui, av_r);
+                            }
                             if p.signed_in {
                                 if account_row(
                                     ui,
@@ -2715,6 +2757,7 @@ mod tests {
             signed_in: false,
             signing_in: false,
             account_name: None,
+            account_avatar: None,
             suggestions,
             focus_search: false,
             always_on_top: false,

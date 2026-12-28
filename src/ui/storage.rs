@@ -3493,6 +3493,7 @@ mod tests {
         for dark in [true, false] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
+            ctx.global_style_mut(|s| s.animation_time = 0.0);
             ctx.set_visuals(if dark {
                 egui::Visuals::dark()
             } else {

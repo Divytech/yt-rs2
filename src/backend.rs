@@ -238,12 +238,20 @@ pub enum BgMessage {
         about: crate::api::ChannelAbout,
     },
     LoginResult(Result<Session, AppError>),
-    AccountName {
+    /// Google account metadata answer (Part C): the display name and the
+    /// genuine profile-picture URL from the same `account/account_menu`
+    /// response (the avatar is `None` when the response carried no usable
+    /// artwork). Stale epoch/login answers are rejected app-side.
+    AccountMetadata {
         epoch: u64,
         login_id: u64,
         name: Option<String>,
+        avatar: Option<String>,
     },
     UpdateCheckDone(Result<crate::platform::updater::UpdateCheckResult, AppError>),
+    ConnectivityProbe {
+        online: bool,
+    },
     Error(AppError),
 }
 
@@ -267,6 +275,7 @@ struct TaskSlots {
     account_sub: Option<AbortHandle>,
     channel_about: Option<AbortHandle>,
     guest_related: Option<AbortHandle>,
+    connectivity: Option<AbortHandle>,
 }
 
 fn replace_slot(slot: &mut Option<AbortHandle>, handle: JoinHandle<()>) {
@@ -479,6 +488,27 @@ impl Backend {
         abort_slot(&mut slots.watch_stats);
         abort_slot(&mut slots.account_sub);
         abort_slot(&mut slots.channel_about);
+        abort_slot(&mut slots.connectivity);
+    }
+
+    /// Lightweight HEAD reachability probe (zero body, no cookies/auth) used
+    /// by the inline offline screen's 1-second retry loop.
+    pub fn probe_connectivity(&self, ctx: &egui::Context) {
+        let http = self.api.http.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let online = http
+                .head("https://www.youtube.com/generate_204")
+                .timeout(std::time::Duration::from_millis(900))
+                .send()
+                .await
+                .is_ok();
+            let _ = tx.send(BgMessage::ConnectivityProbe { online });
+            ctx.request_repaint();
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.connectivity, h);
     }
 
     pub fn refresh_account_name(&self, ctx: &egui::Context) {
@@ -487,13 +517,14 @@ impl Backend {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let h = self.rt.spawn(async move {
-            if let Ok(Some((login_id, name))) = api.fetch_account_name().await
+            if let Ok(Some((login_id, name, avatar))) = api.fetch_account_name().await
                 && api.epoch() == epoch
             {
-                let _ = tx.send(BgMessage::AccountName {
+                let _ = tx.send(BgMessage::AccountMetadata {
                     epoch,
                     login_id,
                     name: Some(name),
+                    avatar,
                 });
                 ctx.request_repaint();
             }

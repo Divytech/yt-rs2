@@ -21,13 +21,21 @@ pub struct Session {
     pub cookie: String,
     #[serde(default)]
     pub account_name: Option<String>,
+    /// Google account profile picture (Part C): the active account's genuine
+    /// avatar URL (`account/account_menu` artwork) — a public Google image
+    /// URL, not a credential. `#[serde(default)]` keeps older saved sessions
+    /// loadable.
+    #[serde(default)]
+    pub account_avatar: Option<String>,
     #[serde(skip, default = "next_login_id")]
     pub login_id: u64,
 }
 
 impl PartialEq for Session {
     fn eq(&self, other: &Self) -> bool {
-        self.cookie == other.cookie && self.account_name == other.account_name
+        self.cookie == other.cookie
+            && self.account_name == other.account_name
+            && self.account_avatar == other.account_avatar
     }
 }
 
@@ -36,6 +44,7 @@ impl fmt::Debug for Session {
         f.debug_struct("Session")
             .field("cookie", &"[REDACTED]")
             .field("account_name", &self.account_name)
+            .field("account_avatar", &self.account_avatar)
             .field("login_id", &self.login_id)
             .field("has_auth_cookie", &self.has_auth_cookie())
             .finish()
@@ -47,6 +56,7 @@ impl Session {
         Self {
             cookie,
             account_name,
+            account_avatar: None,
             login_id: next_login_id(),
         }
     }

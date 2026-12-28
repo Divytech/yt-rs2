@@ -282,8 +282,22 @@ impl YtApp {
         self.backend.abort_list();
         self.list_gen = self.list_gen.wrapping_add(1);
         self.loading_list = false;
+        // Signed-out Home Feed Part B2 corrective (T3): the route content is
+        // being wiped (account switch, profile switch, profile-search clear),
+        // but the route keeps its discovery owner when it already matches —
+        // the rebuilt page must keep answering Load-more. Losing the owner
+        // here blocked every pagination after a profile switch until a manual
+        // tab switch re-armed `open_discovery`.
+        let kept_owner = self.discovery.owner.take().filter(|route| {
+            route == self.current_route()
+                && matches!(
+                    route,
+                    Route::Feed(_) | Route::Search(_) | Route::Remote(_, _)
+                )
+        });
         self.discovery = DiscoveryState::default();
         self.discovery.deferred_until_snapshot = false;
+        self.discovery.owner = kept_owner;
         // Signed-out Home Feed Part B1: the route content is being wiped
         // (account switch, profile switch, profile-search clear) — drop the
         // in-flight guest build and its applied-state memory with it.

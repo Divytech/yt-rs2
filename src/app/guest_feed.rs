@@ -32,7 +32,11 @@
 //!   existing entries are preserved on append, duplicates / concurrent
 //!   duplicate requests / repeated continuation loops are prevented, and the
 //!   feed stops honestly when every eligible source is exhausted. No
-//!   continuation token is ever fabricated.
+//!   continuation token is ever fabricated. A failed step is isolated to its
+//!   source (the corrective fix for the B2 Windows manual findings): the
+//!   failure surfaces the Retry footer, but the other, healthy source keeps
+//!   providing pages — and Retry re-arms through the healthy source first,
+//!   so one source's network trouble never wedges the whole session.
 //! - **Caching (B2):** a lightweight in-memory recommendation cache holds the
 //!   settled feed plus its pagination session, isolated by local profile,
 //!   content region and guest state. It never touches the shared public feed
@@ -40,6 +44,15 @@
 //!   profile switches, is never read or written in private sessions or with
 //!   disabled history, and preserves existing content during ordinary
 //!   pagination.
+//! - **Offline recovery (B2 corrective, the T7 finding):** the settled guest
+//!   recommendations are also persisted through the existing `feed_cache`
+//!   storage (keyed by profile and content region, bounded by the same LRU
+//!   trim and expiry as the public feed cache, gated by the existing
+//!   metadata-cache setting, never written or read in private sessions).
+//!   When every source of a fresh build fails with no content (offline), the
+//!   persisted recommendations restore the Home instead of an empty error
+//!   surface — no pagination session is fabricated for them (the honest
+//!   state offline), and a later successful refresh replaces them.
 //! - **Failure honesty:** a storage or network failure never reads as an
 //!   empty profile — the failed source settles with an error surface (or is
 //!   covered by the other source's content), and `guest_home_empty()` stays
@@ -110,6 +123,11 @@ pub(super) struct GuestFeedState {
     /// Never shared with the public feed cache; dropped on private-mode entry,
     /// profile switches, history clearing and subscription changes.
     pub(super) cache: Option<GuestFeedCache>,
+    /// B2 corrective (T7): the persisted guest recommendations answered by the
+    /// storage lookup for the current build — held while the network sources
+    /// are still in flight and consumed only when they all fail with no
+    /// content (the offline fallback). Dropped with every invalidation.
+    pub(super) disk_cache: Option<Vec<FeedEntry>>,
 }
 
 /// B2: the cached guest recommendations (session-scoped, in memory only).
@@ -152,6 +170,10 @@ pub(super) struct GuestFeedSession {
     pub(super) paging: Option<GuestPaging>,
     /// The last pagination step failed — surfaced as a Retry until cleared.
     pub(super) failed: bool,
+    /// The source whose last pagination step failed (failure isolation): the
+    /// planner yields to the other, healthy source until a successful step
+    /// clears the latch, so one source's failure never wedges the session.
+    pub(super) failed_source: Option<GuestSourceKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,8 +304,6 @@ pub(super) struct GuestSubsSource {
     pub(super) channel_avatars: HashMap<String, String>,
     /// Channels already checked this session (advancement bookkeeping).
     pub(super) checked: HashSet<String>,
-    /// Ranked rows consumed into the applied feed (window cursor).
-    pub(super) row_cursor: usize,
     /// Channel-refresh batches fired this session (request budget).
     pub(super) checked_batches: usize,
     /// Successful refreshes of the current pagination batch (network-failure
@@ -322,6 +342,9 @@ impl YtApp {
         self.cancel_guest_feed_fetch();
         self.guest_feed.applied_state = None;
         self.guest_feed.page = None;
+        // The pending persisted-recommendations answer belongs to the aborted
+        // build — a rebuild re-requests it.
+        self.guest_feed.disk_cache = None;
     }
 
     /// B2: drops the cached recommendations and the settled pagination
@@ -333,6 +356,7 @@ impl YtApp {
     pub(super) fn invalidate_guest_feed_data(&mut self) {
         self.guest_feed.cache = None;
         self.guest_feed.page = None;
+        self.guest_feed.disk_cache = None;
     }
 
     /// B2: drops only the recommendation cache (an explicit refresh wants
@@ -431,7 +455,6 @@ impl YtApp {
                 failed: false,
                 channel_avatars: HashMap::new(),
                 checked: HashSet::new(),
-                row_cursor: 0,
                 checked_batches: 0,
                 paging_refresh_ok: 0,
                 exhausted: false,
@@ -441,6 +464,7 @@ impl YtApp {
             last_source: None,
             paging: None,
             failed: false,
+            failed_source: None,
         };
         let related_active = fetch.related.is_some();
         let subs_active = fetch.subs.is_some();
@@ -458,6 +482,21 @@ impl YtApp {
                 st.send(StorageCmd::GuestSubFeed {
                     epoch: self.lib.profile_epoch,
                     profile_id: self.lib.active_profile_id,
+                });
+            }
+            // B2 corrective (T7): look up the persisted recommendations for
+            // this profile and content region through the existing feed-cache
+            // storage — held as the offline fallback for when every fresh
+            // source fails with no content. Gated by the existing metadata-cache
+            // setting and never requested in private sessions (guarded
+            // upstream by `guest_home_ready_for_feed`).
+            if self.global_cfg.meta_cache_enabled {
+                st.send(StorageCmd::LookupGuestFeedCache {
+                    epoch: self.lib.profile_epoch,
+                    cache_key: crate::storage::guest_feed_cache_key(
+                        self.lib.active_profile_id,
+                        &self.backend.api.content_region(),
+                    ),
                 });
             }
         }
@@ -611,7 +650,10 @@ impl YtApp {
                     self.guest_feed_page_related_answer(seed, token, entries);
                 }
                 Err(_) => {
+                    // Failure isolation: only this source's step failed — the
+                    // latch lets the planner yield to the healthy source.
                     sess.failed = true;
+                    sess.failed_source = Some(GuestSourceKind::Related);
                     sess.paging = None;
                     self.loading_list = false;
                     self.discovery.in_flight = None;
@@ -648,7 +690,10 @@ impl YtApp {
                 self.guest_feed_page_related_answer(seed, token, entries);
             }
             Err(_) => {
+                // Failure isolation: only this source's step failed — the
+                // latch lets the planner yield to the healthy source.
                 sess.failed = true;
+                sess.failed_source = Some(GuestSourceKind::Related);
                 sess.paging = None;
                 self.loading_list = false;
                 self.discovery.in_flight = None;
@@ -713,6 +758,34 @@ impl YtApp {
         }
     }
 
+    /// B2 corrective (T7): the storage answer with the persisted guest
+    /// recommendations for this profile and region (empty = no usable cache).
+    /// While the fresh build is in flight the entries are held as the offline
+    /// fallback; once the build settled successfully they are no longer needed
+    /// (fresh content replaces them), and after a failed settle they restore
+    /// the Home instead of the empty error surface.
+    pub(super) fn on_guest_feed_disk_cache(&mut self, entries: Vec<FeedEntry>) {
+        if entries.is_empty() {
+            return; // no persisted recommendations — nothing to fall back to
+        }
+        if self.guest_feed.fetch.is_some() {
+            // The fresh build is still deciding — hold the fallback.
+            self.guest_feed.disk_cache = Some(entries);
+            return;
+        }
+        if self.guest_feed.page.is_some() || self.guest_feed.applied_state.is_some() {
+            // The build settled with content (or another owner holds the Home)
+            // — fresh content replaces the persisted recommendations.
+            self.guest_feed.disk_cache = None;
+            return;
+        }
+        // A previous settle failed with no content: restore the persisted
+        // recommendations now (offline recovery). No pagination session is
+        // fabricated for them — offline has no genuine continuations.
+        self.apply_guest_feed(entries);
+        self.lib.offline_notice = Some("Offline — showing your cached recommendations.".into());
+    }
+
     /// Feeds the storage answer for the guest sub-feed read (cached rows, the
     /// bounded refresh channel list and the profile's channel avatars) and
     /// triggers the bounded channel refresh through the existing
@@ -743,9 +816,7 @@ impl YtApp {
                 let watched = sess.watched.clone();
                 let seen = sess.seen.clone();
                 let mut per_channel = sess.per_channel.clone();
-                let (window, scanned) =
-                    rank_guest_sub_window(subs, &watched, &seen, &mut per_channel);
-                subs.row_cursor += scanned;
+                let window = rank_guest_sub_window(subs, &watched, &seen, &mut per_channel);
                 if window.is_empty() {
                     None
                 } else {
@@ -824,6 +895,7 @@ impl YtApp {
         {
             subs.phase = GuestSubsPhase::Done;
             sess.failed = true;
+            sess.failed_source = Some(GuestSourceKind::Subs);
             sess.paging = None;
             self.loading_list = false;
             self.discovery.in_flight = None;
@@ -893,6 +965,7 @@ impl YtApp {
             if all_failed {
                 sess.subs.as_mut().expect("checked above").exhausted = true;
                 sess.failed = true;
+                sess.failed_source = Some(GuestSourceKind::Subs);
                 sess.paging = None;
                 self.loading_list = false;
                 self.discovery.in_flight = None;
@@ -993,6 +1066,25 @@ impl YtApp {
         if combined.is_empty()
             && let Some(e) = failure
         {
+            // B2 corrective (T7): every source failed with no content — the
+            // offline recovery. The persisted recommendations (profile- and
+            // region-scoped, fetched through the existing feed-cache storage)
+            // restore the Home instead of an empty error surface. No
+            // pagination session is fabricated for them (the honest state
+            // offline); the existing offline notice explains what is shown.
+            if let Some(entries) = self
+                .guest_feed
+                .disk_cache
+                .take()
+                .filter(|entries| !entries.is_empty())
+            {
+                let built_state = fetch.local_state;
+                self.apply_guest_feed(entries);
+                self.guest_feed.applied_state = Some(built_state);
+                self.lib.offline_notice =
+                    Some("Offline — showing your cached recommendations.".into());
+                return;
+            }
             // Honest failure surface: an error keeps `guest_home_empty()`
             // false (the local signals exist and this build did not
             // settle successfully with nothing to render).
@@ -1001,6 +1093,9 @@ impl YtApp {
             self.record_error(e);
             return;
         }
+        // The fresh build settled with content — the persisted
+        // recommendations are no longer needed as a fallback.
+        self.guest_feed.disk_cache = None;
         // An honest empty (e.g. every recommendation was already watched)
         // applies the empty guest feed; the still-present signals keep the
         // welcome state away.
@@ -1032,6 +1127,7 @@ impl YtApp {
         fetch.last_source = None;
         fetch.paging = None;
         fetch.failed = false;
+        fetch.failed_source = None;
         self.guest_feed.cache = Some(GuestFeedCache {
             profile_id: self.lib.active_profile_id,
             region: self.backend.api.content_region(),
@@ -1039,7 +1135,40 @@ impl YtApp {
             entries: self.discovery.page.entries.clone(),
             session: fetch.clone_for_cache(),
         });
+        // B2 corrective (T7): persist the settled recommendations through the
+        // existing feed-cache storage (profile- and region-scoped) so a later
+        // offline build can restore them. Gated by the existing metadata-cache
+        // setting; never written in private sessions (guarded upstream).
+        self.store_guest_feed_disk_cache();
         self.guest_feed.page = Some(fetch);
+    }
+
+    /// B2 corrective (T7): mirrors the applied guest recommendations into the
+    /// persisted feed-cache storage (fire-and-forget, quiet — a storage
+    /// failure is a cache miss, never a user-visible error).
+    fn store_guest_feed_disk_cache(&self) {
+        if !self.global_cfg.meta_cache_enabled {
+            return;
+        }
+        let Some(st) = &self.storage else {
+            return;
+        };
+        let entries: Vec<FeedEntry> = self
+            .guest_feed
+            .cache
+            .as_ref()
+            .map(|c| c.entries.clone())
+            .unwrap_or_default();
+        if entries.is_empty() {
+            return;
+        }
+        st.send(StorageCmd::StoreGuestFeedCache {
+            cache_key: crate::storage::guest_feed_cache_key(
+                self.lib.active_profile_id,
+                &self.backend.api.content_region(),
+            ),
+            entries,
+        });
     }
 
     /// Applies the settled guest feed to the existing mixed-feed frontend
@@ -1083,12 +1212,15 @@ impl YtApp {
 
     /// True while the guest session can produce more content (the Home's
     /// Load-more footer keeps an "End of feed" label from showing and the
-    /// auto-load keeps firing near the bottom).
+    /// auto-load keeps firing near the bottom). A failed step does not end
+    /// the feed (failure ≠ exhaustion): the UI's pagination-failure surface
+    /// suppresses the auto-load while the Retry footer is up, and Retry (or a
+    /// successful step from the healthy source) clears it.
     pub(super) fn guest_feed_more_available(&self) -> bool {
         self.guest_feed
             .page
             .as_ref()
-            .is_some_and(|s| !s.failed && !s.fully_exhausted())
+            .is_some_and(|s| !s.fully_exhausted())
     }
 
     /// True when the last guest pagination step failed (the Home shows a
@@ -1107,8 +1239,10 @@ impl YtApp {
     /// One guest pagination step: fires at most one source request (network)
     /// or appends one cached-row window instantly, alternating sources so the
     /// paginated feed keeps the balanced mix. Self-guarded against
-    /// concurrent duplicate requests (`paging` marker), failed steps (Retry
-    /// clears them) and exhausted sessions.
+    /// concurrent duplicate requests (`paging` marker) and exhausted
+    /// sessions. A failed step no longer wedges the session (the corrective
+    /// fix for the T1/T2 findings): the planner yields to the other, healthy
+    /// source first, so one source's failure keeps the feed alive.
     pub(super) fn guest_feed_load_more(&mut self, ctx: &egui::Context) {
         if !self.guest_feed_owns_pagination() {
             return;
@@ -1117,20 +1251,37 @@ impl YtApp {
             .guest_feed
             .page
             .as_ref()
-            .is_none_or(|s| s.paging.is_some() || s.failed || s.fully_exhausted())
+            .is_none_or(|s| s.paging.is_some() || s.fully_exhausted())
         {
             return;
         }
         if self.discovery.page.entries.len() >= MAX_BROWSE_ITEMS {
             return;
         }
-        let prefer_related = self
-            .guest_feed
-            .page
-            .as_ref()
-            .and_then(|s| s.last_source)
-            .map(|last| last != GuestSourceKind::Related)
-            .unwrap_or(true);
+        // Round-robin alternation, but the source whose last step failed
+        // yields to the healthy source first (failure isolation).
+        let (has_related, has_subs, failed_source) = {
+            let Some(sess) = self.guest_feed.page.as_ref() else {
+                return;
+            };
+            (
+                sess.related.is_some(),
+                sess.subs.is_some(),
+                sess.failed_source,
+            )
+        };
+        let prefer_related = match failed_source {
+            // The failed source yields to the healthy one first.
+            Some(GuestSourceKind::Related) if has_subs => false,
+            Some(GuestSourceKind::Subs) if has_related => true,
+            _ => self
+                .guest_feed
+                .page
+                .as_ref()
+                .and_then(|s| s.last_source)
+                .map(|last| last != GuestSourceKind::Related)
+                .unwrap_or(true),
+        };
         for want_related in [prefer_related, !prefer_related] {
             if self.guest_feed_paging_step(want_related, ctx) {
                 return;
@@ -1243,8 +1394,7 @@ impl YtApp {
         let watched = sess.watched.clone();
         let seen = sess.seen.clone();
         let mut per_channel = sess.per_channel.clone();
-        let (window, scanned) = rank_guest_sub_window(subs, &watched, &seen, &mut per_channel);
-        subs.row_cursor += scanned;
+        let window = rank_guest_sub_window(subs, &watched, &seen, &mut per_channel);
         if !window.is_empty() {
             sess.last_source = Some(GuestSourceKind::Subs);
             self.guest_feed_apply_new_entries(window);
@@ -1315,6 +1465,7 @@ impl YtApp {
         }
         sess.paging = None;
         sess.failed = false;
+        sess.failed_source = None;
         self.discovery.page.entries.extend(applied.iter().cloned());
         self.feed_cards.extend(new_cards);
         self.loading_list = false;
@@ -1327,6 +1478,9 @@ impl YtApp {
             cache.entries.extend(applied);
             cache.session = sess.clone_for_cache();
         }
+        // B2 corrective (T7): keep the persisted recommendations in step with
+        // the paginated feed so an offline restart restores the same content.
+        self.store_guest_feed_disk_cache();
     }
 
     // ------------------------------------------------------------------
@@ -1350,6 +1504,7 @@ impl YtApp {
         self.guest_feed.fetch = None;
         self.guest_feed.page = None;
         self.guest_feed.cache = None;
+        self.guest_feed.disk_cache = None;
         // Guest-built Home snapshots would restore personalized content on
         // the next Home visit — drop the Home snapshots (the next Home
         // activation re-fetches the public feed).
@@ -1409,7 +1564,6 @@ impl GuestFeedSession {
                 failed: false,
                 channel_avatars: s.channel_avatars.clone(),
                 checked: s.checked.clone(),
-                row_cursor: s.row_cursor,
                 checked_batches: s.checked_batches,
                 paging_refresh_ok: 0,
                 exhausted: s.exhausted,
@@ -1419,6 +1573,7 @@ impl GuestFeedSession {
             last_source: None,
             paging: None,
             failed: false,
+            failed_source: None,
         }
     }
 }
@@ -1598,21 +1753,22 @@ fn rank_guest_window(
     out
 }
 
-/// B2: the next subscription window from the cached rows — the rows after
-/// the cursor, latest-first, watched-filtered, de-duplicated and capped like
-/// any other window. Returns the new entries and how many rows were scanned
-/// past the cursor (consumed rows never come back).
+/// B2: the next subscription window from the cached rows — the rows are
+/// scanned from the top (latest-first), watched-filtered, de-duplicated
+/// against everything applied and capped like any other window. The
+/// corrective fix for the B2 advance flow: the scan is identity-based (the
+/// applied `seen` set), never positional — rows a channel-advance refresh
+/// inserted above older ones are picked up instead of being skipped by a
+/// stale cursor index.
 fn rank_guest_sub_window(
     subs: &GuestSubsSource,
     watched: &HashSet<String>,
     seen: &HashSet<String>,
     per_channel: &mut HashMap<String, usize>,
-) -> (Vec<FeedEntry>, usize) {
+) -> Vec<FeedEntry> {
     let mut distinct: HashSet<String> = HashSet::new();
     let mut candidates: Vec<FeedEntry> = Vec::new();
-    let mut scanned = 0usize;
-    for item in subs.rows.iter().skip(subs.row_cursor) {
-        scanned += 1;
+    for item in subs.rows.iter() {
         if watched.contains(&item.video_id) || seen.contains(&format!("v:{}", item.video_id)) {
             continue;
         }
@@ -1662,7 +1818,7 @@ fn rank_guest_sub_window(
             out.push(entry);
         }
     }
-    (out, scanned)
+    out
 }
 
 /// Combines the sources for the final feed: a single source passes through;

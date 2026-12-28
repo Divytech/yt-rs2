@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use crate::auth::Session;
 use crate::error::AppError;
 
-use super::browse_parse::{parse_account_handle, parse_cards, parse_comments, parse_watch};
+use super::browse_parse::{
+    parse_account_avatar, parse_account_handle, parse_cards, parse_comments, parse_watch,
+};
 use super::enrich::{DeArrowInfo, RydVotes};
 use super::links::is_channel_id;
 use super::media_parse::parse_json3_cues;
@@ -321,11 +323,17 @@ impl InnerTubeSession {
             .clone()
     }
 
-    pub fn update_account_name(
+    /// Google account metadata update (Part C): records the display name and
+    /// the genuine profile-picture URL on the signed-in session for the given
+    /// epoch/login pair, returning the updated session and its vault epoch so
+    /// the caller can persist it. A stale epoch, a different login or no
+    /// signed-in session rejects the update (late answers never win).
+    pub fn update_account_metadata(
         &self,
         expected_epoch: u64,
         expected_login_id: u64,
         name: String,
+        avatar: Option<String>,
     ) -> Option<(Session, u64)> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if guard.epoch != expected_epoch {
@@ -337,6 +345,11 @@ impl InnerTubeSession {
             return None;
         }
         sess.account_name = Some(name);
+        // The avatar only ever updates on a genuine answer — a response
+        // without artwork keeps the last known URL (never a fabricated one).
+        if avatar.is_some() {
+            sess.account_avatar = avatar;
+        }
         Some((sess.clone(), vault_ep))
     }
 
@@ -455,13 +468,22 @@ impl InnerTubeSession {
         Ok(json)
     }
 
-    pub async fn fetch_account_name(&self) -> Result<Option<(u64, String)>, AppError> {
+    /// Google account metadata (the account-menu response): the active
+    /// account's display handle/name plus its genuine profile-picture URL
+    /// (Part C — `None` when the response carries no usable artwork; nothing
+    /// is ever fabricated). Same `account/account_menu` request the account
+    /// name has always used — no new authentication flow.
+    pub async fn fetch_account_name(
+        &self,
+    ) -> Result<Option<(u64, String, Option<String>)>, AppError> {
         let Some(sess) = self.account() else {
             return Ok(None);
         };
         let login_id = sess.login_id;
         let json = self.post_web("account/account_menu", json!({})).await?;
-        Ok(parse_account_handle(&json).map(|h| (login_id, h)))
+        let handle = parse_account_handle(&json);
+        let avatar = parse_account_avatar(&json);
+        Ok(handle.map(|h| (login_id, h, avatar)))
     }
 
     /// FP4.6C: retrieves the authenticated Google-account subscription state for

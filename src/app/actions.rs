@@ -970,6 +970,10 @@ impl YtApp {
                 UiAction::SignOut => {
                     self.account_epoch = self.backend.sign_out();
                     self.account_name = None;
+                    // Part C: the Google account avatar leaves with the
+                    // session — the top-right button falls back to the local
+                    // profile's initials avatar.
+                    self.account_avatar = None;
                     self.reset_account_session_ui();
                     let route = self.current_route().clone();
                     self.activate_route(route, ctx);

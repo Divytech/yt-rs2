@@ -44,6 +44,18 @@ impl AppError {
         }
     }
 
+    /// True for transport/offline/DNS/timeout/connection failures (not HTTP 5xx/4xx).
+    pub fn is_connection_error(&self) -> bool {
+        match self {
+            Self::Network(msg) => {
+                let lower = msg.to_ascii_lowercase();
+                !lower.contains("http status server error")
+                    && !lower.contains("http status client error")
+            }
+            _ => false,
+        }
+    }
+
     /// Understandable, secret-free message suitable for the UI error banner.
     pub fn user_message(&self) -> String {
         match self {
@@ -287,5 +299,26 @@ mod tests {
                 .user_message()
                 .contains("Sign-in")
         );
+    }
+
+    #[test]
+    fn classifies_connection_errors_separately_from_http_status_errors() {
+        assert!(AppError::Network("browse: error sending request".into()).is_connection_error());
+        assert!(AppError::Network("browse: operation timed out".into()).is_connection_error());
+        assert!(
+            AppError::Network("guest subscription uploads unavailable".into())
+                .is_connection_error()
+        );
+        assert!(
+            !AppError::Network("browse: HTTP status server error (503 Service Unavailable)".into())
+                .is_connection_error()
+        );
+        assert!(
+            !AppError::Network("browse: HTTP status client error (429 Too Many Requests)".into())
+                .is_connection_error()
+        );
+        assert!(!AppError::Auth("unauthorized".into()).is_connection_error());
+        assert!(!AppError::Storage("db error".into()).is_connection_error());
+        assert!(!AppError::Cancelled.is_connection_error());
     }
 }

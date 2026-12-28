@@ -230,6 +230,28 @@ impl YtApp {
             Route::Library(sec) => Some(*sec),
             _ => None,
         };
+        // Part C (Google account profile picture): resolve the signed-in
+        // account's genuine avatar through the existing image/texture cache
+        // for this frame (fetches on demand, reuses the memory/disk caches,
+        // marks LRU-hot). `None` while loading/unavailable/signed-out — the
+        // existing initials fallback renders then. The texture id is only
+        // valid within this frame.
+        let account_avatar_tex = if signed_in
+            && !self.lib.private_mode
+            && !self.lib.private_route
+            && let Some(url) = self.account_avatar.as_deref().filter(|u| !u.is_empty())
+        {
+            let probe_rect = egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(
+                    crate::ui::ACCOUNT_AVATAR_SIZE,
+                    crate::ui::ACCOUNT_AVATAR_SIZE,
+                ),
+            );
+            self.thumbs.texture(ui, probe_rect, url).map(|(id, _)| id)
+        } else {
+            None
+        };
         if !self.fullscreen {
             let nav = NavBarProps {
                 recent: if self.lib.private_mode || self.lib.private_route {
@@ -251,6 +273,7 @@ impl YtApp {
                 signed_in,
                 signing_in: self.signing_in,
                 account_name: self.account_name.as_deref(),
+                account_avatar: account_avatar_tex,
                 suggestions: &self.suggestions,
                 focus_search: std::mem::take(&mut self.desktop.focus_search_requested),
                 always_on_top: self.desktop.always_on_top,
@@ -672,6 +695,15 @@ impl YtApp {
             let guest_pagination_failed = route == Route::Feed(crate::backend::BrowseTab::Home)
                 && self.backend.api.account().is_none()
                 && self.guest_feed_pagination_failed();
+            let route_empty = self.route_is_empty(&route);
+            let has_conn_error = self
+                .error
+                .as_ref()
+                .is_some_and(crate::error::AppError::is_connection_error);
+            let route_loading = self.loading_list || self.loading_watch;
+            let show_offline =
+                route_empty && (has_conn_error || (self.offline_ui.back_online && route_loading));
+            let mut offline_act = crate::ui::OfflineAction::None;
             let panel = egui::CentralPanel::default().frame(
                 egui::Frame::NONE
                     .fill(ui.visuals().panel_fill)
@@ -706,55 +738,292 @@ impl YtApp {
                 if route_fade < 1.0 {
                     ui.multiply_opacity(route_fade);
                 }
-                if let Some(err) = &self.error {
-                    let msg = err.user_message();
-                    if !msg.is_empty() {
-                        ui.colored_label(ui.visuals().error_fg_color, msg);
-                    }
-                }
-                if self.lib.last_hidden_video.is_some() {
-                    ui.horizontal(|ui| {
-                        ui.label("Hidden one video locally.");
-                        if ui.small_button("Undo").clicked() {
-                            acts.push(UiAction::UndoHideFilter);
+                if show_offline {
+                    offline_act = crate::ui::draw_offline_view(ui, &mut self.offline_ui);
+                } else {
+                    if let Some(err) = &self.error {
+                        let msg = err.user_message();
+                        if !msg.is_empty() {
+                            ui.colored_label(ui.visuals().error_fg_color, msg);
                         }
-                    });
-                }
-                match &route {
-                    Route::Feed(tab) => {
-                        let tab = *tab;
-                        let mixed_tab = matches!(
-                            tab,
-                            crate::backend::BrowseTab::Music
-                                | crate::backend::BrowseTab::Gaming
-                                | crate::backend::BrowseTab::Live
-                                | crate::backend::BrowseTab::Podcasts
-                        );
-                        if tab == crate::backend::BrowseTab::Home || mixed_tab {
-                            let use_mixed = !self.discovery.page.entries.is_empty();
-                            let (visible_entries, visible_cards, hidden_count) = if use_mixed {
-                                let (ve, h) = filter_feed_entries(
-                                    &card_filter,
-                                    filters_active,
-                                    &self.discovery.page.entries,
-                                );
-                                (ve, Cow::Borrowed(&[][..]), h)
+                    }
+                    if self.lib.last_hidden_video.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.label("Hidden one video locally.");
+                            if ui.small_button("Undo").clicked() {
+                                acts.push(UiAction::UndoHideFilter);
+                            }
+                        });
+                    }
+                    match &route {
+                        Route::Feed(tab) => {
+                            let tab = *tab;
+                            let mixed_tab = matches!(
+                                tab,
+                                crate::backend::BrowseTab::Music
+                                    | crate::backend::BrowseTab::Gaming
+                                    | crate::backend::BrowseTab::Live
+                                    | crate::backend::BrowseTab::Podcasts
+                            );
+                            if tab == crate::backend::BrowseTab::Home || mixed_tab {
+                                let use_mixed = !self.discovery.page.entries.is_empty();
+                                let (visible_entries, visible_cards, hidden_count) = if use_mixed {
+                                    let (ve, h) = filter_feed_entries(
+                                        &card_filter,
+                                        filters_active,
+                                        &self.discovery.page.entries,
+                                    );
+                                    (ve, Cow::Borrowed(&[][..]), h)
+                                } else {
+                                    let (vc, h) = filter_cards(
+                                        &card_filter,
+                                        filters_active,
+                                        &self.feed_cards,
+                                    );
+                                    (Cow::Borrowed(&[][..]), vc, h)
+                                };
+                                if hidden_count > 0 {
+                                    ui.horizontal(|ui| {
+                                        ui.label(format!("{hidden_count} hidden by local filters"));
+                                        if ui.small_button("Show all").clicked() {
+                                            acts.push(UiAction::ToggleBypassFilters);
+                                        }
+                                    });
+                                } else if self.lib.bypass_filters {
+                                    ui.horizontal(|ui| {
+                                        ui.label("Local filters bypassed");
+                                        if ui.small_button("Re-enable filters").clicked() {
+                                            acts.push(UiAction::ToggleBypassFilters);
+                                        }
+                                    });
+                                }
+                                let pagination_failed = self.discovery.page.continuation.is_some()
+                                    && self.discovery.failed_continuation
+                                        == self.discovery.page.continuation;
+                                let props = HomeFeedProps {
+                                    feed_note: self
+                                        .lib
+                                        .offline_notice
+                                        .as_deref()
+                                        .or(self.feed_note.as_deref()),
+                                    loading: self.loading_list,
+                                    entries: &visible_entries,
+                                    legacy_cards: &visible_cards,
+                                    topic_chips: &self.discovery.page.topic_chips,
+                                    continuation: self.discovery.page.continuation.as_deref(),
+                                    in_flight: self.discovery.in_flight.is_some(),
+                                    pagination_failed: pagination_failed || guest_pagination_failed,
+                                    guest_more,
+                                    guest_empty: tab == crate::backend::BrowseTab::Home
+                                        && guest_home_empty,
+                                    card_ctx: &card_ctx,
+                                };
+                                if mixed_tab {
+                                    category_feed_page(
+                                        ui,
+                                        tab,
+                                        &props,
+                                        &mut self.discovery.scroll_y,
+                                        self.discovery.pending_scroll_y.take(),
+                                        &mut self.thumbs,
+                                        &mut acts,
+                                    );
+                                } else {
+                                    home_feed_page(
+                                        ui,
+                                        &props,
+                                        &mut self.discovery.scroll_y,
+                                        self.discovery.pending_scroll_y.take(),
+                                        &mut self.thumbs,
+                                        &mut acts,
+                                    );
+                                }
                             } else {
-                                let (vc, h) =
+                                if !matches!(
+                                    tab,
+                                    crate::backend::BrowseTab::History
+                                        | crate::backend::BrowseTab::Subscriptions
+                                        | crate::backend::BrowseTab::WatchLater
+                                ) && (!tab.requires_auth() || signed_in)
+                                {
+                                    crate::ui::browse_controls(
+                                        ui,
+                                        &self.discovery.page,
+                                        self.loading_list,
+                                        &mut acts,
+                                    );
+                                }
+                                let (visible_cards, hidden_count) =
                                     filter_cards(&card_filter, filters_active, &self.feed_cards);
-                                (Cow::Borrowed(&[][..]), vc, h)
-                            };
+                                if hidden_count > 0 {
+                                    ui.horizontal(|ui| {
+                                        ui.label(format!("{hidden_count} hidden by local filters"));
+                                        if ui.small_button("Show all").clicked() {
+                                            acts.push(UiAction::ToggleBypassFilters);
+                                        }
+                                    });
+                                } else if self.lib.bypass_filters {
+                                    ui.horizontal(|ui| {
+                                        ui.label("Local filters bypassed");
+                                        if ui.small_button("Re-enable filters").clicked() {
+                                            acts.push(UiAction::ToggleBypassFilters);
+                                        }
+                                    });
+                                }
+                                if tab == crate::backend::BrowseTab::History {
+                                    let pagination_failed =
+                                        self.discovery.page.continuation.is_some()
+                                            && self.discovery.failed_continuation
+                                                == self.discovery.page.continuation;
+                                    account_history_page(
+                                        ui,
+                                        signed_in,
+                                        self.signing_in,
+                                        self.lib
+                                            .offline_notice
+                                            .as_deref()
+                                            .or(self.feed_note.as_deref()),
+                                        self.loading_list,
+                                        &visible_cards,
+                                        &self.discovery.page.topic_chips,
+                                        self.discovery.page.continuation.as_deref(),
+                                        self.discovery.in_flight.is_some(),
+                                        pagination_failed,
+                                        &card_ctx,
+                                        &mut self.discovery.scroll_y,
+                                        self.discovery.pending_scroll_y.take(),
+                                        &mut self.thumbs,
+                                        &mut acts,
+                                    );
+                                } else if tab == crate::backend::BrowseTab::Subscriptions {
+                                    let pagination_failed =
+                                        self.discovery.page.continuation.is_some()
+                                            && self.discovery.failed_continuation
+                                                == self.discovery.page.continuation;
+                                    account_subscriptions_page(
+                                        ui,
+                                        signed_in,
+                                        self.signing_in,
+                                        self.lib
+                                            .offline_notice
+                                            .as_deref()
+                                            .or(self.feed_note.as_deref()),
+                                        self.loading_list,
+                                        &visible_cards,
+                                        &self.discovery.page.topic_chips,
+                                        &self.discovery.page.links,
+                                        self.discovery.page.continuation.as_deref(),
+                                        self.discovery.in_flight.is_some(),
+                                        pagination_failed,
+                                        &card_ctx,
+                                        &mut self.discovery.scroll_y,
+                                        self.discovery.pending_scroll_y.take(),
+                                        &mut self.thumbs,
+                                        &mut acts,
+                                    );
+                                } else if tab == crate::backend::BrowseTab::WatchLater {
+                                    let pagination_failed =
+                                        self.discovery.page.continuation.is_some()
+                                            && self.discovery.failed_continuation
+                                                == self.discovery.page.continuation;
+                                    account_watch_later_page(
+                                        ui,
+                                        signed_in,
+                                        self.signing_in,
+                                        self.lib
+                                            .offline_notice
+                                            .as_deref()
+                                            .or(self.feed_note.as_deref()),
+                                        self.loading_list,
+                                        &visible_cards,
+                                        &self.discovery.page.topic_chips,
+                                        &self.discovery.page.links,
+                                        self.discovery.page.continuation.as_deref(),
+                                        self.discovery.in_flight.is_some(),
+                                        pagination_failed,
+                                        &card_ctx,
+                                        &mut self.discovery.scroll_y,
+                                        self.discovery.pending_scroll_y.take(),
+                                        &mut self.thumbs,
+                                        &mut acts,
+                                    );
+                                } else {
+                                    feed_page(
+                                        ui,
+                                        tab,
+                                        signed_in,
+                                        self.signing_in,
+                                        self.lib
+                                            .offline_notice
+                                            .as_deref()
+                                            .or(self.feed_note.as_deref()),
+                                        self.loading_list,
+                                        &visible_cards,
+                                        &card_ctx,
+                                        &mut self.discovery.scroll_y,
+                                        self.discovery.pending_scroll_y.take(),
+                                        &mut self.thumbs,
+                                        &mut acts,
+                                    );
+                                }
+                            }
+                        }
+                        Route::Search(q) => {
+                            if self
+                                .discovery
+                                .page
+                                .topic_chips
+                                .iter()
+                                .any(|chip| chip.search_params.is_none())
+                            {
+                                ui.horizontal_wrapped(|ui| {
+                                    for chip in &self.discovery.page.topic_chips {
+                                        if chip.search_params.is_none()
+                                            && ui
+                                                .add_enabled(
+                                                    !self.loading_list,
+                                                    egui::Button::selectable(
+                                                        chip.selected,
+                                                        &chip.title,
+                                                    ),
+                                                )
+                                                .clicked()
+                                            && !chip.selected
+                                        {
+                                            acts.push(UiAction::ApplyChip(chip.clone()));
+                                        }
+                                    }
+                                });
+                            }
+                            crate::ui::search_filter(
+                                ui,
+                                self.discovery.filter,
+                                self.discovery.search_params.is_some(),
+                                &self.discovery.page.search_groups,
+                                &self.discovery.page.topic_chips,
+                                &mut acts,
+                            );
+                            let legacy_search: Cow<'_, [crate::api::FeedEntry]> =
+                                if !self.discovery.page.entries.is_empty()
+                                    || self.search_cards.is_empty()
+                                {
+                                    Cow::Borrowed(&self.discovery.page.entries)
+                                } else {
+                                    // Legacy fallback when an older offline cache only stored cards.
+                                    Cow::Owned(
+                                        self.search_cards
+                                            .iter()
+                                            .cloned()
+                                            .map(crate::api::FeedEntry::from_card)
+                                            .collect(),
+                                    )
+                                };
+                            let (visible_entries, hidden_count) =
+                                filter_feed_entries(&card_filter, filters_active, &legacy_search);
                             if hidden_count > 0 {
                                 ui.horizontal(|ui| {
                                     ui.label(format!("{hidden_count} hidden by local filters"));
                                     if ui.small_button("Show all").clicked() {
-                                        acts.push(UiAction::ToggleBypassFilters);
-                                    }
-                                });
-                            } else if self.lib.bypass_filters {
-                                ui.horizontal(|ui| {
-                                    ui.label("Local filters bypassed");
-                                    if ui.small_button("Re-enable filters").clicked() {
                                         acts.push(UiAction::ToggleBypassFilters);
                                     }
                                 });
@@ -762,479 +1031,291 @@ impl YtApp {
                             let pagination_failed = self.discovery.page.continuation.is_some()
                                 && self.discovery.failed_continuation
                                     == self.discovery.page.continuation;
-                            let props = HomeFeedProps {
-                                feed_note: self
-                                    .lib
-                                    .offline_notice
-                                    .as_deref()
-                                    .or(self.feed_note.as_deref()),
-                                loading: self.loading_list,
-                                entries: &visible_entries,
-                                legacy_cards: &visible_cards,
-                                topic_chips: &self.discovery.page.topic_chips,
-                                continuation: self.discovery.page.continuation.as_deref(),
-                                in_flight: self.discovery.in_flight.is_some(),
-                                pagination_failed: pagination_failed || guest_pagination_failed,
-                                guest_more,
-                                guest_empty: tab == crate::backend::BrowseTab::Home
-                                    && guest_home_empty,
-                                card_ctx: &card_ctx,
-                            };
-                            if mixed_tab {
-                                category_feed_page(
-                                    ui,
-                                    tab,
-                                    &props,
-                                    &mut self.discovery.scroll_y,
-                                    self.discovery.pending_scroll_y.take(),
-                                    &mut self.thumbs,
-                                    &mut acts,
-                                );
-                            } else {
-                                home_feed_page(
-                                    ui,
-                                    &props,
-                                    &mut self.discovery.scroll_y,
-                                    self.discovery.pending_scroll_y.take(),
-                                    &mut self.thumbs,
-                                    &mut acts,
-                                );
-                            }
-                        } else {
-                            if !matches!(
-                                tab,
-                                crate::backend::BrowseTab::History
-                                    | crate::backend::BrowseTab::Subscriptions
-                                    | crate::backend::BrowseTab::WatchLater
-                            ) && (!tab.requires_auth() || signed_in)
-                            {
-                                crate::ui::browse_controls(
-                                    ui,
-                                    &self.discovery.page,
-                                    self.loading_list,
-                                    &mut acts,
-                                );
-                            }
-                            let (visible_cards, hidden_count) =
-                                filter_cards(&card_filter, filters_active, &self.feed_cards);
-                            if hidden_count > 0 {
-                                ui.horizontal(|ui| {
-                                    ui.label(format!("{hidden_count} hidden by local filters"));
-                                    if ui.small_button("Show all").clicked() {
-                                        acts.push(UiAction::ToggleBypassFilters);
-                                    }
-                                });
-                            } else if self.lib.bypass_filters {
-                                ui.horizontal(|ui| {
-                                    ui.label("Local filters bypassed");
-                                    if ui.small_button("Re-enable filters").clicked() {
-                                        acts.push(UiAction::ToggleBypassFilters);
-                                    }
-                                });
-                            }
-                            if tab == crate::backend::BrowseTab::History {
-                                let pagination_failed = self.discovery.page.continuation.is_some()
-                                    && self.discovery.failed_continuation
-                                        == self.discovery.page.continuation;
-                                account_history_page(
-                                    ui,
-                                    signed_in,
-                                    self.signing_in,
-                                    self.lib
-                                        .offline_notice
-                                        .as_deref()
-                                        .or(self.feed_note.as_deref()),
-                                    self.loading_list,
-                                    &visible_cards,
-                                    &self.discovery.page.topic_chips,
-                                    self.discovery.page.continuation.as_deref(),
-                                    self.discovery.in_flight.is_some(),
+                            search_page(
+                                ui,
+                                &SearchPageProps {
+                                    query: q,
+                                    loading: self.loading_list,
+                                    offline_note: self.lib.offline_notice.as_deref(),
+                                    recent_searches: if self.lib.private_mode {
+                                        &[]
+                                    } else {
+                                        &self.lib.search_history
+                                    },
+                                    entries: &visible_entries,
+                                    continuation: self.discovery.page.continuation.as_deref(),
+                                    in_flight: self.discovery.in_flight.is_some(),
                                     pagination_failed,
-                                    &card_ctx,
-                                    &mut self.discovery.scroll_y,
-                                    self.discovery.pending_scroll_y.take(),
-                                    &mut self.thumbs,
-                                    &mut acts,
-                                );
-                            } else if tab == crate::backend::BrowseTab::Subscriptions {
-                                let pagination_failed = self.discovery.page.continuation.is_some()
-                                    && self.discovery.failed_continuation
-                                        == self.discovery.page.continuation;
-                                account_subscriptions_page(
-                                    ui,
-                                    signed_in,
-                                    self.signing_in,
-                                    self.lib
-                                        .offline_notice
-                                        .as_deref()
-                                        .or(self.feed_note.as_deref()),
-                                    self.loading_list,
-                                    &visible_cards,
-                                    &self.discovery.page.topic_chips,
-                                    &self.discovery.page.links,
-                                    self.discovery.page.continuation.as_deref(),
-                                    self.discovery.in_flight.is_some(),
-                                    pagination_failed,
-                                    &card_ctx,
-                                    &mut self.discovery.scroll_y,
-                                    self.discovery.pending_scroll_y.take(),
-                                    &mut self.thumbs,
-                                    &mut acts,
-                                );
-                            } else if tab == crate::backend::BrowseTab::WatchLater {
-                                let pagination_failed = self.discovery.page.continuation.is_some()
-                                    && self.discovery.failed_continuation
-                                        == self.discovery.page.continuation;
-                                account_watch_later_page(
-                                    ui,
-                                    signed_in,
-                                    self.signing_in,
-                                    self.lib
-                                        .offline_notice
-                                        .as_deref()
-                                        .or(self.feed_note.as_deref()),
-                                    self.loading_list,
-                                    &visible_cards,
-                                    &self.discovery.page.topic_chips,
-                                    &self.discovery.page.links,
-                                    self.discovery.page.continuation.as_deref(),
-                                    self.discovery.in_flight.is_some(),
-                                    pagination_failed,
-                                    &card_ctx,
-                                    &mut self.discovery.scroll_y,
-                                    self.discovery.pending_scroll_y.take(),
-                                    &mut self.thumbs,
-                                    &mut acts,
-                                );
-                            } else {
-                                feed_page(
-                                    ui,
-                                    tab,
-                                    signed_in,
-                                    self.signing_in,
-                                    self.lib
-                                        .offline_notice
-                                        .as_deref()
-                                        .or(self.feed_note.as_deref()),
-                                    self.loading_list,
-                                    &visible_cards,
-                                    &card_ctx,
-                                    &mut self.discovery.scroll_y,
-                                    self.discovery.pending_scroll_y.take(),
-                                    &mut self.thumbs,
-                                    &mut acts,
-                                );
-                            }
-                        }
-                    }
-                    Route::Search(q) => {
-                        if self
-                            .discovery
-                            .page
-                            .topic_chips
-                            .iter()
-                            .any(|chip| chip.search_params.is_none())
-                        {
-                            ui.horizontal_wrapped(|ui| {
-                                for chip in &self.discovery.page.topic_chips {
-                                    if chip.search_params.is_none()
-                                        && ui
-                                            .add_enabled(
-                                                !self.loading_list,
-                                                egui::Button::selectable(
-                                                    chip.selected,
-                                                    &chip.title,
-                                                ),
-                                            )
-                                            .clicked()
-                                        && !chip.selected
-                                    {
-                                        acts.push(UiAction::ApplyChip(chip.clone()));
-                                    }
-                                }
-                            });
-                        }
-                        crate::ui::search_filter(
-                            ui,
-                            self.discovery.filter,
-                            self.discovery.search_params.is_some(),
-                            &self.discovery.page.search_groups,
-                            &self.discovery.page.topic_chips,
-                            &mut acts,
-                        );
-                        let legacy_search: Cow<'_, [crate::api::FeedEntry]> =
-                            if !self.discovery.page.entries.is_empty()
-                                || self.search_cards.is_empty()
-                            {
-                                Cow::Borrowed(&self.discovery.page.entries)
-                            } else {
-                                // Legacy fallback when an older offline cache only stored cards.
-                                Cow::Owned(
-                                    self.search_cards
-                                        .iter()
-                                        .cloned()
-                                        .map(crate::api::FeedEntry::from_card)
-                                        .collect(),
-                                )
-                            };
-                        let (visible_entries, hidden_count) =
-                            filter_feed_entries(&card_filter, filters_active, &legacy_search);
-                        if hidden_count > 0 {
-                            ui.horizontal(|ui| {
-                                ui.label(format!("{hidden_count} hidden by local filters"));
-                                if ui.small_button("Show all").clicked() {
-                                    acts.push(UiAction::ToggleBypassFilters);
-                                }
-                            });
-                        }
-                        let pagination_failed = self.discovery.page.continuation.is_some()
-                            && self.discovery.failed_continuation
-                                == self.discovery.page.continuation;
-                        search_page(
-                            ui,
-                            &SearchPageProps {
-                                query: q,
-                                loading: self.loading_list,
-                                offline_note: self.lib.offline_notice.as_deref(),
-                                recent_searches: if self.lib.private_mode {
-                                    &[]
-                                } else {
-                                    &self.lib.search_history
+                                    card_ctx: &card_ctx,
                                 },
-                                entries: &visible_entries,
-                                continuation: self.discovery.page.continuation.as_deref(),
-                                in_flight: self.discovery.in_flight.is_some(),
-                                pagination_failed,
-                                card_ctx: &card_ctx,
-                            },
+                                &mut self.discovery.scroll_y,
+                                self.discovery.pending_scroll_y.take(),
+                                &mut self.thumbs,
+                                &mut acts,
+                            );
+                        }
+                        Route::Remote(target, _) => crate::ui::remote_page(
+                            ui,
+                            target,
+                            &self.discovery.page,
+                            self.loading_list,
+                            &self.lib.subscriptions,
+                            &mut self.lib.form.channel_search_query,
+                            // FP4.6C: verified account subscription state for the
+                            // currently viewed channel (None = Unknown).
+                            self.discovery
+                                .page
+                                .channel_id
+                                .as_deref()
+                                .filter(|cid| crate::api::is_channel_id(cid))
+                                .and_then(|cid| self.account_subs.shown(cid)),
+                            &card_ctx,
                             &mut self.discovery.scroll_y,
                             self.discovery.pending_scroll_y.take(),
                             &mut self.thumbs,
                             &mut acts,
-                        );
-                    }
-                    Route::Remote(target, _) => crate::ui::remote_page(
-                        ui,
-                        target,
-                        &self.discovery.page,
-                        self.loading_list,
-                        &self.lib.subscriptions,
-                        &mut self.lib.form.channel_search_query,
-                        // FP4.6C: verified account subscription state for the
-                        // currently viewed channel (None = Unknown).
-                        self.discovery
-                            .page
-                            .channel_id
-                            .as_deref()
-                            .filter(|cid| crate::api::is_channel_id(cid))
-                            .and_then(|cid| self.account_subs.shown(cid)),
-                        &card_ctx,
-                        &mut self.discovery.scroll_y,
-                        self.discovery.pending_scroll_y.take(),
-                        &mut self.thumbs,
-                        &mut acts,
-                    ),
-                    Route::Queue => crate::ui::queue_page(
-                        ui,
-                        &QueuePageProps {
-                            queue: &self.lib.queue,
-                            active: self.lib.queue_idx,
-                            repeat_mode: self.lib.repeat_mode,
-                            autoplay_policy: self.lib.autoplay_policy,
-                            autoplay_queue: self.lib.autoplay_queue,
-                            persist_queue: self.lib.persist_queue,
-                            has_saved_queue: !self.lib.saved_queue.is_empty(),
-                        },
-                        &mut self.thumbs,
-                        &mut acts,
-                    ),
-                    Route::Watch(_) | Route::WatchLink(_) => {
-                        if let Some(Route::WatchLink(link)) = self.history.get(self.hist_idx)
-                            && let Some(id) = &link.playlist
-                        {
-                            ui.horizontal(|ui| {
-                                if ui.button(tr!(phase6_open_playlist)).clicked() {
-                                    acts.push(UiAction::OpenRemote(
-                                        crate::api::RemoteTarget::Playlist(id.clone()),
-                                    ));
-                                }
-                                if link.is_short {
-                                    ui.label("[Short]");
-                                }
-                            });
+                        ),
+                        Route::Queue => crate::ui::queue_page(
+                            ui,
+                            &QueuePageProps {
+                                queue: &self.lib.queue,
+                                active: self.lib.queue_idx,
+                                repeat_mode: self.lib.repeat_mode,
+                                autoplay_policy: self.lib.autoplay_policy,
+                                autoplay_queue: self.lib.autoplay_queue,
+                                persist_queue: self.lib.persist_queue,
+                                has_saved_queue: !self.lib.saved_queue.is_empty(),
+                            },
+                            &mut self.thumbs,
+                            &mut acts,
+                        ),
+                        Route::Watch(_) | Route::WatchLink(_) => {
+                            if let Some(Route::WatchLink(link)) = self.history.get(self.hist_idx)
+                                && let Some(id) = &link.playlist
+                            {
+                                ui.horizontal(|ui| {
+                                    if ui.button(tr!(phase6_open_playlist)).clicked() {
+                                        acts.push(UiAction::OpenRemote(
+                                            crate::api::RemoteTarget::Playlist(id.clone()),
+                                        ));
+                                    }
+                                    if link.is_short {
+                                        ui.label("[Short]");
+                                    }
+                                });
+                            }
+                            let (visible_related, _) = self
+                                .watch
+                                .as_ref()
+                                .map(|w| {
+                                    filter_cards(&card_filter, filters_active, &w.details.related)
+                                })
+                                .unwrap_or((Cow::Borrowed(&[]), 0));
+                            watch_page(
+                                ui,
+                                &watch_props,
+                                &visible_related,
+                                &card_ctx,
+                                &mut self.show_full_desc,
+                                &mut self.comment_heights,
+                                &mut self.video_size_px,
+                                &mut self.thumbs,
+                                &mut acts,
+                            );
                         }
-                        let (visible_related, _) = self
-                            .watch
-                            .as_ref()
-                            .map(|w| filter_cards(&card_filter, filters_active, &w.details.related))
-                            .unwrap_or((Cow::Borrowed(&[]), 0));
-                        watch_page(
-                            ui,
-                            &watch_props,
-                            &visible_related,
-                            &card_ctx,
-                            &mut self.show_full_desc,
-                            &mut self.comment_heights,
-                            &mut self.video_size_px,
-                            &mut self.thumbs,
-                            &mut acts,
-                        );
-                    }
-                    Route::Shorts(video_id) => {
-                        let retained_size = tex_id
-                            .is_some()
-                            .then(|| self.mpv.as_ref().map(|m| m.retained_video_size()))
-                            .flatten()
-                            .filter(|&(w, h)| w > 0 && h > 0);
-                        let mut shorts_props = ShortsPageProps {
-                            active_video_id: video_id,
-                            tex_id,
-                            retained_size,
-                            watch: self.watch.as_ref(),
-                            loading_watch: self.loading_watch,
-                            status: &self.status,
-                            phase: self.playback.phase,
-                            quality: self.effective_quality,
-                            variants: &self.cached_variants,
-                            has_hls: self
-                                .watch
-                                .as_ref()
-                                .is_some_and(|w| w.streams.hls_manifest_url.is_some()),
-                            maximized: self.global_cfg.window.maximized,
-                            video_size_px: &mut self.video_size_px,
-                            library_flags: &self.lib.current_flags,
-                            playlists: &self.lib.collections,
-                            watched_ids: &self.lib.watched_ids,
-                            signed_in,
-                            account_liked: self.account_liked_state,
-                            // FP4.6C: same verified shared state the Watch and Channel
-                            // views read (None = Unknown, never fabricated).
-                            account_subscribed: self
-                                .watch
-                                .as_ref()
-                                .map(|w| w.details.channel_id.as_str())
-                                .filter(|cid| crate::api::is_channel_id(cid))
-                                .and_then(|cid| self.account_subs.shown(cid)),
-                            ryd_enabled: self.lib.ryd_enabled,
-                            ryd_votes: self.ryd_votes.as_ref(),
-                            comments: &self.comments,
-                            expanded_comments: &self.expanded_comments,
-                            loading_comments: self.loading_comments,
-                            has_more_comments: self.comments_token.is_some(),
-                            replies: self.replies.as_ref().map(|thread| crate::ui::RepliesView {
-                                parent: &thread.parent,
-                                items: &thread.items,
-                                continuation: thread.continuation.as_deref(),
-                                loading: thread.loading,
-                            }),
-                            reduced_motion,
-                        };
-                        shorts_page(
-                            ui,
-                            &mut self.shorts,
-                            &mut shorts_props,
-                            &mut self.comment_heights,
-                            &mut self.thumbs,
-                            &mut acts,
-                        );
-                    }
-                    Route::Library(sec) => {
-                        let (shortcuts_rows, conflicts_rows) =
-                            if *sec == crate::ui::LibrarySection::Desktop {
-                                let rows: Vec<(String, String, String)> = ShortcutAction::ALL
-                                    .into_iter()
-                                    .map(|a| {
-                                        (
-                                            a.id().to_owned(),
-                                            a.label().to_owned(),
-                                            self.desktop.shortcuts.get(a).format(),
-                                        )
-                                    })
-                                    .collect();
-                                let conflicts: Vec<(String, String, String)> = self
-                                    .desktop
-                                    .shortcuts
-                                    .conflicts()
-                                    .into_iter()
-                                    .map(|(a, b, combo)| {
-                                        (a.label().to_owned(), b.label().to_owned(), combo)
-                                    })
-                                    .collect();
-                                (rows, conflicts)
-                            } else {
-                                (Vec::new(), Vec::new())
+                        Route::Shorts(video_id) => {
+                            let retained_size = tex_id
+                                .is_some()
+                                .then(|| self.mpv.as_ref().map(|m| m.retained_video_size()))
+                                .flatten()
+                                .filter(|&(w, h)| w > 0 && h > 0);
+                            let mut shorts_props = ShortsPageProps {
+                                active_video_id: video_id,
+                                tex_id,
+                                retained_size,
+                                watch: self.watch.as_ref(),
+                                loading_watch: self.loading_watch,
+                                status: &self.status,
+                                phase: self.playback.phase,
+                                quality: self.effective_quality,
+                                variants: &self.cached_variants,
+                                has_hls: self
+                                    .watch
+                                    .as_ref()
+                                    .is_some_and(|w| w.streams.hls_manifest_url.is_some()),
+                                maximized: self.global_cfg.window.maximized,
+                                video_size_px: &mut self.video_size_px,
+                                library_flags: &self.lib.current_flags,
+                                playlists: &self.lib.collections,
+                                watched_ids: &self.lib.watched_ids,
+                                signed_in,
+                                account_liked: self.account_liked_state,
+                                // FP4.6C: same verified shared state the Watch and Channel
+                                // views read (None = Unknown, never fabricated).
+                                account_subscribed: self
+                                    .watch
+                                    .as_ref()
+                                    .map(|w| w.details.channel_id.as_str())
+                                    .filter(|cid| crate::api::is_channel_id(cid))
+                                    .and_then(|cid| self.account_subs.shown(cid)),
+                                ryd_enabled: self.lib.ryd_enabled,
+                                ryd_votes: self.ryd_votes.as_ref(),
+                                comments: &self.comments,
+                                expanded_comments: &self.expanded_comments,
+                                loading_comments: self.loading_comments,
+                                has_more_comments: self.comments_token.is_some(),
+                                replies: self.replies.as_ref().map(|thread| {
+                                    crate::ui::RepliesView {
+                                        parent: &thread.parent,
+                                        items: &thread.items,
+                                        continuation: thread.continuation.as_deref(),
+                                        loading: thread.loading,
+                                    }
+                                }),
+                                reduced_motion,
                             };
-                        let lib_props = LibraryPageProps {
-                            section: *sec,
-                            ready: self.lib.snapshot_ready,
-                            storage_failed: self.error.is_some(),
-                            active_profile_id: self.lib.active_profile_id,
-                            profiles: &self.lib.profiles,
-                            private_mode: self.lib.private_mode,
-                            record_watch_history: self.lib.record_watch_history,
-                            record_search_history: self.lib.record_search_history,
-                            auto_resume: self.lib.auto_resume,
-                            history_retention_days: self.lib.history_retention_days,
-                            search_history_limit: self.lib.search_history_limit,
-                            background_playback: self.lib.background_playback,
-                            ryd_enabled: self.lib.ryd_enabled,
-                            dearrow_enabled: self.lib.dearrow_enabled,
-                            persist_queue: self.lib.persist_queue,
-                            autoplay_policy: self.lib.autoplay_policy,
-                            hide_shorts: self.lib.hide_shorts,
-                            hide_watched: self.lib.hide_watched,
-                            hide_upcoming: self.lib.hide_upcoming,
-                            blocked_channels: &self.lib.blocked_channels,
-                            blocked_keywords: &self.lib.blocked_keywords,
-                            watched_ids: &self.lib.watched_ids,
-                            global_cfg: &self.global_cfg,
-                            history_items: &self.lib.history_items,
-                            history_has_next: self.lib.history_has_next,
-                            history_loading: self.lib.history_loading,
-                            history_load_failed: self.lib.history_load_failed,
-                            history_next_offset: self.lib.history_next_offset,
-                            search_history: &self.lib.search_history,
-                            subscriptions: &self.lib.subscriptions,
-                            sub_feed: &self.lib.sub_feed,
-                            sub_refreshing: self.lib.sub_refreshing,
-                            collections: &self.lib.collections,
-                            active_collection_id: self.lib.active_collection_id,
-                            collection_items: &self.lib.collection_items,
-                            collection_has_next: self.lib.collection_has_next,
-                            collection_loading: self.lib.collection_loading,
-                            collection_load_failed: self.lib.collection_load_failed,
-                            collection_next_offset: self.lib.collection_next_offset,
-                            stats: &self.lib.stats,
-                            thumb_hit_stats: self.thumbs.cache_hit_stats(),
-                            backups: &self.lib.backups,
-                            exports_dir: self.storage.as_ref().map(|s| &s.paths().exports_dir),
-                            storage_notice: self.lib.storage_notice.as_deref(),
-                            desktop_caps: self.desktop.bridge.caps,
-                            shortcuts: &shortcuts_rows,
-                            shortcut_conflicts: &conflicts_rows,
-                            rebinding_action_id: self.desktop.rebind_action.map(|a| a.id()),
-                            audio_devices: &self.audio_devices,
-                            selected_audio_device: &self.selected_audio_device,
-                            always_on_top: self.desktop.always_on_top,
-                            audio_only: self.desktop.audio_only,
-                            startup_os_enabled: self.desktop.startup_os_enabled,
-                            protocol_os_registered: self.desktop.protocol_os_registered,
-                            safe_mode: self.safe_mode,
-                            portable_status: &self.portable_status,
-                            update_status: self.update_status.as_deref(),
-                            checking_updates: self.checking_updates,
-                        };
-                        library_page(
-                            ui,
-                            &lib_props,
-                            &mut self.lib.form,
-                            &card_ctx,
-                            &mut self.thumbs,
-                            &mut acts,
-                        );
+                            shorts_page(
+                                ui,
+                                &mut self.shorts,
+                                &mut shorts_props,
+                                &mut self.comment_heights,
+                                &mut self.thumbs,
+                                &mut acts,
+                            );
+                        }
+                        Route::Library(sec) => {
+                            let (shortcuts_rows, conflicts_rows) =
+                                if *sec == crate::ui::LibrarySection::Desktop {
+                                    let rows: Vec<(String, String, String)> = ShortcutAction::ALL
+                                        .into_iter()
+                                        .map(|a| {
+                                            (
+                                                a.id().to_owned(),
+                                                a.label().to_owned(),
+                                                self.desktop.shortcuts.get(a).format(),
+                                            )
+                                        })
+                                        .collect();
+                                    let conflicts: Vec<(String, String, String)> = self
+                                        .desktop
+                                        .shortcuts
+                                        .conflicts()
+                                        .into_iter()
+                                        .map(|(a, b, combo)| {
+                                            (a.label().to_owned(), b.label().to_owned(), combo)
+                                        })
+                                        .collect();
+                                    (rows, conflicts)
+                                } else {
+                                    (Vec::new(), Vec::new())
+                                };
+                            let lib_props = LibraryPageProps {
+                                section: *sec,
+                                ready: self.lib.snapshot_ready,
+                                storage_failed: self.error.is_some(),
+                                active_profile_id: self.lib.active_profile_id,
+                                profiles: &self.lib.profiles,
+                                private_mode: self.lib.private_mode,
+                                record_watch_history: self.lib.record_watch_history,
+                                record_search_history: self.lib.record_search_history,
+                                auto_resume: self.lib.auto_resume,
+                                history_retention_days: self.lib.history_retention_days,
+                                search_history_limit: self.lib.search_history_limit,
+                                background_playback: self.lib.background_playback,
+                                ryd_enabled: self.lib.ryd_enabled,
+                                dearrow_enabled: self.lib.dearrow_enabled,
+                                persist_queue: self.lib.persist_queue,
+                                autoplay_policy: self.lib.autoplay_policy,
+                                hide_shorts: self.lib.hide_shorts,
+                                hide_watched: self.lib.hide_watched,
+                                hide_upcoming: self.lib.hide_upcoming,
+                                blocked_channels: &self.lib.blocked_channels,
+                                blocked_keywords: &self.lib.blocked_keywords,
+                                watched_ids: &self.lib.watched_ids,
+                                global_cfg: &self.global_cfg,
+                                history_items: &self.lib.history_items,
+                                history_has_next: self.lib.history_has_next,
+                                history_loading: self.lib.history_loading,
+                                history_load_failed: self.lib.history_load_failed,
+                                history_next_offset: self.lib.history_next_offset,
+                                search_history: &self.lib.search_history,
+                                subscriptions: &self.lib.subscriptions,
+                                sub_feed: &self.lib.sub_feed,
+                                sub_refreshing: self.lib.sub_refreshing,
+                                collections: &self.lib.collections,
+                                active_collection_id: self.lib.active_collection_id,
+                                collection_items: &self.lib.collection_items,
+                                collection_has_next: self.lib.collection_has_next,
+                                collection_loading: self.lib.collection_loading,
+                                collection_load_failed: self.lib.collection_load_failed,
+                                collection_next_offset: self.lib.collection_next_offset,
+                                stats: &self.lib.stats,
+                                thumb_hit_stats: self.thumbs.cache_hit_stats(),
+                                backups: &self.lib.backups,
+                                exports_dir: self.storage.as_ref().map(|s| &s.paths().exports_dir),
+                                storage_notice: self.lib.storage_notice.as_deref(),
+                                desktop_caps: self.desktop.bridge.caps,
+                                shortcuts: &shortcuts_rows,
+                                shortcut_conflicts: &conflicts_rows,
+                                rebinding_action_id: self.desktop.rebind_action.map(|a| a.id()),
+                                audio_devices: &self.audio_devices,
+                                selected_audio_device: &self.selected_audio_device,
+                                always_on_top: self.desktop.always_on_top,
+                                audio_only: self.desktop.audio_only,
+                                startup_os_enabled: self.desktop.startup_os_enabled,
+                                protocol_os_registered: self.desktop.protocol_os_registered,
+                                safe_mode: self.safe_mode,
+                                portable_status: &self.portable_status,
+                                update_status: self.update_status.as_deref(),
+                                checking_updates: self.checking_updates,
+                            };
+                            library_page(
+                                ui,
+                                &lib_props,
+                                &mut self.lib.form,
+                                &card_ctx,
+                                &mut self.thumbs,
+                                &mut acts,
+                            );
+                        }
                     }
                 }
             });
+            if show_offline {
+                let now = std::time::Instant::now();
+                if self.offline_ui.last_checked_at.is_none() {
+                    self.offline_ui.mark_checked_now();
+                }
+                if has_conn_error && !route_loading {
+                    self.offline_ui.back_online = false;
+                }
+                match offline_act {
+                    crate::ui::OfflineAction::TryAgain => {
+                        self.offline_ui.checking = false;
+                        self.offline_ui.mark_checked_now();
+                        self.retry_current_route(&ctx);
+                    }
+                    crate::ui::OfflineAction::ToggleDetails => {
+                        self.offline_ui.expanded = !self.offline_ui.expanded;
+                    }
+                    crate::ui::OfflineAction::None => {}
+                }
+                if !self.offline_ui.checking && !self.offline_ui.back_online {
+                    let interval = std::time::Duration::from_secs(crate::ui::OFFLINE_RETRY_SECS);
+                    let last = self.offline_ui.last_checked_at.unwrap_or(now);
+                    let elapsed = now.saturating_duration_since(last);
+                    if elapsed >= interval {
+                        self.offline_ui.checking = true;
+                        self.offline_ui.last_checked_at = Some(now);
+                        self.backend.probe_connectivity(&ctx);
+                        ctx.request_repaint_after(interval);
+                    } else {
+                        ctx.request_repaint_after(interval - elapsed);
+                    }
+                }
+            } else if !route_loading || !has_conn_error {
+                self.offline_ui.reset_probe();
+            }
         }
 
         // Single moving media overlay for Watch -> Video mini, Watch -> Audio mini,

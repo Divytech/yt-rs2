@@ -1582,6 +1582,26 @@ impl YtApp {
                         self.settle_guest_feed_if_ready();
                     }
                 }
+                // Signed-out Home Feed Part B2 corrective (T7): the persisted
+                // guest recommendations for this profile and content region.
+                // The guards reject answers from a profile the app left, a
+                // private session, another route or a signed-in Home; the
+                // handler itself decides between holding (fresh build in
+                // flight), dropping (fresh content settled) and restoring
+                // (a failed offline build).
+                StorageEvent::GuestFeedCacheLoaded { epoch, entries } => {
+                    if epoch == self.lib.profile_epoch
+                        && matches!(
+                            self.current_route(),
+                            Route::Feed(crate::backend::BrowseTab::Home)
+                        )
+                        && self.backend.api.account().is_none()
+                        && !self.lib.private_mode
+                        && !self.lib.private_route
+                    {
+                        self.on_guest_feed_disk_cache(entries);
+                    }
+                }
                 StorageEvent::CollectionItemsLoaded {
                     epoch,
                     request,

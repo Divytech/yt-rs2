@@ -10,7 +10,9 @@ pub mod worker;
 
 pub use backup::BackupSummary;
 pub use dirs::StoragePaths;
-pub use disk_cache::{CachedFeed, CachedSearch, CachedWatchMeta, DiskThumbBacking};
+pub use disk_cache::{
+    CachedFeed, CachedSearch, CachedWatchMeta, DiskThumbBacking, guest_feed_cache_key,
+};
 pub use global::{CloseBehavior, DesktopConfig, GlobalConfig};
 pub use models::{
     AutoplayPolicy, CollectionItem, CollectionKind, CollectionSummary, GuestHistorySeeds,

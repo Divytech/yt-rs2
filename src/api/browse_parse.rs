@@ -1015,6 +1015,69 @@ pub(super) fn parse_account_handle(resp: &Value) -> Option<String> {
     walk(resp)
 }
 
+/// Google account profile picture (Part C): extracts the active Google
+/// account's genuine avatar URL from an `account/account_menu` response —
+/// never fabricating one. Only the active account's artwork is considered
+/// (the `activeAccountHeaderRenderer` photo first, then a `selected`
+/// `accountItemRenderer`), and the largest advertised thumbnail wins (the
+/// avatar button renders at 36 px but the popup and future UI may want
+/// more). Every candidate URL must pass the existing image-URL sanitizer
+/// (HTTPS + trusted Google/YouTube image hosts); anything else is
+/// discarded.
+pub(super) fn parse_account_avatar(resp: &Value) -> Option<String> {
+    fn thumbnails_of(v: &Value) -> Vec<&Value> {
+        v.get("thumbnails")
+            .and_then(Value::as_array)
+            .map(|arr| arr.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .filter(|t| t.is_object())
+            .collect()
+    }
+    fn pick_thumb(v: &Value) -> Option<String> {
+        thumbnails_of(v)
+            .iter()
+            .filter_map(|t| {
+                let url = t.get("url").and_then(Value::as_str)?;
+                Some((t.get("width").and_then(Value::as_i64).unwrap_or(0), url))
+            })
+            .max_by_key(|(w, _)| *w)
+            .and_then(|(_, url)| sanitize_image_url(url))
+    }
+    fn walk(v: &Value) -> Option<String> {
+        match v {
+            Value::Object(map) => {
+                if let Some(hdr) = map.get("activeAccountHeaderRenderer") {
+                    for key in ["accountPhoto", "photo", "avatar"] {
+                        if let Some(url) = pick_thumb(&hdr[key]) {
+                            return Some(url);
+                        }
+                    }
+                }
+                // The account-switcher list marks the active account.
+                if let Some(item) = map.get("accountItemRenderer")
+                    && item.get("selected").and_then(Value::as_bool) == Some(true)
+                {
+                    for key in ["photo", "avatar"] {
+                        if let Some(url) = pick_thumb(&item[key]) {
+                            return Some(url);
+                        }
+                    }
+                }
+                for child in map.values() {
+                    if let Some(found) = walk(child) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            Value::Array(items) => items.iter().find_map(walk),
+            _ => None,
+        }
+    }
+    walk(resp)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
