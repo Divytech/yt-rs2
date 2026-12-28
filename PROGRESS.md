@@ -2342,3 +2342,32 @@ feed — no player redesign, no sidebar changes, no frontend work.
   - Interactive Windows UI/runtime verification was not performed for this backend-only build (the sidebar entry remains wired as `Unavailable` until the frontend phase lands).
 
 **VERDICT: PASS**
+
+## Dedicated Shorts feed frontend integration (2026-12-28)
+
+- **Baseline `main` SHA:** `1e4ef1155da51c20efe3383dc2189571c194b9d9` (`feat(shorts): dedicated Shorts feed backend and Windows build`).
+- **Implementation commits:**
+  - `c3aaa66e835e4c7792ea63744a25ebbbba5f2a51` — 10 modified files (`src/app/actions.rs`, `src/app/runner.rs`, `src/app/shorts_feed.rs`, `src/app/state.rs`, `src/app/tests.rs`, `src/ui/helpers.rs`, `src/ui/mod.rs`, `src/ui/shell.rs`, `src/ui/shorts.rs`, `src/ui/sidebar.rs`).
+  - `f195277162c9af0ff0614ffd9659319471f6a5a8` — `src/app/runner.rs` `rustfmt` fix for `let feed_status`.
+- **What changed:**
+  - Enabled the sidebar `Shorts` entry (`src/ui/sidebar.rs`) with neutral outline icon, `badge: None`, `accessible_label: "Shorts"`, `selected: p.shorts_active`, and `action: Some(UiAction::OpenShortsFeed)`. Kept `Playlists`, `Liked videos`, and `Downloads` disabled.
+  - Added `shorts_active: bool` on `NavBarProps` (`src/ui/shell.rs`) and drove it in `src/app/runner.rs` for `Route::ShortsFeed` and feed-sourced `Route::Shorts(_)`.
+  - Removed stale `#[allow(dead_code)]` on `UiAction::OpenShortsFeed` (`src/ui/helpers.rs`).
+  - Added `enter_shorts_feed_player` (`src/app/shorts_feed.rs`) so clicking `Shorts` opens the existing immersive Shorts player directly (no thumbnail-grid page), replaces the transient `Route::ShortsFeed` history slot with `Route::Shorts(first_id)` so Back returns cleanly to the origin route, triggers immediate prefetch when remaining `<= 3`, and supports warm replay without refetching.
+  - Guarded `BgMessage::ShortsFeedSeed` auto-entry in `src/app/state.rs` with `matches!(self.current_route(), Route::ShortsFeed)` so Back during initial load never hijacks the route.
+  - Preserved `shorts.feed_sourced` when already inside a feed-sourced `Route::Shorts(_)` (`src/app/actions.rs`), and made clicking `Shorts` while already playing a feed Short a no-op.
+  - Added `ShortsFeedStatus` (`LoadingMore`, `Failed`, `Exhausted`) and `shorts_feed_state_view` (`src/ui/shorts.rs`, re-exported via `src/ui/mod.rs`) rendering initial loading, empty feed, and retryable error inside the same centered 9:16 portrait card frame; rendered pagination spinner, Retry button, and `"End of feed"` below `next_rect` for feed-sourced Shorts only (`feed_status: None` leaves Home/Search/Channel Shorts unchanged).
+  - Updated `src/ui/sidebar.rs` tests and added 4 new tests (`shorts_feed_state_view_renders_loading_empty_and_retry_action`, `shorts_feed_sidebar_opens_first_short_and_back_returns_to_origin`, `shorts_feed_back_during_initial_load_does_not_hijack_route`, `shorts_feed_open_while_already_playing_is_noop`).
+- **Windows CI results (2-failure cap reached — STOPPED before 3rd code attempt):**
+  - **Attempt 1 (`52340359683`, `c3aaa66e835e4c7792ea63744a25ebbbba5f2a51`):** `Build, Lint & Test (Windows x64)` failed at `Verify formatting` (`cargo fmt --check`, 1 diff in `src/app/runner.rs:1149`). `Dependency & License Policy Audit` failed (`cargo-audit`/`cargo-deny`, **pre-existing on `main`**).
+  - **Attempt 2 (`52340839752`, `f195277162c9af0ff0614ffd9659319471f6a5a8`):**
+    - `Verify formatting`: **pass**
+    - `Check all targets (--locked)`: **pass**
+    - `Clippy (-D warnings)`: **pass**
+    - `Unit & integration tests (--locked)`: **606 passed; 1 failed; 0 ignored** (`57.09s`). Sole failure: `app::tests::sidebar_keeps_named_destinations_available_at_small_and_large_sizes` panicked at `src/app/tests.rs:2762:65` (`missing Shorts · Unavailable at 480`) because `src/app/tests.rs:2741` still asserts the old disabled label `"Shorts · Unavailable"` instead of `"Shorts"`.
+    - Release build, `--version` smoke, and artifact upload were skipped due to that test failure.
+    - `Dependency & License Policy Audit`: **failure** (pre-existing on `main` baseline `1e4ef1155da51c20efe3383dc2189571c194b9d9`; `Cargo.toml`/`Cargo.lock`/`.github/workflows/*` untouched).
+- **Manual Windows verification:** **PENDING** (not claimed).
+
+**VERDICT: FAIL (1 stale label assertion in `src/app/tests.rs:2741`; CI attempt cap reached — ready for 1-line local repair)**
+

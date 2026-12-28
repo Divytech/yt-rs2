@@ -2252,3 +2252,45 @@ offline cache, token-less entry metadata, the placeholder page) is recorded
 in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) and the handoff doc.
 
 **VERDICT: PASS (backend scope; frontend connection pending)**
+
+# Dedicated Shorts feed frontend integration handoff (2026-12-28)
+
+Base `main` SHA: `1e4ef1155da51c20efe3383dc2189571c194b9d9`.
+Latest code SHA: `f195277162c9af0ff0614ffd9659319471f6a5a8`.
+
+## Changed files (10)
+- `src/app/actions.rs`
+- `src/app/runner.rs`
+- `src/app/shorts_feed.rs`
+- `src/app/state.rs`
+- `src/app/tests.rs`
+- `src/ui/helpers.rs`
+- `src/ui/mod.rs`
+- `src/ui/shell.rs`
+- `src/ui/shorts.rs`
+- `src/ui/sidebar.rs`
+
+Zero changes to `src/api/*`, `src/backend.rs`, mpv/playback/audio/quality/ABR, animations/trackpad scroll, other feeds, `Cargo.toml`, `Cargo.lock`, `.github/workflows/*`, or `reference/`.
+
+## CI status (stopped after 2 failed attempts per cap)
+- **Attempt 1 (run `52340359683`, `c3aaa66e835e4c7792ea63744a25ebbbba5f2a51`):** `Verify formatting` failed on 1 `rustfmt` diff (`src/app/runner.rs:1149`). Fixed in `f195277162c9af0ff0614ffd9659319471f6a5a8`.
+- **Attempt 2 (run `52340839752`, `f195277162c9af0ff0614ffd9659319471f6a5a8`):** `fmt`, `check --all-targets --locked`, and `clippy -D warnings` all **passed**. `cargo test --locked`: **606 passed; 1 failed; 0 ignored**. Release build & artifact upload were skipped.
+  - **Exact failure:** `app::tests::sidebar_keeps_named_destinations_available_at_small_and_large_sizes` panicked at `src/app/tests.rs:2762:65`: `missing Shorts · Unavailable at 480`.
+  - **One-line suggested repair for local Antigravity:** In `src/app/tests.rs:2741`, change `"Shorts · Unavailable",` to `"Shorts",`. (No other `"Shorts · Unavailable"` occurrence exists in `src/`.)
+- **Pre-existing external CI failure:** `Dependency & License Policy Audit` (`cargo-audit`/`cargo-deny`) already fails on `main` (`1e4ef1155da51c20efe3383dc2189571c194b9d9`); untouched.
+
+## Windows manual verification checklist
+**Manual Windows verification: PENDING** (do not mark passed until tested on Windows after applying the 1-line test fix above):
+1. Guest mode: click `Shorts` in sidebar -> opens immersive Shorts player directly (no thumbnail-grid page) and starts playing the first Short.
+2. Navigate Next / Previous with existing arrows/controls; verify automatic prefetch near the end loads more Shorts without duplicate IDs or interrupting playback.
+3. Verify sidebar highlights `Shorts` (red accent strip) while playing the feed and does not leave `Home` highlighted; verify clicking `Shorts` again while playing is a no-op.
+4. Click Back -> returns directly to the origin route (no `Route::ShortsFeed` loop); re-click `Shorts` -> warm replay resumes immediately without refetching.
+5. Offline / network failure: initial failure shows `"Unable to load Shorts"` + `Retry` inside the 9:16 frame; pagination failure at the end shows compact `Retry` below the Next arrow; clicking `Retry` triggers a retry.
+6. Exhausted / empty feed: empty initial feed shows `"No Shorts are available right now."`; exhausted end-of-feed shows muted `"End of feed"`.
+7. Toggle private mode / switch profile / sign in or out -> verify feed isolates cleanly and resets per backend identity keys.
+8. Verify Back during initial loading does not hijack the route when the seed arrives late.
+9. Verify Home, Search, and Channel Shorts still open with their finite page contexts and unchanged player layout.
+10. Verify Watch-page translucent overlay drawer `Shorts` item works identically and `Playlists`, `Liked videos`, and `Downloads` remain disabled.
+
+**VERDICT: FAIL (1 stale test assertion in `src/app/tests.rs:2741`; implementation complete and awaiting local 1-line test fix + Windows manual verification)**
+

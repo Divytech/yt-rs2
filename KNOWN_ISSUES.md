@@ -628,11 +628,26 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 - **Retry re-rolls recommendations:** re-POSTing the same genuine sequence
   token returns different entries (verified upstream behaviour); dedup keeps
   the list clean, but retry is not idempotent.
-- **Placeholder feed page:** `Route::ShortsFeed` renders a state-honest
-  placeholder (loading / failed + Retry / settled count) until the frontend
-  renderer lands; the sidebar entry stays disabled until the frontend wires
-  `UiAction::OpenShortsFeed`.
+- **Placeholder feed page:** ~~`Route::ShortsFeed` renders a state-honest
+  placeholder until the frontend renderer lands; the sidebar entry stays
+  disabled until the frontend wires `UiAction::OpenShortsFeed`.~~ **Wired in
+  frontend (`f195277162c9af0ff0614ffd9659319471f6a5a8`, 2026-12-28):** sidebar
+  `Shorts` button now emits `UiAction::OpenShortsFeed` and opens the immersive
+  Shorts player directly with 9:16 loading/empty/Retry state and pagination
+  indicators. **Manual Windows verification: PENDING.**
 - **Signed-in feed personalization unverified live:** the endpoint and
   request shapes are identical to every other authenticated feed call, but
   no signed-in Shorts run was possible in the sandbox (no account
   credentials). Guest and anonymous-private behaviour was live-verified.
+- **Stale sidebar test assertion blocking CI Attempt 2 (2026-12-28):**
+  `app::tests::sidebar_keeps_named_destinations_available_at_small_and_large_sizes`
+  at `src/app/tests.rs:2741` still expects `"Shorts · Unavailable"` instead of
+  `"Shorts"` (`606 passed; 1 failed` in run `52340839752`; `fmt`, `check`, and
+  `clippy -D warnings` passed). Stopped at the 2-failed-CI-run cap without
+  pushing a 3rd code attempt. One-line fix for local Antigravity: change
+  `src/app/tests.rs:2741` from `"Shorts · Unavailable",` to `"Shorts",`.
+- **Pre-existing `Dependency & License Policy Audit` CI failure:**
+  `cargo-audit`/`cargo-deny` already fails on baseline `main`
+  (`1e4ef1155da51c20efe3383dc2189571c194b9d9`); `Cargo.toml`, `Cargo.lock`,
+  and `.github/workflows/*` were intentionally not modified.
+
