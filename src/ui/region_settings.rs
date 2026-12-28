@@ -702,7 +702,8 @@ fn draw_region_popup(
                 .press_origin()
                 .is_some_and(|p| !popup_rect.contains(p) && !state.anchor.contains(p))
     });
-    (picked, outside || picked.is_some())
+    let close = outside || picked.is_some();
+    (picked, close)
 }
 
 #[cfg(test)]
