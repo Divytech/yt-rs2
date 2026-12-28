@@ -2404,3 +2404,5 @@ feed — no player redesign, no sidebar changes, no frontend work.
 
 **VERDICT: PASS**
 
+- **Known issue logged (2026-12-28, docs-only):** Recorded **Medium**-tier open issue in [KNOWN_ISSUES.md](KNOWN_ISSUES.md) — Shorts `Share` (`src/ui/shorts.rs:1374`) uses generic `https://www.youtube.com/watch?v={id}` via `UiAction::CopyVideoLink` (`src/app/actions.rs:469`) / `UiAction::OpenVideoInBrowser` (`src/app/actions.rs:487`) instead of `https://www.youtube.com/shorts/{id}`.
+
