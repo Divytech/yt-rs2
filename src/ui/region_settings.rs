@@ -486,8 +486,9 @@ fn draw_content_region_group_with_detected(
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         let id = region_dropdown_id();
-        let mut state: Option<RegionDropdownState> =
-            ctx.data(|d| d.get_temp::<Option<RegionDropdownState>>(id)).unwrap_or_default();
+        let mut state: Option<RegionDropdownState> = ctx
+            .data(|d| d.get_temp::<Option<RegionDropdownState>>(id))
+            .unwrap_or_default();
         if resp.clicked() {
             state = if state.is_some() {
                 None
@@ -827,7 +828,10 @@ mod tests {
             "Automatic (system region)"
         );
         assert_eq!(automatic_region_label(None), "Automatic (system region)");
-        assert_eq!(region_selector_label(Some("gb"), Some("IN")), "United Kingdom (GB)");
+        assert_eq!(
+            region_selector_label(Some("gb"), Some("IN")),
+            "United Kingdom (GB)"
+        );
         assert_eq!(region_selector_label(None, Some("IN")), "Automatic (India)");
     }
 

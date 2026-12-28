@@ -3501,7 +3501,14 @@ mod tests {
             set_category(&ctx, 2);
             let mut form = LibraryFormState::default();
             let mut acts = Vec::new();
-            let out = run_frame(&ctx, vec2(1180.0, 1400.0), vec![], &props, &mut form, &mut acts);
+            let out = run_frame(
+                &ctx,
+                vec2(1180.0, 1400.0),
+                vec![],
+                &props,
+                &mut form,
+                &mut acts,
+            );
             assert!(has_text(&out, "Content region"));
             assert!(has_text(&out, "Restart required"));
             assert!(

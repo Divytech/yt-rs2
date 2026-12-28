@@ -3053,7 +3053,13 @@ mod tests {
         // Loading, errors, offline notices, valid items, and signed-in/non-empty never show it.
         assert!(!render(true, true, &[], false, None));
         assert!(!render(true, false, &[], true, None));
-        assert!(!render(true, false, &[], false, Some("Offline cached feed")));
+        assert!(!render(
+            true,
+            false,
+            &[],
+            false,
+            Some("Offline cached feed")
+        ));
         assert!(!render(true, false, &sample, false, None));
         assert!(!render(false, false, &[], false, None));
     }
