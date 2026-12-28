@@ -1580,7 +1580,7 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
         return;
     }
 
-    // Sidebar with smooth 220ms width animation (56px collapsed -> 190px expanded).
+    // Sidebar with smooth 220ms width animation (56px collapsed -> 224px expanded).
     let t = design::timed_bool(
         ui,
         egui::Id::unique("rail-open"),
@@ -1589,22 +1589,42 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
     );
     let rail_w = design::SIDEBAR_COLLAPSED_W
         + (design::SIDEBAR_EXPANDED_W - design::SIDEBAR_COLLAPSED_W) * t;
-    let pad_x = 6.0 + t;
-    let item_w = (rail_w - pad_x * 2.0).max(38.0);
+    let pad_x = 6.0 + 2.0 * t;
+    let item_w = (rail_w - pad_x * 2.0 - 1.0).max(38.0);
+    let sidebar_pal = super::sidebar::SidebarPalette {
+        bg: pal.rail_bg,
+        border: pal.border,
+        nav_hover: pal.nav_hover,
+        nav_active: pal.nav_active,
+        nav_fg: pal.nav_fg,
+        nav_active_fg: pal.nav_active_fg,
+        label_fg: pal.rail_label,
+        focus_ring: pal.focus_ring,
+    };
     let nav_resp = egui::Panel::left("navigation")
         .resizable(false)
         .exact_size(rail_w)
-        .frame(
-            egui::Frame::NONE
-                .fill(pal.rail_bg)
-                .inner_margin(Margin::symmetric(pad_x.round() as i8, 10)),
-        )
+        .frame(egui::Frame::NONE.fill(sidebar_pal.bg).inner_margin(Margin {
+            left: pad_x.round() as i8,
+            right: pad_x.round() as i8,
+            top: 10,
+            bottom: 8,
+        }))
         .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("rail-scroll")
-                .show(ui, |ui| {
-                    let _ = paint_nav_items(ui, p, item_w, t, pal, acts);
-                });
+            let total_h = ui.available_height().max(0.0);
+            let _ = super::sidebar::draw_sidebar_contents(
+                ui,
+                p,
+                super::sidebar::SidebarLayout {
+                    scroll_salt: "rail-scroll",
+                    item_w,
+                    total_h,
+                    expand_t: t,
+                    wide_browse: wide,
+                    pal: sidebar_pal,
+                },
+                acts,
+            );
         });
     let nr = nav_resp.response.rect;
     ui.painter().line_segment(
@@ -1655,6 +1675,16 @@ fn draw_watch_overlay_drawer(
             });
     }
 
+    let sidebar_pal = super::sidebar::SidebarPalette {
+        bg: design::menu_bg(),
+        border: pal.border,
+        nav_hover: pal.nav_hover,
+        nav_active: pal.nav_active,
+        nav_fg: pal.nav_fg,
+        nav_active_fg: pal.nav_active_fg,
+        label_fg: pal.rail_label,
+        focus_ring: pal.focus_ring,
+    };
     let mut picked_nav = false;
     egui::Area::new(egui::Id::unique("watch-overlay-nav-drawer"))
         .order(egui::Order::Tooltip)
@@ -1663,202 +1693,42 @@ fn draw_watch_overlay_drawer(
         .show(ctx, |ui| {
             ui.set_width(drawer_w);
             egui::Frame::NONE
-                .fill(design::menu_bg())
+                .fill(sidebar_pal.bg)
                 .stroke(Stroke::new(1.0, pal.border))
-                .inner_margin(Margin::symmetric(8, 10))
+                .inner_margin(Margin {
+                    left: 8,
+                    right: 8,
+                    top: 10,
+                    bottom: 8,
+                })
                 .show(ui, |ui| {
-                    // Subtract inner_margin (8/10 per side) and 1px Frame stroke per side
+                    // Subtract inner_margin (8+8 x, 10+8 y) and 1px Frame stroke per side
                     // so the painted drawer matches WATCH_DRAWER_W x drawer_h exactly.
                     let item_w = (drawer_w - 18.0).max(120.0);
-                    let max_h = (drawer_h - 22.0).max(0.0);
+                    let total_h = (drawer_h - 20.0).max(0.0);
                     ui.set_width(item_w);
-                    ui.set_min_height(max_h);
-                    egui::ScrollArea::vertical()
-                        .id_salt("watch-drawer-scroll")
-                        .max_height(max_h)
-                        .show(ui, |ui| {
-                            if paint_nav_items(ui, p, item_w, 1.0, pal, acts) {
-                                picked_nav = true;
-                            }
-                        });
+                    ui.set_min_height(total_h);
+                    if super::sidebar::draw_sidebar_contents(
+                        ui,
+                        p,
+                        super::sidebar::SidebarLayout {
+                            scroll_salt: "watch-drawer-scroll",
+                            item_w,
+                            total_h,
+                            expand_t: 1.0,
+                            wide_browse: false,
+                            pal: sidebar_pal,
+                        },
+                        acts,
+                    ) {
+                        picked_nav = true;
+                    }
                 });
         });
 
     if outside_clicked || picked_nav {
         ctx.data_mut(|d| d.insert_temp(drawer_id, false));
     }
-}
-
-fn paint_nav_items(
-    ui: &mut Ui,
-    p: &NavBarProps<'_>,
-    item_w: f32,
-    t: f32,
-    pal: ShellPalette,
-    acts: &mut Vec<UiAction>,
-) -> bool {
-    let mut selected_any = false;
-    ui.spacing_mut().item_spacing.y = 2.0;
-    for tab in BrowseTab::ALL {
-        let icon = match tab {
-            BrowseTab::Home => Icon::Home,
-            BrowseTab::Subscriptions => Icon::Subs,
-            BrowseTab::Music => Icon::Music,
-            BrowseTab::Gaming => Icon::Game,
-            BrowseTab::Live => Icon::Live,
-            BrowseTab::Podcasts => Icon::Mic,
-            BrowseTab::History => Icon::Clock,
-            BrowseTab::WatchLater => Icon::Later,
-        };
-        let label = if tab == BrowseTab::Subscriptions {
-            "Subscriptions"
-        } else {
-            tab.label()
-        };
-        if nav_item(ui, icon, label, item_w, t, p.active_tab == Some(tab), pal) {
-            acts.push(UiAction::SelectTab(tab));
-            selected_any = true;
-        }
-    }
-    ui.add_space(6.0);
-    let (div_r, _) = ui.allocate_exact_size(vec2(item_w, 1.0), Sense::hover());
-    ui.painter().line_segment(
-        [
-            pos2(div_r.left() + 3.0, div_r.center().y),
-            pos2(div_r.right() - 3.0, div_r.center().y),
-        ],
-        Stroke::new(1.0, pal.border),
-    );
-    ui.add_space(4.0);
-    if t > 0.05 {
-        let lh = 26.0 * t;
-        let (lr, _) = ui.allocate_exact_size(vec2(item_w, lh), Sense::hover());
-        let clip = lr.intersect(ui.clip_rect());
-        ui.painter().with_clip_rect(clip).text(
-            pos2(lr.left() + 10.0, lr.center().y),
-            Align2::LEFT_CENTER,
-            "On this device",
-            FontId::proportional(11.0),
-            pal.rail_label.gamma_multiply(t),
-        );
-    }
-    if nav_item(ui, Icon::List, "Queue", item_w, t, p.queue, pal) {
-        acts.push(UiAction::OpenQueue);
-        selected_any = true;
-    }
-    for section in LibrarySection::ALL {
-        let (icon, label) = match section {
-            LibrarySection::History => (Icon::Clock, "Local history"),
-            LibrarySection::Subscriptions => (Icon::Subs, "Local subscriptions"),
-            LibrarySection::Favorites => (Icon::Heart, "Favorites"),
-            LibrarySection::Playlists => (Icon::Folder, "Playlists"),
-            LibrarySection::WatchLater => (Icon::Later, "Local watch later"),
-            LibrarySection::Storage => (Icon::Drive, "Storage and privacy"),
-            LibrarySection::Desktop => (Icon::Settings, "Settings"),
-        };
-        if nav_item(
-            ui,
-            icon,
-            label,
-            item_w,
-            t,
-            p.active_library == Some(section),
-            pal,
-        ) {
-            acts.push(UiAction::OpenLibrary(section));
-            selected_any = true;
-        }
-    }
-    selected_any
-}
-
-fn nav_item(
-    ui: &mut Ui,
-    icon: Icon,
-    label: &str,
-    width: f32,
-    expand_t: f32,
-    selected: bool,
-    pal: ShellPalette,
-) -> bool {
-    let (r, resp) = ui.allocate_exact_size(vec2(width, design::NAV_ITEM_HEIGHT), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
-    if ui.is_rect_visible(r) {
-        let hover_t = design::timed_bool(
-            ui,
-            resp.id.with("nav-hover"),
-            resp.hovered() || resp.has_focus(),
-            design::SHELL_HOVER_SECS,
-        );
-        let active_t = design::timed_bool(
-            ui,
-            resp.id.with("nav-active"),
-            selected,
-            design::SHELL_HOVER_SECS,
-        );
-        let p = ui.painter();
-        if selected {
-            p.rect_filled(r, CornerRadius::same(7), pal.nav_active);
-        } else if hover_t > 0.0 {
-            p.rect_filled(
-                r,
-                CornerRadius::same(7),
-                pal.nav_hover.gamma_multiply(hover_t),
-            );
-        }
-        if resp.has_focus() {
-            p.rect_stroke(
-                r,
-                CornerRadius::same(7),
-                Stroke::new(1.5, pal.focus_ring),
-                StrokeKind::Inside,
-            );
-        }
-        if active_t > 0.0 {
-            let strip_h = 20.0 + 2.0 * expand_t;
-            let strip = Rect::from_min_size(
-                pos2(r.left(), r.center().y - strip_h * 0.5),
-                vec2(design::NAV_ACCENT_STRIP_W, strip_h),
-            );
-            p.rect_filled(
-                strip,
-                CornerRadius {
-                    nw: 0,
-                    ne: 3,
-                    sw: 0,
-                    se: 3,
-                },
-                design::SEEKBAR_COLOR.gamma_multiply(active_t),
-            );
-        }
-        let fg = if selected {
-            pal.nav_active_fg
-        } else {
-            pal.nav_fg
-        };
-        let icon_center = pos2(
-            r.left() + 22.0,
-            r.center().y + f32::from(resp.is_pointer_button_down_on()),
-        );
-        icon.paint_at(p, icon_center, fg);
-        if expand_t > 0.05 {
-            let label_clip = Rect::from_min_max(
-                pos2(r.left() + 42.0, r.top()),
-                pos2(r.right() - 8.0, r.bottom()),
-            );
-            if label_clip.width() > 2.0 {
-                let text_col = fg.gamma_multiply(expand_t);
-                p.with_clip_rect(label_clip).text(
-                    label_clip.left_center(),
-                    Align2::LEFT_CENTER,
-                    label,
-                    FontId::proportional(13.0),
-                    text_col,
-                );
-            }
-        }
-    }
-    resp.on_hover_text(label).clicked()
 }
 
 fn paint_account_avatar_button_at(
@@ -2799,10 +2669,13 @@ mod tests {
     #[test]
     fn fp45d4_tokens_and_pill_radius_match_spec() {
         assert_eq!(design::HEADER_HEIGHT, 60.0);
-        assert_eq!(design::SIDEBAR_EXPANDED_W, 190.0);
+        assert_eq!(design::SIDEBAR_EXPANDED_W, 224.0);
         assert_eq!(design::SIDEBAR_COLLAPSED_W, 56.0);
         assert_eq!(design::SIDEBAR_ANIM_SECS, 0.22);
         assert_eq!(design::NAV_ITEM_HEIGHT, 38.0);
+        assert_eq!(design::NAV_ICON_SIZE, 20.0);
+        assert_eq!(design::NAV_ITEM_RADIUS, 8);
+        assert_eq!(design::NAV_SECTION_GAP, 12.0);
         assert_eq!(design::SEARCH_INPUT_HEIGHT, 38.0);
         assert_eq!(design::SEARCH_INPUT_RADIUS, 19.0);
         assert_eq!(design::ACCOUNT_AVATAR_SIZE, 36.0);
@@ -2843,7 +2716,7 @@ mod tests {
             (r.rect.width() - 3.0).abs() < 0.5 && r.fill == design::SEEKBAR_COLOR
         }));
         let home_wide = center_for_label(&wide_out, "Home").expect("Home missing");
-        assert!(home_wide.x < 190.0);
+        assert!(home_wide.x < 224.0);
 
         // Narrow window: auto-collapses to 56px without mutating `props.expanded`.
         let mut narrow_out = ctx.run_ui(

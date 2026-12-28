@@ -33,6 +33,7 @@ impl LibrarySection {
         }
     }
 
+    #[allow(dead_code)]
     pub const ALL: [Self; 7] = [
         Self::History,
         Self::Subscriptions,

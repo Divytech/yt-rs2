@@ -2,6 +2,7 @@ mod components;
 mod design;
 mod icons;
 mod shell;
+mod sidebar;
 mod timeline;
 pub use design::{
     ACCOUNT_AVATAR_SIZE, MORPH_BACK_CARD_SECS, MORPH_SECS, MORPH_THUMB_XFADE_SECS,

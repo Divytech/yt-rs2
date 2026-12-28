@@ -32,6 +32,7 @@ pub enum BrowseTab {
 }
 
 impl BrowseTab {
+    #[allow(dead_code)]
     pub const ALL: [Self; 8] = [
         Self::Home,
         Self::Subscriptions,

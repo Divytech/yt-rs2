@@ -2736,13 +2736,28 @@ fn sidebar_keeps_named_destinations_available_at_small_and_large_sizes() {
         };
         let mut out = ctx.run_ui(input, |ui| app.draw_app(ui, None));
         out.textures_delta.clear();
-        for label in [
+        let mut labels = vec![
             "Home",
+            "Shorts · Unavailable",
+            "On this device",
+            "Explore",
+            "Storage & privacy",
+            "Settings",
             "Back",
             "Search",
             "Paste and open link",
-            "Subscriptions",
-        ] {
+        ];
+        if w > 850.0 {
+            labels.extend([
+                "History · On this device",
+                "Subscriptions · On this device",
+                "Playlists · On this device",
+                "Watch later · On this device",
+                "Favorites · On this device",
+                "Queue · On this device",
+            ]);
+        }
+        for label in labels {
             let center =
                 center_for_label(&out, label).unwrap_or_else(|| panic!("missing {label} at {w}"));
             assert!(center.x < w && center.y < h, "{label} outside {w} x {h}");

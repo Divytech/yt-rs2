@@ -605,3 +605,11 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 | Signed-in Home feed offline cache | Low | **By design (noted 2026-12-28).** `src/backend.rs::feed_cache_key(BrowseTab::Home, true)` returns `None`, so signed-in Google Home feeds are not written to the shared `feed_cache` table; offline Home caching applies to signed-out guest profiles only. |
 | FP4.5D.12B global scroll jerk | Medium | **OPEN, 0% — intentionally not touched by Part B2.** The earlier fix was reverted because it broke playback; do not attempt it alongside feed work. |
 | Previously open issues (unchanged) | Various | Preserved verbatim above: `WIN-FP4.5D9-001` (`I` / Back opens Shorts in mini-player, Medium Priority), `WIN-FP4.5D8B-001` (Settings scroll jerk, deferred), `WIN-DESKTOP-003` (toast notification retest), the Part A known limitations (guest signals after profile switch; region-sensitive offline caches), the B1 rows still marked as limitations, and earlier FP4/Phase 8 items. |
+
+### Adaptive navigation sidebar redesign status (2026-12-28)
+
+| Item | Severity | Status and evidence |
+| --- | --- | --- |
+| Dedicated `Shorts` feed, account `Playlists`, and account `Liked videos` routes missing | Low | **Known limitation (shown as unavailable in sidebar, never redirected).** Only single-video `Route::Shorts(id)` exists (no Shorts browse/feed route); `BrowseTab` has no account Playlists or Liked videos target (local Playlists remain strictly under `On this device`). `Downloads` is intentionally disabled with `"Upcoming"`. |
+| Adaptive sidebar (`src/ui/sidebar.rs`) verification | Low | **CLOSED — TESTED & PASS (user-approved 2026-12-28).** Automated gates (`fmt` clean, `clippy -D warnings` `0` warnings, `579/579` tests with `--test-threads=4`, release `3m 22s`) and live signed-out screenshot checks passed on `dist/windows-adaptive-sidebar/yt-rs.exe` (SHA-256 `E03CE196EC468E375079825CAFFD044A0DB7E8A5D05B688AB0A18971CAA553BA`). Pushed to `origin/main`. |
+| Default-parallel `guest_*` test timing flake (`400 ms` `pump_guest`) | Low | **Pre-existing test flake noted (untouched).** Under default high test parallelism during `cargo test --locked`, `app::tests::guest_*` `400 ms` SQLite poll windows occasionally time out; all 579 tests pass consistently in isolation and under `--test-threads=4`. |

@@ -2,6 +2,7 @@
 use super::design::motion;
 use eframe::egui::{self, Rect, Stroke, Ui, vec2};
 
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub enum Icon {
     Menu,

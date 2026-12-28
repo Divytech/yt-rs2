@@ -2213,3 +2213,44 @@ PENDING; not pushed.**
 - **Approval:** Marked **PASS** by user (2026-12-28) and pushed.
 
 **VERDICT: PASS**
+
+#### Adaptive navigation sidebar redesign (2026-12-28, on top of `dd8f54b`)
+
+- **Scope:** Selective frontend redesign of the navigation sidebar and watch-page translucent overlay drawer strictly following `yt-rs-sidebar-adaptive-reference.html` (no fixture data, header, feed, playback, backend, auth, cache, scroll, or animation-timing changes).
+- **Files changed:**
+  - [src/ui/sidebar.rs](src/ui/sidebar.rs) (new): dedicated sidebar module (`SidebarLayout`, `SidebarPalette`, `SidebarGroupState`, 20 logical px outline icons scaled from the reference 24×24 viewBox including the neutral outline Shorts icon — never the red shelf SVG). Implements:
+    - Primary navigation (`Home`, `Shorts` unavailable/disabled).
+    - Signed-in `Your account` section (non-collapsible, hidden in Guest mode): `History`, `Subscriptions`, `Playlists` (unavailable), `Watch later`, `Liked videos` (unavailable), `Downloads` (`Upcoming`, disabled).
+    - Collapsible `On this device` section (expanded by default in Guest mode, collapsed by default signed in, independent session state per mode) with the 6 local destinations without redundant `"Local"` prefixes: `History`, `Subscriptions`, `Playlists`, `Watch later`, `Favorites`, `Queue`.
+    - Collapsible `Explore` section (collapsed by default in both modes): `Music`, `Gaming`, `Live`, `Podcasts`.
+    - Pinned bottom footer always accessible outside the scroll area: `Storage & privacy`, `Settings`.
+    - Clicking a collapsed rail group icon in wide browse mode emits `UiAction::ToggleSidebar` and opens that group; disabled entries emit no action and keep the watch drawer open.
+    - Explicit `ui.spacing_mut().item_spacing.y = 0.0` outside `ScrollArea` and cursor-delta footer spacing (fixed an 18 px bottom overflow caught during live screenshot inspection, verified exact 8 px bottom margin on `Settings`).
+    - 6 new focused tests covering guest defaults & neutral Shorts icon, signed-in route separation & disabled `Downloads`, expandable sections & independent account-switch state, collapsed 56 px rail behavior & hidden badges, watch overlay drawer geometry/close rules, and Light/Dark/Black theme palettes.
+  - [src/ui/design.rs](src/ui/design.rs): updated `SIDEBAR_EXPANDED_W` `190.0 → 224.0`, added `NAV_ICON_SIZE = 20.0`, `NAV_ITEM_RADIUS = 8`, `NAV_SECTION_GAP = 12.0` (`SIDEBAR_COLLAPSED_W = 56.0`, `NAV_ITEM_HEIGHT = 38.0`, `SIDEBAR_ANIM_SECS = 0.22` unchanged).
+  - [src/ui/shell.rs](src/ui/shell.rs): wired both the browse left panel and translucent watch-page overlay drawer (`WATCH_DRAWER_W = 224.0`, `design::menu_bg()`) to `sidebar::draw_sidebar_contents`, removed the superseded inline `paint_nav_items` / `nav_item`, and updated the two `190.0` assertions in `fp45d4_*` tests to `224.0`.
+  - [src/ui/mod.rs](src/ui/mod.rs): registered private `mod sidebar;`.
+  - [src/ui/icons.rs](src/ui/icons.rs), [src/backend.rs](src/backend.rs), [src/ui/helpers.rs](src/ui/helpers.rs): added `#[allow(dead_code)]` on `Icon`, `BrowseTab::ALL`, and `LibrarySection::ALL` to preserve existing definitions without Clippy warnings.
+  - [src/app/tests.rs](src/app/tests.rs): updated `sidebar_keeps_named_destinations_available_at_small_and_large_sizes` for the adaptive sidebar labels/collapse rules at `480`, `1240`, and `1920` px.
+- **Unavailable routes reported honestly (not redirected or fabricated):**
+  - `Shorts` feed/browse (only single-video `Route::Shorts(id)` exists).
+  - Account `Playlists` (`BrowseTab` has no account Playlists target; local Playlists remain strictly under `On this device`).
+  - Account `Liked videos` (no `BrowseTab` or backend route exists).
+  - Account `Downloads` (explicitly disabled with `"Upcoming"` badge).
+- **Windows verification gates (after footer spacing fix):**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors, `4.33s`).
+  - `cargo test --locked -- --test-threads=4`: **`579 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`11.15s`; note initial default-parallel run hit a pre-existing `400 ms` SQLite contention flake in `app::tests::guest_*` tests which all passed in isolation and under `--test-threads=4`).
+  - `cargo build --release --locked`: pass (`3m 22s`, full `fat` LTO release profile).
+- **Staged release package:** [dist/windows-adaptive-sidebar/](dist/windows-adaptive-sidebar/)
+  - `yt-rs.exe`: `19,497,984` B, SHA-256 `E03CE196EC468E375079825CAFFD044A0DB7E8A5D05B688AB0A18971CAA553BA` (matches `target/release/yt-rs.exe`).
+  - `libmpv-2.dll`: `123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A` (pinned).
+- **Smoke check:** `yt-rs.exe --version` exited `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` commit string; source base is HEAD `dd8f54b` + uncommitted sidebar edits).
+- **Automated live Windows verification (signed-out, `YT_SIGNED_OUT=1` + isolated `--portable-dir`):**
+  - `sidebar_v2_guest_expanded.png`: **PASS** — 224 px expanded rail, Home active with 3 px `#FF0033` bar, neutral outline Shorts icon + `"Unavailable"`, `On this device` expanded (6 clean items, no `"Local"` prefixes), `Explore` collapsed, `Storage & privacy` + `Settings` pinned cleanly (`Settings` rect `974..1012` inside window bottom `1020`, exact 8 px margin).
+  - `sidebar_v2_explore_real.png`: **PASS** — toggling `Explore` via UIA `TogglePattern` revealed `Music`, `Gaming`, `Live`, `Podcasts` while keeping footer pinned.
+  - `sidebar_v2_guest_collapsed.png`: **PASS** — `Toggle navigation` collapsed to 56 px icon-only rail (`Home` rect `x=266 w=43`), hiding all text and `"Unavailable"`/`"Upcoming"` badges while keeping `On this device`, `Explore`, `Storage & privacy`, and `Settings` icons accessible.
+  - `sidebar_v2_watch_real.png`: **PASS** — watch-page translucent 224 px overlay drawer (`design::menu_bg()`) rendered the same hierarchy with hamburger morphed to `×`, without resizing or repositioning the video or `Up next` column.
+- **User manual verification (2026-12-28):** Marked **TESTED & PASS** by user and pushed (unavailable routes honestly remain disabled as documented above: `Shorts` feed, account `Playlists`, account `Liked videos`, and `Downloads (Upcoming)`).
+
+**VERDICT: PASS**
