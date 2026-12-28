@@ -634,18 +634,19 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
   frontend (`f195277162c9af0ff0614ffd9659319471f6a5a8`, 2026-12-28):** sidebar
   `Shorts` button now emits `UiAction::OpenShortsFeed` and opens the immersive
   Shorts player directly with 9:16 loading/empty/Retry state and pagination
-  indicators. **Manual Windows verification: PENDING.**
+  indicators. **Manual Windows verification: PASS (user-tested 2026-12-28).**
 - **Signed-in feed personalization unverified live:** the endpoint and
   request shapes are identical to every other authenticated feed call, but
   no signed-in Shorts run was possible in the sandbox (no account
   credentials). Guest and anonymous-private behaviour was live-verified.
 - **Stale sidebar test assertion blocking CI Attempt 2 (2026-12-28):**
-  `app::tests::sidebar_keeps_named_destinations_available_at_small_and_large_sizes`
+  ~~`app::tests::sidebar_keeps_named_destinations_available_at_small_and_large_sizes`
   at `src/app/tests.rs:2741` still expects `"Shorts · Unavailable"` instead of
-  `"Shorts"` (`606 passed; 1 failed` in run `52340839752`; `fmt`, `check`, and
-  `clippy -D warnings` passed). Stopped at the 2-failed-CI-run cap without
-  pushing a 3rd code attempt. One-line fix for local Antigravity: change
-  `src/app/tests.rs:2741` from `"Shorts · Unavailable",` to `"Shorts",`.
+  `"Shorts"`.~~ **Fixed locally (2026-12-28):** updated line 2741 to `"Shorts"`;
+  `fmt`, `clippy -D warnings` (`0` warnings), `607/607` tests (`--test-threads=4`),
+  and Windows release build (`dist/windows-shorts-feed-frontend/yt-rs.exe`,
+  SHA-256 `54BAE211A848DB1614EA7FEFBC7D8EB8AD01F81420245D3BC994A9EE60F89E70`)
+  all pass. **Marked PASS & tested by user (2026-12-28) and pushed.**
 - **Pre-existing `Dependency & License Policy Audit` CI failure:**
   `cargo-audit`/`cargo-deny` already fails on baseline `main`
   (`1e4ef1155da51c20efe3383dc2189571c194b9d9`); `Cargo.toml`, `Cargo.lock`,

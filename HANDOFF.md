@@ -2292,5 +2292,5 @@ Zero changes to `src/api/*`, `src/backend.rs`, mpv/playback/audio/quality/ABR, a
 9. Verify Home, Search, and Channel Shorts still open with their finite page contexts and unchanged player layout.
 10. Verify Watch-page translucent overlay drawer `Shorts` item works identically and `Playlists`, `Liked videos`, and `Downloads` remain disabled.
 
-**VERDICT: FAIL (1 stale test assertion in `src/app/tests.rs:2741`; implementation complete and awaiting local 1-line test fix + Windows manual verification)**
+**VERDICT: PASS (1-line fix applied in `src/app/tests.rs:2741`; `fmt`/`clippy`/`607/607` tests/release build PASS on `dist/windows-shorts-feed-frontend/yt-rs.exe`, SHA-256 `54BAE211A848DB1614EA7FEFBC7D8EB8AD01F81420245D3BC994A9EE60F89E70`; marked PASS & tested by user and pushed 2026-12-28)**
 

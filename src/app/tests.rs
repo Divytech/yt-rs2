@@ -2738,7 +2738,7 @@ fn sidebar_keeps_named_destinations_available_at_small_and_large_sizes() {
         out.textures_delta.clear();
         let mut labels = vec![
             "Home",
-            "Shorts · Unavailable",
+            "Shorts",
             "On this device",
             "Explore",
             "Storage & privacy",

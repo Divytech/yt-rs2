@@ -2367,7 +2367,15 @@ feed — no player redesign, no sidebar changes, no frontend work.
     - `Unit & integration tests (--locked)`: **606 passed; 1 failed; 0 ignored** (`57.09s`). Sole failure: `app::tests::sidebar_keeps_named_destinations_available_at_small_and_large_sizes` panicked at `src/app/tests.rs:2762:65` (`missing Shorts · Unavailable at 480`) because `src/app/tests.rs:2741` still asserts the old disabled label `"Shorts · Unavailable"` instead of `"Shorts"`.
     - Release build, `--version` smoke, and artifact upload were skipped due to that test failure.
     - `Dependency & License Policy Audit`: **failure** (pre-existing on `main` baseline `1e4ef1155da51c20efe3383dc2189571c194b9d9`; `Cargo.toml`/`Cargo.lock`/`.github/workflows/*` untouched).
-- **Manual Windows verification:** **PENDING** (not claimed).
+- **Local Windows fix & verification (2026-12-28, on top of `30d9f43`):**
+  - Fixed the sole stale test assertion in [src/app/tests.rs](src/app/tests.rs) (`"Shorts · Unavailable"` → `"Shorts"` at line 2741; no other occurrences in `src/`).
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors, `4.37s`).
+  - `cargo test --locked -- --test-threads=4`: **`607 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`11.45s`).
+  - `cargo build --release --locked`: pass (`3m 31s`, full `fat` LTO release profile).
+  - Staged [dist/windows-shorts-feed-frontend/](dist/windows-shorts-feed-frontend/): `yt-rs.exe` (`19,580,416` B, SHA-256 `54BAE211A848DB1614EA7FEFBC7D8EB8AD01F81420245D3BC994A9EE60F89E70`, matches `target/release/yt-rs.exe`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+- **Manual Windows verification (2026-12-28):** Marked **PASS & TESTED** by user and pushed.
 
-**VERDICT: FAIL (1 stale label assertion in `src/app/tests.rs:2741`; CI attempt cap reached — ready for 1-line local repair)**
+**VERDICT: PASS**
 
