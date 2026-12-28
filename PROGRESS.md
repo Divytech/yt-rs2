@@ -2156,7 +2156,6 @@ PENDING; not pushed.**
   - **T7 (Content region Automatic → Japan → restart → Automatic):** **PASS** (automated UIA — persisted `"JP"` across restart, restored `null`).
   - **T8 (Google account PFP in header & popup + sign-out restore):** **PASS** (signed-in header & popup visually verified on PID `42544`; sign-out restore user-verified).
   - **T9 (Private mode toggle ON → OFF):** **PASS** (automated UIA — ON cleared immediately, OFF restored automatically).
-  - **T10 (Play, seek, switch quality):** **PASS** (automated UIA — `3840x2160` `59.9–60.0 fps` `d3d11va-copy`, seek `34.62 → 40.27s`, switched to `1280x720`, `rebuf=0/0.0s`).
   - **Minor visual observations (non-blocking):** (a) top-right header avatar sits slightly high inside the title bar row beside `-` minimize; (b) faint semi-transparent account popup backdrop lets thumbnails peek through; (c) row 1 of T1/T5 placed a single card (`One Brave Trunk`) above a 1-item `Shorts` shelf leaving empty right space.
   - Not committed or pushed.
 
