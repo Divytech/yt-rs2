@@ -94,19 +94,44 @@ impl ShortsFeedState {
 
 impl YtApp {
     /// `Route::ShortsFeed` activation. A still-valid settled session (Back /
-    /// Forward replay, return from Watch) is kept without a refetch; a stale
-    /// or empty session starts a fresh seedless build. The session survives
-    /// route changes by design — its in-flight page completes into it.
+    /// Forward replay, return from Watch) opens the first Short directly in
+    /// the immersive player without a refetch; a stale or empty session starts
+    /// a fresh seedless build. The session survives route changes by design —
+    /// its in-flight page completes into it.
     pub(super) fn open_shorts_feed(&mut self, ctx: &egui::Context) {
         if self.shorts_feed.loaded
             && !self.shorts_feed.entries.is_empty()
             && self.shorts_feed_identity_valid()
         {
-            // Replay: keep the accumulated feed (a page may still be in
-            // flight; its answer lands in this same session).
+            // Replay: reuse the accumulated feed directly in the player.
+            self.enter_shorts_feed_player(ctx);
             return;
         }
         self.start_shorts_feed(ctx);
+    }
+
+    /// Replaces the transient `Route::ShortsFeed` history slot with the first
+    /// feed Short so Back returns straight to the caller route without looping,
+    /// starts playback with the full feed context, and immediately prefetches
+    /// the next sequence page when near the end of the loaded list.
+    pub(super) fn enter_shorts_feed_player(&mut self, ctx: &egui::Context) {
+        let Some(first_id) = self.shorts_feed.entries.first().map(|c| c.id.clone()) else {
+            return;
+        };
+        self.shorts
+            .load_context(self.shorts_feed.entries.clone(), &first_id);
+        self.shorts.feed_sourced = true;
+        self.morph_seed = None;
+        self.exit_morph = None;
+        let route = super::state::Route::Shorts(first_id);
+        if let Some(slot) = self.history.get_mut(self.hist_idx) {
+            *slot = route.clone();
+        } else {
+            self.history.push(route.clone());
+            self.hist_idx = self.history.len() - 1;
+        }
+        self.activate_route(route, ctx);
+        self.maybe_extend_shorts_feed(ctx);
     }
 
     /// Starts a fresh seedless Shorts feed build (initial activation, dead

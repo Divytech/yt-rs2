@@ -285,6 +285,9 @@ impl YtApp {
                 maximized: self.global_cfg.window.maximized,
                 window_controls: cfg!(windows),
                 watch_mode: matches!(self.current_route(), Route::Watch(_) | Route::WatchLink(_)),
+                shorts_active: matches!(self.current_route(), Route::ShortsFeed)
+                    || (matches!(self.current_route(), Route::Shorts(_))
+                        && self.shorts.feed_sourced),
             };
             nav_bar(ui, &nav, &mut self.search_input, &mut acts);
         }
@@ -683,7 +686,7 @@ impl YtApp {
                     _ => None,
                 },
             };
-            let on_shorts = matches!(route, Route::Shorts(_));
+            let on_shorts = matches!(route, Route::Shorts(_) | Route::ShortsFeed);
             // Signed-out Home Feed Part B2: the personalized guest feed pages
             // through its own session — expose that more content is available
             // (and a guest pagination failure) without ever fabricating a
@@ -700,7 +703,11 @@ impl YtApp {
                 .error
                 .as_ref()
                 .is_some_and(crate::error::AppError::is_connection_error);
-            let route_loading = self.loading_list || self.loading_watch;
+            let route_loading = self.loading_list
+                || self.loading_watch
+                || (matches!(route, Route::ShortsFeed)
+                    && self.shorts_feed.in_flight
+                    && !self.shorts_feed.loaded);
             let show_offline =
                 route_empty && (has_conn_error || (self.offline_ui.back_online && route_loading));
             let mut offline_act = crate::ui::OfflineAction::None;
@@ -1089,39 +1096,18 @@ impl YtApp {
                             &mut self.thumbs,
                             &mut acts,
                         ),
-                        // Dedicated Shorts feed (backend-only phase): a
-                        // state-honest placeholder the future feed renderer
-                        // replaces (see docs/SHORTS_FEED_BACKEND_HANDOFF.md).
-                        // It exposes the backend session states — loading,
-                        // failed (+Retry), settled count — and never a
-                        // fabricated feed layout.
+                        // Dedicated Shorts feed: initial loading, failure/Retry,
+                        // or empty state rendered inside the same 9:16 portrait
+                        // player surface until playback begins automatically.
                         Route::ShortsFeed => {
-                            ui.vertical_centered(|ui| {
-                                ui.add_space(ui.available_height() * 0.4);
-                                // Direct field access (not helper methods) keeps
-                                // this closure's borrows disjoint from the
-                                // mutable `offline_ui` capture in the same panel.
-                                let loading =
-                                    self.shorts_feed.in_flight && !self.shorts_feed.loaded;
-                                let has_content =
-                                    self.shorts_feed.loaded && !self.shorts_feed.entries.is_empty();
-                                if loading {
-                                    ui.spinner();
-                                    ui.label("Loading the Shorts feed…");
-                                } else if self.shorts_feed.failed {
-                                    ui.label("The Shorts feed could not be loaded.");
-                                    if ui.button("Retry").clicked() {
-                                        acts.push(UiAction::RetryShortsFeed);
-                                    }
-                                } else if has_content {
-                                    ui.label(format!(
-                                        "{} Shorts ready for the feed renderer.",
-                                        self.shorts_feed.entries.len()
-                                    ));
-                                } else {
-                                    ui.label("No Shorts are available right now.");
-                                }
-                            });
+                            let loading = self.shorts_feed.in_flight && !self.shorts_feed.loaded;
+                            crate::ui::shorts_feed_state_view(
+                                ui,
+                                self.global_cfg.window.maximized,
+                                loading,
+                                self.shorts_feed.failed,
+                                &mut acts,
+                            );
                         }
                         Route::Watch(_) | Route::WatchLink(_) => {
                             if let Some(Route::WatchLink(link)) = self.history.get(self.hist_idx)
@@ -1163,6 +1149,20 @@ impl YtApp {
                                 .then(|| self.mpv.as_ref().map(|m| m.retained_video_size()))
                                 .flatten()
                                 .filter(|&(w, h)| w > 0 && h > 0);
+                            let feed_status =
+                                if self.shorts.feed_sourced && self.shorts_feed.loaded {
+                                    if self.shorts_feed.in_flight {
+                                        Some(crate::ui::ShortsFeedStatus::LoadingMore)
+                                    } else if self.shorts_feed.failed {
+                                        Some(crate::ui::ShortsFeedStatus::Failed)
+                                    } else if self.shorts_feed.continuation.is_none() {
+                                        Some(crate::ui::ShortsFeedStatus::Exhausted)
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
                             let mut shorts_props = ShortsPageProps {
                                 active_video_id: video_id,
                                 tex_id,
@@ -1207,6 +1207,7 @@ impl YtApp {
                                     }
                                 }),
                                 reduced_motion,
+                                feed_status,
                             };
                             shorts_page(
                                 ui,

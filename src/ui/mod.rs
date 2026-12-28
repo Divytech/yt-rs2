@@ -50,8 +50,8 @@ pub use pip::{
     enforce_pip_aspect, pip_aspect_ratio, sync_pip_aspect_lock,
 };
 pub use shorts::{
-    ShortsPageProps, ShortsSession, ShortsSnapshot, close_shorts_popup, shorts_any_popup_open,
-    shorts_page,
+    ShortsFeedStatus, ShortsPageProps, ShortsSession, ShortsSnapshot, close_shorts_popup,
+    shorts_any_popup_open, shorts_feed_state_view, shorts_page,
 };
 // FP4.4.1: re-exported for the regression tests only (the display gate itself is
 // exercised through `paint_telemetry_line`; the bin target never imports it directly).

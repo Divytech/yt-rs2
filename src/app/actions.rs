@@ -269,7 +269,8 @@ impl YtApp {
         // Dedicated Shorts feed: a Short opened from the feed route makes
         // the feed itself the player context (auto-extending near the end);
         // every page source keeps its exact finite behavior.
-        let from_shorts_feed = matches!(self.current_route(), Route::ShortsFeed);
+        let from_shorts_feed = matches!(self.current_route(), Route::ShortsFeed)
+            || (matches!(self.current_route(), Route::Shorts(_)) && self.shorts.feed_sourced);
         if let Some(cards) = self.collect_shorts_context(&id) {
             self.shorts.load_context(cards, &id);
             self.shorts.feed_sourced = from_shorts_feed;
@@ -313,9 +314,15 @@ impl YtApp {
                 UiAction::Back => self.go_back(ctx),
                 UiAction::Forward => self.go_forward(ctx),
                 UiAction::SelectTab(tab) => self.navigate(Route::Feed(tab), ctx),
-                // Dedicated Shorts feed: the sidebar's connection point —
-                // opens the feed route (backend session + future renderer).
-                UiAction::OpenShortsFeed => self.navigate(Route::ShortsFeed, ctx),
+                // Dedicated Shorts feed: opens the immersive Shorts player
+                // directly (no-op if already watching the feed-sourced player).
+                UiAction::OpenShortsFeed => {
+                    if !(matches!(self.current_route(), Route::Shorts(_))
+                        && self.shorts.feed_sourced)
+                    {
+                        self.navigate(Route::ShortsFeed, ctx);
+                    }
+                }
                 UiAction::EditSearch => {
                     self.clear_suggestions();
                     let query = self.search_input.trim();

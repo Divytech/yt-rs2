@@ -526,6 +526,7 @@ pub struct NavBarProps<'a> {
     pub maximized: bool,
     pub window_controls: bool,
     pub watch_mode: bool,
+    pub shorts_active: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -2636,6 +2637,7 @@ mod tests {
             maximized: false,
             window_controls: false,
             watch_mode: false,
+            shorts_active: false,
         }
     }
 

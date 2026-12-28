@@ -371,14 +371,13 @@ pub(super) fn draw_sidebar_contents(
                     action: Some(UiAction::SelectTab(BrowseTab::Home)),
                     font_size: ITEM_FONT_SIZE,
                 },
-                // No dedicated Shorts browse/feed route exists (`Route::Shorts(id)` is a single-video player).
                 NavEntry {
                     icon: SidebarIcon::Shorts,
                     label: "Shorts",
-                    accessible_label: "Shorts · Unavailable",
-                    badge: Some("Unavailable"),
-                    selected: false,
-                    action: None,
+                    accessible_label: "Shorts",
+                    badge: None,
+                    selected: p.shorts_active,
+                    action: Some(UiAction::OpenShortsFeed),
                     font_size: ITEM_FONT_SIZE,
                 },
             ];
@@ -981,6 +980,7 @@ mod tests {
             maximized: false,
             window_controls: false,
             watch_mode: false,
+            shorts_active: false,
         }
     }
 
@@ -1127,7 +1127,7 @@ mod tests {
         // Guest shows Primary + expanded On this device (no "Local" prefixes) + collapsed Explore + footer.
         for label in [
             "Home",
-            "Shorts · Unavailable",
+            "Shorts",
             "History · On this device",
             "Subscriptions · On this device",
             "Playlists · On this device",
@@ -1158,19 +1158,42 @@ mod tests {
         // Explore starts collapsed in guest mode.
         assert!(node_by_label(&out, "Music").is_none());
 
-        // Shorts is unavailable/disabled and uses a neutral outline icon (never red Shorts SVG).
+        // Shorts is enabled, keeps the neutral outline icon (never red Shorts SVG),
+        // and opens the dedicated Shorts feed player directly.
         let (shorts_pos, shorts_rect, shorts_disabled) =
-            node_by_label(&out, "Shorts · Unavailable").expect("Shorts missing");
-        assert!(shorts_disabled, "Shorts must be disabled");
+            node_by_label(&out, "Shorts").expect("Shorts missing");
+        assert!(!shorts_disabled, "Shorts must be enabled");
         assert!(
             !has_red_stroke_in_rect(&out, shorts_rect),
             "Shorts sidebar icon must be neutral outline, not red"
         );
         let mut t = 0.0;
         let _ = click_point(&ctx, screen, shorts_pos, &mut t, &props, &mut acts);
+        assert_eq!(acts, vec![UiAction::OpenShortsFeed]);
+        acts.clear();
+
+        // Active Shorts highlight renders on Shorts when shorts_active is true.
+        let mut active_shorts_props = base_props(&profiles, false);
+        active_shorts_props.active_tab = None;
+        active_shorts_props.shorts_active = true;
+        let (out_active, _) = run_nav(
+            &ctx,
+            screen,
+            t + 0.05,
+            Vec::new(),
+            &active_shorts_props,
+            &mut acts,
+        );
+        let (_, active_shorts_rect, _) =
+            node_by_label(&out_active, "Shorts").expect("Shorts missing");
         assert!(
-            acts.is_empty(),
-            "disabled Shorts must emit no action: {acts:?}"
+            has_red_stroke_in_rect(&out_active, active_shorts_rect),
+            "active Shorts item must render red accent strip"
+        );
+        let (_, home_rect, _) = node_by_label(&out_active, "Home").expect("Home missing");
+        assert!(
+            !has_red_stroke_in_rect(&out_active, home_rect),
+            "Home must not stay highlighted while Shorts feed is active"
         );
 
         // Footer sits pinned cleanly at the bottom (respecting 8px bottom margin) without clipping.
@@ -1197,7 +1220,7 @@ mod tests {
         assert!(has_text(&out, "Upcoming"));
         for label in [
             "Home",
-            "Shorts · Unavailable",
+            "Shorts",
             "History · Google account",
             "Subscriptions · Google account",
             "Playlists · Google account · Unavailable",
@@ -1217,9 +1240,15 @@ mod tests {
         // On this device starts collapsed when signed in.
         assert!(node_by_label(&out, "History · On this device").is_none());
 
-        // Unavailable / upcoming entries must be disabled and emit zero actions.
+        // Shorts is enabled and opens the dedicated Shorts feed player.
+        let (shorts_pos, _, shorts_disabled) = node_by_label(&out, "Shorts").unwrap();
+        assert!(!shorts_disabled, "Shorts must be enabled when signed in");
+        let _ = click_point(&ctx, screen, shorts_pos, &mut t, &props, &mut acts);
+        assert_eq!(acts, vec![UiAction::OpenShortsFeed]);
+        acts.clear();
+
+        // Unavailable / upcoming entries must remain disabled and emit zero actions.
         for disabled_lbl in [
-            "Shorts · Unavailable",
             "Playlists · Google account · Unavailable",
             "Liked videos · Google account · Unavailable",
             "Downloads · Google account · Upcoming",

@@ -656,6 +656,16 @@ pub struct ShortsPageProps<'a> {
     pub has_more_comments: bool,
     pub replies: Option<RepliesView<'a>>,
     pub reduced_motion: bool,
+    /// Optional dedicated-feed pagination state (`None` for page-sourced Shorts).
+    pub feed_status: Option<ShortsFeedStatus>,
+}
+
+/// Non-intrusive pagination status shown below the Next arrow for feed-sourced Shorts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortsFeedStatus {
+    LoadingMore,
+    Failed,
+    Exhausted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1975,6 +1985,77 @@ fn draw_shorts_metadata(
     );
 }
 
+/// Renders initial loading, retryable network failure, or honest empty state
+/// inside the exact same centered 9:16 portrait Shorts player frame so there is
+/// no separate thumbnail-grid page or geometry jump when playback begins.
+pub fn shorts_feed_state_view(
+    ui: &mut Ui,
+    maximized: bool,
+    loading: bool,
+    failed: bool,
+    acts: &mut Vec<UiAction>,
+) {
+    let avail_rect = ui.available_rect_before_wrap();
+    let layout = compute_shorts_layout(avail_rect.size(), false, maximized);
+    let left_reserve = if layout.left_meta_w > 0.0 {
+        layout.left_meta_w + SHORTS_LEFT_META_GAP
+    } else {
+        0.0
+    };
+    let group_w = left_reserve + layout.player_size.x + SHORTS_DOCK_GAP + SHORTS_DOCK_W;
+    let arrow_reserve = SHORTS_NAV_ARROW_SIZE + 18.0;
+    let group_left = (avail_rect.min.x
+        + ((avail_rect.width() - arrow_reserve - group_w) * 0.5).max(0.0))
+    .min((avail_rect.max.x - arrow_reserve - group_w).max(avail_rect.min.x));
+    let player_top =
+        avail_rect.min.y + ((avail_rect.height() - layout.player_size.y) * 0.5).max(0.0);
+    let player_rect = Rect::from_min_size(
+        pos2(group_left + left_reserve, player_top),
+        layout.player_size,
+    );
+
+    ui.allocate_exact_size(avail_rect.size(), Sense::hover());
+    ui.painter().rect_filled(
+        player_rect,
+        CornerRadius::same(SHORTS_PLAYER_RADIUS as u8),
+        Color32::from_rgb(0x08, 0x08, 0x09),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(player_rect)
+            .layout(Layout::top_down(Align::Center)),
+        |ui| {
+            ui.add_space((player_rect.height() * 0.5 - 38.0).max(0.0));
+            if loading {
+                ui.spinner();
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Loading Shorts…")
+                        .size(14.0)
+                        .color(Color32::from_rgba_unmultiplied(240, 242, 246, 215)),
+                );
+            } else if failed {
+                ui.label(
+                    RichText::new("Unable to load Shorts")
+                        .size(15.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                ui.add_space(10.0);
+                if ui.button("Retry").clicked() {
+                    acts.push(UiAction::RetryShortsFeed);
+                }
+            } else {
+                ui.label(
+                    RichText::new("No Shorts are available right now.")
+                        .size(14.0)
+                        .color(Color32::from_rgba_unmultiplied(220, 224, 232, 215)),
+                );
+            }
+        },
+    );
+}
+
 /// Render the immersive Shorts player page.
 #[allow(clippy::too_many_arguments)]
 pub fn shorts_page(
@@ -2476,6 +2557,51 @@ pub fn shorts_page(
     if paint_nav_arrow(ui, next_rect, false, session.can_next(), "Next Short") {
         acts.push(UiAction::ShortsNext);
     }
+    if let Some(feed_status) = props.feed_status {
+        let status_y = next_rect.max.y + 10.0;
+        let status_rect = Rect::from_center_size(
+            pos2(next_rect.center().x, status_y + 12.0),
+            vec2(SHORTS_NAV_ARROW_SIZE + 28.0, 24.0),
+        );
+        match feed_status {
+            ShortsFeedStatus::LoadingMore if session.remaining() <= 1 => {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(status_rect)
+                        .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                    |ui| {
+                        ui.add(egui::Spinner::new().size(16.0));
+                    },
+                );
+            }
+            ShortsFeedStatus::Failed if !session.can_next() => {
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(status_rect)
+                        .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+                    |ui| {
+                        if ui
+                            .small_button("Retry")
+                            .on_hover_text("Couldn't load more Shorts — click to retry")
+                            .clicked()
+                        {
+                            acts.push(UiAction::RetryShortsFeed);
+                        }
+                    },
+                );
+            }
+            ShortsFeedStatus::Exhausted if !session.can_next() => {
+                ui.painter().text(
+                    status_rect.center(),
+                    Align2::CENTER_CENTER,
+                    "End of feed",
+                    FontId::proportional(11.0),
+                    ui.visuals().weak_text_color(),
+                );
+            }
+            _ => {}
+        }
+    }
 
     // Dismissible comments drawer (inline on wide windows, overlay on narrow).
     if session.comments_open {
@@ -2786,6 +2912,7 @@ mod tests {
             has_more_comments: false,
             replies: None,
             reduced_motion: true,
+            feed_status: None,
         };
         let mut out = ctx.run_ui(raw.clone(), |ui| {
             shorts_page(
@@ -2926,5 +3053,88 @@ mod tests {
         let preserved = shorts_thumb_candidates("vidSHORT001", native);
         assert_eq!(preserved[0], native);
         assert_eq!(extract_yt_thumb_id(native), "vidSHORT001");
+    }
+
+    #[test]
+    fn shorts_feed_state_view_renders_loading_empty_and_retry_action() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            time: Some(1.0),
+            ..Default::default()
+        };
+
+        let mut acts = Vec::new();
+        let mut out = ctx.run_ui(raw.clone(), |ui| {
+            shorts_feed_state_view(ui, false, true, false, &mut acts);
+        });
+        out.textures_delta.clear();
+        assert!(acts.is_empty());
+
+        let mut out_empty = ctx.run_ui(raw.clone(), |ui| {
+            shorts_feed_state_view(ui, false, false, false, &mut acts);
+        });
+        out_empty.textures_delta.clear();
+        let has_empty = out_empty.shapes.iter().any(|cs| match &cs.shape {
+            egui::Shape::Text(t) => t.galley.job.text.contains("No Shorts"),
+            _ => false,
+        });
+        assert!(has_empty, "empty settled state must render honest message");
+
+        let mut out_fail = ctx.run_ui(raw.clone(), |ui| {
+            shorts_feed_state_view(ui, false, false, true, &mut acts);
+        });
+        let retry_pos = out_fail
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|u| {
+                u.nodes.iter().find_map(|(_, n)| {
+                    if n.label() != Some("Retry") {
+                        return None;
+                    }
+                    let b = n.bounds()?;
+                    Some(pos2(
+                        ((b.x0 + b.x1) * 0.5) as f32,
+                        ((b.y0 + b.y1) * 0.5) as f32,
+                    ))
+                })
+            })
+            .expect("Retry button missing on failed Shorts feed state");
+        out_fail.textures_delta.clear();
+
+        let click_raw = egui::RawInput {
+            screen_rect: raw.screen_rect,
+            time: Some(1.05),
+            events: vec![
+                egui::Event::PointerMoved(retry_pos),
+                egui::Event::PointerButton {
+                    pos: retry_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(click_raw, |ui| {
+            shorts_feed_state_view(ui, false, false, true, &mut acts);
+        });
+        let release_raw = egui::RawInput {
+            screen_rect: raw.screen_rect,
+            time: Some(1.1),
+            events: vec![egui::Event::PointerButton {
+                pos: retry_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(release_raw, |ui| {
+            shorts_feed_state_view(ui, false, false, true, &mut acts);
+        });
+        assert_eq!(acts, vec![UiAction::RetryShortsFeed]);
     }
 }

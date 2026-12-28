@@ -12399,4 +12399,91 @@ mod shorts_feed_tests {
         assert!(app.shorts_feed_has_content());
         assert_eq!(app.shorts_feed.entries.len(), 1);
     }
+
+    #[test]
+    fn shorts_feed_sidebar_opens_first_short_and_back_returns_to_origin() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+
+        open_feed(&mut app, &ctx);
+        assert_eq!(*app.current_route(), Route::ShortsFeed);
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("aaaaaaaaaaa"),
+                continuation: Some("tok-1".into()),
+            }),
+        );
+        app.drain_messages(&ctx);
+
+        assert_eq!(*app.current_route(), Route::Shorts("aaaaaaaaaaa".into()));
+        assert!(app.shorts.feed_sourced);
+        assert!(
+            app.shorts_feed.in_flight,
+            "first seed prefetches page 1 immediately when remaining <= threshold"
+        );
+        let settled_gen = app.shorts_feed.gen_id;
+
+        // Back must return straight to Home with no transient ShortsFeed loop.
+        app.apply_actions(vec![UiAction::Back], &ctx);
+        assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+
+        // Warm replay re-opens the first Short directly without refetching.
+        open_feed(&mut app, &ctx);
+        assert_eq!(*app.current_route(), Route::Shorts("aaaaaaaaaaa".into()));
+        assert!(app.shorts.feed_sourced);
+        assert_eq!(app.shorts_feed.gen_id, settled_gen);
+    }
+
+    #[test]
+    fn shorts_feed_back_during_initial_load_does_not_hijack_route() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+
+        open_feed(&mut app, &ctx);
+        assert_eq!(*app.current_route(), Route::ShortsFeed);
+        app.apply_actions(vec![UiAction::Back], &ctx);
+        assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("aaaaaaaaaaa"),
+                continuation: Some("tok-1".into()),
+            }),
+        );
+        app.drain_messages(&ctx);
+        assert_eq!(
+            *app.current_route(),
+            Route::Feed(BrowseTab::Home),
+            "late seed must not hijack the route after navigating back"
+        );
+        assert!(app.shorts_feed_has_content());
+    }
+
+    #[test]
+    fn shorts_feed_open_while_already_playing_is_noop() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        open_feed(&mut app, &ctx);
+        send_shorts_seed(
+            &app,
+            Ok(ShortsFeedSeed {
+                first: shorts_card("aaaaaaaaaaa"),
+                continuation: Some("tok-1".into()),
+            }),
+        );
+        app.drain_messages(&ctx);
+        send_shorts_page(&app, vec![shorts_card("bbbbbbbbbbb")], None);
+        app.drain_messages(&ctx);
+
+        app.apply_actions(vec![UiAction::ShortsNext], &ctx);
+        assert_eq!(*app.current_route(), Route::Shorts("bbbbbbbbbbb".into()));
+        let gen_before = app.shorts_feed.gen_id;
+
+        open_feed(&mut app, &ctx);
+        assert_eq!(*app.current_route(), Route::Shorts("bbbbbbbbbbb".into()));
+        assert_eq!(app.shorts_feed.gen_id, gen_before);
+    }
 }

@@ -129,12 +129,8 @@ pub enum UiAction {
     Back,
     Forward,
     SelectTab(BrowseTab),
-    /// Dedicated Shorts feed: open the Shorts discovery feed route (the
-    /// sidebar's connection point — the future feed renderer renders
-    /// `YtApp.shorts_feed`; see `docs/SHORTS_FEED_BACKEND_HANDOFF.md`).
-    /// Unconstructed until the sidebar frontend wires it up (the same
-    /// forward-contract pattern as `Stop`).
-    #[allow(dead_code)]
+    /// Dedicated Shorts feed: open the immersive Shorts player backed by the
+    /// dedicated recommendation feed (`YtApp.shorts_feed`).
     OpenShortsFeed,
     OpenLibrary(LibrarySection),
     TogglePrivateSession,

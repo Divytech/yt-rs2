@@ -3282,7 +3282,12 @@ impl YtApp {
                     // route changes by design — see `app::shorts_feed`).
                     if epoch == self.account_epoch && gen_id == self.shorts_feed.gen_id {
                         match result {
-                            Ok(seed) => self.apply_shorts_feed_seed(seed),
+                            Ok(seed) => {
+                                self.apply_shorts_feed_seed(seed);
+                                if matches!(self.current_route(), Route::ShortsFeed) {
+                                    self.enter_shorts_feed_player(ctx);
+                                }
+                            }
                             // A failed seed surfaces the same global error
                             // surface every initial feed load uses (offline
                             // recovery re-enters through retry_current_route).
