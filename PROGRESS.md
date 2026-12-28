@@ -2180,6 +2180,36 @@ PENDING; not pushed.**
   - `libmpv-2.dll`: `123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A` (pinned).
 - **Smoke & live visual verification:** `--version` exited `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA). Live isolated run with invalid process proxy `127.0.0.1:9` verified `offline_collapsed.png` (exact cloud-off SVG, heading, subtitle, pill buttons, live timestamp ticking `06:43:01 PM → 06:43:03 PM → 06:43:05 PM`) and `offline_expanded.png` (all 3 troubleshooting lines).
 - **Manual Windows verification (2026-12-28):** **PASS (user-approved)** on `dist/windows-offline-ui/yt-rs.exe` (SHA-256 `26CD322856D665E1C9ACE3304EE4A1E117AC9D64429F82C6F109BCEE57115722`, `572/572` tests).
-- **SVG arc math follow-up fix (2026-12-28, uncompiled per user instruction):** Fixed the W3C SVG F.6.5 center sign bug in `src/ui/offline.rs::svg_arc_points` (`(-dy, dx)` → `(dy, -dx)`) so all 3 cloud arcs bow outward, and added outward-curvature assertions to `svg_arc_points_start_and_end_at_exact_endpoints`. **Not recompiled or re-tested yet** per user instruction ("do not recompile that arc math fix untill further update"). Not committed or pushed.
+- **SVG arc math follow-up fix (2026-12-28, originally committed uncompiled in `9808a8b`, now compiled & visually verified below):** Fixed the W3C SVG F.6.5 center sign bug in `src/ui/offline.rs::svg_arc_points` (`(-dy, dx)` → `(dy, -dx)`) so all 3 cloud arcs bow outward, and added outward-curvature assertions to `svg_arc_points_start_and_end_at_exact_endpoints`.
 
-**VERDICT: PASS (prior build `572/572` & user sign-off; `svg_arc_points` fix pending next compile/verify).**
+**VERDICT: PASS (prior build `572/572` & user sign-off; `svg_arc_points` fix compiled & visually verified in the build below).**
+
+#### Collaborative-video avatar/navigation fix + offline cloud-off SVG verification (2026-12-28)
+
+- **Root cause:** Purely in [src/api/browse_parse.rs](src/api/browse_parse.rs). Collaborative videos move genuine artwork to `avatarStackViewModel/avatars[0]/avatarViewModel/image/sources` and verified `UC...` channel IDs to `showDialogCommand/.../listViewModel/listItems[0]` (plus `channelThumbnailSupportedRenderers` on some `videoRenderer`s and `attributedTitle`/`avatarStack` on Watch `videoOwnerRenderer`). Because `channel_id` parsed as `""`, card avatar clicks fell through to opening the video. Existing UI click handlers in [src/ui/home.rs](src/ui/home.rs), [src/ui/components.rs](src/ui/components.rs) (`grid` & `search_row`), and [src/ui/subscriptions.rs](src/ui/subscriptions.rs) already emit `UiAction::OpenRemote(RemoteTarget::Channel(card.channel_id))` once `channel_id` is populated; zero UI, layout, playback, scroll, or animation files were changed.
+- **Changes (uncommitted on top of HEAD `4f622fa`):**
+  - [src/api/browse_parse.rs](src/api/browse_parse.rs): added `CollaboratorInfo`, `extract_first_collaborator` (strictly `listItems[0]`, never guesses or mixes contributor 0 and 1, validates `is_channel_id` and `sanitize_image_url`), `extract_avatar_stack_url`, and `extract_vr_collaborator`. Added fallback lookups strictly *after* existing single-channel pointers in `extract_browse_channel_id`, `parse_video_renderer`, `parse_lockup`, and `parse_watch`. Added regression test `parses_collaborative_video_renderer_lockup_and_watch_owner_metadata` (5 assertions: `NvSoTQd84fs` VR, `UaBY_GgwPo0` VR CTSR, `uPEW0H0J-YQ` lockup, unverified/invalid contributor #0 safety, and Watch `videoOwnerRenderer`).
+  - [src/ui/offline.rs](src/ui/offline.rs): `cargo fmt` line-wrapping only on the 3 curvature assertions added in `9808a8b`; the `svg_arc_points` W3C F.6.5 sign fix is now compiled and visually verified.
+- **Windows verification gates:**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors, `9.17s`).
+  - `cargo test --locked`: **`573 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.47s`, including `parses_collaborative_video_renderer_lockup_and_watch_owner_metadata` and `svg_arc_points_start_and_end_at_exact_endpoints`).
+  - `cargo build --release --locked`: pass (`4m 57s`, full `fat` LTO release profile).
+- **Staged release package:** [dist/windows-collab-and-offline-fix/](dist/windows-collab-and-offline-fix/)
+  - `yt-rs.exe`: `19,464,704` B, SHA-256 `C05832B22FE63D0E07676B950091830A88CC2EC1F3A174A64A9660C76954555F` (matches `target/release/yt-rs.exe`).
+  - `libmpv-2.dll`: `123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A` (pinned).
+- **Smoke check:** `yt-rs.exe --version` exited `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` commit string; actual source is HEAD `4f622fa` + uncommitted edits).
+- **Automated live Windows verification (signed-out, `YT_SIGNED_OUT=1` + isolated `--portable-dir`; user's running `dist/windows-offline-ui/yt-rs.exe` PID `18856` untouched):**
+  - **Offline cloud-off SVG fix (`offline_svg_fixed.png`):** **PASS** — all 3 cloud arcs bow outward with crisp round caps matching the requested SVG silhouette.
+  - **Search collaborative `videoRenderer` avatar (`collab_search.png`):** **PASS** — `Ban Kafila Music and Masoom Sharma` displays the genuine red/white `Ban Kafila Music` logo (deterministic `'B'` initial appears only briefly before `ThumbCache` finishes downloading).
+  - **Search CTSR collaborative card + single-channel parity (`collab_redmask_search.png`):** **PASS** — `Redmask Gaming  and TOTAL TRIGER` shows the genuine `Redmask Gaming` avatar, matching the single-channel `Redmask Gaming` card immediately below it.
+  - **Search collaborative avatar click navigation (`collab_avatar_click_check.png`):** **PASS** — clicking the card avatar via `PostMessage` client coordinates `(600, 246)` navigated straight to the **`Ban Kafila Music`** channel page (`@BANKAFILAMUSIC`, `24.4K subscribers`, `15 videos`), NOT the video. *(Note: earlier `task-3598` using `mouse_event` without foreground focus was blocked by Windows foreground lock.)*
+  - **Watch page collaborative `videoOwnerRenderer` (`collab_watch.png`, `collab_watch_before_owner_click.png`):** **PASS** — `NvSoTQd84fs` (`2160p25` playing) displays the genuine `Ban Kafila Music` avatar, `"Ban Kafila Music and Masoom Sharma"`, and `Subscribe (Local)` button (only shown when `channel_id` is populated).
+- **Known/untested edges (pre-existing / out of scope):**
+  - Watch page owner avatar (`src/ui/pages.rs:5028`) is `Sense::hover()` for all videos including single-channel ones; channel navigation on Watch is via the channel name link. Left unchanged to preserve existing layouts.
+  - Channel Videos tab cards (`collab_avatar_click_check.png`) omit avatars for all videos (`'B'`, `'6'`, `'1'`, pre-existing).
+  - Primary/first listed verified collaborator is used; a multi-contributor chooser dialog is not implemented.
+  - Account login was NOT required for Search/Watch/channel-page collaborative cards; signed-in Home feed collaborative cards were not separately clicked live.
+- **Approval:** Marked **PASS** by user (2026-12-28) and pushed.
+
+**VERDICT: PASS**

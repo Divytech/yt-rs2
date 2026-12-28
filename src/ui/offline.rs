@@ -535,11 +535,23 @@ mod tests {
         assert!((pts[0].0 - 9.1).abs() < 1e-3 && (pts[0].1 - 4.6).abs() < 1e-3);
         assert!((pts[16].0 - 18.7).abs() < 1e-3 && (pts[16].1 - 10.5).abs() < 1e-3);
         // Verify outward curvature (W3C SVG F.6.5): top dome bows upward, right/left lobes bow outward.
-        assert!(pts[8].1 < 5.0, "upper dome should bow upward, got {:?}", pts[8]);
+        assert!(
+            pts[8].1 < 5.0,
+            "upper dome should bow upward, got {:?}",
+            pts[8]
+        );
         let right = svg_arc_points((18.7, 10.5), (21.5, 17.6), 4.5, false, true, 12);
-        assert!(right[6].0 > 21.0, "right lobe should bow rightward, got {:?}", right[6]);
+        assert!(
+            right[6].0 > 21.0,
+            "right lobe should bow rightward, got {:?}",
+            right[6]
+        );
         let left = svg_arc_points((4.8, 8.7), (6.5, 19.0), 5.5, false, false, 16);
-        assert!(left[8].0 < 3.0, "left lobe should bow leftward, got {:?}", left[8]);
+        assert!(
+            left[8].0 < 3.0,
+            "left lobe should bow leftward, got {:?}",
+            left[8]
+        );
     }
 
     #[test]

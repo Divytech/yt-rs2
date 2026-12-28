@@ -81,6 +81,79 @@ fn join_non_empty<'a>(parts: impl IntoIterator<Item = &'a str>, sep: &str) -> St
     out
 }
 
+#[derive(Default)]
+struct CollaboratorInfo {
+    name: String,
+    channel_id: String,
+    avatar_url: String,
+}
+
+/// Extracts genuine metadata for the first listed collaborator from a
+/// `showDialogCommand` ("Collaborators" modal) without guessing or mixing
+/// identities across entries.
+fn extract_first_collaborator(cmd: &Value) -> Option<CollaboratorInfo> {
+    let vm = &cmd
+        .pointer("/showDialogCommand/panelLoadingStrategy/inlineContent/dialogViewModel/customContent/listViewModel/listItems")
+        .and_then(Value::as_array)?
+        .first()?["listItemViewModel"];
+    let channel_id = vm
+        .pointer("/rendererContext/commandContext/onTap/innertubeCommand/browseEndpoint/browseId")
+        .and_then(Value::as_str)
+        .filter(|id| is_channel_id(id))
+        .or_else(|| {
+            vm.pointer("/title/commandRuns")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find_map(|run| {
+                    run.pointer("/onTap/innertubeCommand/browseEndpoint/browseId")
+                        .and_then(Value::as_str)
+                        .filter(|id| is_channel_id(id))
+                })
+        })
+        .unwrap_or_default()
+        .to_owned();
+    let avatar_url = extract_avatar_url(
+        vm.pointer("/leadingAccessory/avatarViewModel/image/sources")
+            .and_then(Value::as_array),
+    );
+    if channel_id.is_empty() && avatar_url.is_empty() {
+        return None;
+    }
+    Some(CollaboratorInfo {
+        name: text_of(&vm["title"]).trim().to_owned(),
+        channel_id,
+        avatar_url,
+    })
+}
+
+fn extract_avatar_stack_url(stack: &Value) -> String {
+    extract_avatar_url(
+        stack
+            .pointer("/avatars/0/avatarViewModel/image/sources")
+            .and_then(Value::as_array),
+    )
+}
+
+fn extract_vr_collaborator(v: &Value) -> Option<CollaboratorInfo> {
+    for key in [
+        "ownerText",
+        "longBylineText",
+        "shortBylineText",
+        "bylineText",
+    ] {
+        if let Some(runs) = v[key]["runs"].as_array() {
+            for r in runs {
+                if let Some(collab) = extract_first_collaborator(&r["navigationEndpoint"]) {
+                    return Some(collab);
+                }
+            }
+        }
+    }
+    v.pointer("/avatar/avatarStackViewModel/rendererContext/commandContext/onTap/innertubeCommand")
+        .and_then(extract_first_collaborator)
+}
+
 fn extract_browse_channel_id(v: &Value) -> String {
     for key in [
         "ownerText",
@@ -100,7 +173,16 @@ fn extract_browse_channel_id(v: &Value) -> String {
             }
         }
     }
-    String::new()
+    if let Some(id) = v
+        .pointer("/channelThumbnailSupportedRenderers/channelThumbnailWithLinkRenderer/navigationEndpoint/browseEndpoint/browseId")
+        .and_then(Value::as_str)
+        .filter(|id| is_channel_id(id))
+    {
+        return id.to_owned();
+    }
+    extract_vr_collaborator(v)
+        .map(|c| c.channel_id)
+        .unwrap_or_default()
 }
 
 fn has_badge_style(v: &Value, needle: &str) -> bool {
@@ -169,6 +251,25 @@ pub(super) fn parse_video_renderer(vr: &Value, allow_unavailable: bool) -> Optio
     let is_live =
         !is_upcoming && (has_badge_style(vr, "LIVE") || duration.eq_ignore_ascii_case("LIVE"));
     let is_short = !vr["navigationEndpoint"]["reelWatchEndpoint"].is_null();
+    let mut channel_avatar = extract_avatar_url(
+        vr.pointer(
+            "/channelThumbnailSupportedRenderers/channelThumbnailWithLinkRenderer/thumbnail/thumbnails",
+        )
+        .or_else(|| vr.pointer("/channelThumbnail/thumbnails"))
+        .or_else(|| vr.pointer("/avatar/thumbnails"))
+        .or_else(|| {
+            vr.pointer("/avatar/decoratedAvatarViewModel/avatar/avatarViewModel/image/sources")
+        })
+        .and_then(Value::as_array),
+    );
+    if channel_avatar.is_empty() {
+        channel_avatar = extract_avatar_stack_url(&vr["avatar"]["avatarStackViewModel"]);
+    }
+    if channel_avatar.is_empty()
+        && let Some(collab) = extract_vr_collaborator(vr)
+    {
+        channel_avatar = collab.avatar_url;
+    }
     Some(VideoCard {
         id: id.to_owned(),
         title: if title.is_empty() && unavailable {
@@ -178,17 +279,7 @@ pub(super) fn parse_video_renderer(vr: &Value, allow_unavailable: bool) -> Optio
         },
         channel,
         channel_id: extract_browse_channel_id(vr),
-        channel_avatar: extract_avatar_url(
-            vr.pointer(
-                "/channelThumbnailSupportedRenderers/channelThumbnailWithLinkRenderer/thumbnail/thumbnails",
-            )
-            .or_else(|| vr.pointer("/channelThumbnail/thumbnails"))
-            .or_else(|| vr.pointer("/avatar/thumbnails"))
-            .or_else(|| {
-                vr.pointer("/avatar/decoratedAvatarViewModel/avatar/avatarViewModel/image/sources")
-            })
-            .and_then(Value::as_array),
-        ),
+        channel_avatar,
         meta: join_non_empty([views.as_str(), published.as_str()], " · "),
         duration,
         thumbnail_url: if id.is_empty() {
@@ -232,6 +323,29 @@ pub(super) fn parse_lockup(lv: &Value) -> Option<VideoCard> {
             })
             .unwrap_or_default()
     };
+    let lockup_collab = || {
+        meta_vm
+            .pointer(
+                "/image/avatarStackViewModel/rendererContext/commandContext/onTap/innertubeCommand",
+            )
+            .and_then(extract_first_collaborator)
+            .or_else(|| {
+                rows.and_then(|r| r.first())
+                    .and_then(|row| row["metadataParts"].as_array())
+                    .into_iter()
+                    .flatten()
+                    .find_map(|part| {
+                        part.pointer("/text/commandRuns")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .find_map(|run| {
+                                run.pointer("/onTap/innertubeCommand")
+                                    .and_then(extract_first_collaborator)
+                            })
+                    })
+            })
+    };
     let channel_id = rows
         .and_then(|r| r.first())
         .and_then(|row| row["metadataParts"].as_array())
@@ -254,8 +368,9 @@ pub(super) fn parse_lockup(lv: &Value) -> Option<VideoCard> {
                 .and_then(Value::as_str)
                 .filter(|cid| is_channel_id(cid))
         })
-        .unwrap_or_default()
-        .to_owned();
+        .map(str::to_owned)
+        .or_else(|| lockup_collab().map(|c| c.channel_id))
+        .unwrap_or_default();
 
     let mut badge_style = "";
     let duration = lv["contentImage"]["thumbnailViewModel"]["overlays"]
@@ -288,21 +403,30 @@ pub(super) fn parse_lockup(lv: &Value) -> Option<VideoCard> {
         .pointer("/rendererContext/commandContext/onTap/innertubeCommand/reelWatchEndpoint")
         .unwrap_or(&Value::Null)
         .is_null();
+    let mut channel_avatar = extract_avatar_url(
+        meta_vm
+            .pointer("/image/decoratedAvatarViewModel/avatar/avatarViewModel/image/sources")
+            .or_else(|| {
+                meta_vm.pointer(
+                    "/image/contentPreviewImageViewModel/avatar/avatarViewModel/image/sources",
+                )
+            })
+            .and_then(Value::as_array),
+    );
+    if channel_avatar.is_empty() {
+        channel_avatar = extract_avatar_stack_url(&meta_vm["image"]["avatarStackViewModel"]);
+    }
+    if channel_avatar.is_empty()
+        && let Some(collab) = lockup_collab()
+    {
+        channel_avatar = collab.avatar_url;
+    }
     Some(VideoCard {
         id: id.to_owned(),
         title,
         channel: row_text(0),
         channel_id,
-        channel_avatar: extract_avatar_url(
-            meta_vm
-                .pointer("/image/decoratedAvatarViewModel/avatar/avatarViewModel/image/sources")
-                .or_else(|| {
-                    meta_vm.pointer(
-                        "/image/contentPreviewImageViewModel/avatar/avatarViewModel/image/sources",
-                    )
-                })
-                .and_then(Value::as_array),
-        ),
+        channel_avatar,
         meta: row_text(1),
         duration,
         thumbnail_url: thumb,
@@ -676,18 +800,32 @@ pub fn parse_watch(resp: &Value) -> WatchDetails {
         }
         if let Some(s) = item.get("videoSecondaryInfoRenderer") {
             let owner = &s["owner"]["videoOwnerRenderer"];
-            if channel.is_empty() {
-                channel = text_of(&owner["title"]);
-            }
             let nav = if owner["navigationEndpoint"].is_object() {
                 &owner["navigationEndpoint"]
             } else {
                 &owner["title"]["runs"][0]["navigationEndpoint"]
             };
+            let collab = extract_first_collaborator(nav);
+            if channel.is_empty() {
+                channel = text_of(&owner["title"]);
+            }
+            if channel.is_empty() {
+                channel = text_of(&owner["attributedTitle"]);
+            }
+            if channel.is_empty()
+                && let Some(c) = &collab
+            {
+                channel.clone_from(&c.name);
+            }
             if channel_id.is_empty()
                 && let Some(id) = nav["browseEndpoint"]["browseId"].as_str()
             {
                 channel_id = id.trim().to_owned();
+            }
+            if channel_id.is_empty()
+                && let Some(c) = &collab
+            {
+                channel_id.clone_from(&c.channel_id);
             }
             if channel_handle.is_empty()
                 && let Some(url) = nav["commandMetadata"]["webCommandMetadata"]["url"]
@@ -717,6 +855,15 @@ pub fn parse_watch(resp: &Value) -> WatchDetails {
                     .and_then(sanitize_image_url)
             {
                 channel_avatar = url;
+            }
+            if channel_avatar.is_empty() {
+                channel_avatar =
+                    extract_avatar_stack_url(&owner["avatarStack"]["avatarStackViewModel"]);
+            }
+            if channel_avatar.is_empty()
+                && let Some(c) = &collab
+            {
+                channel_avatar.clone_from(&c.avatar_url);
             }
             if subscribers.is_empty() {
                 subscribers = text_of(&owner["subscriberCountText"]);
@@ -1491,5 +1638,171 @@ mod tests {
             pick_shorts_thumbnail(None, "vidSHORT001"),
             "https://i.ytimg.com/vi/vidSHORT001/oardefault.jpg"
         );
+    }
+
+    #[test]
+    fn parses_collaborative_video_renderer_lockup_and_watch_owner_metadata() {
+        let dialog = |title: &str, bid: &str, av: &str, use_title_run: bool| {
+            let item = if use_title_run {
+                json!({"listItemViewModel": {
+                    "title": {"content": title, "commandRuns": [{"onTap": {
+                        "innertubeCommand": {"browseEndpoint": {"browseId": bid}}
+                    }}]},
+                    "leadingAccessory": {"avatarViewModel": {"image": {"sources": [
+                        {"url": av, "width": 68, "height": 68}
+                    ]}}}
+                }})
+            } else {
+                json!({"listItemViewModel": {
+                    "title": {"content": title},
+                    "leadingAccessory": {"avatarViewModel": {"image": {"sources": [
+                        {"url": av, "width": 68, "height": 68}
+                    ]}}},
+                    "rendererContext": {"commandContext": {"onTap": {
+                        "innertubeCommand": {"browseEndpoint": {"browseId": bid}}
+                    }}}
+                }})
+            };
+            json!({"showDialogCommand": {"panelLoadingStrategy": {"inlineContent": {
+                "dialogViewModel": {"customContent": {"listViewModel": {"listItems": [
+                    item,
+                    {"listItemViewModel": {
+                        "title": {"content": "Second Collab"},
+                        "rendererContext": {"commandContext": {"onTap": {
+                            "innertubeCommand": {"browseEndpoint": {"browseId": "UCTyJBpNC7mdjCT5aF5oulww"}}
+                        }}}
+                    }}
+                ]}}}
+            }}}})
+        };
+
+        let resp = json!({
+            "contents": [
+                // 1) videoRenderer with avatarStackViewModel + showDialogCommand only (NvSoTQd84fs shape)
+                {"videoRenderer": {
+                    "videoId": "NvSoTQd84fs",
+                    "title": {"simpleText": "Collab VR"},
+                    "ownerText": {"runs": [{
+                        "text": "Ban Kafila Music and Masoom Sharma",
+                        "navigationEndpoint": dialog(
+                            "Ban Kafila Music",
+                            "UCx8wzY2UJ5S4zhmBom2Y7uw",
+                            "https://yt3.ggpht.com/collab_vr_1=s68",
+                            false,
+                        )
+                    }]},
+                    "avatar": {"avatarStackViewModel": {
+                        "avatars": [{"avatarViewModel": {"image": {"sources": [
+                            {"url": "https://yt3.ggpht.com/collab_vr_stack=s68", "width": 68, "height": 68}
+                        ]}}}]
+                    }}
+                }},
+                // 2) videoRenderer with channelThumbnailSupportedRenderers (UaBY_GgwPo0 shape)
+                {"videoRenderer": {
+                    "videoId": "UaBY_GgwPo0",
+                    "title": {"simpleText": "Collab VR CTSR"},
+                    "ownerText": {"runs": [{"text": "Redmask Gaming and TOTAL TRIGER"}]},
+                    "channelThumbnailSupportedRenderers": {
+                        "channelThumbnailWithLinkRenderer": {
+                            "thumbnail": {"thumbnails": [
+                                {"url": "https://yt3.ggpht.com/ctsr_av=s68", "width": 68, "height": 68}
+                            ]},
+                            "navigationEndpoint": {
+                                "browseEndpoint": {"browseId": "UCpMZ9CgrDbNlOsiQIaQNm5Q"}
+                            }
+                        }
+                    }
+                }},
+                // 3) lockupViewModel with avatarStackViewModel + showDialogCommand (uPEW0H0J-YQ shape)
+                {"lockupViewModel": {
+                    "contentId": "uPEW0H0J-YQ",
+                    "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                    "metadata": {"lockupMetadataViewModel": {
+                        "title": {"content": "Collab Lockup"},
+                        "image": {"avatarStackViewModel": {
+                            "avatars": [{"avatarViewModel": {"image": {"sources": [
+                                {"url": "https://yt3.ggpht.com/lockup_av=s68", "width": 68, "height": 68}
+                            ]}}}],
+                            "rendererContext": {"commandContext": {"onTap": {
+                                "innertubeCommand": dialog(
+                                    "Pellet Drum Productions",
+                                    "UCBQMWMTmYTswX1I4174gAOg",
+                                    "https://yt3.ggpht.com/lockup_dialog_av=s68",
+                                    false,
+                                )
+                            }}}
+                        }},
+                        "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                            {"metadataParts": [{"text": {"content": "Pellet Drum Productions and Bintu Pabra"}}]},
+                            {"metadataParts": [{"text": {"content": "10K views"}}]}
+                        ]}}
+                    }}
+                }},
+                // 4) Unverified/invalid browseId in first collaborator must never be guessed or mixed with #2
+                {"lockupViewModel": {
+                    "contentId": "YKcxElFT1Ao",
+                    "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                    "metadata": {"lockupMetadataViewModel": {
+                        "title": {"content": "Unverified Collab"},
+                        "image": {"avatarStackViewModel": {
+                            "rendererContext": {"commandContext": {"onTap": {
+                                "innertubeCommand": dialog(
+                                    "Unknown",
+                                    "NOT_A_UC_ID",
+                                    "https://evil.example/avatar.png",
+                                    false,
+                                )
+                            }}}
+                        }},
+                        "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                            {"metadataParts": [{"text": {"content": "Unknown and Second"}}]}
+                        ]}}
+                    }}
+                }}
+            ]
+        });
+
+        let cards = parse_cards(&resp, 10);
+        assert_eq!(cards.len(), 4);
+        assert_eq!(cards[0].channel_id, "UCx8wzY2UJ5S4zhmBom2Y7uw");
+        assert_eq!(
+            cards[0].channel_avatar,
+            "https://yt3.ggpht.com/collab_vr_stack=s68"
+        );
+        assert_eq!(cards[1].channel_id, "UCpMZ9CgrDbNlOsiQIaQNm5Q");
+        assert_eq!(cards[1].channel_avatar, "https://yt3.ggpht.com/ctsr_av=s68");
+        assert_eq!(cards[2].channel_id, "UCBQMWMTmYTswX1I4174gAOg");
+        assert_eq!(
+            cards[2].channel_avatar,
+            "https://yt3.ggpht.com/lockup_av=s68"
+        );
+        // Never mixes contributor 1 with invalid contributor 0, never keeps untrusted image host.
+        assert_eq!(cards[3].channel_id, "");
+        assert_eq!(cards[3].channel_avatar, "");
+
+        // 5) Watch page videoOwnerRenderer with avatarStack + attributedTitle + title.commandRuns
+        let watch_next = json!({
+            "contents": {"twoColumnWatchNextResults": {"results": {"results": {"contents": [
+                {"videoPrimaryInfoRenderer": {"title": {"runs": [{"text": "Collab Watch"}]}}},
+                {"videoSecondaryInfoRenderer": {"owner": {"videoOwnerRenderer": {
+                    "attributedTitle": {"content": "Ban Kafila Music and Masoom Sharma"},
+                    "avatarStack": {"avatarStackViewModel": {
+                        "avatars": [{"avatarViewModel": {"image": {"sources": [
+                            {"url": "https://yt3.ggpht.com/watch_av=s68", "width": 68, "height": 68}
+                        ]}}}]
+                    }},
+                    "navigationEndpoint": dialog(
+                        "Ban Kafila Music",
+                        "UCx8wzY2UJ5S4zhmBom2Y7uw",
+                        "https://yt3.ggpht.com/watch_dialog_av=s68",
+                        true,
+                    )
+                }}}}
+            ]}}}}
+        });
+        let details = parse_watch(&watch_next);
+        assert_eq!(details.channel, "Ban Kafila Music and Masoom Sharma");
+        assert_eq!(details.channel_id, "UCx8wzY2UJ5S4zhmBom2Y7uw");
+        assert_eq!(details.channel_avatar, "https://yt3.ggpht.com/watch_av=s68");
     }
 }
