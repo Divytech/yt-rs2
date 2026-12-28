@@ -17,6 +17,21 @@ pub struct VideoCard {
     pub unavailable: bool,
 }
 
+/// Signed-out Home Feed Part B2: one genuine related-recommendation page for
+/// a guest seed — the watch page's typed mixed-content related entries plus
+/// the watch page's own related `continuation` token (None when the upstream
+/// list has no continuation). The token is upstream-provided only; the guest
+/// flow never fabricates one.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct GuestRelatedPage {
+    /// Typed ordered entries (videos, live, Shorts shelves, playlists,
+    /// mixes, channels) in upstream order.
+    pub entries: Vec<FeedEntry>,
+    /// The genuine upstream continuation token for this related list, when
+    /// the watch page advertised one.
+    pub continuation: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Chapter {
     pub label: String,

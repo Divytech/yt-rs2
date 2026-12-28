@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -1725,6 +1725,30 @@ pub fn guest_sub_refresh_channels(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| map_err("collect guest_sub_channels", e))?;
     Ok(ids)
+}
+
+/// Signed-out Home Feed Part B2: the active profile's genuine cached channel
+/// avatars from the `subscriptions` store (kept fresh by the existing
+/// subscription-feed refresh path), keyed by channel id. On-device only —
+/// guest cards use these for artwork instead of per-video network requests.
+pub fn guest_channel_avatars(
+    conn: &Connection,
+    profile_id: i64,
+) -> Result<HashMap<String, String>, AppError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT channel_id, avatar_url FROM subscriptions
+             WHERE profile_id = ?1 AND avatar_url <> ''",
+        )
+        .map_err(|e| map_err("prepare guest_channel_avatars", e))?;
+    let avatars = stmt
+        .query_map(params![profile_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|e| map_err("query guest_channel_avatars", e))?
+        .collect::<Result<HashMap<_, _>, _>>()
+        .map_err(|e| map_err("collect guest_channel_avatars", e))?;
+    Ok(avatars)
 }
 
 #[cfg(test)]

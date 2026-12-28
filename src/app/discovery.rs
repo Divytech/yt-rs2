@@ -24,17 +24,22 @@ pub(super) struct DiscoveryState {
     pub search_params: Option<String>,
     pub scroll_y: f32,
     pub pending_scroll_y: Option<f32>,
-    owner: Option<Route>,
+    /// The route this discovery page belongs to. B2: visible to the app
+    /// module for the guest pagination tests (the headless boot skips the
+    /// production route activation).
+    pub(super) owner: Option<Route>,
     pub(super) loaded: bool,
     consumed: HashSet<String>,
     pub(super) in_flight: Option<String>,
     pub(super) failed_continuation: Option<String>,
     pub(super) deferred_until_snapshot: bool,
-    snapshots: Vec<DiscoverySnapshot>,
+    /// In-memory route snapshots (typed pages + scroll positions). B2: guest
+    /// private-mode entry drops Home snapshots that carry guest-built content.
+    pub(super) snapshots: Vec<DiscoverySnapshot>,
 }
 
-struct DiscoverySnapshot {
-    route: Route,
+pub(super) struct DiscoverySnapshot {
+    pub(super) route: Route,
     filter: SearchFilter,
     search_params: Option<String>,
     page: BrowsePage,
@@ -384,6 +389,17 @@ impl YtApp {
 
     pub(super) fn load_next_browse_page(&mut self, ctx: &egui::Context) {
         if self.loading_list || self.discovery.owner.as_ref() != Some(self.current_route()) {
+            return;
+        }
+        // Signed-out Home Feed Part B2: when the personalized guest feed owns
+        // the Home content, its own pagination session drives Load-more —
+        // genuine upstream continuation tokens, further eligible history
+        // seeds and further subscribed channels. The public browse
+        // continuation is never consulted (the guest flow never fabricates
+        // tokens, and `discovery.page.continuation` stays empty for guest
+        // content).
+        if self.guest_feed_owns_pagination() {
+            self.guest_feed_load_more(ctx);
             return;
         }
         let is_search = matches!(self.current_route(), Route::Search(_));

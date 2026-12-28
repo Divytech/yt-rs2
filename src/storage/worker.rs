@@ -29,13 +29,16 @@ use super::schema::{now_unix, open_cache_db, open_library_db};
 const QUEUE_CAP: usize = 256;
 pub const COLLECTION_PAGE_SIZE: usize = 100;
 
-/// Signed-out Home Feed Part B1 storage budgets (small, bounded request budget
-/// by design): recent watch-history seeds read for the related flow, the
-/// watched-id filter set size, cached sub-feed rows read for the guest Home,
-/// and how many subscribed channels a guest refresh re-checks.
-const GUEST_SEED_LIMIT: usize = 3;
+/// Signed-out Home Feed Part B1/B2 storage budgets (small, bounded request
+/// budget by design): the watch-history seed *pool* read for the related flow
+/// (B2 raises it so pagination can advance to other eligible seeds; the
+/// initial build still requests only the first few), the watched-id filter
+/// set size, cached sub-feed rows read for the guest Home (B2 raises the
+/// on-device row window so cached uploads can page without network), and how
+/// many subscribed channels one guest refresh re-checks.
+const GUEST_SEED_LIMIT: usize = 12;
 const GUEST_WATCHED_LIMIT: usize = 250;
-const GUEST_SUB_FEED_ROWS: usize = 24;
+const GUEST_SUB_FEED_ROWS: usize = 96;
 const GUEST_SUB_REFRESH_CHANNELS: usize = 12;
 
 pub enum StorageCmd {
@@ -996,7 +999,9 @@ fn run_loop(
             StorageCmd::GuestSubFeed { epoch, profile_id } => {
                 // Signed-out Home Feed Part B1: cached recent sub-feed rows and
                 // the bounded refresh channel list (the same repo query the
-                // Subscriptions view uses, at a guest budget).
+                // Subscriptions view uses, at a guest budget). Part B2 also
+                // returns the profile's genuine cached channel avatars so
+                // guest cards carry real artwork without per-video requests.
                 let result =
                     repo_library::list_subscription_feed(lib, profile_id, GUEST_SUB_FEED_ROWS)
                         .and_then(|items| {
@@ -1008,6 +1013,10 @@ fn run_loop(
                             .map(|refresh_channels| GuestSubFeed {
                                 items,
                                 refresh_channels,
+                                channel_avatars: repo_library::guest_channel_avatars(
+                                    lib, profile_id,
+                                )
+                                .unwrap_or_default(),
                             })
                         });
                 let _ = tx.send(StorageEvent::GuestSubFeedLoaded { epoch, result });

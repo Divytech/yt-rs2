@@ -660,6 +660,17 @@ impl YtApp {
                 },
             };
             let on_shorts = matches!(route, Route::Shorts(_));
+            // Signed-out Home Feed Part B2: the personalized guest feed pages
+            // through its own session — expose that more content is available
+            // (and a guest pagination failure) without ever fabricating a
+            // public continuation token. Computed before the render closure
+            // so no whole-`self` borrow conflicts with the captured props.
+            let guest_more = route == Route::Feed(crate::backend::BrowseTab::Home)
+                && self.backend.api.account().is_none()
+                && self.guest_feed_more_available();
+            let guest_pagination_failed = route == Route::Feed(crate::backend::BrowseTab::Home)
+                && self.backend.api.account().is_none()
+                && self.guest_feed_pagination_failed();
             let panel = egui::CentralPanel::default().frame(
                 egui::Frame::NONE
                     .fill(ui.visuals().panel_fill)
@@ -762,7 +773,8 @@ impl YtApp {
                                 topic_chips: &self.discovery.page.topic_chips,
                                 continuation: self.discovery.page.continuation.as_deref(),
                                 in_flight: self.discovery.in_flight.is_some(),
-                                pagination_failed,
+                                pagination_failed: pagination_failed || guest_pagination_failed,
+                                guest_more,
                                 card_ctx: &card_ctx,
                             };
                             if mixed_tab {

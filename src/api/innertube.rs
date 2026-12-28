@@ -10,11 +10,10 @@ use crate::auth::Session;
 use crate::error::AppError;
 
 use super::browse_parse::{parse_account_handle, parse_cards, parse_comments, parse_watch};
-use super::discovery::FeedEntry;
 use super::enrich::{DeArrowInfo, RydVotes};
 use super::links::is_channel_id;
 use super::media_parse::parse_json3_cues;
-use super::models::{CaptionCue, Comment, VideoCard, is_video_id};
+use super::models::{CaptionCue, Comment, GuestRelatedPage, VideoCard, is_video_id};
 
 pub(crate) const YOUTUBE: &str = "https://www.youtube.com";
 pub(crate) const CONSENT: &str = "SOCS=CAISAiAD";
@@ -572,24 +571,52 @@ impl InnerTubeSession {
     /// shelf boundaries) using ONLY the watch-page `next` metadata endpoint.
     /// The playback stream resolver (`player` + signature solving) is never
     /// invoked; the seed `videoId` is the only local data sent.
-    pub async fn fetch_related_entries(&self, video_id: &str) -> Result<Vec<FeedEntry>, AppError> {
+    ///
+    /// Signed-out Home Feed Part B2: this now also returns the watch page's
+    /// own genuine related continuation token (when it advertised one) so
+    /// the guest feed can page the same related list with upstream-provided
+    /// tokens only.
+    pub async fn fetch_related_page(&self, video_id: &str) -> Result<GuestRelatedPage, AppError> {
         if !is_video_id(video_id) {
             return Err(AppError::Parse("invalid seed video id".into()));
         }
         let json = self.post_web("next", json!({"videoId": video_id})).await?;
-        Ok(parse_watch(&json).related_entries)
+        let details = parse_watch(&json);
+        Ok(GuestRelatedPage {
+            entries: details.related_entries,
+            continuation: details.related_token,
+        })
     }
 
-    /// Signed-out Home Feed Part B1: fetches related entries for a bounded set
-    /// of seeds (most relevant seed first). Returns one entry list per seed,
-    /// aligned with the input order — an empty list means that seed
-    /// contributed nothing (a failed or empty watch page). The whole batch is
-    /// `Err` only when every seed request failed, so partial upstream trouble
-    /// degrades gracefully instead of emptying the feed.
+    /// Signed-out Home Feed Part B2: fetches the next page of a related list
+    /// with a genuine upstream continuation token (the same watch-page `next`
+    /// continuation path the Watch page's related list uses). No token is ever
+    /// fabricated here — the token must be the one the watch page or a prior
+    /// continuation response carried.
+    pub async fn fetch_related_continuation(
+        &self,
+        token: &str,
+    ) -> Result<GuestRelatedPage, AppError> {
+        if token.is_empty() || token.len() > 4096 {
+            return Err(AppError::Parse("invalid related continuation token".into()));
+        }
+        let page = self.discover_related(token).await?;
+        Ok(GuestRelatedPage {
+            entries: page.entries,
+            continuation: page.continuation,
+        })
+    }
+
+    /// Signed-out Home Feed Part B1: fetches related pages for a bounded set
+    /// of seeds (most relevant seed first). Returns one page per seed, aligned
+    /// with the input order — an empty page means that seed contributed
+    /// nothing (a failed or empty watch page). The whole batch is `Err` only
+    /// when every seed request failed, so partial upstream trouble degrades
+    /// gracefully instead of emptying the feed.
     pub async fn fetch_related_entries_batch(
         &self,
         seeds: &[String],
-    ) -> Result<Vec<Vec<FeedEntry>>, AppError> {
+    ) -> Result<Vec<GuestRelatedPage>, AppError> {
         // Hard API-side cap keeps the guest request budget bounded even if a
         // future caller passes a larger seed list.
         const MAX_GUEST_RELATED_SEEDS: usize = 4;
@@ -597,15 +624,15 @@ impl InnerTubeSession {
         let mut ok = 0usize;
         let mut last_err: Option<AppError> = None;
         for seed in seeds.iter().take(MAX_GUEST_RELATED_SEEDS) {
-            match self.fetch_related_entries(seed).await {
-                Ok(entries) => {
+            match self.fetch_related_page(seed).await {
+                Ok(page) => {
                     ok += 1;
-                    out.push(entries);
+                    out.push(page);
                 }
                 Err(AppError::Cancelled) => return Err(AppError::Cancelled),
                 Err(e) => {
                     last_err = Some(e);
-                    out.push(Vec::new());
+                    out.push(GuestRelatedPage::default());
                 }
             }
         }
@@ -676,6 +703,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::api::FeedEntry;
 
     #[test]
     fn stale_set_cookie_after_sign_out_cannot_resurrect_account_or_visitor() {
@@ -1162,8 +1190,9 @@ mod tests {
         let base = rt.block_on(serve_guest_related(Arc::clone(&paths)));
         let api = InnerTubeSession::with_base_url(base, None);
 
-        // Two healthy seeds: one entry list per seed, aligned with the seed
-        // order, each carrying the genuine typed entries (video + Shorts shelf).
+        // Two healthy seeds: one page per seed, aligned with the seed order,
+        // each carrying the genuine typed entries (video + Shorts shelf) and
+        // no continuation (the loopback watch page advertises none).
         let out =
             rt.block_on(api.fetch_related_entries_batch(&[
                 "seed0000001".to_owned(),
@@ -1171,10 +1200,14 @@ mod tests {
             ]))
             .expect("batch with healthy seeds");
         assert_eq!(out.len(), 2, "one answer per seed, aligned with input");
-        for (idx, per_seed) in out.iter().enumerate() {
-            assert_eq!(per_seed.len(), 2, "seed {idx} kept its two entries");
-            assert!(matches!(per_seed[0], FeedEntry::Video(_)));
-            assert!(matches!(per_seed[1], FeedEntry::ShortsShelf(_)));
+        for (idx, page) in out.iter().enumerate() {
+            assert_eq!(page.entries.len(), 2, "seed {idx} kept its two entries");
+            assert!(matches!(page.entries[0], FeedEntry::Video(_)));
+            assert!(matches!(page.entries[1], FeedEntry::ShortsShelf(_)));
+            assert!(
+                page.continuation.is_none(),
+                "no upstream continuation on this watch page"
+            );
         }
 
         // A failed seed degrades gracefully: the healthy seed still answers,
@@ -1186,8 +1219,11 @@ mod tests {
             ]))
             .expect("partial failure stays Ok");
         assert_eq!(out.len(), 2);
-        assert!(out[0].is_empty(), "the failed seed contributed nothing");
-        assert_eq!(out[1].len(), 2);
+        assert!(
+            out[0].entries.is_empty(),
+            "the failed seed contributed nothing"
+        );
+        assert_eq!(out[1].entries.len(), 2);
 
         // Every request hit the watch-page `next` metadata endpoint — the
         // playback stream resolver (`player`) is never invoked.

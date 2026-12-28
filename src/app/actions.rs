@@ -330,10 +330,19 @@ impl YtApp {
                         self.navigate(Route::Search(q), ctx);
                     }
                 }
-                UiAction::RefreshBrowse => self.refresh_discovery(ctx),
+                UiAction::RefreshBrowse => {
+                    // Signed-out Home Feed Part B2: an explicit refresh wants
+                    // fresh personalized content — bypass the recommendation
+                    // cache so the guest build refetches.
+                    self.invalidate_guest_feed_cache();
+                    self.refresh_discovery(ctx);
+                }
                 UiAction::LoadMoreBrowse => self.load_next_browse_page(ctx),
                 UiAction::RetryBrowse => {
                     self.discovery.failed_continuation = None;
+                    // Signed-out Home Feed Part B2: a failed guest pagination
+                    // step retries through the same Load-more path.
+                    self.guest_feed_retry_clear();
                     self.load_next_browse_page(ctx);
                 }
                 UiAction::ApplyChip(chip) => self.apply_discovery_chip(chip, ctx),

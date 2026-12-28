@@ -1896,3 +1896,142 @@ PENDING; not pushed.**
 - **Manual Windows verification (2026-12-27):** **PASS** — user manually tested and approved **Signed-out Home Feed — Part B1** on `dist/windows-signedout-home-part-b1/yt-rs.exe` (`19,197,440` B, SHA-256 `E94CB08D4BDC3C5012E18B3FE07AA23FE0B7E1A799726A646A5900D39AE92CD2`, `540/540` tests) and approved pushing.
 
 **VERDICT: PASS** (Windows automated gates, `540/540` tests, release build, staging, `--version` smoke, and user manual verification passed).
+
+### Signed-out Home Feed — Part B2: pagination, caching, private-mode correction & guest avatars (2026-12-28)
+
+**Scope:** the B1 corrective fixes plus B2 hardening — immediate private-mode
+removal, genuine recommendation pagination (infinite scrolling through the
+existing Home auto-load), a lightweight recommendation cache and guest
+channel avatars. No UI layout changes (the existing mixed Home renderer
+surfaces everything), no playback / quality / audio / scroll-input /
+animation / auth changes, no new dependencies. FP4.5D.12B (scroll jerk)
+remains **OPEN at 0%** and is intentionally untouched.
+
+- **Base:** `main` at `112b96e2f4a4b7ac2949228e6a7eed5691d6a833` (Part B1,
+  Windows-verified and pushed) + this working tree. Part A's
+  states/probes/content-region contract and B1's source selection, ranking
+  and honest-failure rules are reused, not reimplemented.
+- **Private-mode correction (the B1 manual-verification finding
+  "recommendations remain visible until manual Home refresh"):** entering a
+  private session now removes the personalized guest recommendations
+  immediately — the rendered Home content, the in-flight build, the settled
+  pagination session, the recommendation cache and every Home route snapshot
+  that would restore guest-built content are dropped in
+  `guest_feed_private_session_started` (the generation bump rejects any late
+  answer from the previous privacy context; the existing `GuestRelated` /
+  `GuestRelatedContinuation` handlers additionally reject private sessions
+  outright). When the Home currently renders guest content, it is cleared
+  and the anonymous public Home re-fetches (`refresh_discovery` — the Part A
+  `NeedsSignals` semantics for private sessions). Leaving private mode
+  reevaluates the feed without a manual refresh
+  (`guest_feed_private_session_ended` re-probes; the probe answer chain
+  rebuilds). Works from any route (entering private off-Home drops the Home
+  snapshots + session so a later Home visit cannot restore them).
+- **Pagination (B2):** the settled build becomes a pagination session
+  (`GuestFeedSession`) that the Home's existing near-bottom auto-load drives
+  through `load_next_browse_page` (the guest branch runs before the public
+  browse continuation; no guest token ever populates
+  `discovery.page.continuation`). Per-source independent state:
+  - **Related:** each history seed keeps a `GuestSeedCursor` with the seed's
+    *genuine upstream* continuation token (`fetch_related_page` now returns
+    the watch page's own related `continuation`; `fetch_related_continuation`
+    pages it through the same `next` continuation path the Watch page uses).
+    A repeated token, three consumed pages or two consecutive empty pages
+    exhaust a seed; the step then advances to the next eligible seed in the
+    bounded pool (12 seeds, most-recent-first; the initial batch requests
+    the four most recent — one watch-page metadata request per seed, still
+    one batch, never the playback resolver).
+  - **Subscriptions:** the next cached-row window appends instantly
+    (on-device rows, no network); when the rows run out the session advances
+    to other eligible subscribed channels (oldest-checked-first batches
+    through the existing `refresh_local_subscriptions` path, ≤3 batches /
+    ≤36 channels per session, re-reading the rows after each refresh).
+  - **Mixing:** one source step per Load-more, alternating sources so the
+    paginated feed keeps the balanced mix; every window is
+    watched-filtered, de-duplicated against all applied identities
+    (stable-identity dedup), per-channel capped (≤3 per channel per batch,
+    relaxed to 12 when at most two channels make up the window — the B1
+    "only three videos appeared" finding) and ceiling-bounded (≤24
+    cumulative per channel); existing entries are never reordered or
+    dropped on append. A failed step surfaces the existing Retry footer
+    (auto-load suppressed until cleared); genuine exhaustion ends the feed
+    honestly ("End of feed", no fabricated tokens or unrelated content).
+- **Caching (B2):** a lightweight in-memory recommendation cache
+  (`GuestFeedCache`) holds the settled feed plus its pagination session,
+  isolated by local profile, content region and guest state — a mismatched
+  key never serves, and the cache is dropped on private-mode entry, profile
+  switches, history clearing, real subscription changes and explicit
+  refresh (`RefreshBrowse`); it is never read or written in private
+  sessions or with disabled history (the whole flow is state-guarded), and
+  it never touches the shared public feed cache. A cache apply restores the
+  entries + pagination progress instantly (a fresh Home open without a
+  route snapshot no longer refetches) and refreshes the on-device watched
+  set + seed pool through a seeds re-read whose answer also removes any
+  newly-watched entries from the applied feed (the watched filter never
+  regresses through the cache). Every pagination append mirrors into the
+  cache, so re-activation continues where pagination left off.
+- **Guest channel avatars (the B1 "generic letter avatars" finding):**
+  `GuestSubFeed` now carries the profile's genuine cached channel avatars
+  (`subscriptions.avatar_url`, kept fresh by the existing channel-refresh
+  path) — sub-feed rows map their channel's real artwork onto the cards,
+  and related entries missing upstream artwork are backfilled from the same
+  store at settle/append time (shelf internals included). Zero per-video
+  network requests; the generic initial avatar remains only when no
+  genuine artwork is known.
+- **Initial-feed budgets (revisited):** initial seeds 3→4 (same single
+  batch request), per-seed keep 8→12, related total 24→36, sub total 18,
+  combined 48; storage: seed pool 12, watched filter 250, sub row window 96
+  (on-device), refresh channels 12/batch ≤3 batches; pagination: append
+  window 12, per-seed continuation pages ≤3, cumulative per-channel ceiling
+  24, total bound `MAX_BROWSE_ITEMS` (2048).
+- **Key files:** `src/app/guest_feed.rs` (rewritten: session/pagination/cache
+  + private-mode helpers + pure ranking incl. `guest_per_channel_cap`,
+  `rank_guest_window`, `rank_guest_sub_window`, `backfill_guest_avatars`);
+  `src/api/models.rs` (`GuestRelatedPage`); `src/api/innertube.rs`
+  (`fetch_related_page` / `fetch_related_continuation`, batch shape);
+  `src/backend.rs` (`fetch_guest_related` result shape +
+  `fetch_guest_related_continuation` + `BgMessage::GuestRelatedContinuation`
+  on the guest task slot); `src/storage/{models,worker,repo_library}.rs`
+  (`GuestSubFeed.channel_avatars`, `guest_channel_avatars`, seed-pool/row
+  budgets); gates/hooks in `src/app/{state,discovery,library,actions,runner}.rs`
+  (message handlers, `load_next_browse_page` guest branch, private-toggle
+  hooks, cache invalidation on history/subscription changes, Home props
+  `guest_more`/guest pagination-failure); `src/ui/home.rs`
+  (`HomeFeedProps.guest_more` + auto-load/footer); `src/app/tests.rs` (+11
+  app-level tests, B1 tests updated to the new contracts) and
+  `src/app/guest_feed.rs` tests (+3 pure-function tests).
+- **Linux sandbox gates:** `cargo fmt --check` pass; `cargo check --locked
+  --all-targets` pass with exactly the 8 pre-existing baseline warning lines;
+  `cargo clippy --locked --all-targets -- -D warnings` error set
+  **byte-identical to the pristine `112b96e` baseline** (verified against a
+  `git worktree` at the base commit: the 5 known Linux-only errors —
+  `win_shell.rs` dead code ×4, `ui/mod.rs` unused import ×1 — zero new
+  diagnostics); `cargo test --locked` **`553 passed; 0 failed; 0 ignored`**
+  (`+14` over B1's 539); `cargo build --release --locked` pass (`7m 07s`,
+  only the 5 pre-existing baseline warning lines, `--version` smoke exit `0`)
+  with the documented env-only memory fallback
+  (`CARGO_PROFILE_RELEASE_LTO=off`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`;
+  production profile unchanged).
+- **Windows verification:** **PENDING** (to follow the Part A/B1 process:
+  Windows clippy gates, `cargo test`, release staging + manual sign-off).
+- **Not started (by scope):** welcome-screen UI, region settings UI; the
+  collaborative-video avatar/navigation issue is logged separately in
+  `KNOWN_ISSUES.md` (out of this phase's scope by instruction).
+
+**VERDICT: PASS on Linux (all five gates, zero new warnings/errors);
+Windows runtime verification PENDING; not pushed.**
+
+#### Windows full gates & release staging (2026-12-28)
+
+- **Windows verification gates (no source edits needed):**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors, `34.41s`).
+  - `cargo test --locked`: **`554 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`5.24s`; `+14` over Part B1's `540`).
+  - `cargo build --release --locked`: pass (`5m 15s`, full repo release profile with `fat` LTO).
+- **Staged release package:** `dist/windows-signedout-home-part-b2/`
+  - `yt-rs.exe`: `19,306,496` B, SHA-256 `589995C95DB238EF75795C1D7B62CA3655A717B1A74B77964C0C18648A30A89E` (matches `target/release/yt-rs.exe`).
+  - `libmpv-2.dll`: `123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A` (pinned).
+- **Smoke check:** `yt-rs.exe --version` exited `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — note cached `build.rs` commit string; actual source base is HEAD `112b96e` + uncommitted Signed-out Home Feed Part B2 changes).
+- **Manual Windows verification (2026-12-28):** **FIX NEEDED** — user manually tested `dist/windows-signedout-home-part-b2/yt-rs.exe` (`19,306,496` B, SHA-256 `589995C95DB238EF75795C1D7B62CA3655A717B1A74B77964C0C18648A30A89E`, `554/554` tests) and marked it **FIX NEEDED** (specific defect details not yet provided) and requested pushing as-is.
+
+**VERDICT: FAIL (manual Windows verification — FIX NEEDED)** *(automated Windows gates, `554/554` tests, release build, staging, and `--version` smoke passed).*

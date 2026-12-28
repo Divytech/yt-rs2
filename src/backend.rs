@@ -8,9 +8,9 @@ use tokio::sync::Semaphore;
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::api::{
-    AccountActionKind, BrowsePage, CaptionCue, Comment, DeArrowInfo, FeedEntry, InnerTubeSession,
-    LiveChatMessage, PlayerStreams, PlaylistAction, RemoteTarget, RydVotes, SearchFilter,
-    SkipSegment, VideoCard, WatchDetails, WatchLoad,
+    AccountActionKind, BrowsePage, CaptionCue, Comment, DeArrowInfo, FeedEntry, GuestRelatedPage,
+    InnerTubeSession, LiveChatMessage, PlayerStreams, PlaylistAction, RemoteTarget, RydVotes,
+    SearchFilter, SkipSegment, VideoCard, WatchDetails, WatchLoad,
 };
 use crate::auth::{self, Session};
 use crate::error::AppError;
@@ -158,7 +158,16 @@ pub enum BgMessage {
         epoch: u64,
         guest_gen: u64,
         profile_epoch: u64,
-        result: Result<Vec<Vec<FeedEntry>>, AppError>,
+        result: Result<Vec<GuestRelatedPage>, AppError>,
+    },
+    /// Signed-out Home Feed Part B2: the next page of a guest related list,
+    /// fetched with a genuine upstream continuation token (never a fabricated
+    /// one). Same staleness guards as `GuestRelated`.
+    GuestRelatedContinuation {
+        epoch: u64,
+        guest_gen: u64,
+        profile_epoch: u64,
+        result: Result<GuestRelatedPage, AppError>,
     },
     RecoveredStreams {
         epoch: u64,
@@ -1193,6 +1202,38 @@ impl Backend {
             let result = api.fetch_related_entries_batch(&seeds).await;
             if api.epoch() == epoch {
                 let _ = tx.send(BgMessage::GuestRelated {
+                    epoch,
+                    guest_gen,
+                    profile_epoch,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.guest_related, h);
+    }
+
+    /// Signed-out Home Feed Part B2: fetches the next page of a guest related
+    /// list with a genuine upstream continuation token (the same `next`
+    /// continuation path the Watch page uses). Replaces the guest task slot,
+    /// so at most one guest related request is ever in flight; abandoned
+    /// generations are rejected app-side.
+    pub fn fetch_guest_related_continuation(
+        &self,
+        guest_gen: u64,
+        profile_epoch: u64,
+        token: String,
+        ctx: &egui::Context,
+    ) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let result = api.fetch_related_continuation(&token).await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::GuestRelatedContinuation {
                     epoch,
                     guest_gen,
                     profile_epoch,

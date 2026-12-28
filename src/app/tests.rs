@@ -9856,14 +9856,50 @@ fn guest_b1_app(tag: &str, history: usize, subs: usize, profile_id: i64) -> YtAp
     app
 }
 
-/// Sends a related-source answer through the real guarded message path.
+/// Sends a related-source answer through the real guarded message path. The
+/// per-seed entry lists are wrapped into genuine-page answers with no
+/// continuation (pagination tests inject continuations separately).
 fn send_guest_related(app: &YtApp, result: Result<Vec<Vec<FeedEntry>>, AppError>) {
+    let result = result.map(|pages| {
+        pages
+            .into_iter()
+            .map(|entries| crate::api::GuestRelatedPage {
+                entries,
+                continuation: None,
+            })
+            .collect()
+    });
     app.backend.send_test(BgMessage::GuestRelated {
         epoch: app.account_epoch,
         guest_gen: app.guest_feed.request_gen,
         profile_epoch: app.lib.profile_epoch,
         result,
     });
+}
+
+/// B2: sends a related-continuation answer through the real guarded message
+/// path (the genuine upstream token the next page would carry).
+fn send_guest_related_continuation(
+    app: &YtApp,
+    entries: Vec<FeedEntry>,
+    continuation: Option<&str>,
+) {
+    app.backend.send_test(BgMessage::GuestRelatedContinuation {
+        epoch: app.account_epoch,
+        guest_gen: app.guest_feed.request_gen,
+        profile_epoch: app.lib.profile_epoch,
+        result: Ok(crate::api::GuestRelatedPage {
+            entries,
+            continuation: continuation.map(str::to_owned),
+        }),
+    });
+}
+
+/// Activates the Home discovery owner the way the production route boot
+/// does (the headless constructor skips `activate_route`), so the Home
+/// pagination entry (`load_next_browse_page`) accepts the route.
+fn open_home_for_pagination(app: &mut YtApp) {
+    app.discovery.owner = Some(Route::Feed(BrowseTab::Home));
 }
 
 /// The seeded guest subscription channel id for index `i` (24-char UC id).
@@ -9931,16 +9967,18 @@ fn guest_feed_source_selection_covers_all_four_combinations() {
         fetch.subs.is_none(),
         "no subscription source without subscriptions"
     );
-    // The seed budget is bounded to the three most recent watched videos
-    // (most recently watched first).
+    // The seed budget is bounded to the four most recent watched videos
+    // (most recently watched first; B2 raises the initial batch to four —
+    // one watch-page metadata request per seed, still one batch).
     let seeds = related.pending_seeds.as_ref().unwrap().clone();
-    assert_eq!(seeds.len(), 3, "the seed set is bounded");
+    assert_eq!(seeds.len(), 4, "the initial seed set is bounded");
     assert_eq!(
         seeds,
         vec![
             "seedhist000009".to_owned(),
             "seedhist000008".to_owned(),
             "seedhist000007".to_owned(),
+            "seedhist000006".to_owned(),
         ],
         "recency is the seed ordering"
     );
@@ -10163,7 +10201,10 @@ fn guest_feed_rejects_stale_answers_after_account_profile_or_route_changes() {
         epoch: app.account_epoch,
         guest_gen: stale_gen,
         profile_epoch: app.lib.profile_epoch,
-        result: Ok(vec![vec![gvid("rel00000001", "chan1")]]),
+        result: Ok(vec![crate::api::GuestRelatedPage {
+            entries: vec![gvid("rel00000001", "chan1")],
+            continuation: None,
+        }]),
     });
     app.drain_messages(&ctx);
     assert!(
@@ -10187,7 +10228,10 @@ fn guest_feed_rejects_stale_answers_after_account_profile_or_route_changes() {
         epoch: app.account_epoch,
         guest_gen: old_gen,
         profile_epoch: old_profile_epoch,
-        result: Ok(vec![vec![gvid("rel00000001", "chan1")]]),
+        result: Ok(vec![crate::api::GuestRelatedPage {
+            entries: vec![gvid("rel00000001", "chan1")],
+            continuation: None,
+        }]),
     });
     app.drain_messages(&ctx);
     assert!(
@@ -10205,7 +10249,10 @@ fn guest_feed_rejects_stale_answers_after_account_profile_or_route_changes() {
         epoch: old_epoch,
         guest_gen: old_gen,
         profile_epoch: app.lib.profile_epoch,
-        result: Ok(vec![vec![gvid("rel00000001", "chan1")]]),
+        result: Ok(vec![crate::api::GuestRelatedPage {
+            entries: vec![gvid("rel00000001", "chan1")],
+            continuation: None,
+        }]),
     });
     app.drain_messages(&ctx);
     assert!(
@@ -10221,7 +10268,10 @@ fn guest_feed_rejects_stale_answers_after_account_profile_or_route_changes() {
         epoch: app.account_epoch,
         guest_gen: current_gen,
         profile_epoch: app.lib.profile_epoch,
-        result: Ok(vec![vec![gvid("rel00000001", "chan1")]]),
+        result: Ok(vec![crate::api::GuestRelatedPage {
+            entries: vec![gvid("rel00000001", "chan1")],
+            continuation: None,
+        }]),
     });
     app.drain_messages(&ctx);
     assert!(app.feed_cards.is_empty(), "the off-Home answer is rejected");
@@ -10320,6 +10370,7 @@ fn guest_feed_failures_surface_errors_never_the_empty_state() {
         .as_mut()
         .and_then(|f| f.related.as_mut())
     {
+        related.phase = super::guest_feed::GuestRelatedPhase::ReadingSeeds;
         related.pending_seeds = None;
         related.result = None;
     }
@@ -10431,12 +10482,33 @@ fn guest_feed_refresh_restarts_the_build_from_known_signals() {
     assert_eq!(guest_feed_entry_ids(&app), ["rel00000001"]);
     assert!(app.guest_feed.fetch.is_none());
 
-    // A fresh Home build (what `refresh_discovery` drives for a signed-out
-    // Home): the guest controller resets and, with the signals already known,
-    // a new build starts immediately.
+    // B2: a fresh Home open without a route snapshot (reset + evaluate) now
+    // serves the lightweight recommendation cache instantly — the same
+    // entries apply with no network and the pagination session is restored.
     app.reset_guest_feed();
     app.maybe_start_guest_feed(&ctx);
     app.drain_messages(&ctx);
+    assert!(
+        app.guest_feed.fetch.is_none(),
+        "the cached feed applied without a rebuild"
+    );
+    assert_eq!(guest_feed_entry_ids(&app), ["rel00000001"]);
+    assert!(
+        app.guest_feed.page.is_some(),
+        "the pagination session was restored from the cache"
+    );
+    assert_eq!(
+        app.guest_feed.applied_state,
+        Some(GuestHomeState::HistoryOnly)
+    );
+
+    // An explicit refresh bypasses the cache and rebuilds from fresh
+    // signals (what `UiAction::RefreshBrowse` drives: invalidate + reset +
+    // evaluate).
+    app.invalidate_guest_feed_cache();
+    app.reset_guest_feed();
+    app.maybe_start_guest_feed(&ctx);
+    pump_guest(&mut app, 150);
     assert!(
         app.guest_feed.fetch.is_some(),
         "the reset restarted the guest build"
@@ -10446,4 +10518,797 @@ fn guest_feed_refresh_restarts_the_build_from_known_signals() {
     send_guest_related(&app, Ok(vec![vec![gvid("rel00000009", "chan2")]]));
     app.drain_messages(&ctx);
     assert_eq!(guest_feed_entry_ids(&app), ["rel00000009"]);
+}
+
+// ---------------------------------------------------------------------------
+// Signed-out Home Feed — Part B2: private-mode correction, recommendation
+// pagination, caching, channel avatars
+// ---------------------------------------------------------------------------
+
+use super::guest_feed::{GUEST_INITIAL_SEEDS, GuestPaging};
+
+/// Sends a related-source answer carrying genuine per-seed continuation
+/// tokens (the initial batch's pages).
+fn send_guest_related_pages(app: &YtApp, pages: Vec<(Vec<FeedEntry>, Option<&str>)>) {
+    let result: Result<Vec<crate::api::GuestRelatedPage>, AppError> = Ok(pages
+        .into_iter()
+        .map(|(entries, continuation)| crate::api::GuestRelatedPage {
+            entries,
+            continuation: continuation.map(str::to_owned),
+        })
+        .collect());
+    app.backend.send_test(BgMessage::GuestRelated {
+        epoch: app.account_epoch,
+        guest_gen: app.guest_feed.request_gen,
+        profile_epoch: app.lib.profile_epoch,
+        result,
+    });
+}
+
+/// Seeds `history` watch rows, `subs` subscribed channels AND cached
+/// subscription-feed rows (spread across the channels) directly in the
+/// profile DB, then boots a headless app and drives the probe path.
+fn guest_b2_app_with_sub_rows(
+    tag: &str,
+    history: usize,
+    subs: usize,
+    sub_rows_per_channel: usize,
+    with_avatars: bool,
+    profile_id: i64,
+) -> YtApp {
+    use crate::storage::{StoragePaths, schema};
+
+    let dir = TestStorageDir::new(tag);
+    let paths = StoragePaths::for_root(&dir.0);
+    paths.ensure_dirs().unwrap();
+    let db = schema::open_library_db(&paths.library_db_path(), None).unwrap();
+    {
+        let tx = db.unchecked_transaction().unwrap();
+        tx.execute(
+            "INSERT OR IGNORE INTO profiles (name, created_at, updated_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["Extra", 1700000000_i64, 1700000000_i64],
+        )
+        .unwrap();
+        for i in 0..history {
+            tx.execute(
+                "INSERT INTO watch_history (profile_id, video_id, title, last_watched_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    profile_id,
+                    format!("seedhist{i:06}"),
+                    format!("Watched {i}"),
+                    1000 + i as i64
+                ],
+            )
+            .unwrap();
+        }
+        for i in 0..subs {
+            let avatar = if with_avatars {
+                format!("https://yt3.ggpht.com/avatar{i}.jpg")
+            } else {
+                String::new()
+            };
+            tx.execute(
+                "INSERT INTO subscriptions (profile_id, channel_id, channel_name, avatar_url, subscribed_at, last_checked_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                rusqlite::params![
+                    profile_id,
+                    format!("UC{:022}", i),
+                    format!("Sub {i:02}"),
+                    avatar,
+                    i as i64
+                ],
+            )
+            .unwrap();
+            for j in 0..sub_rows_per_channel {
+                tx.execute(
+                    "INSERT INTO subscription_feed
+                        (profile_id, video_id, channel_id, title, channel_name, meta, duration, thumb_url, discovered_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    rusqlite::params![
+                        profile_id,
+                        format!("feed{i:02}row{j:04}"),
+                        format!("UC{:022}", i),
+                        format!("Upload {i}-{j}"),
+                        format!("Sub {i:02}"),
+                        "10 views",
+                        "5:00",
+                        "https://i.ytimg.com/vi/x/hq.jpg",
+                        5000 + j as i64 - i as i64, // latest-first interleaving across channels
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    drop(db);
+
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+    probe_guest_signals(&mut app);
+    pump_guest(&mut app, 250);
+    app
+}
+
+#[test]
+fn guest_private_mode_removes_recommendations_immediately_and_reevaluates_on_exit() {
+    let ctx = egui::Context::default();
+    let mut app = guest_b1_app("b2-private-remove", 3, 0, 1);
+
+    // The personalized feed settled and is rendered.
+    send_guest_related(&app, Ok(vec![vec![gvid("rel00000001", "chan1")]]));
+    app.drain_messages(&ctx);
+    assert_eq!(guest_feed_entry_ids(&app), ["rel00000001"]);
+    assert!(app.guest_feed.applied_state.is_some());
+    assert!(app.guest_feed.page.is_some());
+    assert!(app.guest_feed.cache.is_some());
+
+    // The production toggle path removes it immediately.
+    app.handle_library_action(UiAction::TogglePrivateSession, &ctx);
+    app.drain_messages(&ctx);
+    assert!(app.guest_feed.applied_state.is_none(), "applied state gone");
+    assert!(app.guest_feed.page.is_none(), "pagination session gone");
+    assert!(app.guest_feed.cache.is_none(), "recommendation cache gone");
+    assert!(
+        app.discovery.page.entries.is_empty() && app.feed_cards.is_empty(),
+        "the rendered personalized content is cleared"
+    );
+    assert!(!app.discovery.loaded, "a fresh public Home is loading");
+    // Home snapshots carrying guest-built content are dropped.
+    assert!(
+        !app.discovery
+            .snapshots
+            .iter()
+            .any(|s| matches!(s.route, Route::Feed(BrowseTab::Home))),
+        "no Home snapshot can restore the private user's recommendations"
+    );
+
+    // The anonymous public Home renders (the NeedsSignals semantics for a
+    // private session — a public response applies as before).
+    app.backend.send_test(BgMessage::Feed {
+        epoch: app.account_epoch,
+        gen_id: app.list_gen,
+        tab: BrowseTab::Home,
+        cards: Ok(crate::api::BrowsePage {
+            videos: vec![VideoCard {
+                id: "public000001".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(
+        guest_feed_entry_ids(&app),
+        ["public000001"],
+        "the anonymous public Home renders"
+    );
+
+    // Late answers from the previous privacy context are rejected — an
+    // abandoned generation, and even the *current* generation while private.
+    let stale_gen = app.guest_feed.request_gen.wrapping_sub(1);
+    app.backend.send_test(BgMessage::GuestRelated {
+        epoch: app.account_epoch,
+        guest_gen: stale_gen,
+        profile_epoch: app.lib.profile_epoch,
+        result: Ok(vec![crate::api::GuestRelatedPage {
+            entries: vec![gvid("rel00000002", "chan1")],
+            continuation: None,
+        }]),
+    });
+    app.backend.send_test(BgMessage::GuestRelated {
+        epoch: app.account_epoch,
+        guest_gen: app.guest_feed.request_gen,
+        profile_epoch: app.lib.profile_epoch,
+        result: Ok(vec![crate::api::GuestRelatedPage {
+            entries: vec![gvid("rel00000003", "chan1")],
+            continuation: None,
+        }]),
+    });
+    app.drain_messages(&ctx);
+    assert!(
+        app.feed_cards
+            .iter()
+            .all(|c| c.id != "rel00000002" && c.id != "rel00000003"),
+        "no late personalized answer applies in private mode"
+    );
+    assert_eq!(guest_feed_entry_ids(&app), ["public000001"]);
+
+    // Leaving private mode reevaluates the guest recommendations without a
+    // manual refresh: the probe re-fires, the build restarts, and the fresh
+    // related answer reapplies.
+    app.handle_library_action(UiAction::TogglePrivateSession, &ctx);
+    pump_guest(&mut app, 400);
+    assert!(
+        app.guest_feed.fetch.is_some(),
+        "leaving private mode restarted the personalized build"
+    );
+    send_guest_related(&app, Ok(vec![vec![gvid("rel00000004", "chan2")]]));
+    app.drain_messages(&ctx);
+    assert_eq!(
+        guest_feed_entry_ids(&app),
+        ["rel00000004"],
+        "the personalized feed rebuilt without a manual refresh"
+    );
+    assert!(!app.guest_home_empty());
+}
+
+#[test]
+fn guest_private_mode_from_another_route_drops_home_snapshots_and_session() {
+    let ctx = egui::Context::default();
+    let mut app = guest_b1_app("b2-private-off-route", 3, 0, 1);
+    send_guest_related(&app, Ok(vec![vec![gvid("rel00000001", "chan1")]]));
+    app.drain_messages(&ctx);
+    assert_eq!(guest_feed_entry_ids(&app), ["rel00000001"]);
+
+    // Navigate away (the Home snapshot carries the guest-built content), go
+    // private while off-Home, then come back: the personalized content must
+    // not reappear.
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.drain_messages(&ctx);
+    app.handle_library_action(UiAction::TogglePrivateSession, &ctx);
+    app.drain_messages(&ctx);
+    assert!(app.guest_feed.cache.is_none(), "the cache dropped");
+    assert!(app.guest_feed.page.is_none(), "the session dropped");
+    assert!(
+        !app.discovery
+            .snapshots
+            .iter()
+            .any(|s| matches!(s.route, Route::Feed(BrowseTab::Home))),
+        "the guest-built Home snapshot was dropped while off-Home"
+    );
+    app.navigate(Route::Feed(BrowseTab::Home), &ctx);
+    app.drain_messages(&ctx);
+    assert!(
+        app.feed_cards.iter().all(|c| c.id != "rel00000001"),
+        "returning to Home in private mode shows no personalized content"
+    );
+    assert!(app.guest_feed.fetch.is_none(), "no guest build in private");
+}
+
+#[test]
+fn guest_pagination_related_continuations_append_dedup_and_advance_seeds() {
+    let ctx = egui::Context::default();
+    // Five watched videos: the initial batch consumes the four most recent
+    // seeds; the fifth stays eligible for pagination advancement.
+    let mut app = guest_b1_app("b2-page-related", 5, 0, 1);
+    open_home_for_pagination(&mut app);
+    send_guest_related_pages(
+        &app,
+        vec![
+            // Seed 1 (most recent): two entries + a genuine continuation.
+            (
+                vec![gvid("rel00000001", "chana"), gvid("rel00000002", "chanb")],
+                Some("cont-seed-one-a"),
+            ),
+            // Seed 2: one entry, no continuation.
+            (vec![gvid("rel00000003", "chanc")], None),
+            // Seeds 3 + 4: no entries (empty pages).
+            (vec![], None),
+            (vec![], None),
+        ],
+    );
+    app.drain_messages(&ctx);
+    assert_eq!(
+        guest_feed_entry_ids(&app),
+        ["rel00000001", "rel00000002", "rel00000003"]
+    );
+    assert!(app.guest_feed_more_available(), "more content is available");
+
+    // The first Load-more fires the genuine continuation of the most
+    // recent seed (upstream tokens only — no fabricated ones).
+    app.load_next_browse_page(&ctx);
+    assert_eq!(
+        app.guest_feed.page.as_ref().and_then(|s| s.paging.clone()),
+        Some(GuestPaging::RelatedContinuation {
+            seed: "seedhist000004".into()
+        }),
+        "the seed's genuine continuation is requested first"
+    );
+    // A duplicate Load-more while the step is in flight is a no-op.
+    app.load_next_browse_page(&ctx);
+    assert!(app.loading_list, "the step is in flight");
+
+    // The continuation answer appends new entries and preserves existing
+    // ones (order and content).
+    send_guest_related_continuation(
+        &app,
+        vec![
+            gvid("rel00000004", "chanb"), // same channel as an applied entry
+            gvid("rel00000005", "chand"),
+            gvid("rel00000001", "chana"), // duplicate identity -> dropped
+        ],
+        Some("cont-seed-one-b"),
+    );
+    app.drain_messages(&ctx);
+    assert_eq!(
+        guest_feed_entry_ids(&app),
+        [
+            "rel00000001",
+            "rel00000002",
+            "rel00000003",
+            "rel00000004",
+            "rel00000005"
+        ],
+        "existing entries are preserved and new ones appended in order"
+    );
+    assert!(!app.loading_list);
+
+    // The next Load-more continues the same seed through its fresh genuine
+    // token; answering with the SAME token again (an upstream loop) ends the
+    // seed honestly — and the next step advances to the next eligible
+    // history seed (the oldest watched one was never fetched).
+    app.load_next_browse_page(&ctx);
+    assert_eq!(
+        app.guest_feed.page.as_ref().and_then(|s| s.paging.clone()),
+        Some(GuestPaging::RelatedContinuation {
+            seed: "seedhist000004".into()
+        }),
+        "the seed's fresh genuine continuation is requested next"
+    );
+    send_guest_related_continuation(&app, vec![], Some("cont-seed-one-b"));
+    app.drain_messages(&ctx);
+    assert_eq!(
+        app.guest_feed.page.as_ref().and_then(|s| s.paging.clone()),
+        None,
+        "the repeated token ended the step"
+    );
+    app.load_next_browse_page(&ctx);
+    // Seed 1 is exhausted (token loop); seed 2 has no token; seeds 3/4
+    // returned nothing; seed 5 (seedhist000000) was never fetched -> a
+    // first-page step.
+    assert_eq!(
+        app.guest_feed.page.as_ref().and_then(|s| s.paging.clone()),
+        Some(GuestPaging::RelatedSeed {
+            seed: "seedhist000000".into()
+        }),
+        "exhausted seeds advance to the next eligible history seed"
+    );
+    send_guest_related(&app, Ok(vec![vec![gvid("rel00000006", "chane")]]));
+    app.drain_messages(&ctx);
+    assert!(guest_feed_entry_ids(&app).contains(&"rel00000006".to_owned()));
+
+    // Exhaustion is honest: the next attempt finds every seed exhausted,
+    // reports no more content and Load-more no-ops.
+    app.load_next_browse_page(&ctx);
+    assert!(
+        !app.guest_feed_more_available(),
+        "the history-only session exhausted its seeds"
+    );
+    let before = guest_feed_entry_ids(&app);
+    app.load_next_browse_page(&ctx);
+    assert_eq!(guest_feed_entry_ids(&app), before, "nothing more happens");
+    assert!(
+        app.discovery.page.continuation.is_none(),
+        "no guest token ever leaks into the public continuation slot"
+    );
+}
+
+#[test]
+fn guest_pagination_rejects_stale_continuation_answers() {
+    let ctx = egui::Context::default();
+    let mut app = guest_b1_app("b2-page-stale", 2, 0, 1);
+    send_guest_related_pages(
+        &app,
+        vec![(vec![gvid("rel00000001", "chana")], Some("cont-seed-a"))],
+    );
+    app.drain_messages(&ctx);
+    assert_eq!(guest_feed_entry_ids(&app), ["rel00000001"]);
+    app.load_next_browse_page(&ctx);
+
+    // A stale generation's answer is dropped outright.
+    let old_gen = app.guest_feed.request_gen.wrapping_sub(1);
+    app.backend.send_test(BgMessage::GuestRelatedContinuation {
+        epoch: app.account_epoch,
+        guest_gen: old_gen,
+        profile_epoch: app.lib.profile_epoch,
+        result: Ok(crate::api::GuestRelatedPage {
+            entries: vec![gvid("stale0000001", "chana")],
+            continuation: None,
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert!(
+        !guest_feed_entry_ids(&app).contains(&"stale0000001".to_owned()),
+        "the stale-generation answer is rejected"
+    );
+
+    // A wrong profile epoch is dropped.
+    app.backend.send_test(BgMessage::GuestRelatedContinuation {
+        epoch: app.account_epoch,
+        guest_gen: app.guest_feed.request_gen,
+        profile_epoch: app.lib.profile_epoch.wrapping_add(1),
+        result: Ok(crate::api::GuestRelatedPage {
+            entries: vec![gvid("stale0000002", "chana")],
+            continuation: None,
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert!(
+        !guest_feed_entry_ids(&app).contains(&"stale0000002".to_owned()),
+        "the wrong-profile answer is rejected"
+    );
+
+    // Leaving Home rejects the in-flight step's answer.
+    let current_gen = app.guest_feed.request_gen;
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.backend.send_test(BgMessage::GuestRelatedContinuation {
+        epoch: app.account_epoch,
+        guest_gen: current_gen,
+        profile_epoch: app.lib.profile_epoch,
+        result: Ok(crate::api::GuestRelatedPage {
+            entries: vec![gvid("stale0000003", "chana")],
+            continuation: None,
+        }),
+    });
+    app.drain_messages(&ctx);
+    assert!(
+        !guest_feed_entry_ids(&app).contains(&"stale0000003".to_owned()),
+        "the off-Home answer is rejected"
+    );
+}
+
+#[test]
+fn guest_pagination_failure_surfaces_retry_and_recovers() {
+    let ctx = egui::Context::default();
+    let mut app = guest_b1_app("b2-page-fail", 2, 0, 1);
+    open_home_for_pagination(&mut app);
+    send_guest_related_pages(
+        &app,
+        vec![(vec![gvid("rel00000001", "chana")], Some("cont-seed-a"))],
+    );
+    app.drain_messages(&ctx);
+    app.load_next_browse_page(&ctx);
+
+    // The continuation request fails: a Retry surfaces (the failed flag),
+    // further auto-load is suppressed, and the session stays intact.
+    app.backend.send_test(BgMessage::GuestRelatedContinuation {
+        epoch: app.account_epoch,
+        guest_gen: app.guest_feed.request_gen,
+        profile_epoch: app.lib.profile_epoch,
+        result: Err(AppError::Network("continuation unreachable".into())),
+    });
+    app.drain_messages(&ctx);
+    assert!(app.guest_feed_pagination_failed(), "the failure surfaces");
+    assert!(!app.loading_list);
+    let before = guest_feed_entry_ids(&app);
+    app.load_next_browse_page(&ctx);
+    assert_eq!(
+        guest_feed_entry_ids(&app),
+        before,
+        "a failed step does not auto-retry"
+    );
+
+    // Retry clears the failure and re-fires the same step (the failed
+    // token was never consumed, so the same genuine token is requested).
+    app.guest_feed_retry_clear();
+    assert!(!app.guest_feed_pagination_failed());
+    app.load_next_browse_page(&ctx);
+    assert_eq!(
+        app.guest_feed.page.as_ref().and_then(|s| s.paging.clone()),
+        Some(GuestPaging::RelatedContinuation {
+            seed: "seedhist000001".into()
+        }),
+        "the retry re-requested the same step"
+    );
+    send_guest_related_continuation(&app, vec![gvid("rel00000002", "chanb")], None);
+    app.drain_messages(&ctx);
+    assert!(
+        guest_feed_entry_ids(&app).contains(&"rel00000002".to_owned()),
+        "the retried step appended its content"
+    );
+    let final_ids = guest_feed_entry_ids(&app);
+    assert_eq!(
+        final_ids.first().map(String::as_str),
+        Some("rel00000001"),
+        "the earlier content is preserved"
+    );
+}
+
+#[test]
+fn guest_pagination_subs_cached_rows_then_channel_advance() {
+    let ctx = egui::Context::default();
+    // Three subscribed channels with cached rows; the refresh path is driven
+    // through the existing stub seam.
+    let mut app = guest_b2_app_with_sub_rows("b2-page-subs", 0, 3, 8, false, 1);
+    open_home_for_pagination(&mut app);
+    assert_eq!(app.guest_home_state(), GuestHomeState::SubscriptionsOnly);
+
+    // Finish the initial channel refresh (the three seeded channels, each
+    // answering with one fresh upload).
+    let channels: Vec<String> = (0..3).map(guest_sub_channel).collect();
+    let chan_results: Vec<(&str, Result<&str, ()>)> = channels
+        .iter()
+        .map(|c| (c.as_str(), Ok("freshupload01")))
+        .collect();
+    finish_guest_sub_refresh(&mut app, &chan_results);
+    pump_guest(&mut app, 400);
+    assert!(app.guest_feed.fetch.is_none(), "the initial build settled");
+
+    // Initial page: rows from three channels, per-channel diversity applies.
+    let initial = guest_feed_entry_ids(&app);
+    assert!(!initial.is_empty(), "the initial uploads rendered");
+
+    // Load-more: the next cached-row window appends instantly (on-device,
+    // no network, existing entries preserved).
+    let before = initial.len();
+    app.load_next_browse_page(&ctx);
+    let after = guest_feed_entry_ids(&app);
+    assert!(
+        after.len() > before,
+        "the cached-row window appended more uploads ({before} -> {})",
+        after.len()
+    );
+    assert_eq!(
+        &after[..before],
+        &initial[..],
+        "existing entries are preserved at the front"
+    );
+
+    // Row exhaustion advances to other subscribed channels; with every
+    // channel checked and no new rows, the session stops honestly.
+    let mut exhausted = false;
+    for _ in 0..40 {
+        if !app.guest_feed_more_available() {
+            exhausted = true;
+            break;
+        }
+        app.load_next_browse_page(&ctx);
+        // Answer any storage reads / refreshes the step triggered.
+        pump_guest(&mut app, 60);
+    }
+    assert!(exhausted, "the subs-only session exhausted honestly");
+    let final_ids = guest_feed_entry_ids(&app);
+    let unique: std::collections::HashSet<&String> = final_ids.iter().collect();
+    assert_eq!(
+        unique.len(),
+        final_ids.len(),
+        "no duplicates across pagination windows"
+    );
+    assert!(
+        app.discovery.page.continuation.is_none(),
+        "no fabricated public continuation token"
+    );
+}
+
+#[test]
+fn guest_recommendation_cache_isolated_and_invalidated_correctly() {
+    let ctx = egui::Context::default();
+    let mut app = guest_b1_app("b2-cache", 3, 0, 1);
+    send_guest_related(&app, Ok(vec![vec![gvid("rel00000001", "chan1")]]));
+    app.drain_messages(&ctx);
+    assert_eq!(guest_feed_entry_ids(&app), ["rel00000001"]);
+    assert!(app.guest_feed.cache.is_some(), "the settle wrote the cache");
+
+    // A region change invalidates by key: the cache never serves for another
+    // region (a fresh build starts instead).
+    app.backend.api.set_content_region("IN");
+    app.reset_guest_feed();
+    app.maybe_start_guest_feed(&ctx);
+    app.drain_messages(&ctx);
+    assert!(
+        app.guest_feed.fetch.is_some(),
+        "a region mismatch never serves the cache"
+    );
+
+    // Back on the original region, the (unconsumed) cache still applies —
+    // and refreshes the on-device watched set without network.
+    app.backend.api.set_content_region("US");
+    app.cancel_guest_feed_fetch();
+    app.reset_guest_feed();
+    app.maybe_start_guest_feed(&ctx);
+    app.drain_messages(&ctx);
+    assert!(app.guest_feed.fetch.is_none(), "the cached feed applied");
+    assert_eq!(guest_feed_entry_ids(&app), ["rel00000001"]);
+
+    // A profile switch drops the cached recommendations outright (profile
+    // isolation — they belong to the previous profile).
+    app.switch_profile(2);
+    app.drain_messages(&ctx);
+    assert!(
+        app.guest_feed.cache.is_none(),
+        "the profile switch dropped it"
+    );
+
+    // Back on profile 1: no cache survives — a fresh build must run.
+    let mut app = guest_b1_app("b2-cache-profile", 3, 0, 1);
+    send_guest_related(&app, Ok(vec![vec![gvid("rel00000002", "chan1")]]));
+    app.drain_messages(&ctx);
+    assert!(app.guest_feed.cache.is_some());
+
+    // Clearing the watch history invalidates the cache (its seeds are gone).
+    app.handle_library_action(UiAction::ClearAllHistory, &ctx);
+    app.drain_messages(&ctx);
+    assert!(
+        app.guest_feed.cache.is_none(),
+        "clearing history invalidated the cache"
+    );
+
+    // A real subscription change invalidates it too.
+    let mut app = guest_b1_app("b2-cache-subs", 0, 2, 1);
+    finish_guest_sub_refresh(
+        &mut app,
+        &[(guest_sub_channel(0).as_str(), Ok("subupload0001"))],
+    );
+    pump_guest(&mut app, 400);
+    assert!(app.guest_feed.fetch.is_none());
+    assert!(
+        app.guest_feed.cache.is_some(),
+        "the subs settle wrote the cache"
+    );
+    if let Some(st) = &app.storage {
+        st.send(crate::storage::StorageCmd::Subscribe {
+            epoch: app.lib.profile_epoch,
+            profile_id: app.lib.active_profile_id,
+            sub: crate::storage::LocalSubscription {
+                channel_id: "UCnewchannel000000000000".into(),
+                channel_name: "New".into(),
+                avatar_url: String::new(),
+                handle: String::new(),
+                group_name: String::new(),
+                subscribed_at: 1,
+                last_checked_at: 1,
+                latest_video_id: None,
+                latest_title: None,
+            },
+        });
+    }
+    pump_guest(&mut app, 400);
+    assert!(
+        app.guest_feed.cache.is_none(),
+        "a subscription change invalidated the cache"
+    );
+}
+
+#[test]
+fn guest_cache_restores_pagination_progress() {
+    let ctx = egui::Context::default();
+    let mut app = guest_b1_app("b2-cache-page", 3, 0, 1);
+    open_home_for_pagination(&mut app);
+    send_guest_related_pages(
+        &app,
+        vec![(vec![gvid("rel00000001", "chana")], Some("cont-seed-a"))],
+    );
+    app.drain_messages(&ctx);
+    assert_eq!(guest_feed_entry_ids(&app), ["rel00000001"]);
+
+    // One pagination window lands; the cache mirrors it.
+    app.load_next_browse_page(&ctx);
+    send_guest_related_continuation(
+        &app,
+        vec![gvid("rel00000002", "chanb"), gvid("rel00000003", "chanc")],
+        None,
+    );
+    app.drain_messages(&ctx);
+    let with_page = guest_feed_entry_ids(&app);
+    assert_eq!(with_page.len(), 3);
+
+    // A fresh Home open (no snapshot) serves the cache WITH the paginated
+    // entries and the session's dedup state (no duplicates can reappear).
+    app.reset_guest_feed();
+    app.maybe_start_guest_feed(&ctx);
+    app.drain_messages(&ctx);
+    assert_eq!(guest_feed_entry_ids(&app), with_page);
+    assert!(app.guest_feed.page.is_some());
+    assert_eq!(
+        app.guest_feed.page.as_ref().unwrap().seen.len(),
+        3,
+        "the dedup state was restored"
+    );
+}
+
+#[test]
+fn guest_sub_feed_cards_carry_cached_channel_avatars() {
+    // Subscriptions with cached avatar artwork (from the existing
+    // channel-refresh path) + cached sub-feed rows.
+    let mut app = guest_b2_app_with_sub_rows("b2-avatars", 0, 2, 3, true, 1);
+    assert_eq!(app.guest_home_state(), GuestHomeState::SubscriptionsOnly);
+    // Finish the initial refresh with a failing channel and an answering
+    // one; the cached rows still carry the avatars.
+    finish_guest_sub_refresh(
+        &mut app,
+        &[
+            (guest_sub_channel(0).as_str(), Ok("subupload0001")),
+            (guest_sub_channel(1).as_str(), Err(())),
+        ],
+    );
+    pump_guest(&mut app, 400);
+    assert!(app.guest_feed.fetch.is_none(), "the build settled");
+
+    // Every rendered card from the subscribed channels carries that
+    // channel's genuine cached artwork — none falls back to a letter.
+    let cards = app.feed_cards.clone();
+    assert!(!cards.is_empty());
+    for card in &cards {
+        if card.channel_id == guest_sub_channel(0) {
+            assert_eq!(
+                card.channel_avatar, "https://yt3.ggpht.com/avatar0.jpg",
+                "the row carries its channel's cached avatar"
+            );
+        }
+    }
+    assert!(
+        cards.iter().any(|c| !c.channel_avatar.is_empty()),
+        "genuine artwork reached the guest cards"
+    );
+}
+
+#[test]
+fn guest_related_entries_backfill_avatars_from_subscription_store() {
+    // Both sources live: related entries from a subscribed channel lack
+    // upstream artwork; the subscription store backfills it at settle.
+    let mut app = guest_b2_app_with_sub_rows("b2-avatar-fill", 3, 2, 2, true, 1);
+    send_guest_related_pages(
+        &app,
+        vec![(
+            vec![
+                gvid("rel00000001", "chana"), // not subscribed: stays as-is
+                {
+                    let mut e = gvid("rel00000002", "x");
+                    if let FeedEntry::Video(ref mut c) = e {
+                        c.channel_id = guest_sub_channel(1);
+                    }
+                    e
+                },
+            ],
+            None,
+        )],
+    );
+    finish_guest_sub_refresh(
+        &mut app,
+        &[(guest_sub_channel(0).as_str(), Ok("subupload0002"))],
+    );
+    pump_guest(&mut app, 400);
+
+    assert!(app.guest_feed.fetch.is_none(), "the combined build settled");
+    let backfilled = app
+        .feed_cards
+        .iter()
+        .find(|c| c.id == "rel00000002")
+        .expect("the related entry rendered");
+    assert_eq!(
+        backfilled.channel_avatar, "https://yt3.ggpht.com/avatar1.jpg",
+        "the related entry was backfilled from the subscription store"
+    );
+    let unbackfilled = app
+        .feed_cards
+        .iter()
+        .find(|c| c.id == "rel00000001")
+        .expect("the unrelated entry rendered");
+    assert!(
+        unbackfilled.channel_avatar.is_empty(),
+        "a channel without cached artwork keeps the honest initial fallback"
+    );
+}
+
+#[test]
+fn guest_initial_seed_budget_is_bounded_and_ordered() {
+    // B2: the initial batch requests the four most recent seeds (one
+    // metadata request each); the pool keeps further eligible seeds for
+    // pagination advancement.
+    let app = guest_b1_app("b2-seeds", 10, 0, 1);
+    let fetch = app
+        .guest_feed
+        .fetch
+        .as_ref()
+        .expect("history starts a build");
+    let related = fetch.related.as_ref().expect("related source selected");
+    let seeds = related.pending_seeds.as_ref().expect("seeds pending");
+    assert_eq!(seeds.len(), GUEST_INITIAL_SEEDS);
+    assert_eq!(
+        seeds,
+        &[
+            "seedhist000009".to_owned(),
+            "seedhist000008".to_owned(),
+            "seedhist000007".to_owned(),
+            "seedhist000006".to_owned(),
+        ],
+        "the four most recent watched videos seed the initial batch"
+    );
+    assert_eq!(
+        related.pool.len(),
+        10,
+        "the full bounded pool stays eligible for pagination"
+    );
 }

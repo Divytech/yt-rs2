@@ -763,14 +763,17 @@ impl YtApp {
         self.lib.subs_request = self.lib.subs_request.wrapping_add(1);
         self.lib.collection_request = self.lib.collection_request.wrapping_add(1);
         self.lib.sub_refreshing = false;
-        // Signed-out Home Feed Part A: the previous profile's guest-Home
+        // Signed-out Home Feed Part B1: the previous profile's guest-Home
         // answers are dropped; the new profile must re-probe.
         self.lib.guest_history_empty = None;
         self.lib.guest_subs_empty = None;
         // Signed-out Home Feed Part B1: the previous profile's in-flight guest
         // build and its applied-state memory are dropped with it (the new
-        // profile re-probes on its next Home activation).
+        // profile re-probes on its next Home activation). Part B2: the
+        // previous profile's recommendation cache is dropped too — cached
+        // recommendations are profile-isolated and never survive a switch.
         self.reset_guest_feed();
+        self.invalidate_guest_feed_data();
         self.lib.pending_resume_seek = None;
         self.lib.discard_watch_progress = true;
         self.lib.last_flushed_video = None;
@@ -1517,6 +1520,11 @@ impl YtApp {
                     }
                 }
                 StorageEvent::SubscriptionsChanged(epoch) if epoch == self.lib.profile_epoch => {
+                    // Signed-out Home Feed Part B2: a real subscription change
+                    // invalidates the cached guest recommendations and the
+                    // pagination session (they were built from the old local
+                    // signals; the next Home activation/refresh rebuilds).
+                    self.invalidate_guest_feed_data();
                     self.refresh_subscriptions()
                 }
                 StorageEvent::SubscriptionsChanged(_) => {}
@@ -2068,12 +2076,23 @@ impl YtApp {
                 if self.lib.private_mode {
                     self.lib.private_route = true;
                     self.backend.cancel_sponsor_segments();
+                    // Signed-out Home Feed Part B2: private sessions must not
+                    // keep personalized guest recommendations visible — remove
+                    // them immediately (in-flight builds, the pagination
+                    // session, the recommendation cache, Home snapshots and
+                    // the rendered guest content all go now; a fresh public
+                    // Home loads without any manual refresh).
+                    self.guest_feed_private_session_started(ctx);
                 } else {
                     exited_search = matches!(self.current_route(), Route::Search(_));
                     self.clear_profile_search();
                     // Keep private_route latched only if still on a watch route opened while private.
                     self.lib.private_route =
                         self.lib.private_route && self.current_route().watch_id().is_some();
+                    // Signed-out Home Feed Part B2: leaving private mode
+                    // reevaluates the guest recommendations without a manual
+                    // refresh.
+                    self.guest_feed_private_session_ended(ctx);
                 }
                 self.sync_privacy_and_global();
                 if exited_search {
@@ -2185,6 +2204,10 @@ impl YtApp {
                 self.lib.history_has_next = false;
                 self.lib.history_next_offset = 0;
                 self.lib.history_load_failed = false;
+                // Signed-out Home Feed Part B2: clearing the watch history
+                // invalidates the cached guest recommendations (they were
+                // seeded from the now-cleared history).
+                self.invalidate_guest_feed_data();
                 if let Some(st) = &self.storage {
                     st.send(StorageCmd::ClearHistory {
                         epoch: ep,

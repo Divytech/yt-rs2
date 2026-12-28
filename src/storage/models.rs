@@ -568,6 +568,11 @@ pub struct GuestSubFeed {
     /// Subscribed channels to re-check, oldest-checked first (may be empty
     /// when nothing needs a check).
     pub refresh_channels: Vec<String>,
+    /// Signed-out Home Feed Part B2: the active profile's genuine cached
+    /// channel avatars (`subscriptions.avatar_url`, populated by the existing
+    /// channel-refresh path), keyed by channel id — on-device artwork for
+    /// guest cards without per-video network requests.
+    pub channel_avatars: std::collections::HashMap<String, String>,
 }
 
 /// Parses a relative upload age (e.g. `"34 minutes ago"`, `"1h ago"`,

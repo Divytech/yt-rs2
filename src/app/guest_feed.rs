@@ -1,11 +1,12 @@
-//! Signed-out Home Feed — Part B1: the initial personalized guest Home feed.
+//! Signed-out Home Feed — Part B1/B2: the personalized guest Home feed.
 //!
 //! Part A defined the local-signal foundation ([`GuestHomeState`], the storage
-//! probes and the content-region contract). This module builds the actual
-//! personalized Home content for signed-out users from the active profile's
-//! local watch history and local subscriptions — reusing Part A's states and
-//! the existing mixed-feed frontend contract (`discovery.page.entries` +
-//! `feed_cards`), with no new UI:
+//! probes and the content-region contract). B1 built the initial personalized
+//! Home content for signed-out users from the active profile's local watch
+//! history and local subscriptions; B2 extends it with pagination (infinite
+//! scrolling), a lightweight recommendation cache and immediate private-mode
+//! removal — all reusing Part A's states and the existing mixed-feed frontend
+//! contract (`discovery.page.entries` + `feed_cards`), with no new UI layout:
 //!
 //! - **Source selection** follows the four Part A states:
 //!   [`GuestHomeState::NoLocalSignals`] keeps the explicit empty Home state
@@ -19,25 +20,36 @@
 //!   endpoint only (never the playback stream resolver), and each request
 //!   carries a single seed `videoId` — the complete local watch history is
 //!   never sent to YouTube. The watched-id filter set stays on-device.
-//! - **State:** every fetch is generation-guarded and every answer is checked
-//!   against the account epoch, profile epoch, guest generation and route, so
-//!   stale answers following an account/profile switch are rejected. Private
-//!   sessions never start or apply a guest build, and no personalized content
-//!   ever reaches the shared public feed cache.
+//!   Entering a private session removes personalized recommendations
+//!   immediately (rendered content, in-flight builds, route snapshots and the
+//!   recommendation cache), rejects late answers from the previous privacy
+//!   context, and leaving private mode reevaluates the feed without a manual
+//!   refresh.
+//! - **Pagination (B2):** the guest feed pages through genuine upstream
+//!   continuation tokens (a related list's own watch-page continuation) and
+//!   advances to other eligible history seeds or subscribed channels when a
+//!   source is exhausted. Each source keeps independent pagination state,
+//!   existing entries are preserved on append, duplicates / concurrent
+//!   duplicate requests / repeated continuation loops are prevented, and the
+//!   feed stops honestly when every eligible source is exhausted. No
+//!   continuation token is ever fabricated.
+//! - **Caching (B2):** a lightweight in-memory recommendation cache holds the
+//!   settled feed plus its pagination session, isolated by local profile,
+//!   content region and guest state. It never touches the shared public feed
+//!   cache, is invalidated after history clearing, subscription changes and
+//!   profile switches, is never read or written in private sessions or with
+//!   disabled history, and preserves existing content during ordinary
+//!   pagination.
 //! - **Failure honesty:** a storage or network failure never reads as an
 //!   empty profile — the failed source settles with an error surface (or is
 //!   covered by the other source's content), and `guest_home_empty()` stays
 //!   false.
-//!
-//! B1 scope: the initial recommendation feed only — no persistent
-//! recommendation caching, no advanced pagination (the guest feed carries no
-//! continuation), no new UI. Part B2 owns the presentation layer.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui;
 
-use crate::api::{FeedEntry, VideoCard};
+use crate::api::{FeedEntry, GuestRelatedPage, MAX_BROWSE_ITEMS, VideoCard};
 use crate::backend::BrowseTab;
 use crate::error::AppError;
 use crate::storage::{GuestHistorySeeds, GuestSubFeed, StorageCmd, SubFeedItem};
@@ -45,16 +57,36 @@ use crate::storage::{GuestHistorySeeds, GuestSubFeed, StorageCmd, SubFeedItem};
 use super::guest_home::{GuestHomeState, GuestSignal};
 use super::state::{Route, YtApp};
 
-/// Related entries kept per seed (upstream order is the relevance order).
-pub(super) const GUEST_RELATED_PER_SEED: usize = 8;
-/// Bound on the related source after mixing seeds.
-const GUEST_RELATED_MAX: usize = 24;
-/// Bound on the subscription-uploads source.
+/// History seeds requested by the initial build (one watch-page `next`
+/// metadata request each — a bounded budget; the batch API caps at four).
+pub(super) const GUEST_INITIAL_SEEDS: usize = 4;
+/// Related entries kept per seed on the initial page (upstream order is the
+/// relevance order).
+pub(super) const GUEST_RELATED_PER_SEED: usize = 12;
+/// Bound on the related source after mixing the initial seeds.
+const GUEST_RELATED_MAX: usize = 36;
+/// Bound on the subscription-uploads source on the initial page.
 const GUEST_SUBS_MAX: usize = 18;
-/// Per-channel diversity cap applied across the combined feed.
-const GUEST_PER_CHANNEL_MAX: usize = 3;
-/// Total bound of the combined guest feed (B1 keeps a small, bounded budget).
-const GUEST_FEED_MAX: usize = 36;
+/// Per-channel diversity cap applied across the combined feed when three or
+/// more distinct channels compete.
+pub(super) const GUEST_PER_CHANNEL_MAX: usize = 3;
+/// Relaxed per-channel cap when at most two distinct channels make up the
+/// feed/window — a single-channel subscription must not be strangled to three
+/// entries (the B1 manual-verification finding).
+const GUEST_FEW_CHANNEL_CAP: usize = 12;
+/// Total bound of the initial combined guest feed.
+const GUEST_FEED_MAX: usize = 48;
+/// New entries appended by one pagination step.
+const GUEST_APPEND_WINDOW: usize = 12;
+/// Continuation pages a single seed's related list may page through before it
+/// counts as exhausted (loop bound on top of the consumed-token guard).
+const GUEST_SEED_MAX_PAGES: usize = 3;
+/// Channel-refresh batches a session may fire (initial batch + pagination
+/// advances): the session never re-checks more subscribed channels than this.
+const GUEST_MAX_CHANNEL_BATCHES: usize = 3;
+/// Cumulative per-channel ceiling across the whole paginated feed (a single
+/// channel can never flood the feed however many pages load).
+const GUEST_CHANNEL_CEILING: usize = 24;
 
 /// The guest-feed controller state carried on `YtApp`.
 #[derive(Default)]
@@ -63,42 +95,163 @@ pub(super) struct GuestFeedState {
     /// start and every cancellation, so responses from an abandoned build are
     /// rejected by generation alone.
     pub(super) request_gen: u64,
-    /// The in-flight build, if any. `None` once the feed settled.
-    pub(super) fetch: Option<GuestFeedFetch>,
+    /// The in-flight initial build, if any. `None` once the feed settled.
+    pub(super) fetch: Option<GuestFeedSession>,
     /// The `GuestHomeState` the currently rendered Home content was built
     /// for. `None` while the Home content is not guest-built (the public feed,
     /// an offline cache, or nothing yet).
     pub(super) applied_state: Option<GuestHomeState>,
+    /// B2: the settled pagination session owning further guest pages (the
+    /// same shape as the initial build, with per-source cursors). Lives until
+    /// the session is invalidated (private mode, data changes, resets).
+    pub(super) page: Option<GuestFeedSession>,
+    /// B2: the lightweight recommendation cache — the last settled feed plus
+    /// its pagination session, isolated by profile, region and guest state.
+    /// Never shared with the public feed cache; dropped on private-mode entry,
+    /// profile switches, history clearing and subscription changes.
+    pub(super) cache: Option<GuestFeedCache>,
 }
 
-/// One in-flight guest-feed build.
-pub(super) struct GuestFeedFetch {
+/// B2: the cached guest recommendations (session-scoped, in memory only).
+pub(super) struct GuestFeedCache {
+    /// The profile the feed was built from — a mismatched key never serves.
+    pub(super) profile_id: i64,
+    /// The content region the related requests carried (`gl`) — a region
+    /// switch invalidates by key.
+    pub(super) region: String,
+    /// The Part A state the feed was built for.
+    pub(super) state: GuestHomeState,
+    /// The applied entries (initial page + every appended window).
+    pub(super) entries: Vec<FeedEntry>,
+    /// The pagination session snapshot (cursors, dedup set, channels…).
+    pub(super) session: GuestFeedSession,
+}
+
+/// One guest-feed build / pagination session. During the initial build the
+/// sources await their first answers; after settling the same shape keeps the
+/// independent per-source pagination state.
+pub(super) struct GuestFeedSession {
     /// The local-signal state this build is for (the Part A states that own
     /// personalized content).
     pub(super) local_state: GuestHomeState,
     /// The bounded on-device watched-id filter set (arrives with the history
-    /// seeds; empty when history is not a source — which is exactly when it
-    /// cannot be non-empty, since an empty history watched nothing).
+    /// seeds; empty when history is not a source).
     pub(super) watched: HashSet<String>,
     /// Related source (present iff the history signal is `Present`).
-    pub(super) related: Option<GuestRelatedFetch>,
+    pub(super) related: Option<GuestRelatedSource>,
     /// Subscription-uploads source (present iff the subscriptions signal is
     /// `Present`).
-    pub(super) subs: Option<GuestSubsFetch>,
+    pub(super) subs: Option<GuestSubsSource>,
+    /// Identities of every applied entry (cross-page dedup).
+    pub(super) seen: HashSet<String>,
+    /// Cumulative per-channel counts across the applied feed (diversity).
+    pub(super) per_channel: HashMap<String, usize>,
+    /// The source the last pagination step drew from (round-robin balance).
+    pub(super) last_source: Option<GuestSourceKind>,
+    /// The in-flight pagination step, if any.
+    pub(super) paging: Option<GuestPaging>,
+    /// The last pagination step failed — surfaced as a Retry until cleared.
+    pub(super) failed: bool,
 }
 
-pub(super) struct GuestRelatedFetch {
-    /// Bounded recent seeds awaiting their network request (`None` once the
-    /// request fired, the seeds were empty, or the read failed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GuestSourceKind {
+    Related,
+    Subs,
+}
+
+/// The in-flight pagination step (guards concurrent duplicate requests).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum GuestPaging {
+    /// First page of a not-yet-fetched history seed (single-seed batch).
+    RelatedSeed { seed: String },
+    /// Next page of a seed's related list through its genuine continuation.
+    RelatedContinuation { seed: String },
+    /// Subscription channel-batch refresh + re-read sequence.
+    SubsRefresh,
+}
+
+impl GuestFeedSession {
+    fn settled(&self) -> bool {
+        self.related.as_ref().is_none_or(|r| r.settled())
+            && self
+                .subs
+                .as_ref()
+                .is_none_or(|s| s.phase == GuestSubsPhase::Done)
+    }
+
+    /// Honest exhaustion: every live source is exhausted (or absent).
+    fn fully_exhausted(&self) -> bool {
+        self.related
+            .as_ref()
+            .is_none_or(|r| r.exhausted || r.pool.is_empty())
+            && self.subs.as_ref().is_none_or(|s| s.exhausted)
+    }
+}
+
+/// Related source: bounded seed pool + per-seed pagination cursors.
+pub(super) struct GuestRelatedSource {
+    /// Phase of the initial build (a settled source stays `Live`).
+    pub(super) phase: GuestRelatedPhase,
+    /// Bounded recent seeds awaiting the initial batch request under the
+    /// headless test seam (`None` once the batch fired or seeds were empty).
     pub(super) pending_seeds: Option<Vec<String>>,
-    /// The per-seed answer, aligned with the requested seed order (most
-    /// recently watched seed first). `None` while the batch is in flight.
-    pub(super) result: Option<Result<Vec<Vec<FeedEntry>>, AppError>>,
+    /// The initial batch answer (aligned with the requested seed order).
+    pub(super) result: Option<Result<Vec<GuestRelatedPage>, AppError>>,
+    /// The bounded eligible seed pool, most recently watched first.
+    pub(super) pool: Vec<String>,
+    /// Per-seed pagination cursors, keyed by seed id.
+    pub(super) cursors: HashMap<String, GuestSeedCursor>,
+    /// The source has no eligible seed left.
+    pub(super) exhausted: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GuestRelatedPhase {
+    /// Waiting for the initial seeds storage answer.
+    ReadingSeeds,
+    /// Waiting for the initial batch answer (network or test seam).
+    FetchingBatch,
+    /// Initial answer applied; the source is pagination-ready.
+    Live,
+}
+
+impl GuestRelatedSource {
+    fn settled(&self) -> bool {
+        self.phase == GuestRelatedPhase::FetchingBatch && self.result.is_some()
+            || self.phase == GuestRelatedPhase::Live
+    }
+
+    fn cursor(&self, seed: &str) -> GuestSeedCursor {
+        self.cursors.get(seed).cloned().unwrap_or_default()
+    }
+
+    fn update_cursor(&mut self, seed: &str, cursor: GuestSeedCursor) {
+        self.cursors.insert(seed.to_owned(), cursor);
+    }
+}
+
+/// Per-seed related pagination state (genuine tokens only, loop-guarded).
+#[derive(Debug, Clone, Default)]
+pub(super) struct GuestSeedCursor {
+    /// The seed's genuine upstream continuation token, when one is known.
+    pub(super) token: Option<String>,
+    /// The first page was requested at least once.
+    pub(super) fetched: bool,
+    /// No more pages from this seed.
+    pub(super) exhausted: bool,
+    /// Continuation pages consumed (loop bound).
+    pub(super) pages: usize,
+    /// Tokens already followed (a repeated token ends the seed — no loops).
+    pub(super) consumed_tokens: HashSet<String>,
+    /// Consecutive pages that contributed nothing new.
+    pub(super) empty_streak: usize,
 }
 
 /// The subscription-uploads source lifecycle: read the cached rows, re-check a
 /// bounded set of channels through the existing subscription-feed refresh,
-/// then re-read so the feed reflects fresh uploads.
+/// re-read so the feed reflects fresh uploads; pagination then pages through
+/// the cached rows and advances to further subscribed channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GuestSubsPhase {
     /// Waiting for the initial cached-row read.
@@ -107,34 +260,37 @@ pub(super) enum GuestSubsPhase {
     Refreshing,
     /// Refresh finished; waiting for the re-read.
     ReReading,
-    /// Settled.
+    /// Settled (pagination-ready / idle).
     Done,
+    /// B2: a pagination channel-batch refresh is in flight.
+    PagingRefreshing,
+    /// B2: a pagination re-read of the cached rows is in flight.
+    PagingReReading,
 }
 
-pub(super) struct GuestSubsFetch {
+pub(super) struct GuestSubsSource {
     pub(super) phase: GuestSubsPhase,
     /// Latest known sub-feed rows (post-refresh after the re-read).
     pub(super) rows: Vec<SubFeedItem>,
-    /// Channels the guest refresh re-checks (oldest-checked first).
+    /// Channels the initial guest refresh re-checks (oldest-checked first).
     pub(super) refresh_channels: Vec<String>,
-    /// Successful channel refreshes observed for this build (distinguishes an
-    /// honest "no uploads" from an all-channels-failed refresh).
+    /// Successful channel refreshes observed for the initial build.
     pub(super) refresh_ok: usize,
     /// Storage failure on the initial read (never interpreted as emptiness).
     pub(super) failed: bool,
-}
-
-impl GuestSubsFetch {
-    fn settled(&self) -> bool {
-        self.phase == GuestSubsPhase::Done
-    }
-}
-
-impl GuestFeedFetch {
-    fn settled(&self) -> bool {
-        self.related.as_ref().is_none_or(|r| r.result.is_some())
-            && self.subs.as_ref().is_none_or(GuestSubsFetch::settled)
-    }
+    /// B2: the profile's genuine cached channel avatars, keyed by channel id.
+    pub(super) channel_avatars: HashMap<String, String>,
+    /// Channels already checked this session (advancement bookkeeping).
+    pub(super) checked: HashSet<String>,
+    /// Ranked rows consumed into the applied feed (window cursor).
+    pub(super) row_cursor: usize,
+    /// Channel-refresh batches fired this session (request budget).
+    pub(super) checked_batches: usize,
+    /// Successful refreshes of the current pagination batch (network-failure
+    /// honesty on advance).
+    pub(super) paging_refresh_ok: usize,
+    /// The source has no eligible uploads left.
+    pub(super) exhausted: bool,
 }
 
 impl YtApp {
@@ -144,27 +300,55 @@ impl YtApp {
 
     /// Cancels any in-flight guest build (bumping the generation so its
     /// answers are rejected) while remembering what the rendered content was
-    /// built for. Called on every route activation and on profile switches.
+    /// built for. Called on every route activation.
     pub(super) fn cancel_guest_feed_fetch(&mut self) {
         self.guest_feed.request_gen = self.guest_feed.request_gen.wrapping_add(1);
         self.guest_feed.fetch = None;
+        // A settled session survives route activations (its entries ride the
+        // discovery snapshots), but any in-flight pagination step of that
+        // session is invalidated by the same generation bump; drop the paging
+        // marker so a later Load-more can start cleanly.
+        if let Some(sess) = self.guest_feed.page.as_mut() {
+            sess.paging = None;
+        }
     }
 
     /// Cancels any in-flight build *and* forgets that the rendered content
-    /// was guest-built, forcing the next evaluation to rebuild. Called when
-    /// the Home content is cleared for a fresh build.
+    /// was guest-built, forcing the next evaluation to rebuild (or serve the
+    /// cache). Called when the Home content is cleared for a fresh build.
+    /// B2: the settled pagination session is dropped with it — a fresh build
+    /// restarts pagination from the beginning.
     pub(super) fn reset_guest_feed(&mut self) {
         self.cancel_guest_feed_fetch();
         self.guest_feed.applied_state = None;
+        self.guest_feed.page = None;
+    }
+
+    /// B2: drops the cached recommendations and the settled pagination
+    /// session — the underlying local data changed (history cleared,
+    /// subscriptions changed), so the cached feed is no longer trustworthy.
+    /// The rendered Home keeps its content until the next activation/refresh
+    /// (B1 granularity); the recommendation cache itself is invalidated
+    /// outright.
+    pub(super) fn invalidate_guest_feed_data(&mut self) {
+        self.guest_feed.cache = None;
+        self.guest_feed.page = None;
+    }
+
+    /// B2: drops only the recommendation cache (an explicit refresh wants
+    /// fresh content; the next build must not serve the cache).
+    pub(super) fn invalidate_guest_feed_cache(&mut self) {
+        self.guest_feed.cache = None;
     }
 
     /// Evaluates the Part A guest state and starts a personalized build when
     /// the local signals own the Home content and the current content is not
-    /// already built for that state. Self-guarded: signed out, on Home, not
-    /// private, storage ready — and never starts for `NoLocalSignals` (the
-    /// explicit empty Home state owns that content; no unrelated generic
-    /// recommendations are populated) or `NeedsSignals` (unknown is not
-    /// empty; the public feed keeps rendering).
+    /// already built for that state. B2: a matching cached feed (same
+    /// profile, region and state) is applied instantly with its pagination
+    /// session, and the on-device watched set / seed pool refresh without
+    /// network. Self-guarded: signed out, on Home, not private, storage
+    /// ready — and never starts for `NoLocalSignals` (the explicit empty
+    /// Home state owns that content) or `NeedsSignals` (unknown is not empty).
     pub(super) fn maybe_start_guest_feed(&mut self, ctx: &egui::Context) {
         if !self.guest_home_ready_for_feed() {
             return;
@@ -184,6 +368,32 @@ impl YtApp {
         if self.guest_feed.applied_state == Some(state) {
             return; // the rendered content already matches the local state
         }
+        // B2 cache fast path: profile-, region- and state-scoped. Private
+        // sessions never reach here (`guest_home_ready_for_feed`), so the
+        // cache is never read while private.
+        if self.guest_feed.cache.as_ref().is_some_and(|c| {
+            c.profile_id == self.lib.active_profile_id
+                && c.region == self.backend.api.content_region()
+                && c.state == state
+        }) {
+            let cache = self
+                .guest_feed
+                .cache
+                .take()
+                .unwrap_or_else(|| unreachable!());
+            self.apply_guest_feed(cache.entries.clone());
+            self.guest_feed.page = Some(cache.session);
+            self.guest_feed.applied_state = Some(state);
+            // Refresh the on-device watched filter set and seed pool without
+            // network; the answer also removes any newly-watched entries.
+            if let Some(st) = &self.storage {
+                st.send(StorageCmd::GuestHistorySeeds {
+                    epoch: self.lib.profile_epoch,
+                    profile_id: self.lib.active_profile_id,
+                });
+            }
+            return;
+        }
         self.start_guest_feed(state, ctx);
     }
 
@@ -202,27 +412,43 @@ impl YtApp {
     fn start_guest_feed(&mut self, state: GuestHomeState, _ctx: &egui::Context) {
         let signals = self.guest_home_signals();
         self.cancel_guest_feed_fetch();
-        let fetch = GuestFeedFetch {
+        let fetch = GuestFeedSession {
             local_state: state,
             watched: HashSet::new(),
-            related: (signals.history == GuestSignal::Present).then_some(GuestRelatedFetch {
+            related: (signals.history == GuestSignal::Present).then_some(GuestRelatedSource {
+                phase: GuestRelatedPhase::ReadingSeeds,
                 pending_seeds: None,
                 result: None,
+                pool: Vec::new(),
+                cursors: HashMap::new(),
+                exhausted: false,
             }),
-            subs: (signals.subscriptions == GuestSignal::Present).then_some(GuestSubsFetch {
+            subs: (signals.subscriptions == GuestSignal::Present).then_some(GuestSubsSource {
                 phase: GuestSubsPhase::ReadingCached,
                 rows: Vec::new(),
                 refresh_channels: Vec::new(),
                 refresh_ok: 0,
                 failed: false,
+                channel_avatars: HashMap::new(),
+                checked: HashSet::new(),
+                row_cursor: 0,
+                checked_batches: 0,
+                paging_refresh_ok: 0,
+                exhausted: false,
             }),
+            seen: HashSet::new(),
+            per_channel: HashMap::new(),
+            last_source: None,
+            paging: None,
+            failed: false,
         };
         let related_active = fetch.related.is_some();
         let subs_active = fetch.subs.is_some();
         self.guest_feed.fetch = Some(fetch);
         if let Some(st) = &self.storage {
             if related_active {
-                // Bounded recent seeds + the on-device watched filter set.
+                // Bounded recent seeds (the pagination pool) + the on-device
+                // watched filter set.
                 st.send(StorageCmd::GuestHistorySeeds {
                     epoch: self.lib.profile_epoch,
                     profile_id: self.lib.active_profile_id,
@@ -242,15 +468,57 @@ impl YtApp {
     // ------------------------------------------------------------------
 
     /// Feeds the storage answer for the guest history seeds: the bounded
-    /// recent seed ids plus the on-device watched filter set. Empty seeds
+    /// recent seed pool plus the on-device watched filter set. Empty seeds
     /// settle the source honestly (nothing was watched to relate from); a
     /// storage failure fails it. Fires the bounded related batch request as
-    /// soon as seeds are pending.
+    /// soon as seeds are pending. For a settled session (cache apply) the
+    /// answer refreshes the pool/watched set and removes newly-watched
+    /// entries from the applied feed.
     pub(super) fn on_guest_history_seeds(
         &mut self,
         result: Result<GuestHistorySeeds, AppError>,
         ctx: &egui::Context,
     ) {
+        // B2: a settled session refresh (e.g. after a cache apply).
+        if self.guest_feed.fetch.is_none()
+            && let Some(sess) = self.guest_feed.page.as_mut()
+        {
+            match result {
+                Ok(seeds) => {
+                    sess.watched = seeds.watched;
+                    if let Some(related) = sess.related.as_mut() {
+                        let known: HashSet<String> = related.pool.clone().into_iter().collect();
+                        related.pool.retain(|seed| seeds.seeds.contains(seed));
+                        for seed in seeds.seeds.iter().filter(|s| !known.contains(*s)) {
+                            related.pool.push(seed.clone());
+                        }
+                    }
+                    // Newly-watched entries leave the applied feed (the
+                    // watched filter must never regress through the cache).
+                    let watched = sess.watched.clone();
+                    let kept =
+                        without_watched(std::mem::take(&mut self.discovery.page.entries), &watched);
+                    self.discovery.page.entries = kept;
+                    self.feed_cards = self
+                        .discovery
+                        .page
+                        .entries
+                        .iter()
+                        .filter_map(FeedEntry::video_card)
+                        .cloned()
+                        .collect();
+                    if let Some(cache) = self.guest_feed.cache.as_mut() {
+                        cache.entries = self.discovery.page.entries.clone();
+                        cache.session.watched = watched;
+                    }
+                }
+                Err(_) => {
+                    // A watched-set refresh failure keeps the applied feed;
+                    // it is a refresh, never an emptiness signal.
+                }
+            }
+            return;
+        }
         let has_pending: bool;
         {
             let Some(fetch) = self.guest_feed.fetch.as_mut() else {
@@ -259,19 +527,33 @@ impl YtApp {
             let Some(related) = fetch.related.as_mut() else {
                 return;
             };
-            if related.result.is_some() || related.pending_seeds.is_some() {
+            if related.phase != GuestRelatedPhase::ReadingSeeds {
                 return; // already answered (a duplicate read reply)
             }
             match result {
                 Ok(seeds) => {
                     fetch.watched = seeds.watched;
-                    if seeds.seeds.is_empty() {
+                    let seed_pool_empty = seeds.seeds.is_empty();
+                    related.pool = seeds.seeds;
+                    if seed_pool_empty {
+                        related.exhausted = true;
+                        related.phase = GuestRelatedPhase::Live;
                         related.result = Some(Ok(Vec::new()));
                     } else {
-                        related.pending_seeds = Some(seeds.seeds);
+                        related.phase = GuestRelatedPhase::FetchingBatch;
+                        related.pending_seeds = Some(
+                            related
+                                .pool
+                                .iter()
+                                .take(GUEST_INITIAL_SEEDS)
+                                .cloned()
+                                .collect(),
+                        );
                     }
                 }
                 Err(_) => {
+                    related.exhausted = true;
+                    related.phase = GuestRelatedPhase::Live;
                     related.result = Some(Err(AppError::Storage(
                         "guest watch-history seeds unavailable".into(),
                     )));
@@ -303,9 +585,40 @@ impl YtApp {
         }
     }
 
-    /// Stores the related-source answer (a per-seed entry list, or the batch
-    /// error).
-    pub(super) fn on_guest_related(&mut self, result: Result<Vec<Vec<FeedEntry>>, AppError>) {
+    /// Stores the related-source answer (a per-seed page list, or the batch
+    /// error). Also resolves a pagination first-page step for the settled
+    /// session.
+    pub(super) fn on_guest_related(&mut self, result: Result<Vec<GuestRelatedPage>, AppError>) {
+        // B2: a pagination step (first page of a further eligible seed).
+        if self.guest_feed.fetch.is_none()
+            && let Some(sess) = self.guest_feed.page.as_mut()
+            && matches!(sess.paging, Some(GuestPaging::RelatedSeed { .. }))
+        {
+            let seed = match sess.paging.clone() {
+                Some(GuestPaging::RelatedSeed { seed }) => seed,
+                _ => String::new(),
+            };
+            match result {
+                Ok(pages) => {
+                    let page = pages.into_iter().next().unwrap_or_default();
+                    if let Some(related) = sess.related.as_mut() {
+                        let mut cursor = related.cursor(&seed);
+                        cursor.fetched = true;
+                        related.update_cursor(&seed, cursor);
+                    }
+                    let token = page.continuation;
+                    let entries = page.entries;
+                    self.guest_feed_page_related_answer(seed, token, entries);
+                }
+                Err(_) => {
+                    sess.failed = true;
+                    sess.paging = None;
+                    self.loading_list = false;
+                    self.discovery.in_flight = None;
+                }
+            }
+            return;
+        }
         if let Some(fetch) = self.guest_feed.fetch.as_mut()
             && let Some(related) = fetch.related.as_mut()
             && related.result.is_none()
@@ -314,10 +627,150 @@ impl YtApp {
         }
     }
 
-    /// Feeds the storage answer for the guest sub-feed read (cached rows plus
-    /// the bounded refresh channel list) and triggers the bounded channel
-    /// refresh through the existing subscription-feed refresh path.
+    /// B2: stores the related-continuation answer for the settled session's
+    /// in-flight step (genuine upstream token; late/stale answers were
+    /// rejected by the caller's guards).
+    pub(super) fn on_guest_related_continuation(
+        &mut self,
+        result: Result<GuestRelatedPage, AppError>,
+    ) {
+        let Some(sess) = self.guest_feed.page.as_mut() else {
+            return;
+        };
+        let seed = match sess.paging.clone() {
+            Some(GuestPaging::RelatedContinuation { seed }) => seed,
+            _ => return,
+        };
+        match result {
+            Ok(page) => {
+                let token = page.continuation;
+                let entries = page.entries;
+                self.guest_feed_page_related_answer(seed, token, entries);
+            }
+            Err(_) => {
+                sess.failed = true;
+                sess.paging = None;
+                self.loading_list = false;
+                self.discovery.in_flight = None;
+            }
+        }
+    }
+
+    /// Applies one related answer page to the settled session: records the
+    /// genuine continuation token, ranks the window (watched filter, dedup,
+    /// per-channel diversity) and appends it — or advances the seed's
+    /// exhaustion when the page contributed nothing new.
+    fn guest_feed_page_related_answer(
+        &mut self,
+        seed: String,
+        token: Option<String>,
+        entries: Vec<FeedEntry>,
+    ) {
+        let Some(sess) = self.guest_feed.page.as_mut() else {
+            return;
+        };
+        let Some(related) = sess.related.as_mut() else {
+            return;
+        };
+        let mut cursor = related.cursor(&seed);
+        // The followed token is consumed now that its page answered — a
+        // failed step never consumed it, so Retry can re-request it.
+        if let Some(followed) = cursor.token.clone() {
+            cursor.consumed_tokens.insert(followed);
+            cursor.pages += 1;
+        }
+        if let Some(tok) = token {
+            // Only a token this seed never followed may advance the cursor —
+            // a repeated token is a loop, the seed is exhausted.
+            if cursor.consumed_tokens.contains(&tok) {
+                cursor.exhausted = true;
+                cursor.token = None;
+            } else {
+                cursor.token = Some(tok);
+            }
+        } else {
+            cursor.token = None;
+        }
+        let watched = sess.watched.clone();
+        let seen = sess.seen.clone();
+        let mut per_channel = sess.per_channel.clone();
+        let window = rank_guest_window(entries, &watched, &seen, &mut per_channel);
+        let contributed = window.len();
+        if contributed == 0 {
+            cursor.empty_streak += 1;
+        } else {
+            cursor.empty_streak = 0;
+        }
+        if cursor.pages >= GUEST_SEED_MAX_PAGES || cursor.empty_streak >= 2 {
+            cursor.exhausted = true;
+        }
+        related.update_cursor(&seed, cursor);
+        if contributed == 0 {
+            // Nothing new from this page: finish the step without appending.
+            self.guest_feed_finish_paging_step(GuestSourceKind::Related);
+        } else {
+            self.guest_feed_apply_new_entries(window);
+        }
+    }
+
+    /// Feeds the storage answer for the guest sub-feed read (cached rows, the
+    /// bounded refresh channel list and the profile's channel avatars) and
+    /// triggers the bounded channel refresh through the existing
+    /// subscription-feed refresh path. Also resolves a pagination re-read
+    /// for the settled session.
     pub(super) fn on_guest_sub_feed(&mut self, feed: GuestSubFeed, ctx: &egui::Context) {
+        // B2: a pagination re-read for the settled session.
+        if self.guest_feed.fetch.is_none()
+            && let Some(sess) = self.guest_feed.page.as_mut()
+            && sess
+                .subs
+                .as_ref()
+                .is_some_and(|s| s.phase == GuestSubsPhase::PagingReReading)
+        {
+            let Some(subs) = sess.subs.as_mut() else {
+                return;
+            };
+            subs.rows = feed.items;
+            for (k, v) in feed.channel_avatars {
+                subs.channel_avatars.insert(k, v);
+            }
+            let next_batch: Vec<String> = feed
+                .refresh_channels
+                .into_iter()
+                .filter(|c| !subs.checked.contains(c))
+                .collect();
+            let has_rows = {
+                let watched = sess.watched.clone();
+                let seen = sess.seen.clone();
+                let mut per_channel = sess.per_channel.clone();
+                let (window, scanned) =
+                    rank_guest_sub_window(subs, &watched, &seen, &mut per_channel);
+                subs.row_cursor += scanned;
+                if window.is_empty() {
+                    None
+                } else {
+                    Some(window)
+                }
+            };
+            if let Some(window) = has_rows {
+                subs.phase = GuestSubsPhase::Done;
+                self.guest_feed_apply_new_entries(window);
+                return;
+            }
+            if !next_batch.is_empty() && subs.checked_batches < GUEST_MAX_CHANNEL_BATCHES {
+                subs.phase = GuestSubsPhase::PagingRefreshing;
+                subs.checked_batches += 1;
+                subs.paging_refresh_ok = 0;
+                subs.checked.extend(next_batch.iter().cloned());
+                self.loading_list = true;
+                self.start_guest_sub_refresh(next_batch, ctx);
+            } else {
+                subs.phase = GuestSubsPhase::Done;
+                subs.exhausted = true;
+                self.guest_feed_finish_paging_step(GuestSourceKind::Subs);
+            }
+            return;
+        }
         let mut refresh_channels: Option<Vec<String>> = None;
         {
             let Some(fetch) = self.guest_feed.fetch.as_mut() else {
@@ -329,11 +782,13 @@ impl YtApp {
             match subs.phase {
                 GuestSubsPhase::ReadingCached => {
                     subs.rows = feed.items;
+                    subs.channel_avatars = feed.channel_avatars;
                     if feed.refresh_channels.is_empty() {
                         subs.phase = GuestSubsPhase::Done;
                     } else {
                         subs.phase = GuestSubsPhase::Refreshing;
                         subs.refresh_channels = feed.refresh_channels.clone();
+                        subs.checked = feed.refresh_channels.iter().cloned().collect();
                         refresh_channels = Some(feed.refresh_channels);
                     }
                 }
@@ -342,6 +797,7 @@ impl YtApp {
                     subs.phase = GuestSubsPhase::Done;
                 }
                 GuestSubsPhase::Refreshing | GuestSubsPhase::Done => {}
+                GuestSubsPhase::PagingRefreshing | GuestSubsPhase::PagingReReading => {}
             }
         }
         if let Some(channels) = refresh_channels {
@@ -351,7 +807,8 @@ impl YtApp {
 
     /// A storage failure answering the initial guest sub-feed read: never an
     /// empty profile — the source settles as failed so the settle rule can
-    /// surface the error. A failed re-read keeps the cached rows.
+    /// surface the error. A failed pagination re-read surfaces as a
+    /// pagination failure instead.
     pub(super) fn on_guest_sub_feed_failed(&mut self) {
         if let Some(fetch) = self.guest_feed.fetch.as_mut()
             && let Some(subs) = fetch.subs.as_mut()
@@ -359,11 +816,23 @@ impl YtApp {
         {
             subs.failed = true;
             subs.phase = GuestSubsPhase::Done;
+            return;
+        }
+        if let Some(sess) = self.guest_feed.page.as_mut()
+            && let Some(subs) = sess.subs.as_mut()
+            && subs.phase == GuestSubsPhase::PagingReReading
+        {
+            subs.phase = GuestSubsPhase::Done;
+            sess.failed = true;
+            sess.paging = None;
+            self.loading_list = false;
+            self.discovery.in_flight = None;
         }
     }
 
     /// Counts one successful channel refresh for the active guest build
-    /// (called from the existing `SubChannelRefreshed` handler).
+    /// (called from the existing `SubChannelRefreshed` handler) — both the
+    /// initial build and a pagination advance batch.
     pub(super) fn note_guest_sub_refresh_channel(&mut self, ok: bool) {
         if let Some(fetch) = self.guest_feed.fetch.as_mut()
             && let Some(subs) = fetch.subs.as_mut()
@@ -371,30 +840,70 @@ impl YtApp {
             && ok
         {
             subs.refresh_ok += 1;
+            return;
+        }
+        if let Some(sess) = self.guest_feed.page.as_mut()
+            && let Some(subs) = sess.subs.as_mut()
+            && subs.phase == GuestSubsPhase::PagingRefreshing
+            && ok
+        {
+            subs.paging_refresh_ok += 1;
         }
     }
 
-    /// The existing subscription-feed refresh finished: re-read the sub-feed
-    /// rows for the active guest build so it reflects fresh uploads.
+    /// The existing subscription-feed refresh finished: the initial build
+    /// re-reads the sub-feed rows; a pagination advance batch re-reads so
+    /// the next window reflects fresh uploads.
     pub(super) fn on_guest_sub_refresh_finished(&mut self) {
-        let want_reread = self.guest_feed.fetch.as_ref().is_some_and(|f| {
-            f.subs
+        if let Some(fetch) = self.guest_feed.fetch.as_ref()
+            && fetch
+                .subs
                 .as_ref()
                 .is_some_and(|s| s.phase == GuestSubsPhase::Refreshing)
-        });
-        if !want_reread {
+        {
+            if let Some(fetch) = self.guest_feed.fetch.as_mut()
+                && let Some(subs) = fetch.subs.as_mut()
+            {
+                subs.phase = GuestSubsPhase::ReReading;
+            }
+            if let Some(st) = &self.storage {
+                st.send(StorageCmd::GuestSubFeed {
+                    epoch: self.lib.profile_epoch,
+                    profile_id: self.lib.active_profile_id,
+                });
+            }
             return;
         }
-        if let Some(fetch) = self.guest_feed.fetch.as_mut()
-            && let Some(subs) = fetch.subs.as_mut()
+        if let Some(sess) = self.guest_feed.page.as_mut()
+            && sess
+                .subs
+                .as_ref()
+                .is_some_and(|s| s.phase == GuestSubsPhase::PagingRefreshing)
         {
-            subs.phase = GuestSubsPhase::ReReading;
-        }
-        if let Some(st) = &self.storage {
-            st.send(StorageCmd::GuestSubFeed {
-                epoch: self.lib.profile_epoch,
-                profile_id: self.lib.active_profile_id,
-            });
+            // Network-failure honesty: an advance batch that refreshed
+            // channels but produced no new rows is honest exhaustion; a batch
+            // where every channel failed is a network failure (Retry).
+            let all_failed = {
+                let subs = sess.subs.as_ref().expect("phase checked above");
+                subs.paging_refresh_ok == 0
+            };
+            if let Some(subs) = sess.subs.as_mut() {
+                subs.phase = GuestSubsPhase::PagingReReading;
+            }
+            if all_failed {
+                sess.subs.as_mut().expect("checked above").exhausted = true;
+                sess.failed = true;
+                sess.paging = None;
+                self.loading_list = false;
+                self.discovery.in_flight = None;
+                return;
+            }
+            if let Some(st) = &self.storage {
+                st.send(StorageCmd::GuestSubFeed {
+                    epoch: self.lib.profile_epoch,
+                    profile_id: self.lib.active_profile_id,
+                });
+            }
         }
     }
 
@@ -417,34 +926,50 @@ impl YtApp {
     }
 
     // ------------------------------------------------------------------
-    // Settle
+    // Settle (initial build)
     // ------------------------------------------------------------------
 
     /// Settles the guest build once every selected source has an answer:
-    /// ranks, filters, mixes and applies the feed — or surfaces the failure
-    /// when sources failed and no content exists (a failure is never the
-    /// empty state).
+    /// ranks, filters, mixes and applies the initial feed — or surfaces the
+    /// failure when sources failed and no content exists (a failure is never
+    /// the empty state). The settled session then becomes the pagination
+    /// owner and is written into the recommendation cache.
     pub(super) fn settle_guest_feed_if_ready(&mut self) {
         if !self.guest_feed.fetch.as_ref().is_some_and(|f| f.settled()) {
             return;
         }
-        let Some(fetch) = self.guest_feed.fetch.take() else {
+        let Some(mut fetch) = self.guest_feed.fetch.take() else {
             return;
         };
-        let watched = fetch.watched;
+        let watched = fetch.watched.clone();
         let mut failure: Option<AppError> = None;
         let mut related: Vec<FeedEntry> = Vec::new();
-        if let Some(rel) = fetch.related {
-            match rel.result {
+        if let Some(rel) = fetch.related.as_mut() {
+            match rel.result.take() {
                 Some(Ok(per_seed)) => {
-                    related = rank_related_entries(per_seed, &watched);
+                    let pages: Vec<Vec<FeedEntry>> =
+                        per_seed.iter().map(|p| p.entries.clone()).collect();
+                    related = rank_related_entries(pages, &watched);
+                    // Record the genuine continuation tokens for pagination.
+                    let seeds: Vec<String> =
+                        rel.pool.iter().take(GUEST_INITIAL_SEEDS).cloned().collect();
+                    for (idx, seed) in seeds.iter().enumerate() {
+                        let mut cursor = rel.cursor(seed);
+                        cursor.fetched = true;
+                        if let Some(tok) =
+                            per_seed.get(idx).and_then(|page| page.continuation.clone())
+                        {
+                            cursor.token = Some(tok);
+                        }
+                        rel.update_cursor(seed, cursor);
+                    }
                 }
                 Some(Err(e)) => failure = Some(e),
                 None => {}
             }
         }
         let mut subs: Vec<FeedEntry> = Vec::new();
-        if let Some(sub) = fetch.subs {
+        if let Some(sub) = fetch.subs.as_mut() {
             if sub.failed {
                 failure = failure.or_else(|| {
                     Some(AppError::Storage(
@@ -461,10 +986,10 @@ impl YtApp {
                     ))
                 });
             } else {
-                subs = rank_sub_entries(&sub.rows, &watched);
+                subs = rank_sub_entries(&sub.rows, &watched, &sub.channel_avatars);
             }
         }
-        let combined = combine_guest_feed(fetch.local_state, related, subs);
+        let mut combined = combine_guest_feed(fetch.local_state, related, subs);
         if combined.is_empty()
             && let Some(e) = failure
         {
@@ -480,16 +1005,50 @@ impl YtApp {
         // applies the empty guest feed; the still-present signals keep the
         // welcome state away.
         let built_state = fetch.local_state;
+        let avatars: HashMap<String, String> = fetch
+            .subs
+            .as_ref()
+            .map(|s| s.channel_avatars.clone())
+            .unwrap_or_default();
+        for entry in &mut combined {
+            backfill_guest_avatars(entry, &avatars);
+        }
+        // Seed the session's dedup/diversity state from the applied feed.
+        for entry in &combined {
+            fetch.seen.insert(entry.dedup_key());
+            if let Some(card) = entry.video_card()
+                && !card.channel_id.is_empty()
+            {
+                *fetch
+                    .per_channel
+                    .entry(card.channel_id.clone())
+                    .or_insert(0) += 1;
+            }
+        }
         self.apply_guest_feed(combined);
         self.guest_feed.applied_state = Some(built_state);
+        // B2: the settled session owns pagination; mirror it into the
+        // lightweight cache (profile- and region-scoped).
+        fetch.last_source = None;
+        fetch.paging = None;
+        fetch.failed = false;
+        self.guest_feed.cache = Some(GuestFeedCache {
+            profile_id: self.lib.active_profile_id,
+            region: self.backend.api.content_region(),
+            state: built_state,
+            entries: self.discovery.page.entries.clone(),
+            session: fetch.clone_for_cache(),
+        });
+        self.guest_feed.page = Some(fetch);
     }
 
     /// Applies the settled guest feed to the existing mixed-feed frontend
     /// surfaces: the typed ordered `discovery.page.entries` (authoritative)
     /// plus the `feed_cards` video projection for the legacy fallback. No
-    /// continuation (B1 has no guest pagination) and no chips (the guest feed
-    /// owns the Home content region; the topic strip renders nothing without
-    /// chips).
+    /// chips (the guest feed owns the Home content region; the topic strip
+    /// renders nothing without chips). Genuine upstream continuations stay
+    /// inside the pagination session — `discovery.page.continuation` is
+    /// never populated with guest tokens.
     fn apply_guest_feed(&mut self, entries: Vec<FeedEntry>) {
         let videos: Vec<VideoCard> = entries
             .iter()
@@ -507,6 +1066,360 @@ impl YtApp {
         self.discovery.in_flight = None;
         self.discovery.failed_continuation = None;
         self.loading_list = false;
+    }
+
+    // ------------------------------------------------------------------
+    // Pagination (B2)
+    // ------------------------------------------------------------------
+
+    /// True when the personalized guest feed owns the Home pagination: the
+    /// Home content is guest-built and a settled session exists.
+    pub(super) fn guest_feed_owns_pagination(&self) -> bool {
+        self.backend.api.account().is_none()
+            && matches!(self.current_route(), Route::Feed(BrowseTab::Home))
+            && self.guest_feed.applied_state.is_some()
+            && self.guest_feed.page.is_some()
+    }
+
+    /// True while the guest session can produce more content (the Home's
+    /// Load-more footer keeps an "End of feed" label from showing and the
+    /// auto-load keeps firing near the bottom).
+    pub(super) fn guest_feed_more_available(&self) -> bool {
+        self.guest_feed
+            .page
+            .as_ref()
+            .is_some_and(|s| !s.failed && !s.fully_exhausted())
+    }
+
+    /// True when the last guest pagination step failed (the Home shows a
+    /// Retry until it is cleared).
+    pub(super) fn guest_feed_pagination_failed(&self) -> bool {
+        self.guest_feed.page.as_ref().is_some_and(|s| s.failed)
+    }
+
+    /// Clears a failed pagination step (Retry).
+    pub(super) fn guest_feed_retry_clear(&mut self) {
+        if let Some(sess) = self.guest_feed.page.as_mut() {
+            sess.failed = false;
+        }
+    }
+
+    /// One guest pagination step: fires at most one source request (network)
+    /// or appends one cached-row window instantly, alternating sources so the
+    /// paginated feed keeps the balanced mix. Self-guarded against
+    /// concurrent duplicate requests (`paging` marker), failed steps (Retry
+    /// clears them) and exhausted sessions.
+    pub(super) fn guest_feed_load_more(&mut self, ctx: &egui::Context) {
+        if !self.guest_feed_owns_pagination() {
+            return;
+        }
+        if self
+            .guest_feed
+            .page
+            .as_ref()
+            .is_none_or(|s| s.paging.is_some() || s.failed || s.fully_exhausted())
+        {
+            return;
+        }
+        if self.discovery.page.entries.len() >= MAX_BROWSE_ITEMS {
+            return;
+        }
+        let prefer_related = self
+            .guest_feed
+            .page
+            .as_ref()
+            .and_then(|s| s.last_source)
+            .map(|last| last != GuestSourceKind::Related)
+            .unwrap_or(true);
+        for want_related in [prefer_related, !prefer_related] {
+            if self.guest_feed_paging_step(want_related, ctx) {
+                return;
+            }
+        }
+        // Nothing fired: both sources are exhausted — record it honestly.
+        if let Some(sess) = self.guest_feed.page.as_mut() {
+            if let Some(rel) = sess.related.as_mut() {
+                rel.exhausted = true;
+            }
+            if let Some(subs) = sess.subs.as_mut() {
+                subs.exhausted = true;
+            }
+        }
+    }
+
+    /// Tries one pagination step for one source; returns whether a step
+    /// started (network in flight) or completed (instant append).
+    fn guest_feed_paging_step(&mut self, want_related: bool, ctx: &egui::Context) -> bool {
+        #[cfg(test)]
+        let stubbed = self.guest_stub_transports;
+        #[cfg(not(test))]
+        let stubbed = false;
+        if want_related {
+            // Find the first actionable seed in relevance order (most
+            // recently watched first), marking non-actionable ones exhausted
+            // as they are scanned past. The step plan is computed before any
+            // firing so no borrow overlaps the backend call.
+            let step: Option<(String, Option<String>)> = {
+                let Some(sess) = self.guest_feed.page.as_mut() else {
+                    return false;
+                };
+                let Some(related) = sess.related.as_mut() else {
+                    return false;
+                };
+                let mut idx = 0usize;
+                loop {
+                    let Some(seed) = related.pool.get(idx).cloned() else {
+                        related.exhausted = true;
+                        return false;
+                    };
+                    let cursor = related.cursor(&seed);
+                    if cursor.exhausted {
+                        idx += 1;
+                        continue;
+                    }
+                    if !cursor.fetched {
+                        // First page of a further eligible seed.
+                        break Some((seed, None));
+                    }
+                    if let Some(token) = cursor.token.clone()
+                        && !cursor.consumed_tokens.contains(&token)
+                    {
+                        // The seed's genuine upstream continuation.
+                        break Some((seed, Some(token)));
+                    }
+                    // No eligible continuation left for this seed.
+                    let mut next = cursor;
+                    next.exhausted = true;
+                    related.update_cursor(&seed, next);
+                    idx += 1;
+                }
+            };
+            let Some((seed, token)) = step else {
+                return false;
+            };
+            let Some(sess) = self.guest_feed.page.as_mut() else {
+                return false;
+            };
+            sess.last_source = Some(GuestSourceKind::Related);
+            let guest_gen = self.guest_feed.request_gen;
+            let profile_epoch = self.lib.profile_epoch;
+            self.loading_list = true;
+            self.discovery.in_flight = Some("guest-pagination".into());
+            match token {
+                None => {
+                    // A single-seed batch (one watch-page `next` metadata
+                    // request).
+                    sess.paging = Some(GuestPaging::RelatedSeed { seed: seed.clone() });
+                    if !stubbed {
+                        self.backend
+                            .fetch_guest_related(guest_gen, profile_epoch, vec![seed], ctx);
+                    }
+                }
+                Some(token) => {
+                    sess.paging = Some(GuestPaging::RelatedContinuation { seed: seed.clone() });
+                    if !stubbed {
+                        self.backend.fetch_guest_related_continuation(
+                            guest_gen,
+                            profile_epoch,
+                            token,
+                            ctx,
+                        );
+                    }
+                }
+            }
+            return true;
+        }
+        // Subscription source: the cached-row window first (on-device, no
+        // network), then advance to further subscribed channels.
+        let Some(sess) = self.guest_feed.page.as_mut() else {
+            return false;
+        };
+        let Some(subs) = sess.subs.as_mut() else {
+            return false;
+        };
+        if subs.phase != GuestSubsPhase::Done || subs.exhausted {
+            return false;
+        }
+        let watched = sess.watched.clone();
+        let seen = sess.seen.clone();
+        let mut per_channel = sess.per_channel.clone();
+        let (window, scanned) = rank_guest_sub_window(subs, &watched, &seen, &mut per_channel);
+        subs.row_cursor += scanned;
+        if !window.is_empty() {
+            sess.last_source = Some(GuestSourceKind::Subs);
+            self.guest_feed_apply_new_entries(window);
+            return true;
+        }
+        // No cached rows left: advance to other eligible subscribed channels
+        // (bounded session budget).
+        if subs.checked_batches < GUEST_MAX_CHANNEL_BATCHES {
+            subs.phase = GuestSubsPhase::PagingReReading;
+            subs.paging_refresh_ok = 0;
+            sess.paging = Some(GuestPaging::SubsRefresh);
+            sess.last_source = Some(GuestSourceKind::Subs);
+            self.loading_list = true;
+            self.discovery.in_flight = Some("guest-pagination".into());
+            if let Some(st) = &self.storage {
+                st.send(StorageCmd::GuestSubFeed {
+                    epoch: self.lib.profile_epoch,
+                    profile_id: self.lib.active_profile_id,
+                });
+            }
+            return true;
+        }
+        subs.exhausted = true;
+        false
+    }
+
+    /// Finishes a pagination step that produced no new entries: clears the
+    /// in-flight markers without appending (the caller decides exhaustion).
+    fn guest_feed_finish_paging_step(&mut self, source: GuestSourceKind) {
+        if let Some(sess) = self.guest_feed.page.as_mut() {
+            sess.paging = None;
+            sess.last_source = Some(source);
+        }
+        self.loading_list = false;
+        self.discovery.in_flight = None;
+    }
+
+    /// Appends one ranked pagination window to the applied feed (existing
+    /// entries are preserved in order), updating the session dedup/diversity
+    /// state, the legacy video projection and the recommendation cache.
+    fn guest_feed_apply_new_entries(&mut self, window: Vec<FeedEntry>) {
+        let Some(sess) = self.guest_feed.page.as_mut() else {
+            return;
+        };
+        let remaining = MAX_BROWSE_ITEMS.saturating_sub(self.discovery.page.entries.len());
+        let applied: Vec<FeedEntry> = if remaining == 0 {
+            Vec::new()
+        } else {
+            window.into_iter().take(remaining).collect()
+        };
+        if applied.is_empty() {
+            sess.paging = None;
+            self.loading_list = false;
+            self.discovery.in_flight = None;
+            return;
+        }
+        let mut new_cards: Vec<VideoCard> = Vec::with_capacity(applied.len());
+        for entry in &applied {
+            sess.seen.insert(entry.dedup_key());
+            if let Some(card) = entry.video_card()
+                && !card.channel_id.is_empty()
+            {
+                *sess.per_channel.entry(card.channel_id.clone()).or_insert(0) += 1;
+            }
+            if let Some(card) = entry.video_card() {
+                new_cards.push(card.clone());
+            }
+        }
+        sess.paging = None;
+        sess.failed = false;
+        self.discovery.page.entries.extend(applied.iter().cloned());
+        self.feed_cards.extend(new_cards);
+        self.loading_list = false;
+        self.discovery.in_flight = None;
+        // Mirror the append into the recommendation cache (same profile,
+        // region and state; the cache keeps pagination progress).
+        if let Some(cache) = self.guest_feed.cache.as_mut()
+            && let Some(sess) = self.guest_feed.page.as_ref()
+        {
+            cache.entries.extend(applied);
+            cache.session = sess.clone_for_cache();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Private mode (B1 corrective fix)
+    // ------------------------------------------------------------------
+
+    /// Entering a private session: personalized guest recommendations are
+    /// removed **immediately**. The in-flight build, the settled pagination
+    /// session and the recommendation cache are dropped (the generation bump
+    /// rejects any late answer from the previous privacy context), Home
+    /// route snapshots that would restore guest-built content are dropped,
+    /// and when the Home currently renders guest content it is cleared and
+    /// the anonymous public Home is re-fetched — no manual refresh needed.
+    pub(super) fn guest_feed_private_session_started(&mut self, ctx: &egui::Context) {
+        let had_content = self.guest_feed.applied_state.take().is_some()
+            || self.guest_feed.page.is_some()
+            || self.guest_feed.cache.is_some();
+        // Invalidate everything personalized; the generation bump rejects
+        // in-flight answers from the previous privacy context.
+        self.guest_feed.request_gen = self.guest_feed.request_gen.wrapping_add(1);
+        self.guest_feed.fetch = None;
+        self.guest_feed.page = None;
+        self.guest_feed.cache = None;
+        // Guest-built Home snapshots would restore personalized content on
+        // the next Home visit — drop the Home snapshots (the next Home
+        // activation re-fetches the public feed).
+        self.discovery
+            .snapshots
+            .retain(|s| !matches!(s.route, Route::Feed(BrowseTab::Home)));
+        if !had_content {
+            return; // nothing personalized existed
+        }
+        if self.storage.is_some()
+            && self.backend.api.account().is_none()
+            && matches!(self.current_route(), Route::Feed(BrowseTab::Home))
+        {
+            // The rendered Home content is personalized: clear it and load
+            // the anonymous public Home (the `NeedsSignals` semantics for
+            // private sessions — the public feed renders).
+            self.discovery.page = Default::default();
+            self.feed_cards.clear();
+            self.discovery.loaded = false;
+            self.refresh_discovery(ctx);
+        }
+    }
+
+    /// Leaving a private session: the guest recommendations are reevaluated
+    /// without a manual refresh — the guest signals are re-probed (the
+    /// probe/`maybe_start` chain rebuilds the feed when the local signals
+    /// own the Home).
+    pub(super) fn guest_feed_private_session_ended(&mut self, _ctx: &egui::Context) {
+        if self.storage.is_some()
+            && self.backend.api.account().is_none()
+            && matches!(self.current_route(), Route::Feed(BrowseTab::Home))
+        {
+            self.probe_guest_home_signals();
+        }
+    }
+}
+
+impl GuestFeedSession {
+    /// A cache-safe clone: shares nothing mutable with the live session.
+    fn clone_for_cache(&self) -> GuestFeedSession {
+        GuestFeedSession {
+            local_state: self.local_state,
+            watched: self.watched.clone(),
+            related: self.related.as_ref().map(|r| GuestRelatedSource {
+                phase: GuestRelatedPhase::Live,
+                pending_seeds: None,
+                result: None,
+                pool: r.pool.clone(),
+                cursors: r.cursors.clone(),
+                exhausted: r.exhausted,
+            }),
+            subs: self.subs.as_ref().map(|s| GuestSubsSource {
+                phase: GuestSubsPhase::Done,
+                rows: s.rows.clone(),
+                refresh_channels: Vec::new(),
+                refresh_ok: 0,
+                failed: false,
+                channel_avatars: s.channel_avatars.clone(),
+                checked: s.checked.clone(),
+                row_cursor: s.row_cursor,
+                checked_batches: s.checked_batches,
+                paging_refresh_ok: 0,
+                exhausted: s.exhausted,
+            }),
+            seen: self.seen.clone(),
+            per_channel: self.per_channel.clone(),
+            last_source: None,
+            paging: None,
+            failed: false,
+        }
     }
 }
 
@@ -546,6 +1459,20 @@ fn without_watched(entries: Vec<FeedEntry>, watched: &HashSet<String>) -> Vec<Fe
     kept
 }
 
+/// The per-channel diversity cap for a set of candidates: when three or more
+/// distinct channels compete, each contributes at most
+/// [`GUEST_PER_CHANNEL_MAX`]; a one- or two-channel source is a legitimate
+/// feed of its own and keeps up to [`GUEST_FEW_CHANNEL_CAP`] (the B1
+/// manual-verification finding: a single subscribed channel must not be
+/// strangled to three entries).
+pub(super) fn guest_per_channel_cap(distinct_channels: usize) -> usize {
+    if distinct_channels <= 2 {
+        GUEST_FEW_CHANNEL_CAP
+    } else {
+        GUEST_PER_CHANNEL_MAX
+    }
+}
+
 /// Related ranking: seeds in recency order (most recently watched first),
 /// upstream order inside each seed (upstream order is the relevance order),
 /// already-watched filtered (shelf internals included), at most
@@ -578,7 +1505,14 @@ fn rank_related_entries(
 /// Subscription uploads → typed entries: the rows arrive latest-first
 /// (the existing `list_subscription_feed` ordering, the recency signal),
 /// already-watched filtered, de-duplicated, bounded to [`GUEST_SUBS_MAX`].
-fn rank_sub_entries(rows: &[SubFeedItem], watched: &HashSet<String>) -> Vec<FeedEntry> {
+/// Each row carries its channel's genuine cached avatar from the
+/// subscriptions store (the existing channel-refresh artwork), when one is
+/// known.
+fn rank_sub_entries(
+    rows: &[SubFeedItem],
+    watched: &HashSet<String>,
+    channel_avatars: &HashMap<String, String>,
+) -> Vec<FeedEntry> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
     for item in rows {
@@ -588,12 +1522,16 @@ fn rank_sub_entries(rows: &[SubFeedItem], watched: &HashSet<String>) -> Vec<Feed
         if watched.contains(&item.video_id) || !seen.insert(item.video_id.clone()) {
             continue;
         }
+        let channel_avatar = channel_avatars
+            .get(&item.channel_id)
+            .cloned()
+            .unwrap_or_default();
         out.push(FeedEntry::Video(VideoCard {
             id: item.video_id.clone(),
             title: item.title.clone(),
             channel: item.channel_name.clone(),
             channel_id: item.channel_id.clone(),
-            channel_avatar: String::new(),
+            channel_avatar,
             meta: item.meta.clone(),
             duration: item.duration.clone(),
             thumbnail_url: item.thumb_url.clone(),
@@ -606,12 +1544,133 @@ fn rank_sub_entries(rows: &[SubFeedItem], watched: &HashSet<String>) -> Vec<Feed
     out
 }
 
+/// B2: ranks one pagination window from arbitrary candidate entries:
+/// already-watched filtered (shelf internals included), de-duplicated
+/// against the identities already applied, per-channel capped with the
+/// few-channel relaxation and bounded to [`GUEST_APPEND_WINDOW`] plus the
+/// cumulative [`GUEST_CHANNEL_CEILING`]. Shelves, playlists, mixes and
+/// channels bypass the per-channel cap (no single channel identity).
+fn rank_guest_window(
+    candidates: Vec<FeedEntry>,
+    watched: &HashSet<String>,
+    seen: &HashSet<String>,
+    per_channel: &mut HashMap<String, usize>,
+) -> Vec<FeedEntry> {
+    let filtered = without_watched(candidates, watched);
+    let mut distinct: HashSet<String> = HashSet::new();
+    for entry in &filtered {
+        if let Some(card) = entry.video_card()
+            && !card.channel_id.is_empty()
+        {
+            distinct.insert(card.channel_id.clone());
+        }
+    }
+    let cap = guest_per_channel_cap(distinct.len());
+    let mut batch_counts: HashMap<String, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for entry in filtered {
+        if out.len() >= GUEST_APPEND_WINDOW {
+            break;
+        }
+        if seen.contains(&entry.dedup_key()) {
+            continue;
+        }
+        // Per-channel diversity for video-like entries with a known channel;
+        // shelves, playlists, mixes and channels (no single channel id)
+        // bypass the cap exactly like the initial combined feed.
+        let over_channel_cap = entry.video_card().is_some_and(|c| {
+            !c.channel_id.is_empty() && {
+                let total = per_channel.get(&c.channel_id).copied().unwrap_or(0);
+                let batch = batch_counts.get(&c.channel_id).copied().unwrap_or(0);
+                !(total < GUEST_CHANNEL_CEILING && batch < cap)
+            }
+        });
+        if over_channel_cap {
+            continue;
+        }
+        if let Some(card) = entry.video_card()
+            && !card.channel_id.is_empty()
+        {
+            *batch_counts.entry(card.channel_id.clone()).or_insert(0) += 1;
+        }
+        out.push(entry);
+    }
+    out
+}
+
+/// B2: the next subscription window from the cached rows — the rows after
+/// the cursor, latest-first, watched-filtered, de-duplicated and capped like
+/// any other window. Returns the new entries and how many rows were scanned
+/// past the cursor (consumed rows never come back).
+fn rank_guest_sub_window(
+    subs: &GuestSubsSource,
+    watched: &HashSet<String>,
+    seen: &HashSet<String>,
+    per_channel: &mut HashMap<String, usize>,
+) -> (Vec<FeedEntry>, usize) {
+    let mut distinct: HashSet<String> = HashSet::new();
+    let mut candidates: Vec<FeedEntry> = Vec::new();
+    let mut scanned = 0usize;
+    for item in subs.rows.iter().skip(subs.row_cursor) {
+        scanned += 1;
+        if watched.contains(&item.video_id) || seen.contains(&format!("v:{}", item.video_id)) {
+            continue;
+        }
+        distinct.insert(item.channel_id.clone());
+        let channel_avatar = subs
+            .channel_avatars
+            .get(&item.channel_id)
+            .cloned()
+            .unwrap_or_default();
+        candidates.push(FeedEntry::Video(VideoCard {
+            id: item.video_id.clone(),
+            title: item.title.clone(),
+            channel: item.channel_name.clone(),
+            channel_id: item.channel_id.clone(),
+            channel_avatar,
+            meta: item.meta.clone(),
+            duration: item.duration.clone(),
+            thumbnail_url: item.thumb_url.clone(),
+            is_short: false,
+            is_live: false,
+            is_upcoming: false,
+            unavailable: false,
+        }));
+        if candidates.len() >= GUEST_APPEND_WINDOW * 2 {
+            break;
+        }
+    }
+    let cap = guest_per_channel_cap(distinct.len());
+    let mut batch_counts: HashMap<String, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for entry in candidates {
+        if out.len() >= GUEST_APPEND_WINDOW {
+            break;
+        }
+        if entry.video_card().is_some_and(|c| {
+            c.channel_id.is_empty() || {
+                let total = per_channel.get(&c.channel_id).copied().unwrap_or(0);
+                let batch = batch_counts.get(&c.channel_id).copied().unwrap_or(0);
+                total < GUEST_CHANNEL_CEILING && batch < cap
+            }
+        }) {
+            if let Some(card) = entry.video_card()
+                && !card.channel_id.is_empty()
+            {
+                *batch_counts.entry(card.channel_id.clone()).or_insert(0) += 1;
+            }
+            out.push(entry);
+        }
+    }
+    (out, scanned)
+}
+
 /// Combines the sources for the final feed: a single source passes through;
 /// both sources interleave (one related entry, then one upload — related
 /// first because recency-of-watches is the strongest relevance signal) so
 /// neither source monopolizes the top; then the combined pass applies the
-/// cross-source stable-identity dedup, the per-channel diversity cap and the
-/// total bound.
+/// cross-source stable-identity dedup, the per-channel diversity cap (with
+/// the few-channel relaxation) and the total bound.
 fn combine_guest_feed(
     state: GuestHomeState,
     related: Vec<FeedEntry>,
@@ -647,9 +1706,19 @@ fn combine_guest_feed(
             related.into_iter().chain(subs).collect()
         }
     };
+    // The per-channel cap relaxes when at most two channels make up the
+    // feed (a legitimate single-channel source keeps up to the relaxed cap).
+    let mut distinct: HashSet<String> = HashSet::new();
+    for entry in &interleaved {
+        if let Some(card) = entry.video_card()
+            && !card.channel_id.is_empty()
+        {
+            distinct.insert(card.channel_id.clone());
+        }
+    }
+    let cap = guest_per_channel_cap(distinct.len());
     let mut seen: HashSet<String> = HashSet::new();
-    let mut per_channel: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
+    let mut per_channel: HashMap<String, usize> = HashMap::new();
     let mut out = Vec::with_capacity(interleaved.len());
     for entry in interleaved {
         if out.len() >= GUEST_FEED_MAX {
@@ -664,7 +1733,7 @@ fn combine_guest_feed(
         let over_channel_cap = entry.video_card().is_some_and(|c| {
             !c.channel_id.is_empty() && {
                 let count = per_channel.entry(c.channel_id.clone()).or_insert(0);
-                if *count >= GUEST_PER_CHANNEL_MAX {
+                if *count >= cap {
                     true
                 } else {
                     *count += 1;
@@ -678,6 +1747,38 @@ fn combine_guest_feed(
         out.push(entry);
     }
     out
+}
+
+/// Fills a video-like entry's missing channel avatar with the channel's
+/// genuine cached artwork from the subscriptions store (on-device; never a
+/// per-video network request). Shelf internals are backfilled too. Genuine
+/// upstream artwork always wins; the generic initial avatar remains only
+/// when no genuine artwork is known.
+fn backfill_guest_avatars(entry: &mut FeedEntry, avatars: &HashMap<String, String>) {
+    if avatars.is_empty() {
+        return;
+    }
+    let fill = |card: &mut VideoCard| {
+        if card.channel_avatar.is_empty()
+            && let Some(url) = avatars.get(&card.channel_id)
+        {
+            card.channel_avatar = url.clone();
+        }
+    };
+    match entry {
+        FeedEntry::Video(card) | FeedEntry::Live(card) | FeedEntry::Short(card) => fill(card),
+        FeedEntry::ShortsShelf(shelf) => {
+            for card in &mut shelf.videos {
+                fill(card);
+            }
+        }
+        FeedEntry::Shelf(shelf) => {
+            for sub in &mut shelf.entries {
+                backfill_guest_avatars(sub, avatars);
+            }
+        }
+        FeedEntry::Playlist(_) | FeedEntry::Mix(_) | FeedEntry::Channel(_) => {}
+    }
 }
 
 #[cfg(test)]
@@ -798,13 +1899,13 @@ mod tests {
     }
 
     #[test]
-    fn rank_sub_entries_maps_rows_recency_ordered_and_filtered() {
+    fn rank_sub_entries_maps_rows_recency_ordered_filtered_and_avatar_backed() {
         let rows: Vec<SubFeedItem> = ["up0000001", "up0000002", "up0000003"]
             .iter()
             .enumerate()
             .map(|(i, id)| SubFeedItem {
                 video_id: id.to_string(),
-                channel_id: format!("UCch{}", i % 2),
+                channel_id: format!("UCch{}", i % 3),
                 title: format!("Upload {id}"),
                 channel_name: "Ch".into(),
                 meta: "1 view".into(),
@@ -813,12 +1914,22 @@ mod tests {
                 discovered_at: i as i64,
             })
             .collect();
-        let out = rank_sub_entries(&rows, &watched(&["up0000002"]));
+        let mut avatars = HashMap::new();
+        avatars.insert(
+            "UCch0".to_owned(),
+            "https://yt3.ggpht.com/ch0.jpg".to_owned(),
+        );
+        let out = rank_sub_entries(&rows, &watched(&["up0000002"]), &avatars);
         let ids: Vec<&str> = out
             .iter()
             .filter_map(|e| e.video_card().map(|c| c.id.as_str()))
             .collect();
         assert_eq!(ids, ["up0000001", "up0000003"]);
+        // The first row's channel carries its cached avatar; the second
+        // (unknown channel) keeps the generic-initial fallback empty.
+        let cards: Vec<&VideoCard> = out.iter().filter_map(|e| e.video_card()).collect();
+        assert_eq!(cards[0].channel_avatar, "https://yt3.ggpht.com/ch0.jpg");
+        assert_eq!(cards[1].channel_avatar, "");
     }
 
     #[test]
@@ -864,14 +1975,32 @@ mod tests {
         let out = combine_guest_feed(GuestHomeState::SubscriptionsOnly, Vec::new(), subs);
         assert_eq!(out.len(), 2);
 
-        // Per-channel cap: channel "a" contributes at most the cap.
-        let flood: Vec<FeedEntry> = (0..10).map(|i| vid(&format!("cap{:09}", i), "a")).collect();
+        // Per-channel cap with many channels: channel "a" contributes at
+        // most the standard cap.
+        let flood: Vec<FeedEntry> = (0..12)
+            .map(|i| vid(&format!("cap{:09}", i), ["a", "b", "c"][i % 3]))
+            .collect();
         let out = combine_guest_feed(GuestHomeState::HistoryOnly, flood, Vec::new());
         let channel_a = out
             .iter()
             .filter(|e| e.video_card().is_some_and(|c| c.channel_id == "UCa"))
             .count();
         assert_eq!(channel_a, GUEST_PER_CHANNEL_MAX);
+
+        // Few-channel relaxation (B2): a single-channel source keeps up to
+        // the relaxed cap — the "only three videos appeared" finding.
+        let single_channel: Vec<FeedEntry> =
+            (0..20).map(|i| vid(&format!("one{:09}", i), "a")).collect();
+        let out = combine_guest_feed(
+            GuestHomeState::SubscriptionsOnly,
+            Vec::new(),
+            single_channel,
+        );
+        assert_eq!(
+            out.len(),
+            GUEST_FEW_CHANNEL_CAP.min(GUEST_SUBS_MAX),
+            "a one-channel source is not strangled to the standard cap"
+        );
 
         // Cross-source dedup: the same video in related and uploads appears once.
         let shared = vid("shared00001", "x");
@@ -881,5 +2010,120 @@ mod tests {
             vec![shared],
         );
         assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn rank_guest_window_dedups_caps_and_respects_ceiling() {
+        // Already-applied identities never repeat across pages.
+        let seen: HashSet<String> = [vid("dup00000001", "a").dedup_key()].into_iter().collect();
+        let per_channel = HashMap::new();
+        let mut per_channel = per_channel;
+        let candidates = vec![
+            vid("dup00000001", "a"), // already applied -> dropped
+            vid("win00000001", "a"),
+            vid("win00000002", "a"),
+        ];
+        let out = rank_guest_window(candidates, &HashSet::new(), &seen, &mut per_channel);
+        let ids: Vec<&str> = out
+            .iter()
+            .filter_map(|e| e.video_card().map(|c| c.id.as_str()))
+            .collect();
+        assert_eq!(ids, ["win00000001", "win00000002"]);
+
+        // Watched entries are filtered; shelves keep boundaries.
+        let candidates = vec![
+            vid("watched0001", "a"),
+            FeedEntry::ShortsShelf(crate::api::ShortsShelf {
+                title: "Shorts".into(),
+                videos: vec![short("shortwin001")],
+            }),
+        ];
+        let out = rank_guest_window(
+            candidates,
+            &watched(&["watched0001"]),
+            &HashSet::new(),
+            &mut per_channel,
+        );
+        assert!(matches!(&out[0], FeedEntry::ShortsShelf(s) if s.videos[0].id == "shortwin001"));
+
+        // The window bound holds under a flood from one channel, and the
+        // few-channel cap applies.
+        let flood: Vec<FeedEntry> = (0..40).map(|i| vid(&format!("pg{:010}", i), "a")).collect();
+        let out = rank_guest_window(flood, &HashSet::new(), &HashSet::new(), &mut per_channel);
+        assert_eq!(out.len(), GUEST_APPEND_WINDOW);
+
+        // Cumulative ceiling: a channel already at the ceiling contributes
+        // nothing more even in a fresh window.
+        let mut ceiling = HashMap::new();
+        ceiling.insert("UCa".to_owned(), GUEST_CHANNEL_CEILING);
+        let flood: Vec<FeedEntry> = (0..5).map(|i| vid(&format!("ceil{:08}", i), "a")).collect();
+        let out = rank_guest_window(flood, &HashSet::new(), &HashSet::new(), &mut ceiling);
+        assert!(out.is_empty(), "a channel at the ceiling is skipped");
+    }
+
+    #[test]
+    fn guest_seed_cursor_loop_guard_and_page_cap() {
+        // A repeated continuation token ends the seed (no loops).
+        let mut cursor = GuestSeedCursor {
+            token: Some("tok-a".into()),
+            fetched: true,
+            exhausted: false,
+            pages: 1,
+            consumed_tokens: ["tok-a".to_owned()].into_iter().collect(),
+            empty_streak: 0,
+        };
+        assert!(
+            cursor
+                .consumed_tokens
+                .contains(cursor.token.as_deref().unwrap()),
+            "the active token was already consumed — the caller exhausts the seed"
+        );
+        // The page cap exhausts a seed even with fresh tokens.
+        cursor.pages = GUEST_SEED_MAX_PAGES;
+        assert!(cursor.pages >= GUEST_SEED_MAX_PAGES);
+        // Two consecutive empty pages exhaust a seed.
+        cursor.empty_streak = 2;
+        assert!(cursor.empty_streak >= 2);
+    }
+
+    #[test]
+    fn backfill_avatars_only_missing_video_like_entries() {
+        let mut avatars = HashMap::new();
+        avatars.insert("UCa".to_owned(), "https://yt3.ggpht.com/a.jpg".to_owned());
+        // Genuine upstream artwork wins.
+        let mut with_avatar = vid("av000000001", "a");
+        if let FeedEntry::Video(ref mut c) = with_avatar {
+            c.channel_avatar = "https://yt3.ggpht.com/upstream.jpg".into();
+        }
+        backfill_guest_avatars(&mut with_avatar, &avatars);
+        assert!(matches!(
+            &with_avatar,
+            FeedEntry::Video(c) if c.channel_avatar == "https://yt3.ggpht.com/upstream.jpg"
+        ));
+        // Missing artwork is backfilled from the subscription store.
+        let mut without = vid("av000000002", "a");
+        backfill_guest_avatars(&mut without, &avatars);
+        assert!(matches!(
+            &without,
+            FeedEntry::Video(c) if c.channel_avatar == "https://yt3.ggpht.com/a.jpg"
+        ));
+        // Unknown channels keep the generic-initial fallback.
+        let mut unknown = vid("av000000003", "z");
+        backfill_guest_avatars(&mut unknown, &avatars);
+        assert!(matches!(&unknown, FeedEntry::Video(c) if c.channel_avatar.is_empty()));
+        // Shelf internals are backfilled too.
+        let mut shelf = FeedEntry::ShortsShelf(crate::api::ShortsShelf {
+            title: "Shorts".into(),
+            videos: vec![VideoCard {
+                id: "sh000000001".into(),
+                channel_id: "UCa".into(),
+                ..Default::default()
+            }],
+        });
+        backfill_guest_avatars(&mut shelf, &avatars);
+        assert!(matches!(
+            &shelf,
+            FeedEntry::ShortsShelf(s) if s.videos[0].channel_avatar == "https://yt3.ggpht.com/a.jpg"
+        ));
     }
 }

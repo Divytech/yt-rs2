@@ -62,6 +62,12 @@ pub struct HomeFeedProps<'a> {
     pub continuation: Option<&'a str>,
     pub in_flight: bool,
     pub pagination_failed: bool,
+    /// Signed-out Home Feed Part B2: the personalized guest feed can produce
+    /// more content through its own pagination session (genuine upstream
+    /// continuation tokens / further eligible seeds and subscribed channels).
+    /// Kept separate from `continuation` so no guest marker can ever be
+    /// mistaken for a public continuation token.
+    pub guest_more: bool,
     pub card_ctx: &'a CardViewCtx<'a>,
 }
 
@@ -1940,7 +1946,7 @@ fn draw_home_feed_page_salted(
                                     acts.push(UiAction::RetryBrowse);
                                 }
                             });
-                        } else if props.continuation.is_none() {
+                        } else if props.continuation.is_none() && !props.guest_more {
                             fui.painter().text(
                                 fr.center(),
                                 Align2::CENTER_CENTER,
@@ -1961,22 +1967,27 @@ fn draw_home_feed_page_salted(
     let offset_y = out.state.clamped_offset().y;
     *scroll_y = offset_y;
     let remaining = out.content_size.y - (offset_y + out.inner_rect.height());
+    // More public pages (a genuine continuation token) or more personalized
+    // guest pages (the guest pagination session) both auto-load near the
+    // bottom; the cooldown key is the public token or the stable guest key.
+    let more_available = props.continuation.is_some() || props.guest_more;
     if has_items
-        && let Some(tok) = props.continuation
+        && more_available
         && !props.pagination_failed
         && !props.loading
         && !props.in_flight
         && remaining <= HOME_AUTO_LOAD_PX
     {
+        let auto_token = props.continuation.unwrap_or("guest-feed");
         let auto_id = egui::Id::unique(("fp45d11a2a-home-auto-load", salt));
         let now = ui.input(|i| i.time);
         let prev = ui.ctx().data(|d| d.get_temp::<(String, f64)>(auto_id));
         let cooled_down = prev
             .as_ref()
-            .is_none_or(|(last, at)| last != tok || (now - *at) >= 2.0);
+            .is_none_or(|(last, at)| last != auto_token || (now - *at) >= 2.0);
         if cooled_down {
             ui.ctx()
-                .data_mut(|d| d.insert_temp(auto_id, (tok.to_owned(), now)));
+                .data_mut(|d| d.insert_temp(auto_id, (auto_token.to_owned(), now)));
             acts.push(UiAction::LoadMoreBrowse);
         }
     }
@@ -2131,6 +2142,7 @@ mod tests {
             continuation: None,
             in_flight: false,
             pagination_failed: false,
+            guest_more: false,
             card_ctx: &card_ctx,
         };
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 2400.0));
@@ -2228,6 +2240,7 @@ mod tests {
             continuation: Some("cat-tok"),
             in_flight: false,
             pagination_failed: failed,
+            guest_more: false,
             card_ctx: &card_ctx,
         };
 
@@ -2351,6 +2364,7 @@ mod tests {
             continuation: None,
             in_flight: false,
             pagination_failed: false,
+            guest_more: false,
             card_ctx: &card_ctx,
         };
         let mut scroll_y = 0.0;
@@ -2396,6 +2410,7 @@ mod tests {
             continuation: Some("shared-tok"),
             in_flight: false,
             pagination_failed: false,
+            guest_more: false,
             card_ctx: &card_ctx,
         };
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
@@ -2604,6 +2619,7 @@ mod tests {
             continuation: None,
             in_flight: false,
             pagination_failed: false,
+            guest_more: false,
             card_ctx: &card_ctx,
         };
         let raw = egui::RawInput {
@@ -2753,6 +2769,7 @@ mod tests {
             continuation: None,
             in_flight: false,
             pagination_failed: false,
+            guest_more: false,
             card_ctx: &card_ctx,
         };
         let mut fb_acts = Vec::new();
@@ -2804,6 +2821,7 @@ mod tests {
                 continuation: Some("next-tok"),
                 in_flight: false,
                 pagination_failed: failed,
+                guest_more: false,
                 card_ctx: &card_ctx,
             };
             let mut acts = Vec::new();
@@ -2880,6 +2898,7 @@ mod tests {
             continuation: None,
             in_flight: false,
             pagination_failed: false,
+            guest_more: false,
             card_ctx: &card_ctx,
         };
         let raw = || egui::RawInput {

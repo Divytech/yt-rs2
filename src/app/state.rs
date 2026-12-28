@@ -2712,6 +2712,28 @@ impl YtApp {
                         self.settle_guest_feed_if_ready();
                     }
                 }
+                // Signed-out Home Feed Part B2: the next page of a guest
+                // related list (genuine upstream continuation token). The
+                // same staleness guards as `GuestRelated` — answers from an
+                // abandoned guest generation, a profile the app left, a
+                // previous privacy context or another route are rejected.
+                BgMessage::GuestRelatedContinuation {
+                    epoch,
+                    guest_gen,
+                    profile_epoch,
+                    result,
+                } => {
+                    if epoch == self.account_epoch
+                        && profile_epoch == self.lib.profile_epoch
+                        && guest_gen == self.guest_feed.request_gen
+                        && self.backend.api.account().is_none()
+                        && !self.lib.private_mode
+                        && !self.lib.private_route
+                        && matches!(self.current_route(), Route::Feed(BrowseTab::Home))
+                    {
+                        self.on_guest_related_continuation(result);
+                    }
+                }
                 BgMessage::RecoveredStreams {
                     epoch,
                     gen_id,

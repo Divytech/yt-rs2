@@ -1976,3 +1976,118 @@ approved **Signed-out Home Feed — Part B1** and approved pushing.
 
 **VERDICT: PASS** (Windows automated gates, `540/540` tests, release build,
 staging, `--version` smoke, and user manual verification passed).
+
+## Signed-out Home Feed — Part B2: pagination, caching, private-mode correction & guest avatars (2026-12-28)
+
+Base: `main` at `112b96e2f4a4b7ac2949228e6a7eed5691d6a833` (Signed-out Home
+Feed Part B1, Windows-verified) plus the Part B2 working tree this ZIP was
+built from. B2 is backend + feed mechanics: no new UI layout (the existing
+mixed Home renderer surfaces everything), no playback/scrolling/animation
+changes, no new dependencies. FP4.5D.12B (scroll fix) remains OPEN at 0% and
+is untouched.
+
+### 1. The B1 manual-verification findings and what changed
+
+| B1 finding | B2 behavior |
+| --- | --- |
+| Private mode kept previous recommendations until a manual Home refresh | Entering private removes them **immediately**: rendered Home content cleared + anonymous public Home re-fetch, in-flight build/pagination session/recommendation cache dropped (generation bump rejects late answers; the message handlers reject private sessions outright), and every Home route snapshot that would restore guest content is dropped — from any route. Leaving private re-probes and rebuilds **without a manual refresh**. |
+| Related recommendations "limited results" | Initial budgets raised (4 seeds × 12 kept, ≤36 related, ≤48 combined) and the feed pages: genuine per-seed related continuations plus advancement to further eligible history seeds (bounded pool of 12). |
+| Subscription recommendations "only three videos appeared" | The per-channel cap relaxes to 12 when at most two distinct channels make up the feed/window (a one-channel subscription is a legitimate feed of its own), and pagination appends further cached-row windows (on-device, no network) plus channel-batch advancement. |
+| Several guest cards displayed generic letter avatars | Sub-feed rows now carry their channel's genuine cached avatar (`subscriptions.avatar_url`, maintained by the existing channel-refresh path); related entries missing upstream artwork are backfilled from the same store (shelf internals included). Zero per-video requests; the generic initial remains only when no genuine artwork is known. |
+
+### 2. Pagination contract (infinite scrolling)
+
+- The Home's existing near-bottom auto-load (`UiAction::LoadMoreBrowse` →
+  `load_next_browse_page`) routes to the guest pagination session when the
+  guest feed owns the Home (`guest_feed_owns_pagination`); the public browse
+  continuation is never consulted and **`discovery.page.continuation` is
+  never populated with guest tokens** — the UI signal is the separate
+  `HomeFeedProps.guest_more` flag (+ `pagination_failed` OR-guest), so no
+  marker can ever be mistaken for a public continuation token.
+- **Related source:** per-seed `GuestSeedCursor` holds the *genuine upstream*
+  token (`api::innertube::fetch_related_page` returns the watch page's own
+  related continuation; `fetch_related_continuation` pages it through the
+  same `next` continuation path the Watch page uses). A repeated token / 3
+  consumed pages / 2 consecutive empty pages exhaust a seed → advance to the
+  next eligible seed (pool order = recency). Failed steps surface the
+  existing Retry footer (`guest_feed_retry_clear` on `RetryBrowse`); the
+  failed token is only consumed when its page answers, so Retry re-requests
+  the same step.
+- **Subscriptions source:** cached-row windows append instantly (on-device);
+  row exhaustion advances to other eligible subscribed channels through the
+  existing `refresh_local_subscriptions` path (≤3 batches/≤36 channels per
+  session) with a re-read after each batch. An all-channels-failed advance
+  batch is a network failure (Retry), never honest exhaustion.
+- **Per step:** one source only, alternating (`last_source` round-robin);
+  watched-filtered, stable-identity-deduped against everything applied,
+  per-channel capped (3 per batch, relaxed to 12 for ≤2-channel windows),
+  cumulative ceiling 24/channel, window ≤12, total ≤`MAX_BROWSE_ITEMS`.
+  Existing entries are preserved in order on append.
+- **Honesty:** exhaustion reports "End of feed" (`guest_feed_more_available`
+  false); nothing is fabricated and no unrelated content is fetched. A
+  storage failure on a pagination re-read surfaces Retry (never emptiness).
+
+### 3. Caching contract
+
+`GuestFeedCache` (in-memory, `YtApp.guest_feed.cache`): {profile_id, region,
+state, entries, session}. Written at settle, mirrored on every append;
+consumed by `maybe_start_guest_feed` on a fresh Home open (instant apply +
+pagination-session restore + an on-device seeds re-read that also removes
+newly-watched entries). Never shared with the public feed cache. Dropped on:
+private-mode entry, profile switch (`clear_profile_view`), history clearing
+(`ClearAllHistory`), real subscription changes (`SubscriptionsChanged` — the
+guest refresh itself stays quiet) and explicit refresh (`RefreshBrowse`
+clears it so the rebuild refetches). Key mismatches (profile/region/state)
+never serve. Private sessions and disabled history never read/write it (the
+whole flow is state-guarded upstream).
+
+### 4. Test seam for future parts (unchanged + additions)
+
+- Headless apps stub the guest transports (`guest_stub_transports`) and
+  answer through `BgMessage::GuestRelated` / the new
+  `BgMessage::GuestRelatedContinuation` /
+  `SubChannelRefreshed`+`SubscriptionRefreshFinished` injections — B3-style
+  UI tests should do the same. The helper `open_home_for_pagination`
+  activates the Home discovery owner the way the production boot does
+  (the headless constructor skips `activate_route`).
+- Budgets (storage): seed pool 12 (initial batch 4), watched 250, sub rows
+  96, refresh 12 channels/batch ≤3 batches; ranking: 12/seed, 36 related,
+  18 subs, 48 combined, 3/channel (12 for ≤2-channel feeds), append window
+  12, ≤3 continuation pages/seed, ceiling 24/channel. Tune in
+  `src/app/guest_feed.rs` / `src/storage/worker.rs`.
+
+### 5. Verification status
+
+Linux sandbox: `cargo fmt --check` clean; `cargo check --locked --all-targets`
+only the 8 pre-existing baseline warning lines; `cargo clippy --locked
+--all-targets -- -D warnings` error set **byte-identical to the pristine
+`112b96e` baseline** (git-worktree comparison; the 5 known Linux-only errors,
+zero new diagnostics); `cargo test --locked` **553 passed; 0 failed** (`+14`
+over B1's 539: 11 app-level flow tests — immediate private removal +
+reevaluation-on-exit, off-route private snapshot dropping, related
+continuation appending/dedup/seed advancement/token-loop exhaustion, stale
+continuation rejection (generation/profile/route), pagination failure +
+Retry recovery, subs cached-row windows + honest exhaustion, cache
+isolation/invalidation (region key, profile switch, history clear,
+subscription change), cache pagination-progress restore, sub-row avatar
+artwork, related-entry avatar backfill, bounded seed budget — and 3 pure
+ranking tests in `app::guest_feed`); `cargo build --release --locked` passed
+with the documented environment-only memory fallback.
+
+Windows gates (2026-12-28, zero source edits needed): `cargo fmt --check`
+clean; `cargo clippy --locked --all-targets -- -D warnings` `0` warnings / `0`
+errors (`34.41s`); `cargo test --locked` **`554 passed; 0 failed; 0 ignored`**
+(`5.24s`); `cargo build --release --locked` passed (`5m 15s`, full `fat` LTO
+release profile). Staged `dist/windows-signedout-home-part-b2/yt-rs.exe`
+(`19,306,496` B, SHA-256
+`589995C95DB238EF75795C1D7B62CA3655A717B1A74B77964C0C18648A30A89E`) beside
+pinned `libmpv-2.dll` (`123,267,584` B, SHA-256
+`0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+`--version` exited `0` (note cached `build.rs` SHA `d633aefe9427`).
+**Manual Windows verification (2026-12-28): FIX NEEDED** — user tested the
+staged EXE and marked it **FIX NEEDED** (specific defect details not yet
+provided) and requested pushing as-is.
+
+The collaborative-video avatar/navigation observation from the B1 manual pass
+is logged in `KNOWN_ISSUES.md` (separate issue, deliberately not expanded
+into this phase).
