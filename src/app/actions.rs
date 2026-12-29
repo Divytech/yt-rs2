@@ -160,6 +160,19 @@ impl YtApp {
             // Dedicated Shorts feed: the whole ordered, growing feed is the
             // player context — stepping through it continues the feed.
             Route::ShortsFeed => self.shorts_feed.entries.clone(),
+            // Google account library: the Liked-videos session's own shorts
+            // (structurally classified by upstream metadata) form the finite
+            // player context — opening a liked Short steps through the liked
+            // list in its exact upstream order (legitimate repeats
+            // preserved), and a liked normal video routes to Watch as usual.
+            Route::AccountLikedVideos => self
+                .account_liked
+                .entries
+                .iter()
+                .filter(|c| c.is_short)
+                .cloned()
+                .collect(),
+            Route::AccountPlaylists => Vec::new(),
             Route::Watch(_) | Route::WatchLink(_) => self
                 .watch
                 .as_ref()
@@ -323,6 +336,15 @@ impl YtApp {
                         self.navigate(Route::ShortsFeed, ctx);
                     }
                 }
+                // Google account library: the sidebar's account destinations
+                // (disabled until the frontend phase — the actions are the
+                // integration contract, mirroring `OpenShortsFeed`).
+                UiAction::OpenAccountPlaylists => {
+                    self.navigate(Route::AccountPlaylists, ctx);
+                }
+                UiAction::OpenAccountLikedVideos => {
+                    self.navigate(Route::AccountLikedVideos, ctx);
+                }
                 UiAction::EditSearch => {
                     self.clear_suggestions();
                     let query = self.search_input.trim();
@@ -370,6 +392,10 @@ impl YtApp {
                 // Dedicated Shorts feed: re-arm the failed seed/page through
                 // the same genuine token (see `app::shorts_feed`).
                 UiAction::RetryShortsFeed => self.retry_shorts_feed(ctx),
+                // Google account library: re-arm the failed page through the
+                // same genuine token (see `app::account_library`).
+                UiAction::RetryAccountPlaylists => self.retry_account_playlists(ctx),
+                UiAction::RetryAccountLikedVideos => self.retry_account_liked(ctx),
                 UiAction::ApplyChip(chip) => self.apply_discovery_chip(chip, ctx),
                 UiAction::SearchChannel {
                     channel_id,

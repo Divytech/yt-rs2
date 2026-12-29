@@ -2305,3 +2305,58 @@ Zero changes to `src/api/*`, `src/backend.rs`, mpv/playback/audio/quality/ABR, a
 
 **VERDICT: PASS (automated gates + release build + user-tested; pushed)**
 
+
+# Google account library backend handoff (2026-12-29)
+
+Base `main` SHA: `be5adfdf5d356d43df38c20a8f4bebd96d9328a2`. Full contract for
+the frontend agent:
+[docs/ACCOUNT_LIBRARY_BACKEND_HANDOFF.md](docs/ACCOUNT_LIBRARY_BACKEND_HANDOFF.md).
+
+## What was built (backend + application state only)
+
+1. **Two dedicated authenticated routes** — `Route::AccountPlaylists`
+   (`FEplaylist_aggregation`, live-verified as what youtube.com's own
+   `/feed/playlists` URL resolves to) and `Route::AccountLikedVideos`
+   (`VLLL`, the same live-verified `VL` playlist family as the shipped
+   `VLWL` Watch Later). Both parse with the existing typed playlist
+   infrastructure (`collect_feed_entries`, `parse_playlist_cards`,
+   `find_playlist_items_container`) — genuine metadata, upstream order,
+   structural Shorts classification, legitimate repeats preserved.
+2. **Complete pagination** through genuine upstream continuation tokens
+   only (single-flight, consumed-token loop prevention, exhausted/capped
+   honest terminal states, retry re-issues the same token, duplicate
+   responses rejected by the in-flight gate, 512-entry bounded sessions).
+3. **Account isolation** — sign-in/out/switch, profile switch and
+   private-session entry/exit reset both sessions; every answer is
+   rejected unless the account epoch and session generation still match;
+   private sessions never issue a credentialed request; nothing is
+   persisted to disk and the public/guest feed caches are never involved;
+   the local Playlists/Favorites/Watch Later sections stay completely
+   separate (opening an account playlist routes through the existing
+   playlist-detail functionality unchanged).
+4. **The frontend connection points** (the next agent's work is exactly
+   these): enable the two disabled sidebar entries with
+   `UiAction::OpenAccountPlaylists` / `OpenAccountLikedVideos`, and
+   replace the state-honest placeholder surfaces with the real renderer
+   (`account_playlists_load_more` / `account_liked_load_more` are the
+   bottom-proximity hooks; Retry actions and the state accessors are
+   documented in the handoff doc).
+
+## Gates (Linux sandbox)
+
+`cargo fmt --check` pass; `cargo check --locked --all-targets` exit 0 with
+only the 5 pre-existing Linux-only baseline warnings (unchanged from the
+fresh-`main` baseline recorded before any edit); `cargo clippy --locked
+--all-targets -- -D warnings` fails on exactly those same 5 pre-existing
+baseline findings — zero new findings; `cargo test --locked` **640 passed /
+0 failed / 0 ignored** (607 prior + 33 new: 14 API parsing/pagination
+tests + 19 app-state isolation/retry/duplicate-response tests);
+`cargo build --release --locked` pass.
+
+Windows runtime verification is PENDING (no Windows runner in this
+sandbox; do not claim it). The known limitation set (disabled sidebar
+entries, 512-entry session bound, signed-in response shapes not
+captured live in this sandbox, no Windows verification) is recorded in
+[KNOWN_ISSUES.md](KNOWN_ISSUES.md) and the handoff doc.
+
+**VERDICT: PASS (backend scope; frontend connection pending)**

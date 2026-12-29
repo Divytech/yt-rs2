@@ -31,6 +31,7 @@ use crate::streams::quality::{
 use crate::thumbs::ThumbCache;
 use crate::ui::LibrarySection;
 
+use super::account_library::{AccountLikedState, AccountPlaylistsState};
 use super::desktop::DesktopState;
 use super::discovery::DiscoveryState;
 use super::guest_feed::GuestFeedState;
@@ -50,6 +51,19 @@ pub enum Route {
     /// opening a Short from it routes through the existing `Route::Shorts(id)`
     /// player unchanged.
     ShortsFeed,
+    /// The signed-in Google account's playlists page (sidebar destination,
+    /// disabled until the frontend phase). The ordered, paginated playlist
+    /// list lives on `YtApp.account_playlists`; opening a playlist routes
+    /// through the existing playlist-detail functionality
+    /// (`Route::Remote(RemoteTarget::Playlist(id), _)` unchanged).
+    AccountPlaylists,
+    /// The signed-in Google account's Liked-videos page (sidebar
+    /// destination, disabled until the frontend phase). The ordered,
+    /// paginated liked list lives on `YtApp.account_liked`; opening an entry
+    /// routes through the existing `Route::Watch(id)` / `Route::Shorts(id)`
+    /// players unchanged (Shorts classified structurally by upstream
+    /// metadata).
+    AccountLikedVideos,
     Remote(RemoteTarget, Option<String>),
     Queue,
     Library(LibrarySection),
@@ -242,6 +256,14 @@ pub struct YtApp {
     /// paginated recommendation session behind the sidebar's Shorts entry
     /// (see `app::shorts_feed`).
     pub(super) shorts_feed: ShortsFeedState,
+    /// Google account library: the signed-in account's paginated playlists
+    /// session behind the sidebar's `Playlists` entry (see
+    /// `app::account_library`; separate from the local Playlists section).
+    pub(super) account_playlists: AccountPlaylistsState,
+    /// Google account library: the signed-in account's paginated
+    /// Liked-videos session behind the sidebar's `Liked videos` entry (see
+    /// `app::account_library`; separate from the local Favorites section).
+    pub(super) account_liked: AccountLikedState,
     /// Signed-out Home Feed Part B1 test seam: headless apps never fire the
     /// real guest network tasks (the related batch, the bounded channel
     /// refresh and the dedicated Shorts feed) — tests answer them through
@@ -486,6 +508,8 @@ impl YtApp {
             offline_ui: crate::ui::OfflineUiState::default(),
             guest_feed: GuestFeedState::default(),
             shorts_feed: ShortsFeedState::default(),
+            account_playlists: AccountPlaylistsState::default(),
+            account_liked: AccountLikedState::default(),
             #[cfg(test)]
             guest_stub_transports: false,
             watch: None,
@@ -697,6 +721,8 @@ impl YtApp {
             offline_ui: crate::ui::OfflineUiState::default(),
             guest_feed: GuestFeedState::default(),
             shorts_feed: ShortsFeedState::default(),
+            account_playlists: AccountPlaylistsState::default(),
+            account_liked: AccountLikedState::default(),
             #[cfg(test)]
             guest_stub_transports: true,
             watch: None,
@@ -888,6 +914,8 @@ impl YtApp {
                 self.open_discovery(route, ctx)
             }
             Route::ShortsFeed => self.open_shorts_feed(ctx),
+            Route::AccountPlaylists => self.open_account_playlists(ctx),
+            Route::AccountLikedVideos => self.open_account_liked(ctx),
             Route::Watch(video_id)
             | Route::WatchLink(VideoLink { id: video_id, .. })
             | Route::Shorts(video_id) => {
@@ -1034,6 +1062,12 @@ impl YtApp {
         // the session, its in-flight fetch and its pagination state go with
         // the account change.
         self.reset_shorts_feed();
+        // Google account library: one account's playlists and liked
+        // videos are never shared with another account — the sessions,
+        // their in-flight fetches and their pagination state go with the
+        // account change.
+        self.reset_account_playlists();
+        self.reset_account_liked();
         self.thumbs.clear();
     }
 
@@ -3309,6 +3343,69 @@ impl YtApp {
                         }
                     }
                 }
+                BgMessage::AccountPlaylistsPage {
+                    epoch,
+                    gen_id,
+                    result,
+                } => {
+                    // Google account library: answers from an abandoned
+                    // session are rejected by epoch + generation; the page
+                    // applies regardless of the current route (the session
+                    // survives route changes by design — see
+                    // `app::account_library`).
+                    if epoch == self.account_epoch && gen_id == self.account_playlists.gen_id {
+                        match result {
+                            Ok(page) => self.apply_account_playlists_page(page),
+                            // A failed initial page surfaces the same global
+                            // error surface every initial feed load uses
+                            // (offline recovery re-enters through
+                            // `retry_current_route`).
+                            Err(e) => {
+                                self.record_error(e);
+                                self.record_account_playlists_failure();
+                            }
+                        }
+                    }
+                }
+                BgMessage::AccountPlaylistsMore {
+                    epoch,
+                    gen_id,
+                    result,
+                } => {
+                    if epoch == self.account_epoch && gen_id == self.account_playlists.gen_id {
+                        match result {
+                            Ok(page) => self.apply_account_playlists_more(page),
+                            Err(_e) => self.record_account_playlists_failure(),
+                        }
+                    }
+                }
+                BgMessage::AccountLikedPage {
+                    epoch,
+                    gen_id,
+                    result,
+                } => {
+                    if epoch == self.account_epoch && gen_id == self.account_liked.gen_id {
+                        match result {
+                            Ok(page) => self.apply_account_liked_page(page),
+                            Err(e) => {
+                                self.record_error(e);
+                                self.record_account_liked_failure();
+                            }
+                        }
+                    }
+                }
+                BgMessage::AccountLikedMore {
+                    epoch,
+                    gen_id,
+                    result,
+                } => {
+                    if epoch == self.account_epoch && gen_id == self.account_liked.gen_id {
+                        match result {
+                            Ok(page) => self.apply_account_liked_more(page),
+                            Err(_e) => self.record_account_liked_failure(),
+                        }
+                    }
+                }
             }
         }
     }
@@ -3326,6 +3423,8 @@ impl YtApp {
             }
             Route::Watch(_) | Route::WatchLink(_) | Route::Shorts(_) => self.watch.is_none(),
             Route::ShortsFeed => !self.shorts_feed_has_content(),
+            Route::AccountPlaylists => !self.account_playlists_has_content(),
+            Route::AccountLikedVideos => !self.account_liked_has_content(),
             Route::Queue | Route::Library(_) => false,
         }
     }
@@ -3336,6 +3435,8 @@ impl YtApp {
                 self.refresh_discovery(ctx);
             }
             Route::ShortsFeed => self.retry_shorts_feed(ctx),
+            Route::AccountPlaylists => self.retry_account_playlists(ctx),
+            Route::AccountLikedVideos => self.retry_account_liked(ctx),
             r @ (Route::Watch(_) | Route::WatchLink(_) | Route::Shorts(_)) => {
                 self.activate_route(r, ctx);
             }

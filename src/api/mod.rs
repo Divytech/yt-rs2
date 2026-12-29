@@ -1,3 +1,4 @@
+mod account_library;
 mod account_subs;
 mod browse_parse;
 mod discovery;
@@ -25,6 +26,9 @@ pub use discovery::{
 // `FeedEntry::ShortsShelf`/`FeedEntry::Shelf` variants, which need no import).
 #[cfg(test)]
 pub use discovery::{FeedShelf, ShortsShelf};
+// Google account library (Playlists & Liked videos): the verified backend
+// contract pages (`FEplaylist_aggregation` / `VLLL`).
+pub use account_library::{AccountLikedPage, AccountPlaylistsPage, PlaylistEntry};
 pub use enrich::{
     AccountActionKind, DeArrowInfo, RydVotes, SPONSOR_CATEGORIES, parse_sb_categories,
 };

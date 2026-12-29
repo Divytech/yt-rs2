@@ -12693,3 +12693,773 @@ mod shorts_feed_tests {
         assert_eq!(app.shorts_feed.gen_id, gen_before);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Google account library — Playlists & Liked videos (backend + app state)
+// ---------------------------------------------------------------------------
+
+mod account_library_tests {
+    use super::*;
+    use crate::api::{AccountLikedPage, AccountPlaylistsPage, PlaylistEntry, RemoteTarget};
+
+    fn playlist_entry(id: &str, title: &str) -> PlaylistEntry {
+        PlaylistEntry {
+            link: crate::api::DiscoveryLink {
+                title: title.to_owned(),
+                target: RemoteTarget::Playlist(id.to_owned()),
+                owner: "Alice".to_owned(),
+                video_count: "10 videos".to_owned(),
+                thumb_url: format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
+            },
+            is_mix: false,
+        }
+    }
+
+    fn liked_card(id: &str, title: &str, is_short: bool) -> VideoCard {
+        VideoCard {
+            id: id.into(),
+            title: title.into(),
+            channel: "Channel".into(),
+            is_short,
+            ..Default::default()
+        }
+    }
+
+    /// A headless app with a signed-in Google account (the routes never
+    /// fetch without one).
+    fn signed_in_app() -> (YtApp, u64) {
+        let mut app = YtApp::new_headless();
+        let sess = Session::new("SAPISID=abc".into(), Some("@alice".into()));
+        let epoch = app
+            .backend
+            .api
+            .set_account_with_vault_epoch(Some(sess), Session::bump_epoch());
+        app.account_epoch = epoch;
+        (app, epoch)
+    }
+
+    fn open_playlists(app: &mut YtApp, ctx: &egui::Context) {
+        app.apply_actions(vec![UiAction::OpenAccountPlaylists], ctx);
+    }
+
+    fn open_liked(app: &mut YtApp, ctx: &egui::Context) {
+        app.apply_actions(vec![UiAction::OpenAccountLikedVideos], ctx);
+    }
+
+    fn send_playlists_page(app: &YtApp, playlists: Vec<PlaylistEntry>, continuation: Option<&str>) {
+        app.backend.send_test(BgMessage::AccountPlaylistsPage {
+            epoch: app.account_epoch,
+            gen_id: app.account_playlists.gen_id,
+            result: Ok(AccountPlaylistsPage {
+                playlists,
+                continuation: continuation.map(str::to_owned),
+            }),
+        });
+    }
+
+    fn send_playlists_more(app: &YtApp, playlists: Vec<PlaylistEntry>, continuation: Option<&str>) {
+        app.backend.send_test(BgMessage::AccountPlaylistsMore {
+            epoch: app.account_epoch,
+            gen_id: app.account_playlists.gen_id,
+            result: Ok(AccountPlaylistsPage {
+                playlists,
+                continuation: continuation.map(str::to_owned),
+            }),
+        });
+    }
+
+    fn send_liked_page(app: &YtApp, cards: Vec<VideoCard>, continuation: Option<&str>) {
+        app.backend.send_test(BgMessage::AccountLikedPage {
+            epoch: app.account_epoch,
+            gen_id: app.account_liked.gen_id,
+            result: Ok(AccountLikedPage {
+                cards,
+                continuation: continuation.map(str::to_owned),
+            }),
+        });
+    }
+
+    fn send_liked_more(app: &YtApp, cards: Vec<VideoCard>, continuation: Option<&str>) {
+        app.backend.send_test(BgMessage::AccountLikedMore {
+            epoch: app.account_epoch,
+            gen_id: app.account_liked.gen_id,
+            result: Ok(AccountLikedPage {
+                cards,
+                continuation: continuation.map(str::to_owned),
+            }),
+        });
+    }
+
+    #[test]
+    fn account_playlists_initial_page_loads_and_arms_pagination() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+
+        open_playlists(&mut app, &ctx);
+        assert_eq!(*app.current_route(), Route::AccountPlaylists);
+        assert!(
+            app.account_playlists.in_flight && !app.account_playlists.loaded,
+            "the account playlists page starts with the initial fetch"
+        );
+        assert!(app.account_playlists_loading());
+        assert!(app.route_is_empty(&Route::AccountPlaylists));
+
+        let mut mix = playlist_entry("RDbbbbbbbbbbbbbbbbbbbb", "A mix");
+        mix.is_mix = true; // structural classification from the parsed page
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLaaaaaaaaaaaaaaaaaaaa", "My playlist"), mix],
+            Some("pl-tok-1"),
+        );
+        app.drain_messages(&ctx);
+        assert!(app.account_playlists_has_content());
+        assert!(!app.account_playlists.failed);
+        assert_eq!(app.account_playlists.entries.len(), 2);
+        assert_eq!(app.account_playlists.entries[0].link.title, "My playlist");
+        assert!(!app.account_playlists.entries[0].is_mix);
+        assert!(app.account_playlists.entries[1].is_mix);
+        assert_eq!(
+            app.account_playlists.continuation.as_deref(),
+            Some("pl-tok-1")
+        );
+        assert!(!app.route_is_empty(&Route::AccountPlaylists));
+    }
+
+    #[test]
+    fn account_playlists_route_replay_keeps_a_valid_session_without_refetch() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLaaaaaaaaaaaaaaaaaaaa", "P1")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        let session_gen = app.account_playlists.gen_id;
+
+        // Navigate away and back: the settled session replays warm.
+        app.apply_actions(vec![UiAction::SelectTab(BrowseTab::Home)], &ctx);
+        open_playlists(&mut app, &ctx);
+        assert_eq!(app.account_playlists.gen_id, session_gen);
+        assert!(!app.account_playlists.in_flight);
+        assert_eq!(app.account_playlists.entries.len(), 1);
+    }
+
+    #[test]
+    fn account_playlists_pagination_appends_in_order_and_dedups_by_target() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLaaaaaaaaaaaaaaaaaaaa", "First")],
+            Some("pl-tok-1"),
+        );
+        app.drain_messages(&ctx);
+
+        app.account_playlists_load_more(&ctx);
+        assert!(app.account_playlists.in_flight, "one page at a time");
+        app.account_playlists_load_more(&ctx); // single-flight guard: still one.
+        send_playlists_more(
+            &app,
+            vec![
+                // A duplicate target across pages never appends twice.
+                playlist_entry("PLaaaaaaaaaaaaaaaaaaaa", "First"),
+                playlist_entry("PLcccccccccccccccccccc", "Second"),
+                playlist_entry("PLdddddddddddddddddddd", "Third"),
+            ],
+            Some("pl-tok-2"),
+        );
+        app.drain_messages(&ctx);
+        let titles: Vec<&str> = app
+            .account_playlists
+            .entries
+            .iter()
+            .map(|p| p.link.title.as_str())
+            .collect();
+        assert_eq!(titles, ["First", "Second", "Third"]);
+        assert!(app.account_playlists.consumed.contains("pl-tok-1"));
+        assert_eq!(
+            app.account_playlists.continuation.as_deref(),
+            Some("pl-tok-2")
+        );
+
+        // A terminal page without a token ends pagination honestly.
+        app.account_playlists_load_more(&ctx);
+        send_playlists_more(
+            &app,
+            vec![playlist_entry("PLeeeeeeeeeeeeeeeeeeee", "Last")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        assert!(app.account_playlists.continuation.is_none());
+        app.account_playlists_load_more(&ctx); // no-op when exhausted
+        assert!(!app.account_playlists.in_flight);
+        assert_eq!(app.account_playlists.entries.len(), 4);
+    }
+
+    #[test]
+    fn account_playlists_repeated_continuation_token_is_an_honest_terminal_state() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLaaaaaaaaaaaaaaaaaaaa", "Only")],
+            Some("loop-token"),
+        );
+        app.drain_messages(&ctx);
+        app.account_playlists_load_more(&ctx);
+        assert!(app.account_playlists.consumed.contains("loop-token"));
+        // The settled page keeps the same token upstream (a loop): the next
+        // load-more must end the session instead of following it again.
+        send_playlists_more(&app, vec![], Some("loop-token"));
+        app.drain_messages(&ctx);
+        app.account_playlists_load_more(&ctx);
+        assert!(app.account_playlists.continuation.is_none());
+    }
+
+    #[test]
+    fn account_playlists_duplicate_response_never_applies_twice() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLaaaaaaaaaaaaaaaaaaaa", "Only")],
+            Some("pl-tok-1"),
+        );
+        app.drain_messages(&ctx);
+        assert_eq!(app.account_playlists.entries.len(), 1);
+
+        app.account_playlists_load_more(&ctx);
+        send_playlists_more(
+            &app,
+            vec![playlist_entry("PLbbbbbbbbbbbbbbbbbbbb", "New")],
+            Some("pl-tok-2"),
+        );
+        app.drain_messages(&ctx);
+        assert_eq!(app.account_playlists.entries.len(), 2);
+
+        // A late duplicate delivery of the same settled page (nothing in
+        // flight) is dropped — duplicate responses never apply twice.
+        send_playlists_more(
+            &app,
+            vec![playlist_entry("PLbbbbbbbbbbbbbbbbbbbb", "New")],
+            Some("pl-tok-2"),
+        );
+        app.drain_messages(&ctx);
+        assert_eq!(
+            app.account_playlists.entries.len(),
+            2,
+            "the duplicate page response is rejected by the in-flight gate"
+        );
+    }
+
+    #[test]
+    fn account_playlists_network_failure_is_retryable_with_content_preserved() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_playlists(&mut app, &ctx);
+
+        // The initial fetch fails: the failure latches and surfaces the
+        // global error surface (offline recovery re-enters through
+        // retry_current_route).
+        app.backend.send_test(BgMessage::AccountPlaylistsPage {
+            epoch: app.account_epoch,
+            gen_id: app.account_playlists.gen_id,
+            result: Err(AppError::Network("offline".into())),
+        });
+        app.drain_messages(&ctx);
+        assert!(app.account_playlists.failed);
+        assert!(!app.account_playlists.loaded);
+        assert!(app.error.is_some());
+
+        // Retry restarts the build (a fresh generation).
+        let dead_gen = app.account_playlists.gen_id;
+        app.apply_actions(vec![UiAction::RetryAccountPlaylists], &ctx);
+        assert_eq!(app.account_playlists.gen_id, dead_gen.wrapping_add(1));
+        assert!(app.account_playlists.in_flight && !app.account_playlists.failed);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLaaaaaaaaaaaaaaaaaaaa", "P1")],
+            Some("t1"),
+        );
+        app.drain_messages(&ctx);
+        assert!(app.account_playlists_has_content());
+
+        // A failed pagination preserves content and keeps the token
+        // re-issuable.
+        app.account_playlists_load_more(&ctx);
+        app.backend.send_test(BgMessage::AccountPlaylistsMore {
+            epoch: app.account_epoch,
+            gen_id: app.account_playlists.gen_id,
+            result: Err(AppError::Network("offline".into())),
+        });
+        app.drain_messages(&ctx);
+        assert!(app.account_playlists.failed);
+        assert_eq!(app.account_playlists.entries.len(), 1);
+        assert_eq!(app.account_playlists.continuation.as_deref(), Some("t1"));
+
+        // Retry re-issues the same genuine token.
+        app.apply_actions(vec![UiAction::RetryAccountPlaylists], &ctx);
+        assert!(app.account_playlists.in_flight && !app.account_playlists.failed);
+        assert_eq!(app.account_playlists.entries.len(), 1);
+        send_playlists_more(
+            &app,
+            vec![playlist_entry("PLbbbbbbbbbbbbbbbbbbbb", "P2")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        assert_eq!(app.account_playlists.entries.len(), 2);
+        assert!(app.account_playlists.continuation.is_none());
+    }
+
+    #[test]
+    fn account_liked_initial_page_loads_with_structural_shorts_flags() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_liked(&mut app, &ctx);
+        assert_eq!(*app.current_route(), Route::AccountLikedVideos);
+        assert!(app.account_liked.in_flight && !app.account_liked.loaded);
+
+        send_liked_page(
+            &app,
+            vec![
+                liked_card("aaaaaaaaaaa", "A normal video", false),
+                liked_card("bbbbbbbbbbb", "A liked Short", true),
+                liked_card("ccccccccccc", "Another video", false),
+            ],
+            Some("liked-tok-1"),
+        );
+        app.drain_messages(&ctx);
+        assert!(app.account_liked_has_content());
+        assert_eq!(app.account_liked.entries.len(), 3);
+        assert!(app.account_liked.entries[1].is_short);
+
+        // The liked shorts form the immersive player context in order —
+        // opening a liked Short steps through the liked list (structural
+        // upstream classification, never duration heuristics).
+        let shorts_ctx = app.collect_shorts_context("bbbbbbbbbbb");
+        assert_eq!(
+            shorts_ctx.map(|c| c.iter().map(|v| v.id.clone()).collect::<Vec<_>>()),
+            Some(vec!["bbbbbbbbbbb".to_owned()])
+        );
+        // A normal video has no shorts context on this route.
+        assert!(app.collect_shorts_context("aaaaaaaaaaa").is_none());
+    }
+
+    #[test]
+    fn account_liked_pagination_preserves_legitimate_repeated_entries() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_liked(&mut app, &ctx);
+        send_liked_page(
+            &app,
+            vec![liked_card("aaaaaaaaaaa", "First like", false)],
+            Some("liked-tok-1"),
+        );
+        app.drain_messages(&ctx);
+
+        app.account_liked_load_more(&ctx);
+        // The same video liked again after un-liking legitimately appears
+        // twice in the account's list — upstream order preserved, never
+        // de-duplicated by video id.
+        send_liked_more(
+            &app,
+            vec![
+                liked_card("aaaaaaaaaaa", "First like", false),
+                liked_card("bbbbbbbbbbb", "Second like", false),
+                liked_card("aaaaaaaaaaa", "First like", false),
+            ],
+            Some("liked-tok-2"),
+        );
+        app.drain_messages(&ctx);
+        let ids: Vec<&str> = app
+            .account_liked
+            .entries
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["aaaaaaaaaaa", "aaaaaaaaaaa", "bbbbbbbbbbb", "aaaaaaaaaaa"]
+        );
+        assert_eq!(
+            app.account_liked.continuation.as_deref(),
+            Some("liked-tok-2")
+        );
+    }
+
+    #[test]
+    fn account_liked_duplicate_response_never_applies_twice() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_liked(&mut app, &ctx);
+        send_liked_page(
+            &app,
+            vec![liked_card("aaaaaaaaaaa", "A", false)],
+            Some("t1"),
+        );
+        app.drain_messages(&ctx);
+        app.account_liked_load_more(&ctx);
+        send_liked_more(&app, vec![liked_card("bbbbbbbbbbb", "B", false)], None);
+        app.drain_messages(&ctx);
+        assert_eq!(app.account_liked.entries.len(), 2);
+
+        // A duplicate delivery of the settled page is dropped by the
+        // in-flight gate (a repeated video id would otherwise be
+        // indistinguishable from a legitimate repeat).
+        send_liked_more(&app, vec![liked_card("bbbbbbbbbbb", "B", false)], None);
+        app.drain_messages(&ctx);
+        assert_eq!(
+            app.account_liked.entries.len(),
+            2,
+            "the duplicate page response is rejected by the in-flight gate"
+        );
+    }
+
+    #[test]
+    fn account_liked_network_failure_is_retryable_with_content_preserved() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_liked(&mut app, &ctx);
+        send_liked_page(
+            &app,
+            vec![liked_card("aaaaaaaaaaa", "A", false)],
+            Some("t1"),
+        );
+        app.drain_messages(&ctx);
+
+        app.account_liked_load_more(&ctx);
+        app.backend.send_test(BgMessage::AccountLikedMore {
+            epoch: app.account_epoch,
+            gen_id: app.account_liked.gen_id,
+            result: Err(AppError::Network("offline".into())),
+        });
+        app.drain_messages(&ctx);
+        assert!(app.account_liked.failed);
+        assert_eq!(app.account_liked.entries.len(), 1);
+        assert_eq!(app.account_liked.continuation.as_deref(), Some("t1"));
+
+        app.apply_actions(vec![UiAction::RetryAccountLikedVideos], &ctx);
+        assert!(app.account_liked.in_flight && !app.account_liked.failed);
+        send_liked_more(&app, vec![liked_card("bbbbbbbbbbb", "B", false)], None);
+        app.drain_messages(&ctx);
+        assert_eq!(app.account_liked.entries.len(), 2);
+        assert!(app.account_liked.continuation.is_none());
+    }
+
+    #[test]
+    fn account_library_stale_answers_are_rejected_by_epoch_and_generation() {
+        let ctx = egui::Context::default();
+        let (mut app, epoch) = signed_in_app();
+        open_playlists(&mut app, &ctx);
+        let stale_gen = app.account_playlists.gen_id;
+
+        // A rebuild bumps the generation: the old page's late answer drops.
+        app.start_account_playlists(&ctx);
+        app.backend.send_test(BgMessage::AccountPlaylistsPage {
+            epoch,
+            gen_id: stale_gen,
+            result: Ok(AccountPlaylistsPage {
+                playlists: vec![playlist_entry("PLaaaaaaaaaaaaaaaaaaaa", "Stale")],
+                continuation: None,
+            }),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            app.account_playlists.entries.is_empty(),
+            "the abandoned generation's answer is dropped"
+        );
+
+        // An answer from a stale account epoch is dropped too.
+        open_liked(&mut app, &ctx);
+        app.backend.send_test(BgMessage::AccountLikedPage {
+            epoch: epoch.wrapping_add(1),
+            gen_id: app.account_liked.gen_id,
+            result: Ok(AccountLikedPage {
+                cards: vec![liked_card("aaaaaaaaaaa", "Stale", false)],
+                continuation: None,
+            }),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            app.account_liked.entries.is_empty(),
+            "a stale account epoch's answer is dropped"
+        );
+
+        // The live generation still applies.
+        send_liked_page(&app, vec![liked_card("bbbbbbbbbbb", "Live", false)], None);
+        app.drain_messages(&ctx);
+        assert!(app.account_liked_has_content());
+    }
+
+    #[test]
+    fn account_library_account_switch_isolates_sessions_and_rejects_late_answers() {
+        let ctx = egui::Context::default();
+        let (mut app, epoch) = signed_in_app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLaaaaaaaaaaaaaaaaaaaa", "Alice's playlist")],
+            Some("t1"),
+        );
+        app.drain_messages(&ctx);
+        let old_gen = app.account_playlists.gen_id;
+
+        // Sign-out: the sessions go immediately (content, pagination,
+        // in-flight fetch).
+        app.apply_actions(vec![UiAction::SignOut], &ctx);
+        app.drain_messages(&ctx);
+        assert!(
+            app.account_playlists.entries.is_empty(),
+            "one account's playlists never survive sign-out"
+        );
+        assert!(app.account_liked.entries.is_empty());
+
+        // A late answer for the old account is rejected (epoch + generation).
+        app.backend.send_test(BgMessage::AccountPlaylistsPage {
+            epoch,
+            gen_id: old_gen,
+            result: Ok(AccountPlaylistsPage {
+                playlists: vec![playlist_entry("PLaaaaaaaaaaaaaaaaaaaa", "Alice's playlist")],
+                continuation: None,
+            }),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            app.account_playlists.entries.is_empty(),
+            "the signed-out account's late answer never returns"
+        );
+    }
+
+    #[test]
+    fn account_library_profile_switch_isolates_sessions_and_rejects_late_answers() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        let target_profile = app.lib.active_profile_id + 1;
+        open_liked(&mut app, &ctx);
+        send_liked_page(
+            &app,
+            vec![liked_card("aaaaaaaaaaa", "A liked video", false)],
+            Some("t1"),
+        );
+        app.drain_messages(&ctx);
+        let old_gen = app.account_liked.gen_id;
+        let old_epoch = app.account_epoch;
+
+        app.switch_profile(target_profile);
+        app.drain_messages(&ctx);
+        assert!(
+            app.account_liked.entries.is_empty() && app.account_playlists.entries.is_empty(),
+            "the previous profile's account library sessions never survive a switch"
+        );
+
+        // The late page answer for the old session is rejected (generation).
+        app.backend.send_test(BgMessage::AccountLikedMore {
+            epoch: old_epoch,
+            gen_id: old_gen,
+            result: Ok(AccountLikedPage {
+                cards: vec![liked_card("bbbbbbbbbbb", "Late page", false)],
+                continuation: None,
+            }),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            app.account_liked.entries.is_empty(),
+            "another profile's late answer is never applied"
+        );
+
+        // The new profile builds its own session on the next activation of
+        // the route (the user's next navigation re-enters it; an already
+        // active route would be rebuilt by the frame loop's dead-session
+        // guard).
+        app.apply_actions(vec![UiAction::SelectTab(BrowseTab::Home)], &ctx);
+        app.navigate(Route::AccountLikedVideos, &ctx);
+        assert!(
+            app.account_liked.in_flight && !app.account_liked.loaded,
+            "the fresh profile's activation starts a fresh build"
+        );
+        send_liked_page(&app, vec![liked_card("ccccccccccc", "Fresh", false)], None);
+        app.drain_messages(&ctx);
+        assert_eq!(app.account_liked.entries.len(), 1);
+    }
+
+    #[test]
+    fn account_library_private_session_never_fetches_or_keeps_account_content() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLaaaaaaaaaaaaaaaaaaaa", "Private data")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        open_liked(&mut app, &ctx);
+        send_liked_page(&app, vec![liked_card("aaaaaaaaaaa", "Liked", false)], None);
+        app.drain_messages(&ctx);
+        assert!(app.account_playlists_has_content());
+        assert!(app.account_liked_has_content());
+
+        // Entering a private session removes the account content
+        // immediately — no account data stays visible, and nothing is
+        // fetched while private.
+        app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+        app.drain_messages(&ctx);
+        assert!(app.account_playlists.entries.is_empty());
+        assert!(app.account_liked.entries.is_empty());
+
+        // An account route activated while private settles its honest
+        // unavailable state without any request.
+        app.navigate(Route::AccountPlaylists, &ctx);
+        assert!(
+            app.account_playlists.failed
+                && !app.account_playlists.loaded
+                && !app.account_playlists.in_flight,
+            "a private session never fetches account playlists"
+        );
+        app.navigate(Route::AccountLikedVideos, &ctx);
+        assert!(
+            app.account_liked.failed && !app.account_liked.loaded && !app.account_liked.in_flight,
+            "a private session never fetches liked videos"
+        );
+
+        // Leaving private mode re-enables the signed-in build.
+        app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+        app.drain_messages(&ctx);
+        app.navigate(Route::AccountLikedVideos, &ctx);
+        assert!(app.account_liked.in_flight && !app.account_liked.loaded);
+    }
+
+    #[test]
+    fn account_library_signed_out_never_fetches() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        open_playlists(&mut app, &ctx);
+        assert!(
+            app.account_playlists.failed
+                && !app.account_playlists.in_flight
+                && !app.account_playlists.loaded,
+            "a signed-out session latches the honest unavailable state"
+        );
+        open_liked(&mut app, &ctx);
+        assert!(app.account_liked.failed && !app.account_liked.in_flight);
+    }
+
+    #[test]
+    fn account_library_empty_answers_settle_honestly() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(&app, vec![], None);
+        app.drain_messages(&ctx);
+        assert!(
+            app.account_playlists.loaded && app.account_playlists.entries.is_empty(),
+            "a genuinely empty account stays empty (no fabricated content)"
+        );
+        assert!(app.route_is_empty(&Route::AccountPlaylists));
+
+        open_liked(&mut app, &ctx);
+        send_liked_page(&app, vec![], None);
+        app.drain_messages(&ctx);
+        assert!(app.account_liked.loaded && app.account_liked.entries.is_empty());
+    }
+
+    #[test]
+    fn account_playlists_open_through_the_existing_playlist_detail_route() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![
+                playlist_entry("PLaaaaaaaaaaaaaaaaaaaa", "Public playlist"),
+                playlist_entry("PLbbbbbbbbbbbbbbbbbbbb", "Private playlist"),
+            ],
+            None,
+        );
+        app.drain_messages(&ctx);
+
+        // Opening any account playlist (public, unlisted or authorized
+        // private) routes through the existing playlist-detail
+        // functionality unchanged — the authorized private playlist
+        // resolves with the same credentialed browse the page always uses.
+        app.apply_actions(
+            vec![UiAction::OpenRemote(RemoteTarget::Playlist(
+                "PLbbbbbbbbbbbbbbbbbbbb".into(),
+            ))],
+            &ctx,
+        );
+        assert_eq!(
+            *app.current_route(),
+            Route::Remote(
+                RemoteTarget::Playlist("PLbbbbbbbbbbbbbbbbbbbb".into()),
+                None
+            )
+        );
+        // The account session survives the route change by design.
+        assert_eq!(app.account_playlists.entries.len(), 2);
+    }
+
+    #[test]
+    fn account_library_never_touches_local_collections() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLaaaaaaaaaaaaaaaaaaaa", "Account playlist")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        open_liked(&mut app, &ctx);
+        send_liked_page(
+            &app,
+            vec![liked_card("aaaaaaaaaaa", "Account liked video", false)],
+            None,
+        );
+        app.drain_messages(&ctx);
+
+        // The local library's collections stay untouched: the account
+        // playlists list is not a local Playlists entry and the liked list
+        // is not the local Favorites/Watch Later.
+        assert!(
+            app.lib.collections.is_empty(),
+            "local Playlists collections untouched by account playlists"
+        );
+    }
+
+    #[test]
+    fn account_library_bounded_sessions_end_honestly_at_the_cap() {
+        let ctx = egui::Context::default();
+        let (mut app, _epoch) = signed_in_app();
+        open_liked(&mut app, &ctx);
+        send_liked_page(
+            &app,
+            (0..super::account_library_tests_cap())
+                .map(|i| liked_card(&format!("cap{:0>9}xxx", i), "c", false))
+                .collect(),
+            Some("cap-tok"),
+        );
+        app.drain_messages(&ctx);
+        // The session sits exactly at the bound; the next page would exceed
+        // it, so the continuation is dropped honestly (bounded memory —
+        // never a silent overflow).
+        assert!(
+            app.account_liked.capped && app.account_liked.continuation.is_none(),
+            "the bounded session ends pagination honestly"
+        );
+        app.account_liked_load_more(&ctx);
+        assert!(!app.account_liked.in_flight);
+    }
+}
+
+/// The account library session bound (imported from the app module for the
+/// cap test above).
+fn account_library_tests_cap() -> usize {
+    super::account_library::ACCOUNT_LIBRARY_MAX_ITEMS
+}

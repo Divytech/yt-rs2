@@ -441,7 +441,11 @@ fn insert_link(
 /// (reelShelfRenderer / gridShelfViewModel / shelfRenderer / richShelfRenderer)
 /// become typed shelf entries whose leaf items keep their own order, and unknown
 /// renderers are skipped honestly.
-fn collect_feed_entries(value: &Value, out: &mut Vec<FeedEntry>, seen: &mut HashSet<String>) {
+pub(super) fn collect_feed_entries(
+    value: &Value,
+    out: &mut Vec<FeedEntry>,
+    seen: &mut HashSet<String>,
+) {
     if out.len() >= MAX_BROWSE_ITEMS {
         return;
     }
@@ -919,7 +923,7 @@ fn find_key<'a>(value: &'a Value, target: &str) -> Option<&'a Value> {
 
 /// Returns the container scoped to the playlist's video entries and pagination token,
 /// excluding sibling `sectionListRenderer` recommendation shelves.
-fn find_playlist_items_container(content: &Value) -> Option<&Value> {
+pub(super) fn find_playlist_items_container(content: &Value) -> Option<&Value> {
     if let Some(pvlr) = find_key(content, "playlistVideoListRenderer") {
         return Some(pvlr);
     }

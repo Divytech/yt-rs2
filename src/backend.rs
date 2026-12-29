@@ -8,9 +8,10 @@ use tokio::sync::Semaphore;
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::api::{
-    AccountActionKind, BrowsePage, CaptionCue, Comment, DeArrowInfo, FeedEntry, GuestRelatedPage,
-    InnerTubeSession, LiveChatMessage, PlayerStreams, PlaylistAction, RemoteTarget, RydVotes,
-    SearchFilter, ShortsFeedPage, ShortsFeedSeed, SkipSegment, VideoCard, WatchDetails, WatchLoad,
+    AccountActionKind, AccountLikedPage, AccountPlaylistsPage, BrowsePage, CaptionCue, Comment,
+    DeArrowInfo, FeedEntry, GuestRelatedPage, InnerTubeSession, LiveChatMessage, PlayerStreams,
+    PlaylistAction, RemoteTarget, RydVotes, SearchFilter, ShortsFeedPage, ShortsFeedSeed,
+    SkipSegment, VideoCard, WatchDetails, WatchLoad,
 };
 use crate::auth::{self, Session};
 use crate::error::AppError;
@@ -187,6 +188,38 @@ pub enum BgMessage {
         gen_id: u64,
         result: Result<ShortsFeedPage, AppError>,
     },
+    /// Google account library: the signed-in account's playlists page
+    /// (`FEplaylist_aggregation`). `gen_id` is the account-playlists session
+    /// generation the answer belongs to; answers from an abandoned session
+    /// are rejected app-side by generation.
+    AccountPlaylistsPage {
+        epoch: u64,
+        gen_id: u64,
+        result: Result<AccountPlaylistsPage, AppError>,
+    },
+    /// Google account library: the next playlists page, fetched with a
+    /// genuine upstream continuation token. Same generation guards as
+    /// `AccountPlaylistsPage`.
+    AccountPlaylistsMore {
+        epoch: u64,
+        gen_id: u64,
+        result: Result<AccountPlaylistsPage, AppError>,
+    },
+    /// Google account library: the signed-in account's Liked-videos page
+    /// (`VLLL`). Same generation guards as `AccountPlaylistsPage`.
+    AccountLikedPage {
+        epoch: u64,
+        gen_id: u64,
+        result: Result<AccountLikedPage, AppError>,
+    },
+    /// Google account library: the next Liked-videos page, fetched with a
+    /// genuine upstream continuation token. Same generation guards as
+    /// `AccountPlaylistsPage`.
+    AccountLikedMore {
+        epoch: u64,
+        gen_id: u64,
+        result: Result<AccountLikedPage, AppError>,
+    },
     RecoveredStreams {
         epoch: u64,
         gen_id: u64,
@@ -295,6 +328,8 @@ struct TaskSlots {
     guest_related: Option<AbortHandle>,
     connectivity: Option<AbortHandle>,
     shorts_feed: Option<AbortHandle>,
+    account_playlists: Option<AbortHandle>,
+    account_liked: Option<AbortHandle>,
 }
 
 fn replace_slot(slot: &mut Option<AbortHandle>, handle: JoinHandle<()>) {
@@ -1358,6 +1393,132 @@ impl Backend {
     pub fn abort_shorts_feed(&self) {
         let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         abort_slot(&mut slots.shorts_feed);
+    }
+
+    /// Google account library: the signed-in account's playlists page
+    /// (`FEplaylist_aggregation` — the verified target youtube.com's own
+    /// `/feed/playlists` URL resolves to). `gen_id` is the account-playlists
+    /// session generation; the single task slot means at most one playlists
+    /// request is ever in flight and abandoned generations are rejected
+    /// app-side. The answer never touches the public/guest feed caches.
+    pub fn fetch_account_playlists(&self, gen_id: u64, ctx: &egui::Context) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let result = api.fetch_account_playlists().await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::AccountPlaylistsPage {
+                    epoch,
+                    gen_id,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.account_playlists, h);
+    }
+
+    /// Google account library: the next playlists page, fetched with a
+    /// genuine upstream continuation token (never a fabricated one).
+    /// Replaces the playlists task slot; abandoned generations are rejected
+    /// app-side.
+    pub fn fetch_account_playlists_continuation(
+        &self,
+        gen_id: u64,
+        token: String,
+        ctx: &egui::Context,
+    ) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let result = api.fetch_account_playlists_continuation(&token).await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::AccountPlaylistsMore {
+                    epoch,
+                    gen_id,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.account_playlists, h);
+    }
+
+    /// Google account library: prompt cancellation for a playlists session
+    /// reset (account/profile switch, private-session entry). Answers from
+    /// the aborted task are also rejected app-side by generation.
+    pub fn abort_account_playlists(&self) {
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        abort_slot(&mut slots.account_playlists);
+    }
+
+    /// Google account library: the signed-in account's Liked-videos page
+    /// (`VLLL` — the verified target youtube.com's own `/playlist?list=LL`
+    /// URL resolves to). Same slot/generation contract as
+    /// `fetch_account_playlists`; the answer never touches the public/guest
+    /// feed caches.
+    pub fn fetch_account_liked(&self, gen_id: u64, ctx: &egui::Context) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let result = api.fetch_account_liked().await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::AccountLikedPage {
+                    epoch,
+                    gen_id,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.account_liked, h);
+    }
+
+    /// Google account library: the next Liked-videos page, fetched with a
+    /// genuine upstream continuation token (never a fabricated one).
+    /// Replaces the liked task slot; abandoned generations are rejected
+    /// app-side.
+    pub fn fetch_account_liked_continuation(
+        &self,
+        gen_id: u64,
+        token: String,
+        ctx: &egui::Context,
+    ) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let result = api.fetch_account_liked_continuation(&token).await;
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::AccountLikedMore {
+                    epoch,
+                    gen_id,
+                    result,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.account_liked, h);
+    }
+
+    /// Google account library: prompt cancellation for a liked-videos
+    /// session reset (account/profile switch, private-session entry).
+    /// Answers from the aborted task are also rejected app-side by
+    /// generation.
+    pub fn abort_account_liked(&self) {
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        abort_slot(&mut slots.account_liked);
     }
 
     pub fn fetch_related(&self, gen_id: u64, token: String, ctx: &egui::Context) {

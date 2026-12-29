@@ -132,6 +132,19 @@ pub enum UiAction {
     /// Dedicated Shorts feed: open the immersive Shorts player backed by the
     /// dedicated recommendation feed (`YtApp.shorts_feed`).
     OpenShortsFeed,
+    /// Google account library: open the signed-in account's playlists page
+    /// (`YtApp.account_playlists` — separate from the local Playlists
+    /// section). Unconsumed until the sidebar's frontend phase enables the
+    /// account entries — the same forward-contract pattern
+    /// `OpenShortsFeed` followed.
+    #[allow(dead_code)]
+    OpenAccountPlaylists,
+    /// Google account library: open the signed-in account's Liked-videos
+    /// page (`YtApp.account_liked` — separate from the local Favorites
+    /// section). Unconsumed until the sidebar's frontend phase enables the
+    /// account entries.
+    #[allow(dead_code)]
+    OpenAccountLikedVideos,
     OpenLibrary(LibrarySection),
     TogglePrivateSession,
     SwitchProfile(i64),
@@ -145,6 +158,12 @@ pub enum UiAction {
     /// Dedicated Shorts feed: re-arm the failed shorts seed/page (the same
     /// genuine upstream token is re-issued).
     RetryShortsFeed,
+    /// Google account library: re-arm the failed account playlists seed/page
+    /// (the same genuine upstream token is re-issued).
+    RetryAccountPlaylists,
+    /// Google account library: re-arm the failed liked-videos seed/page
+    /// (the same genuine upstream token is re-issued).
+    RetryAccountLikedVideos,
     ApplyChip(ChipOption),
     SearchChannel {
         channel_id: String,

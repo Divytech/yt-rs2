@@ -63,6 +63,13 @@ Verification and resolved issues are logged in [PROGRESS.md](PROGRESS.md). Upcom
 - **Unsigned Builds & SmartScreen:** Without an Authenticode signing certificate configured via `-SignCertPath`, release binaries remain unsigned and will trigger Windows SmartScreen warnings.
 - **Unconfigured Update Endpoint by Default:** The verified ECDSA P-256 + SHA-256 updater (`src/platform/updater.rs`) intentionally ships unconfigured with no fake URL; an offline signing keypair and HTTPS release manifest host are required before enabling live update checks.
 
+## Google account library (Playlists & Liked videos) — 2026-12-29
+
+- **Backend-only phase; sidebar entries still disabled (Medium, by scope):** `Route::AccountPlaylists` / `Route::AccountLikedVideos` and the complete session/pagination/isolation backend shipped (see [docs/ACCOUNT_LIBRARY_BACKEND_HANDOFF.md](docs/ACCOUNT_LIBRARY_BACKEND_HANDOFF.md)), but the sidebar's `Playlists` and `Liked videos` entries remain `Unavailable` and the routes render state-honest placeholder surfaces until the frontend phase.
+- **512-entry session bound (Low, bounded memory by design):** each account-library session ends pagination honestly at `ACCOUNT_LIBRARY_MAX_ITEMS = 512` entries; larger accounts page through the bound and then show the honest capped state (a fresh activation rebuilds).
+- **Signed-in response shapes not captured live (Low):** the sandbox could not sign in, so the signed-in `FEplaylist_aggregation` / `VLLL` bodies were not captured; the parsers cover the renderer families YouTube.js documents for these pages plus the shapes this codebase already parses for `VLWL`/History, treat unknown renderers as honest empties, and a signed-out-shaped answer surfaces as an auth error rather than a fake empty list. A signed-in smoke check on Windows should confirm the first live page.
+- **Windows verification pending (Medium):** the Linux gates pass with only the 5 documented baseline warnings, but no Windows build or manual verification was performed in this sandbox (do not claim it).
+
 ## Phase 9 Windows verification
 
 - **Frame pacing.** On the Radeon 680M with a 1920x1200 60 Hz display and Balanced power plan, both the pre-redesign and first redesigned builds sometimes rendered roughly 50 fps for 60 fps AV1. The separate no-vsync experiment approached 60 fps with higher CPU consumption. A later run reproduced the default pacing without a concurrent release build during playback. See [measurements](BENCHMARKS.md).

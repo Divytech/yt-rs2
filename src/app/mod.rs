@@ -1,4 +1,8 @@
 mod actions;
+// Google account library (Playlists & Liked videos): the backend +
+// application-state support behind the sidebar's disabled account entries
+// (see the module docs).
+mod account_library;
 mod desktop;
 mod discovery;
 // Signed-out Home Feed Part A: the guest-Home states are the backend contract

@@ -417,6 +417,31 @@ impl YtApp {
         }
 
         let route = self.current_route().clone();
+        // Google account library: a reset-but-active account route (a
+        // profile switch while the page is open left a dead session)
+        // rebuilds immediately — the same no-manual-refresh contract as the
+        // privacy toggle. Guards: a live build is in flight, a settled
+        // session is loaded, and a failure latches (Retry re-arms), so this
+        // can never loop. Signed-out / private sessions never reach this
+        // (their unavailable state latches `failed`).
+        if matches!(route, Route::AccountPlaylists)
+            && !self.account_playlists.loaded
+            && !self.account_playlists.in_flight
+            && !self.account_playlists.failed
+            && self.backend.api.account().is_some()
+            && !self.lib.private_mode
+        {
+            self.start_account_playlists(&ctx);
+        }
+        if matches!(route, Route::AccountLikedVideos)
+            && !self.account_liked.loaded
+            && !self.account_liked.in_flight
+            && !self.account_liked.failed
+            && self.backend.api.account().is_some()
+            && !self.lib.private_mode
+        {
+            self.start_account_liked(&ctx);
+        }
         // Expire completed incoming morph seeds immediately so zero stale overlays survive.
         if self
             .morph_seed
@@ -698,6 +723,13 @@ impl YtApp {
             let guest_pagination_failed = route == Route::Feed(crate::backend::BrowseTab::Home)
                 && self.backend.api.account().is_none()
                 && self.guest_feed_pagination_failed();
+            // Google account library: the routes' honest surfaces are computed
+            // before the render closure too (the same whole-`self` borrow
+            // discipline as `guest_more`).
+            let account_library_unavailable =
+                self.backend.api.account().is_none() || self.lib.private_mode;
+            let account_playlists_loading = self.account_playlists_loading();
+            let account_liked_loading = self.account_liked_loading();
             let route_empty = self.route_is_empty(&route);
             let has_conn_error = self
                 .error
@@ -1106,6 +1138,32 @@ impl YtApp {
                                 self.global_cfg.window.maximized,
                                 loading,
                                 self.shorts_feed.failed,
+                                &mut acts,
+                            );
+                        }
+                        // Google account library: state-honest placeholder
+                        // surfaces (loading / failed+Retry / unavailable /
+                        // empty) or the minimal navigable list — the frontend
+                        // phase replaces these with the real renderer.
+                        Route::AccountPlaylists => {
+                            crate::ui::account_playlists_state_view(
+                                ui,
+                                account_playlists_loading,
+                                self.account_playlists.failed,
+                                account_library_unavailable,
+                                self.account_playlists.loaded,
+                                &self.account_playlists.entries,
+                                &mut acts,
+                            );
+                        }
+                        Route::AccountLikedVideos => {
+                            crate::ui::account_liked_state_view(
+                                ui,
+                                account_liked_loading,
+                                self.account_liked.failed,
+                                account_library_unavailable,
+                                self.account_liked.loaded,
+                                &self.account_liked.entries,
                                 &mut acts,
                             );
                         }
@@ -1783,6 +1841,8 @@ impl eframe::App for YtApp {
                         Route::Watch(_) | Route::WatchLink(_) => "watch",
                         Route::Shorts(_) => "shorts",
                         Route::ShortsFeed => "shorts_feed",
+                        Route::AccountPlaylists => "account_playlists",
+                        Route::AccountLikedVideos => "account_liked_videos",
                         Route::Remote(_, _) => "remote",
                         Route::Queue => "queue",
                         Route::Library(_) => "library",

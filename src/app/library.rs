@@ -745,6 +745,12 @@ impl YtApp {
         // Dedicated Shorts feed: profiles never share a feed — the previous
         // profile's session (content, pagination, in-flight fetch) goes now.
         self.reset_shorts_feed();
+        // Google account library: profiles never share account library
+        // sessions either — the previous profile's playlists / liked
+        // sessions (content, pagination, in-flight fetches) go now, and late
+        // answers are rejected by their recorded identity keys.
+        self.reset_account_playlists();
+        self.reset_account_liked();
         self.lib.form = LibraryFormState::default();
         self.lib.history_has_next = false;
         self.lib.history_loading = false;
@@ -2111,6 +2117,13 @@ impl YtApp {
                     // session); a private re-entry rebuilds it over the
                     // isolated anonymous request path.
                     self.reset_shorts_feed();
+                    // Google account library: private sessions never fetch
+                    // or keep account content — the playlists and liked
+                    // sessions (content, in-flight fetches, pagination state)
+                    // go now, and the routes render their honest unavailable
+                    // state without any credentialed request.
+                    self.reset_account_playlists();
+                    self.reset_account_liked();
                 } else {
                     exited_search = matches!(self.current_route(), Route::Search(_));
                     self.clear_profile_search();
@@ -2125,12 +2138,27 @@ impl YtApp {
                     // anonymous private feed; the next activation rebuilds
                     // over the normal (signed-in or guest) client context.
                     self.reset_shorts_feed();
+                    // Google account library: leaving private mode drops the
+                    // private (unavailable) sessions; the next activation
+                    // rebuilds over the signed-in client context.
+                    self.reset_account_playlists();
+                    self.reset_account_liked();
                 }
                 // Dedicated Shorts feed: an active feed route rebuilds over
                 // the now-current privacy shape immediately (the same
                 // no-manual-refresh contract as the guest Home).
                 if matches!(self.current_route(), Route::ShortsFeed) {
                     self.start_shorts_feed(ctx);
+                }
+                // Google account library: an active account route rebuilds
+                // over the now-current privacy shape immediately — signed-in
+                // and non-private it refetches; inside a private session the
+                // rebuild settles its honest unavailable state.
+                if matches!(self.current_route(), Route::AccountPlaylists) {
+                    self.start_account_playlists(ctx);
+                }
+                if matches!(self.current_route(), Route::AccountLikedVideos) {
+                    self.start_account_liked(ctx);
                 }
                 self.sync_privacy_and_global();
                 if exited_search {
