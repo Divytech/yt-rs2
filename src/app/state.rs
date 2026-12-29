@@ -3141,9 +3141,10 @@ impl YtApp {
                                     ) => {
                                         // A confirmed creation refreshes the
                                         // account playlists list right away
-                                        // (the genuine playlist ID came from
-                                        // the confirmed upstream response).
-                                        self.start_account_playlists(ctx);
+                                        // and waits briefly for the genuine
+                                        // playlist ID to appear upstream (the
+                                        // ID came from the confirmed response).
+                                        self.start_account_playlists_after_create(playlist_id, ctx);
                                         format!(
                                             "Created playlist {playlist_id} on your Google account."
                                         )

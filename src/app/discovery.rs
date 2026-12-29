@@ -306,6 +306,28 @@ impl YtApp {
         self.search_cards.clear();
     }
 
+    /// Invalidates cached discovery content of one playlist detail route
+    /// after a confirmed playlist mutation: saved route snapshots for that
+    /// playlist are dropped and an in-memory page still owned by it (the user
+    /// left the playlist for a non-discovery route) is marked unloaded, so
+    /// reopening fetches fresh upstream contents instead of replaying stale
+    /// videos. A currently open detail page rebuilds immediately.
+    pub(super) fn invalidate_playlist_discovery(&mut self, playlist_id: &str, ctx: &egui::Context) {
+        let is_playlist = |route: &Route| {
+            matches!(
+                route,
+                Route::Remote(RemoteTarget::Playlist(id), _) if id == playlist_id
+            )
+        };
+        self.discovery.snapshots.retain(|s| !is_playlist(&s.route));
+        if self.discovery.owner.as_ref().is_some_and(is_playlist) {
+            self.discovery.loaded = false;
+        }
+        if is_playlist(self.current_route()) {
+            self.refresh_discovery(ctx);
+        }
+    }
+
     pub(super) fn change_search_filter(
         &mut self,
         filter: SearchFilter,

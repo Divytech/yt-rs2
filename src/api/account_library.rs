@@ -83,6 +83,19 @@ pub struct AccountPlaylistsPage {
     pub continuation: Option<String>,
 }
 
+impl AccountPlaylistsPage {
+    /// True when this page contains `playlist_id` as a parsed playlist target
+    /// (identity match only — never a title or locally fabricated entry).
+    pub fn contains_playlist(&self, playlist_id: &str) -> bool {
+        self.playlists.iter().any(|entry| {
+            matches!(
+                &entry.link.target,
+                super::RemoteTarget::Playlist(id) if id == playlist_id
+            )
+        })
+    }
+}
+
 /// One page of the account's Liked videos: the ordered video cards (genuine
 /// upstream metadata, structural Shorts flags, legitimate repeated entries
 /// preserved) plus the genuine continuation token for the next page.

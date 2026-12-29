@@ -1402,12 +1402,58 @@ impl Backend {
     /// request is ever in flight and abandoned generations are rejected
     /// app-side. The answer never touches the public/guest feed caches.
     pub fn fetch_account_playlists(&self, gen_id: u64, ctx: &egui::Context) {
+        self.spawn_account_playlists_fetch(gen_id, None, ctx);
+    }
+
+    /// Post-create refresh of the account playlists list. `playlist/create`
+    /// returns the genuine new playlist ID before `FEplaylist_aggregation`
+    /// always includes it (YouTube read-after-write lag), so this bounded
+    /// refresh re-reads the list until that ID appears upstream, then stops.
+    /// An error returns immediately (the regular failed-list / Retry
+    /// contract); after the last attempt the latest upstream page is returned
+    /// as authoritative — entries are never spliced locally.
+    pub fn fetch_account_playlists_after_create(
+        &self,
+        gen_id: u64,
+        created_playlist_id: String,
+        ctx: &egui::Context,
+    ) {
+        self.spawn_account_playlists_fetch(gen_id, Some(created_playlist_id), ctx);
+    }
+
+    fn spawn_account_playlists_fetch(
+        &self,
+        gen_id: u64,
+        created_playlist_id: Option<String>,
+        ctx: &egui::Context,
+    ) {
+        const MAX_ATTEMPTS: u32 = 5;
+        const RETRY_BASE: Duration = Duration::from_millis(250);
         let epoch = self.api.epoch();
         let api = Arc::clone(&self.api);
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let h = self.rt.spawn(async move {
-            let result = api.fetch_account_playlists().await;
+            let result = match created_playlist_id {
+                None => api.fetch_account_playlists().await,
+                Some(created_playlist_id) => {
+                    let mut attempt = 1;
+                    loop {
+                        match api.fetch_account_playlists().await {
+                            Ok(page) => {
+                                if page.contains_playlist(&created_playlist_id)
+                                    || attempt >= MAX_ATTEMPTS
+                                {
+                                    break Ok(page);
+                                }
+                            }
+                            Err(e) => break Err(e),
+                        }
+                        tokio::time::sleep(RETRY_BASE * attempt).await;
+                        attempt += 1;
+                    }
+                }
+            };
             if api.epoch() == epoch {
                 let _ = tx.send(BgMessage::AccountPlaylistsPage {
                     epoch,

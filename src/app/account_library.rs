@@ -188,6 +188,25 @@ impl YtApp {
     /// Starts a fresh account playlists build (initial activation, dead page
     /// retry, or an identity key change).
     pub(super) fn start_account_playlists(&mut self, ctx: &egui::Context) {
+        self.start_account_playlists_with(None, ctx);
+    }
+
+    /// Starts the post-create account playlists refresh: the confirmed
+    /// `playlist/create` supplied the genuine new ID, and the backend waits
+    /// briefly for it to appear upstream before settling the fresh list.
+    pub(super) fn start_account_playlists_after_create(
+        &mut self,
+        playlist_id: &str,
+        ctx: &egui::Context,
+    ) {
+        self.start_account_playlists_with(Some(playlist_id), ctx);
+    }
+
+    fn start_account_playlists_with(
+        &mut self,
+        created_playlist_id: Option<&str>,
+        ctx: &egui::Context,
+    ) {
         self.backend.abort_account_playlists();
         self.account_playlists = AccountPlaylistsState {
             gen_id: self.account_playlists.gen_id.wrapping_add(1),
@@ -211,8 +230,16 @@ impl YtApp {
         if self.guest_stub_transports {
             return;
         }
-        self.backend
-            .fetch_account_playlists(self.account_playlists.gen_id, ctx);
+        if let Some(playlist_id) = created_playlist_id {
+            self.backend.fetch_account_playlists_after_create(
+                self.account_playlists.gen_id,
+                playlist_id.to_owned(),
+                ctx,
+            );
+        } else {
+            self.backend
+                .fetch_account_playlists(self.account_playlists.gen_id, ctx);
+        }
     }
 
     /// Starts a fresh account Liked-videos build.
@@ -616,16 +643,13 @@ impl YtApp {
 
     /// Refreshes the account data affected by a confirmed playlist mutation:
     /// the account playlists list becomes stale (`dirty` — the next
-    /// `Route::AccountPlaylists` activation rebuilds it) and a currently-open
-    /// playlist detail page of `playlist_id` rebuilds immediately so the
-    /// removed/added entry shows.
+    /// `Route::AccountPlaylists` activation rebuilds it), cached detail
+    /// contents for `playlist_id` (saved snapshot or in-memory page) are
+    /// invalidated so reopening fetches fresh upstream entries, and a
+    /// currently-open detail page of `playlist_id` rebuilds immediately.
     pub(super) fn mark_account_playlists_dirty(&mut self, playlist_id: &str, ctx: &egui::Context) {
         self.account_playlists.dirty = true;
-        if let Route::Remote(crate::api::RemoteTarget::Playlist(cur), _) = self.current_route()
-            && cur == playlist_id
-        {
-            self.refresh_discovery(ctx);
-        }
+        self.invalidate_playlist_discovery(playlist_id, ctx);
     }
 
     /// Creates a Google-account playlist (`playlist/create`): the explicit

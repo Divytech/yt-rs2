@@ -13492,15 +13492,29 @@ mod account_library_tests {
         /// Answers every playlist write with `edit_response` (a rejection
         /// body for failure-path tests).
         fn spawn_with_edit_response(edit_response: &'static str) -> Self {
+            Self::spawn_with(edit_response, Vec::new())
+        }
+
+        /// Answers `FEplaylist_aggregation` list reads with the given bodies
+        /// in order (the last body repeats once the sequence is exhausted).
+        fn spawn_with_playlist_pages(playlist_pages: Vec<String>) -> Self {
+            Self::spawn_with(r#"{"status":"STATUS_SUCCEEDED"}"#, playlist_pages)
+        }
+
+        fn spawn_with(edit_response: &'static str, playlist_pages: Vec<String>) -> Self {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
             let requests: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
                 std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let rec = std::sync::Arc::clone(&requests);
+            let pages = std::sync::Arc::new(playlist_pages);
+            let page_idx = std::sync::Arc::new(std::sync::Mutex::new(0usize));
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { break };
                     let rec = std::sync::Arc::clone(&rec);
+                    let pages = std::sync::Arc::clone(&pages);
+                    let page_idx = std::sync::Arc::clone(&page_idx);
                     std::thread::spawn(move || {
                         use std::io::{Read, Write};
                         let mut buf = vec![0u8; 65536];
@@ -13527,12 +13541,21 @@ mod account_library_tests {
                             }
                         }
                         let text = String::from_utf8_lossy(&buf[..had]).to_string();
-                        let body = if text.contains("playlist/create") {
-                            r#"{"playlistId":"PLnew0000000000000000"}"#
+                        let body: String = if text.contains("playlist/create") {
+                            r#"{"playlistId":"PLnew0000000000000000"}"#.to_owned()
                         } else if text.contains("edit_playlist") {
-                            edit_response
+                            edit_response.to_owned()
+                        } else if text.contains("FEplaylist_aggregation") {
+                            let mut idx = page_idx.lock().unwrap_or_else(|e| e.into_inner());
+                            if pages.is_empty() {
+                                MOCK_PLAYLIST_PAGE.to_owned()
+                            } else {
+                                let pick = (*idx).min(pages.len() - 1);
+                                *idx += 1;
+                                pages[pick].clone()
+                            }
                         } else {
-                            MOCK_PLAYLIST_PAGE
+                            MOCK_PLAYLIST_PAGE.to_owned()
                         };
                         if let Ok(mut log) = rec.lock() {
                             log.push(text);
@@ -13576,6 +13599,107 @@ mod account_library_tests {
                 })
                 .unwrap_or_default()
         }
+
+        /// Number of account playlists list (`FEplaylist_aggregation`) reads.
+        fn playlist_list_requests(&self) -> usize {
+            self.requests
+                .lock()
+                .map(|log| {
+                    log.iter()
+                        .filter(|req| req.contains("FEplaylist_aggregation"))
+                        .count()
+                })
+                .unwrap_or(0)
+        }
+    }
+
+    /// A signed-in account playlists page body with the given `(id, title)`
+    /// entries in upstream order.
+    fn account_playlists_body(entries: &[(&str, &str)]) -> String {
+        let contents: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|(id, title)| {
+                serde_json::json!({
+                    "richItemRenderer": {"content": {"playlistRenderer": {
+                        "playlistId": id,
+                        "title": {"simpleText": title},
+                        "thumbnail": {"thumbnails": [
+                            {"url": "https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg", "width": 360}
+                        ]},
+                        "videoCountShortText": {"simpleText": "1 video"},
+                        "shortBylineText": {"runs": [{"text": "Alice"}]}
+                    }}}
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "responseContext": {"serviceTrackingParams": [
+                {"service": "CSI", "params": [{"key": "logged_in", "value": "1"}]}
+            ]},
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [
+                {"tabRenderer": {
+                    "title": "Playlists",
+                    "selected": true,
+                    "content": {"richGridRenderer": {"contents": contents}}
+                }}
+            ]}}
+        })
+        .to_string()
+    }
+
+    fn account_playlist_ids(app: &YtApp) -> Vec<&str> {
+        app.account_playlists
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.link.target {
+                RemoteTarget::Playlist(id) => Some(id.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A signed-in headless app whose backend origin is an unreachable
+    /// loopback port: route activations still start fetches (which fail
+    /// immediately) and never overwrite injected `Discovery` pages.
+    fn offline_signed_in_app() -> YtApp {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let api = std::sync::Arc::new(crate::api::InnerTubeSession::with_base_url(
+            format!("http://{addr}"),
+            Some(Session::new("SAPISID=offline".into(), None)),
+        ));
+        let mut app = YtApp::new_headless();
+        app.backend = crate::backend::Backend::with_api(api);
+        app.account_epoch = app.backend.api.epoch();
+        app
+    }
+
+    const MUTABLE_PLAYLIST: &str = "PLmock000000000000000";
+    const OTHER_PLAYLIST: &str = "PLother0000000000000";
+
+    fn playlist_video(id: &str, is_short: bool) -> VideoCard {
+        VideoCard {
+            id: id.to_owned(),
+            title: format!("Video {id}"),
+            is_short,
+            ..Default::default()
+        }
+    }
+
+    fn settle_playlist_detail(app: &mut YtApp, ctx: &egui::Context, videos: Vec<VideoCard>) {
+        app.backend.send_test(BgMessage::Discovery {
+            epoch: app.account_epoch,
+            gen_id: app.list_gen,
+            append: false,
+            sub_seq: 0,
+            result: Ok(BrowsePage {
+                editable: Some(true),
+                videos,
+                ..Default::default()
+            }),
+        });
+        app.drain_messages(ctx);
     }
 
     /// Drains the app's backend messages until `check` passes (bounded wait).
@@ -13681,6 +13805,178 @@ mod account_library_tests {
     }
 
     #[test]
+    fn account_playlist_create_refresh_converges_to_created_playlist() {
+        let ctx = egui::Context::default();
+        let stale = account_playlists_body(&[("PLold0000000000000000", "Old list")]);
+        let fresh = account_playlists_body(&[
+            ("PLold0000000000000000", "Old list"),
+            ("PLnew0000000000000000", "Rust gems"),
+            ("PLtail000000000000000", "Tail"),
+        ]);
+        let mock =
+            PlaylistMutationMock::spawn_with_playlist_pages(vec![stale.clone(), stale, fresh]);
+        let mut app = mock.app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLold0000000000000000", "Old list")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        let gen_before = app.account_playlists.gen_id;
+        app.guest_stub_transports = false;
+
+        app.apply_actions(
+            vec![UiAction::AccountCreatePlaylist {
+                title: "Rust gems".into(),
+                privacy: crate::api::PlaylistPrivacy::Private,
+            }],
+            &ctx,
+        );
+        assert!(wait_mutation_settle(&mut app, |app| {
+            app.account_playlists.gen_id != gen_before
+                && app.account_playlists.loaded
+                && !app.account_playlists.in_flight
+        }));
+        assert_eq!(
+            account_playlist_ids(&app),
+            vec![
+                "PLold0000000000000000",
+                "PLnew0000000000000000",
+                "PLtail000000000000000",
+            ]
+        );
+        assert_eq!(
+            mock.playlist_list_requests(),
+            3,
+            "the stale reads retry until the created playlist appears"
+        );
+        assert_eq!(mock.mutation_requests().len(), 1);
+        assert!(!app.account_playlists.dirty);
+        assert_eq!(
+            app.status_note.as_deref(),
+            Some("Created playlist PLnew0000000000000000 on your Google account.")
+        );
+        // Settled: no further polling.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        app.drain_messages(&ctx);
+        assert_eq!(mock.playlist_list_requests(), 3);
+    }
+
+    #[test]
+    fn account_playlist_create_refresh_stops_when_created_playlist_is_present() {
+        let ctx = egui::Context::default();
+        let fresh = account_playlists_body(&[("PLnew0000000000000000", "Rust gems")]);
+        let mock = PlaylistMutationMock::spawn_with_playlist_pages(vec![fresh]);
+        let mut app = mock.app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLold0000000000000000", "Old list")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        let gen_before = app.account_playlists.gen_id;
+        app.guest_stub_transports = false;
+
+        app.apply_actions(
+            vec![UiAction::AccountCreatePlaylist {
+                title: "Rust gems".into(),
+                privacy: crate::api::PlaylistPrivacy::Private,
+            }],
+            &ctx,
+        );
+        assert!(wait_mutation_settle(&mut app, |app| {
+            app.account_playlists.gen_id != gen_before
+                && app.account_playlists.loaded
+                && !app.account_playlists.in_flight
+        }));
+        assert_eq!(
+            mock.playlist_list_requests(),
+            1,
+            "an already-present playlist stops after the first read"
+        );
+        assert_eq!(account_playlist_ids(&app), vec!["PLnew0000000000000000"]);
+    }
+
+    #[test]
+    fn account_playlist_create_refresh_stops_on_error() {
+        let ctx = egui::Context::default();
+        let stale = account_playlists_body(&[("PLold0000000000000000", "Old list")]);
+        let fresh = account_playlists_body(&[("PLnew0000000000000000", "Rust gems")]);
+        let mock = PlaylistMutationMock::spawn_with_playlist_pages(vec![
+            stale,
+            r#"{"error":{"message":"temporary failure"}}"#.to_owned(),
+            fresh,
+        ]);
+        let mut app = mock.app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLold0000000000000000", "Old list")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        let gen_before = app.account_playlists.gen_id;
+        app.guest_stub_transports = false;
+
+        app.apply_actions(
+            vec![UiAction::AccountCreatePlaylist {
+                title: "Rust gems".into(),
+                privacy: crate::api::PlaylistPrivacy::Private,
+            }],
+            &ctx,
+        );
+        assert!(wait_mutation_settle(&mut app, |app| {
+            app.account_playlists.gen_id != gen_before
+                && app.account_playlists.failed
+                && !app.account_playlists.in_flight
+        }));
+        assert_eq!(
+            mock.playlist_list_requests(),
+            2,
+            "an upstream error stops retries immediately"
+        );
+        assert!(app.error.is_some());
+        assert!(!app.account_playlists.loaded);
+        assert!(account_playlist_ids(&app).is_empty());
+    }
+
+    #[test]
+    fn account_playlist_create_refresh_is_bounded_without_fabricating_entries() {
+        let ctx = egui::Context::default();
+        let stale = account_playlists_body(&[("PLold0000000000000000", "Old list")]);
+        let mock = PlaylistMutationMock::spawn_with_playlist_pages(vec![stale]);
+        let mut app = mock.app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLold0000000000000000", "Old list")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        let gen_before = app.account_playlists.gen_id;
+        app.guest_stub_transports = false;
+
+        app.apply_actions(
+            vec![UiAction::AccountCreatePlaylist {
+                title: "Rust gems".into(),
+                privacy: crate::api::PlaylistPrivacy::Private,
+            }],
+            &ctx,
+        );
+        assert!(wait_mutation_settle(&mut app, |app| {
+            app.account_playlists.gen_id != gen_before
+                && app.account_playlists.loaded
+                && !app.account_playlists.in_flight
+        }));
+        // Five bounded attempts; the stale upstream page stays authoritative
+        // and the created playlist ID is never fabricated locally.
+        assert_eq!(mock.playlist_list_requests(), 5);
+        assert_eq!(account_playlist_ids(&app), vec!["PLold0000000000000000"]);
+    }
+
+    #[test]
     fn confirmed_item_mutations_refresh_affected_account_data() {
         let ctx = egui::Context::default();
         let mock = PlaylistMutationMock::spawn();
@@ -13768,6 +14064,198 @@ mod account_library_tests {
         open_playlists(&mut app, &ctx);
         assert!(app.account_playlists.gen_id != list_gen_before);
         assert!(app.account_playlists.in_flight);
+    }
+
+    #[test]
+    fn confirmed_add_invalidates_saved_playlist_snapshot_so_short_appears_on_reopen() {
+        let ctx = egui::Context::default();
+        let mut app = offline_signed_in_app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![
+                playlist_entry(MUTABLE_PLAYLIST, "Mutable"),
+                playlist_entry(OTHER_PLAYLIST, "Other"),
+            ],
+            None,
+        );
+        app.drain_messages(&ctx);
+
+        let mutable_route = Route::Remote(RemoteTarget::Playlist(MUTABLE_PLAYLIST.into()), None);
+        let other_route = Route::Remote(RemoteTarget::Playlist(OTHER_PLAYLIST.into()), None);
+
+        app.navigate(mutable_route.clone(), &ctx);
+        settle_playlist_detail(&mut app, &ctx, vec![playlist_video("aqz-KE-bpKQ", false)]);
+        app.navigate(other_route.clone(), &ctx);
+        settle_playlist_detail(&mut app, &ctx, vec![playlist_video("5qap5aO4i9A", false)]);
+        app.navigate(Route::Feed(BrowseTab::Home), &ctx);
+        assert!(
+            app.discovery
+                .snapshots
+                .iter()
+                .any(|s| s.route == mutable_route)
+        );
+        assert!(
+            app.discovery
+                .snapshots
+                .iter()
+                .any(|s| s.route == other_route)
+        );
+
+        // A failed add must not invalidate cached playlist contents.
+        app.backend.send_test(BgMessage::AccountActionDone {
+            epoch: app.account_epoch,
+            video_id: None,
+            action: crate::api::AccountActionKind::AddToPlaylist {
+                playlist_id: MUTABLE_PLAYLIST.into(),
+                video_id: "short000001".into(),
+            },
+            res: Err(AppError::Network("offline".into())),
+        });
+        app.drain_messages(&ctx);
+        assert!(!app.account_playlists.dirty);
+        assert!(
+            app.discovery
+                .snapshots
+                .iter()
+                .any(|s| s.route == mutable_route)
+        );
+
+        // A confirmed Short add invalidates only the mutated playlist's cache.
+        app.backend.send_test(BgMessage::AccountActionDone {
+            epoch: app.account_epoch,
+            video_id: None,
+            action: crate::api::AccountActionKind::AddToPlaylist {
+                playlist_id: MUTABLE_PLAYLIST.into(),
+                video_id: "short000001".into(),
+            },
+            res: Ok(crate::api::AccountMutationOutcome::Applied),
+        });
+        app.drain_messages(&ctx);
+        assert!(app.account_playlists.dirty);
+        assert!(
+            !app.discovery
+                .snapshots
+                .iter()
+                .any(|s| s.route == mutable_route),
+            "stale playlist detail snapshot must be dropped"
+        );
+        assert!(
+            app.discovery
+                .snapshots
+                .iter()
+                .any(|s| s.route == other_route),
+            "unrelated playlist snapshot stays cached"
+        );
+
+        // Reopening the mutated playlist fetches fresh upstream contents
+        // instead of restoring the stale snapshot.
+        let gen_before = app.list_gen;
+        app.navigate(mutable_route.clone(), &ctx);
+        assert_ne!(app.list_gen, gen_before);
+        assert!(!app.discovery.loaded);
+        assert!(app.discovery.page.videos.is_empty());
+        settle_playlist_detail(
+            &mut app,
+            &ctx,
+            vec![
+                playlist_video("aqz-KE-bpKQ", false),
+                playlist_video("short000001", true),
+            ],
+        );
+        let ids: Vec<&str> = app
+            .discovery
+            .page
+            .videos
+            .iter()
+            .map(|video| video.id.as_str())
+            .collect();
+        assert_eq!(ids, ["aqz-KE-bpKQ", "short000001"]);
+        assert!(
+            app.discovery.page.videos[1].is_short,
+            "the added Short appears from fresh upstream data"
+        );
+    }
+
+    #[test]
+    fn confirmed_add_invalidates_in_memory_playlist_page_after_non_discovery_route() {
+        let ctx = egui::Context::default();
+        let mut app = offline_signed_in_app();
+        let mutable_route = Route::Remote(RemoteTarget::Playlist(MUTABLE_PLAYLIST.into()), None);
+
+        app.navigate(mutable_route.clone(), &ctx);
+        settle_playlist_detail(&mut app, &ctx, vec![playlist_video("aqz-KE-bpKQ", false)]);
+        assert_eq!(app.discovery.owner.as_ref(), Some(&mutable_route));
+        assert!(app.discovery.loaded);
+        let old_gen = app.list_gen;
+
+        // Leaving the playlist for a non-discovery route keeps its page in
+        // memory owned by the playlist route (the Watch/Shorts add flow).
+        open_playlists(&mut app, &ctx);
+        assert_eq!(app.discovery.owner.as_ref(), Some(&mutable_route));
+
+        app.backend.send_test(BgMessage::AccountActionDone {
+            epoch: app.account_epoch,
+            video_id: None,
+            action: crate::api::AccountActionKind::AddToPlaylist {
+                playlist_id: MUTABLE_PLAYLIST.into(),
+                video_id: "short000001".into(),
+            },
+            res: Ok(crate::api::AccountMutationOutcome::Applied),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            !app.discovery.loaded,
+            "stale in-memory playlist page must be invalidated"
+        );
+
+        let gen_before = app.list_gen;
+        app.navigate(mutable_route.clone(), &ctx);
+        assert_ne!(app.list_gen, gen_before);
+        assert!(!app.discovery.loaded);
+        assert!(app.discovery.page.videos.is_empty());
+        assert!(
+            !app.discovery
+                .snapshots
+                .iter()
+                .any(|s| s.route == mutable_route),
+            "the stale in-memory page was not saved as a snapshot"
+        );
+        // A late answer from the pre-mutation fetch cannot resurrect the
+        // stale contents either.
+        app.backend.send_test(BgMessage::Discovery {
+            epoch: app.account_epoch,
+            gen_id: old_gen,
+            append: false,
+            sub_seq: 0,
+            result: Ok(BrowsePage {
+                editable: Some(true),
+                videos: vec![playlist_video("aqz-KE-bpKQ", false)],
+                ..Default::default()
+            }),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            app.discovery.page.videos.is_empty(),
+            "a stale playlist response from an abandoned generation is dropped"
+        );
+        settle_playlist_detail(
+            &mut app,
+            &ctx,
+            vec![
+                playlist_video("aqz-KE-bpKQ", false),
+                playlist_video("short000001", true),
+            ],
+        );
+        let ids: Vec<&str> = app
+            .discovery
+            .page
+            .videos
+            .iter()
+            .map(|video| video.id.as_str())
+            .collect();
+        assert_eq!(ids, ["aqz-KE-bpKQ", "short000001"]);
+        assert!(app.discovery.page.videos[1].is_short);
     }
 
     #[test]
