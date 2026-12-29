@@ -117,7 +117,11 @@ fn draw_playlists_footer(
             fui.horizontal(|ui| {
                 ui.spinner();
                 ui.add_space(6.0);
-                ui.label(RichText::new("Loading more playlists…").size(12.0).color(muted));
+                ui.label(
+                    RichText::new("Loading more playlists…")
+                        .size(12.0)
+                        .color(muted),
+                );
             });
         }
     } else if failed_more {

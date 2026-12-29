@@ -1286,10 +1286,7 @@ mod tests {
             node_by_label(&out, "Downloads · Google account · Upcoming").unwrap();
         assert!(dl_disabled, "Downloads must remain disabled");
         let _ = click_point(&ctx, screen, dl_pos, &mut t, &props, &mut acts);
-        assert!(
-            acts.is_empty(),
-            "Downloads must not emit actions: {acts:?}"
-        );
+        assert!(acts.is_empty(), "Downloads must not emit actions: {acts:?}");
 
         // Account History emits SelectTab(BrowseTab::History), NOT local LibrarySection::History.
         let (acc_hist_pos, _, _) = node_by_label(&out, "History · Google account").unwrap();
