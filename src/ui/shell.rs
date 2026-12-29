@@ -3307,7 +3307,11 @@ mod tests {
         fn node_selected(out: &egui::FullOutput, label: &str) -> Option<bool> {
             out.platform_output.accesskit_update.as_ref().and_then(|u| {
                 u.nodes.iter().find_map(|(_, n)| {
-                    (n.label() == Some(label)).then_some(n.is_selected().unwrap_or(false))
+                    (n.label() == Some(label)).then_some(
+                        n.is_selected()
+                            .or_else(|| n.toggled().map(|t| t == egui::accesskit::Toggled::True))
+                            .unwrap_or(false),
+                    )
                 })
             })
         }
