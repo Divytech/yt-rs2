@@ -889,10 +889,44 @@ impl YtApp {
         &self.history[self.hist_idx]
     }
 
+    /// WIN-FP4.5D9-001: Shorts are immersive-only. Leaving `Route::Shorts`
+    /// for any non-player route stops the Short instead of letting the
+    /// generic loaded-watch presentation dock it in the mini-player.
+    /// Player-to-player transitions are left to `activate_route`, which
+    /// stops/loads the next video (or keeps the same one).
+    fn stop_shorts_playback_when_leaving(&mut self, destination: &Route) {
+        if !matches!(self.current_route(), Route::Shorts(_))
+            || matches!(
+                destination,
+                Route::Shorts(_) | Route::Watch(_) | Route::WatchLink(_)
+            )
+        {
+            return;
+        }
+        self.flush_playback_progress(true);
+        if let Some(mpv) = &mut self.mpv {
+            mpv.stop();
+        }
+        self.backend.abort_watch_group();
+        self.watch_gen = self.watch_gen.wrapping_add(1);
+        self.playback.mark_stop();
+        self.status.phase = self.playback.phase;
+        self.status.time_pos = 0.0;
+        self.status.duration = 0.0;
+        self.status.buffered_ranges.clear();
+        self.loading_watch = false;
+        self.watch = None;
+        self.cached_variants.clear();
+        self.cached_audio_tracks.clear();
+        self.pending_autoplay = None;
+        self.shorts.feed_sourced = false;
+    }
+
     pub(super) fn navigate(&mut self, route: Route, ctx: &egui::Context) {
         if self.current_route() == &route {
             return;
         }
+        self.stop_shorts_playback_when_leaving(&route);
         self.history.truncate(self.hist_idx + 1);
         if self.history.len() == 64 {
             self.history.remove(0);
@@ -909,6 +943,8 @@ impl YtApp {
             let leaving_watch_id = leaving_normal_watch
                 .then(|| self.current_route().watch_id().map(str::to_owned))
                 .flatten();
+            let destination = self.history[self.hist_idx - 1].clone();
+            self.stop_shorts_playback_when_leaving(&destination);
             self.hist_idx -= 1;
             let route = self.current_route().clone();
             // FP4.5C: Watch -> original video card (260 ms smoothstep), resolved
@@ -940,6 +976,8 @@ impl YtApp {
 
     pub(super) fn go_forward(&mut self, ctx: &egui::Context) {
         if self.hist_idx + 1 < self.history.len() {
+            let destination = self.history[self.hist_idx + 1].clone();
+            self.stop_shorts_playback_when_leaving(&destination);
             self.hist_idx += 1;
             let route = self.current_route().clone();
             self.activate_route(route, ctx);

@@ -2530,3 +2530,13 @@ Zero changes to `src/api/*`, `src/app/account_library.rs`, `src/backend.rs`, `sr
 - **Manual Windows verification (2026-12-29): PASS (tested by user).** T1a, T1b, T8, T9, and local history thumbnail cover cropping all approved. Note logged in [KNOWN_ISSUES.md](KNOWN_ISSUES.md): Google account history does not show newly watched videos instantly and requires a manual refresh.
 
 **VERDICT: PASS (automated gates, 689/689 tests, release build, live signed-in checks, and user manual verification PASS)**
+
+## WIN-FP4.5D9-001 handoff: Shorts mini-player leak fixed in code (2026-12-29)
+
+- **Baseline:** fresh `main` clone `9fb91dc60b0e0d460c59b25e3a053eeae63c78d1` in an isolated Temp directory; uncommitted/not pushed; main local project untouched.
+- **Root cause:** `Route::watch_id()` includes `Route::Shorts(_)`, so `toggle_mini_player` (`src/app/desktop.rs`), `presentation_mode`, and the runner mini-player treated a loaded Short as a normal Watch after leaving the immersive player; generic activation preserved `watch` on Back/sidebar navigation.
+- **Changed files (3 source + 3 docs):** `src/app/desktop.rs` (`I` no-op on `Route::Shorts(_)`), `src/app/state.rs` (`stop_shorts_playback_when_leaving` called from `navigate`/`go_back`/`go_forward` for non-player destinations: flush progress, `mpv.stop()`, abort watch group, bump `watch_gen`, Idle/clear `watch`), `src/app/tests.rs` (5 new regressions), plus `PROGRESS.md`/`HANDOFF.md`/`KNOWN_ISSUES.md`. Player-to-player transitions still go through `activate_route`; normal-video mini-player, PiP, Shorts feed logic, quality/ABR/audio, identity, animations/scrolling untouched.
+- **Verification (Windows x64):** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings; focused `fp45d9_shorts_tests` 14 passed and `miniplayer` 12 passed; `cargo test --locked` **694 passed; 0 failed; 0 ignored**; `cargo build --release --locked` pass (`7m 20s`) → `target\release\yt-rs.exe` (`19,914,240` B, SHA-256 `F0966C24814877542F6F40E4B773C8CF59EF9104543BB90564D6C8AF54E990E3`). `--version` exit 0. Isolated `--portable-dir <temp> --private` smokes exit 0 with empty stderr: Home (`FirstUI=6ms`, `StorageInit=41.652ms`) and Shorts route (`FirstUI=8ms route=shorts`, `StorageInit=37.593ms`).
+- **Manual verification (2026-12-29): PASS (tested by user).** Shorts `I` stays immersive, Back/sidebar stop cleanly with no mini-player or residual audio, Shorts Next/Prev work, and normal video `I`/Back mini-player round-trip is unchanged.
+
+**VERDICT: PASS (WIN-FP4.5D9-001 automated gates, 694 tests, release build, smokes, and user manual verification PASS)**

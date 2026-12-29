@@ -2669,3 +2669,23 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - **Closed issue:** updated [KNOWN_ISSUES.md](KNOWN_ISSUES.md) (`cargo test` wipes host Google login).
 
 **VERDICT: PASS**
+
+## WIN-FP4.5D9-001: Shorts must not continue in the mini-player (2026-12-29)
+
+- **Baseline:** fresh clone of `main` at `9fb91dc60b0e0d460c59b25e3a053eeae63c78d1` in an isolated Temp directory (main local project untouched; uncommitted, not pushed).
+- **Confirmed root cause:** `Route::watch_id()` returns `Some` for `Route::Shorts(_)`, so the generic normal-Watch lifecycle treated a loaded Short as mini-player-eligible. `toggle_mini_player` (`src/app/desktop.rs`) therefore entered the mini-player on `I`, and generic `activate_route` preserved `self.watch` when Back/sidebar navigation left the Shorts player, letting `presentation_mode` resolve to `MiniVideo` and the runner draw the floating mini-player. Intra-Shorts stepping already replaced the history slot and stayed on `Route::Shorts(_)`.
+- **Fix (route-specific, 3 source files):**
+  - `src/app/desktop.rs`: `toggle_mini_player` returns immediately on `Route::Shorts(_)` — `I` never activates the mini-player from the immersive Shorts player (normal Watch toggling untouched).
+  - `src/app/state.rs`: new `stop_shorts_playback_when_leaving(destination)` flushes progress, calls `mpv.stop()`, aborts the watch group, bumps `watch_gen`, marks playback Idle, clears `watch`/caches/pending autoplay and `shorts.feed_sourced`. Called before history mutation in `navigate` (sidebar/search/deep-link/etc.), `go_back`, and `go_forward` when the source is `Route::Shorts(_)` and the destination is a non-player route. Player destinations (`Shorts`/`Watch`/`WatchLink`) are left to `activate_route`, so Short-to-Short stepping and opening a normal video afterward keep their existing stop/load behavior; a late `Watch` answer for the abandoned Short is generation/route-rejected.
+  - `src/app/tests.rs`: 5 new focused regressions in `fp45d9_shorts_tests` — `shorts_i_shortcut_does_not_enter_miniplayer` (real `I` key through `handle_shortcuts`), `shorts_back_navigation_stops_playback_instead_of_docking_miniplayer` (including stale-response rejection), `shorts_sidebar_navigation_stops_playback_instead_of_docking_miniplayer`, `shorts_next_stays_in_immersive_player_and_plays_the_next_short`, `normal_watch_miniplayer_round_trip_is_unchanged_by_shorts_guard`.
+- **Scope preserved:** mini-player design/controls, normal Watch playback/mini-player round-trip, Shorts feed generation/recommendation logic, quality/ABR/buffering/audio, PiP, browsing identity, animations/scrolling untouched; mini-player is not globally disabled.
+- **Verification (Windows x64):**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors).
+  - Focused: `cargo test --locked fp45d9_shorts_tests` (`14 passed`) and `cargo test --locked miniplayer` (`12 passed`).
+  - `cargo test --locked`: **`694 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`**.
+  - `cargo build --release --locked`: pass (`7m 20s`). Artifact: `target\release\yt-rs.exe` (`19,914,240` B, SHA-256 `F0966C24814877542F6F40E4B773C8CF59EF9104543BB90564D6C8AF54E990E3`); `--version` exit `0` (`yt-rs 0.1.0 (alpha, commit 9fb91dc60b0e, release, x86_64-pc-windows-msvc)`).
+  - Isolated smokes (`--portable-dir <temp> --private`, `YT_TRACE=1`, `YT_BENCH=close:3`): Home exit `0` (`TRACE_FIRST_UI elapsed_ms=6 route=feed`, `TRACE_STORAGE_INIT elapsed_ms=41.652`, `STDERR_LINES=0`); Shorts route (`YT_ROUTE=https://www.youtube.com/shorts/aqz-KE-bpKQ`) exit `0` (`TRACE_FIRST_UI elapsed_ms=8 route=shorts`, `TRACE_STORAGE_INIT elapsed_ms=37.593`, `STDERR_LINES=0`).
+- **Manual verification (2026-12-29): PASS (tested by user).** Approved across Shorts `I` (stay immersive, no mini-player), Back (stop, no residual audio/mini-player), sidebar exit (stop), Shorts Next/Prev/arrows (still works), and normal video `I`/Back mini-player round-trip (unchanged).
+
+**VERDICT: PASS (WIN-FP4.5D9-001 automated gates, 694 tests, release build, smokes, and user manual verification PASS)**

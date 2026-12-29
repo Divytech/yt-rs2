@@ -327,9 +327,10 @@ impl YtApp {
     /// (or fullscreen) it leaves fullscreen and restores the previous
     /// browsing page with its discovery snapshot (search results, filters,
     /// scroll position); from a browsing page it expands Watch without
-    /// reloading the video or resetting playback settings.
+    /// reloading the video or resetting playback settings. Shorts are
+    /// immersive-only (WIN-FP4.5D9-001): `I` is a no-op in the Shorts player.
     pub(super) fn toggle_mini_player(&mut self, ctx: &egui::Context) {
-        if self.watch.is_none() {
+        if self.watch.is_none() || matches!(self.current_route(), Route::Shorts(_)) {
             return;
         }
         if self.current_route().watch_id().is_some() {

@@ -7478,6 +7478,190 @@ mod fp45d9_shorts_tests {
         assert_eq!(app.pending_autoplay.as_deref(), Some("vidNEXT0001"));
     }
 
+    fn open_playing_short(app: &mut YtApp, ctx: &egui::Context, id: &str) {
+        app.apply_actions(vec![UiAction::OpenWatch(id.into())], ctx);
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: id.into(),
+            sub_seq: 0,
+            res: Ok(Box::new(mock_watch(id, "Playing Short"))),
+        });
+        app.drain_messages(ctx);
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.streams.video_id.as_str()),
+            Some(id)
+        );
+        app.playback.phase = PlaybackPhase::Playing;
+        app.status.phase = PlaybackPhase::Playing;
+        app.status.time_pos = 5.0;
+        app.status.duration = 30.0;
+        app.status.seekable = true;
+    }
+
+    fn assert_shorts_playback_stopped(app: &YtApp) {
+        assert!(app.watch.is_none(), "the Short must not stay docked");
+        assert_eq!(app.playback.phase, PlaybackPhase::Idle);
+        assert_eq!(app.status.phase, PlaybackPhase::Idle);
+        assert_eq!(app.status.time_pos, 0.0);
+        assert_eq!(app.status.duration, 0.0);
+        assert!(!app.loading_watch);
+        assert!(!app.shorts.feed_sourced);
+        assert_ne!(
+            app.presentation_mode(false),
+            crate::app::desktop::PresentationMode::MiniVideo
+        );
+        assert!(!app.presentation_mode(false).shows_main_video());
+    }
+
+    #[test]
+    fn shorts_i_shortcut_does_not_enter_miniplayer() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.feed_cards = vec![short_card("vidSHORT001", "Short 1")];
+        open_playing_short(&mut app, &ctx, "vidSHORT001");
+        let watch_gen = app.watch_gen;
+
+        // The real I key goes through the shared shortcut dispatcher.
+        let mut acts = Vec::new();
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))),
+            events: vec![Event::Key {
+                key: egui::Key::I,
+                physical_key: Some(egui::Key::I),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| app.handle_shortcuts(ui.ctx(), &mut acts))
+            .textures_delta
+            .clear();
+        assert!(acts.contains(&UiAction::ToggleMiniPlayer));
+        app.apply_actions(acts, &ctx);
+
+        assert_eq!(*app.current_route(), Route::Shorts("vidSHORT001".into()));
+        assert_eq!(
+            app.presentation_mode(false),
+            crate::app::desktop::PresentationMode::Main
+        );
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.streams.video_id.as_str()),
+            Some("vidSHORT001")
+        );
+        assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+        assert_eq!(app.watch_gen, watch_gen);
+    }
+
+    #[test]
+    fn shorts_back_navigation_stops_playback_instead_of_docking_miniplayer() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.feed_cards = vec![short_card("vidSHORT001", "Short 1")];
+        open_playing_short(&mut app, &ctx, "vidSHORT001");
+        let stale_gen = app.watch_gen;
+
+        app.apply_actions(vec![UiAction::Back], &ctx);
+
+        assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+        assert_shorts_playback_stopped(&app);
+
+        // A late answer for the abandoned Short cannot resurrect it.
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: stale_gen,
+            video_id: "vidSHORT001".into(),
+            sub_seq: 0,
+            res: Ok(Box::new(mock_watch("vidSHORT001", "Stale Short"))),
+        });
+        app.drain_messages(&ctx);
+        assert!(app.watch.is_none());
+    }
+
+    #[test]
+    fn shorts_sidebar_navigation_stops_playback_instead_of_docking_miniplayer() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.feed_cards = vec![short_card("vidSHORT001", "Short 1")];
+        open_playing_short(&mut app, &ctx, "vidSHORT001");
+        app.shorts.feed_sourced = true;
+
+        app.apply_actions(
+            vec![UiAction::SelectTab(crate::backend::BrowseTab::Music)],
+            &ctx,
+        );
+
+        assert_eq!(
+            *app.current_route(),
+            Route::Feed(crate::backend::BrowseTab::Music)
+        );
+        assert_shorts_playback_stopped(&app);
+    }
+
+    #[test]
+    fn shorts_next_stays_in_immersive_player_and_plays_the_next_short() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.feed_cards = vec![
+            short_card("vidSHORT001", "Short 1"),
+            short_card("vidSHORT002", "Short 2"),
+        ];
+        open_playing_short(&mut app, &ctx, "vidSHORT001");
+
+        app.apply_actions(vec![UiAction::ShortsNext], &ctx);
+        assert_eq!(*app.current_route(), Route::Shorts("vidSHORT002".into()));
+        assert_eq!(
+            app.presentation_mode(false),
+            crate::app::desktop::PresentationMode::Main
+        );
+
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: "vidSHORT002".into(),
+            sub_seq: 0,
+            res: Ok(Box::new(mock_watch("vidSHORT002", "Next Short"))),
+        });
+        app.drain_messages(&ctx);
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.streams.video_id.as_str()),
+            Some("vidSHORT002")
+        );
+        assert_eq!(app.current_route().watch_id(), Some("vidSHORT002"));
+    }
+
+    #[test]
+    fn normal_watch_miniplayer_round_trip_is_unchanged_by_shorts_guard() {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Watch("vidNORM0001".into()), &ctx);
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: "vidNORM0001".into(),
+            sub_seq: 0,
+            res: Ok(Box::new(mock_watch("vidNORM0001", "Normal Watch"))),
+        });
+        app.drain_messages(&ctx);
+        assert!(app.watch.is_some());
+        let watch_gen = app.watch_gen;
+
+        app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+        assert_eq!(*app.current_route(), Route::Feed(BrowseTab::Home));
+        assert_eq!(
+            app.presentation_mode(false),
+            crate::app::desktop::PresentationMode::MiniVideo
+        );
+        assert!(app.watch.is_some());
+        assert_eq!(app.watch_gen, watch_gen);
+
+        app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+        assert_eq!(*app.current_route(), Route::Watch("vidNORM0001".into()));
+        assert_eq!(app.watch_gen, watch_gen);
+        assert!(app.watch.is_some());
+    }
+
     #[test]
     fn fp45d10_pip_transitions_preserve_playback_continuity_and_single_surface() {
         let ctx = egui::Context::default();
