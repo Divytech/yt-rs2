@@ -2532,11 +2532,21 @@ feed — no player redesign, no sidebar changes, no frontend work.
     3. `src/ui/account_library.rs:223` (`E0596`, reported at `:243`, `:245`): `let mut render_list = ...`.
     4. `src/ui/account_library.rs:288` (`E0596`, reported at `:314`, `:316`): `let mut render_items = ...`.
 - **Remaining limitations:** upstream edit permission is unknown on candidate playlists (checked by YouTube on submit); signed-in create/add/remove endpoints not live-verified in sandbox; no rename/delete/reorder; 512-entry session cap; pre-existing `cargo-audit`/`cargo-deny` CI failure and `Backend::sign_out()` Credential Manager test side effect remain untouched.
-- **Manual Windows verification:** **PENDING** (blocked until local Antigravity applies the 4 fixes above and runs Windows gates). Checklist:
+- **Local Windows fix & verification (2026-12-29, uncommitted on top of `b78fc68`):**
+  - Applied the 4 one-line compile fixes: [src/app/runner.rs](src/app/runner.rs) (`clear_account_playlist_dialogs(&ctx)`), [src/ui/components.rs](src/ui/components.rs) (`for pl in &user_playlists`), and [src/ui/account_library.rs](src/ui/account_library.rs) (`let mut render_list`, `let mut render_items`).
+  - Also fixed the 2 new UI tests in [src/ui/account_library.rs](src/ui/account_library.rs) (which initially failed on frame-1 assertions and caused a `TexturesDelta` drop abort on panic): added `ctx.request_repaint()` after setting `dlg.error`/`dlg.pending` in `draw_account_create_playlist_dialog`, checked `"Enter a playlist name."` on the next rendered frame (`o2b`), added the settling frame before querying AccessKit bounds on the anchored `egui::Area` in `remove_confirm_dialog_dispatches_single_occurrence_and_account_menu_lazy_loads_once`, and moved `textures_delta.clear()` before `.expect(...)`.
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors, `5.83s`).
+  - `cargo test --locked -- --test-threads=1`: **`661 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`44.96s`). *(Side effect: the 2 pre-existing `Backend::sign_out()` tests clear host Credential Manager `google-session.yt-rs`.)*
+  - `cargo build --release --locked`: pass (`3m 37s`, full `fat` LTO).
+  - Staged [dist/windows-account-playlist-mgmt-frontend/](dist/windows-account-playlist-mgmt-frontend/): `yt-rs.exe` (`19,844,096` B, SHA-256 `FC9CF6CD8AF599CAAE0B13E8C56A8BA32D7BE9122F8840EFCABA63ECCB31B08F`, matches `target/release/yt-rs.exe`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+  - Runtime smoke (`--portable-dir --private`): `TRACE_FIRST_UI elapsed_ms=4 route=feed`, `TRACE_STORAGE_INIT elapsed_ms=32.605`, `ERR_BYTES=0`.
+- **Manual Windows verification:** **PASS (tested by user, 2026-12-29).** Checklist:
   - Guest & Private Session: verify no `Create playlist`, `Refresh`, `GOOGLE ACCOUNT` submenu/popover items, `"Save to YT Watch Later"`, or `"Remove from playlist"` controls appear.
   - Signed-in Create: open `Playlists` -> `Create playlist`, confirm `Private` default, test blank validation, create a disposable playlist, verify `Creating…` in-flight feedback and list refresh showing genuine ID.
   - Signed-in Add: test card menu, Watch Save popover, and Shorts Save popover (including before visiting `Playlists` page); confirm `ON THIS DEVICE` vs `GOOGLE ACCOUNT` separation, lazy load once, and confirmed add notification.
   - Signed-in Remove: open owned playlist (`editable == Some(true)`), add a video twice if testing duplicates, confirm `"Remove from playlist"` appears and cancels/confirms single-occurrence removal via `set_video_id`; confirm `"Remove from playlist"` is absent on non-editable/saved playlists.
   - Account isolation: open a dialog, switch account / sign out / enter Private Session, confirm dialog closes immediately and no stale action submits.
 
-**VERDICT: FAIL (2/2 CI failure cap reached at `4574912985`: `cargo fmt` PASS, `cargo check` failed on 4 trivial one-line fixes; handoff ready for local Antigravity; Manual Windows verification: PENDING)**
+**VERDICT: PASS (4 compile fixes + 2 UI test timing fixes; fmt/clippy/661/661 tests/release build/smoke and user manual verification PASS)**

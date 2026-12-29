@@ -235,7 +235,7 @@ fn paint_card_menu_items(
                             .color(muted),
                     );
                 }
-                for pl in user_playlists {
+                for pl in &user_playlists {
                     if ui.button(&pl.name).clicked() {
                         acts.push(UiAction::AddCardToPlaylist {
                             collection_id: pl.id,

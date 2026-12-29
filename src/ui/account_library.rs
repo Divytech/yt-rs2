@@ -220,7 +220,7 @@ pub(super) fn draw_account_playlist_submenu_items(
     );
     let mut clicked = false;
     let enabled = !ap.mutation_in_flight;
-    let render_list = |ui: &mut Ui, clicked: &mut bool| {
+    let mut render_list = |ui: &mut Ui, clicked: &mut bool| {
         for item in ap.items {
             let label = if item.title.trim().is_empty() {
                 item.playlist_id.as_str()
@@ -285,7 +285,7 @@ pub(super) fn draw_account_playlist_pop_items(
         super::pages::watch_pop_status(ui, "Playlist update in progress…", false);
     }
     let enabled = !ap.mutation_in_flight;
-    let render_items = |ui: &mut Ui, close: &mut bool| {
+    let mut render_items = |ui: &mut Ui, close: &mut bool| {
         for item in ap.items {
             let title = if item.title.trim().is_empty() {
                 item.playlist_id.as_str()
@@ -575,8 +575,10 @@ fn draw_account_create_playlist_dialog(
         let trimmed = dlg.input.trim();
         if trimmed.is_empty() {
             dlg.error = Some("Enter a playlist name.".to_owned());
+            ctx.request_repaint();
         } else if trimmed.chars().count() > 150 {
             dlg.error = Some("Playlist name must be 150 characters or fewer.".to_owned());
+            ctx.request_repaint();
         } else {
             dlg.error = None;
             dlg.pending = true;
@@ -584,6 +586,7 @@ fn draw_account_create_playlist_dialog(
                 title: trimmed.to_owned(),
                 privacy: dlg.privacy,
             });
+            ctx.request_repaint();
         }
     }
 
@@ -1307,8 +1310,18 @@ mod tests {
             |ui| account_playlists_page(ui, &props, &mut thumbs, &mut acts),
         );
         o2.textures_delta.clear();
+        // Validation error is stored after the Area renders and drawn on the next frame.
+        let mut o2b = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.25),
+                ..Default::default()
+            },
+            |ui| account_playlists_page(ui, &props, &mut thumbs, &mut acts),
+        );
+        o2b.textures_delta.clear();
         assert!(
-            all_text(&o2)
+            all_text(&o2b)
                 .iter()
                 .any(|t| t.contains("Enter a playlist name."))
         );
@@ -1375,7 +1388,7 @@ mod tests {
 
         // Confirming removal dispatches the exact set_video_id.
         open_account_remove_item_dialog(&ctx, 2, "PLTEST12345", "SETVID_OCC_2", "Demo Video");
-        let mut out = ctx.run_ui(
+        let mut out1 = ctx.run_ui(
             RawInput {
                 screen_rect: Some(screen),
                 time: Some(1.5),
@@ -1385,8 +1398,20 @@ mod tests {
                 draw_account_remove_item_dialog(ui.ctx(), &card_ctx, &mut acts);
             },
         );
-        let rm_pos = center_for_label(&out, "Remove").expect("Remove button missing");
+        out1.textures_delta.clear();
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.55),
+                ..Default::default()
+            },
+            |ui| {
+                draw_account_remove_item_dialog(ui.ctx(), &card_ctx, &mut acts);
+            },
+        );
+        let rm_pos = center_for_label(&out, "Remove");
         out.textures_delta.clear();
+        let rm_pos = rm_pos.expect("Remove button missing");
         click_at(&ctx, screen, rm_pos, |ui| {
             draw_account_remove_item_dialog(ui.ctx(), &card_ctx, &mut acts);
         });

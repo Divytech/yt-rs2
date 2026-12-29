@@ -240,7 +240,7 @@ impl YtApp {
                     })
                     .collect()
             } else {
-                crate::ui::clear_account_playlist_dialogs(ctx);
+                crate::ui::clear_account_playlist_dialogs(&ctx);
                 Vec::new()
             };
         let account_pl_ctx =
