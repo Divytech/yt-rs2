@@ -392,8 +392,10 @@ impl YtApp {
                 // Dedicated Shorts feed: re-arm the failed seed/page through
                 // the same genuine token (see `app::shorts_feed`).
                 UiAction::RetryShortsFeed => self.retry_shorts_feed(ctx),
-                // Google account library: re-arm the failed page through the
-                // same genuine token (see `app::account_library`).
+                // Google account library: paginate and re-arm failed pages through
+                // genuine upstream tokens (see `app::account_library`).
+                UiAction::LoadMoreAccountPlaylists => self.account_playlists_load_more(ctx),
+                UiAction::LoadMoreAccountLikedVideos => self.account_liked_load_more(ctx),
                 UiAction::RetryAccountPlaylists => self.retry_account_playlists(ctx),
                 UiAction::RetryAccountLikedVideos => self.retry_account_liked(ctx),
                 UiAction::ApplyChip(chip) => self.apply_discovery_chip(chip, ctx),

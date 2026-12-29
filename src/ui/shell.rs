@@ -527,6 +527,8 @@ pub struct NavBarProps<'a> {
     pub window_controls: bool,
     pub watch_mode: bool,
     pub shorts_active: bool,
+    pub account_playlists_active: bool,
+    pub account_liked_active: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -2638,6 +2640,8 @@ mod tests {
             window_controls: false,
             watch_mode: false,
             shorts_active: false,
+            account_playlists_active: false,
+            account_liked_active: false,
         }
     }
 

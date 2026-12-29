@@ -288,6 +288,8 @@ impl YtApp {
                 shorts_active: matches!(self.current_route(), Route::ShortsFeed)
                     || (matches!(self.current_route(), Route::Shorts(_))
                         && self.shorts.feed_sourced),
+                account_playlists_active: matches!(self.current_route(), Route::AccountPlaylists),
+                account_liked_active: matches!(self.current_route(), Route::AccountLikedVideos),
             };
             nav_bar(ui, &nav, &mut self.search_input, &mut acts);
         }
@@ -723,11 +725,6 @@ impl YtApp {
             let guest_pagination_failed = route == Route::Feed(crate::backend::BrowseTab::Home)
                 && self.backend.api.account().is_none()
                 && self.guest_feed_pagination_failed();
-            // Google account library: the routes' honest surfaces are computed
-            // before the render closure too (the same whole-`self` borrow
-            // discipline as `guest_more`).
-            let account_library_unavailable =
-                self.backend.api.account().is_none() || self.lib.private_mode;
             let account_playlists_loading = self.account_playlists_loading();
             let account_liked_loading = self.account_liked_loading();
             let route_empty = self.route_is_empty(&route);
@@ -1141,31 +1138,43 @@ impl YtApp {
                                 &mut acts,
                             );
                         }
-                        // Google account library: state-honest placeholder
-                        // surfaces (loading / failed+Retry / unavailable /
-                        // empty) or the minimal navigable list — the frontend
-                        // phase replaces these with the real renderer.
+                        // Google account library: dedicated Playlists and Liked
+                        // videos pages reusing existing card/list designs.
                         Route::AccountPlaylists => {
-                            crate::ui::account_playlists_state_view(
+                            let props = crate::ui::AccountPlaylistsPageProps {
+                                signed_in,
+                                private_mode: self.lib.private_mode,
+                                signing_in: self.signing_in,
+                                loading: account_playlists_loading,
+                                in_flight: self.account_playlists.in_flight,
+                                loaded: self.account_playlists.loaded,
+                                failed: self.account_playlists.failed,
+                                capped: self.account_playlists.capped,
+                                entries: &self.account_playlists.entries,
+                                continuation: self.account_playlists.continuation.as_deref(),
+                            };
+                            crate::ui::account_playlists_page(
                                 ui,
-                                account_playlists_loading,
-                                self.account_playlists.failed,
-                                account_library_unavailable,
-                                self.account_playlists.loaded,
-                                &self.account_playlists.entries,
+                                &props,
+                                &mut self.thumbs,
                                 &mut acts,
                             );
                         }
                         Route::AccountLikedVideos => {
-                            crate::ui::account_liked_state_view(
-                                ui,
-                                account_liked_loading,
-                                self.account_liked.failed,
-                                account_library_unavailable,
-                                self.account_liked.loaded,
-                                &self.account_liked.entries,
-                                &mut acts,
-                            );
+                            let props = crate::ui::AccountLikedPageProps {
+                                signed_in,
+                                private_mode: self.lib.private_mode,
+                                signing_in: self.signing_in,
+                                loading: account_liked_loading,
+                                in_flight: self.account_liked.in_flight,
+                                loaded: self.account_liked.loaded,
+                                failed: self.account_liked.failed,
+                                capped: self.account_liked.capped,
+                                entries: &self.account_liked.entries,
+                                continuation: self.account_liked.continuation.as_deref(),
+                                card_ctx: &card_ctx,
+                            };
+                            crate::ui::account_liked_page(ui, &props, &mut self.thumbs, &mut acts);
                         }
                         Route::Watch(_) | Route::WatchLink(_) => {
                             if let Some(Route::WatchLink(link)) = self.history.get(self.hist_idx)

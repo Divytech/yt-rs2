@@ -133,17 +133,10 @@ pub enum UiAction {
     /// dedicated recommendation feed (`YtApp.shorts_feed`).
     OpenShortsFeed,
     /// Google account library: open the signed-in account's playlists page
-    /// (`YtApp.account_playlists` — separate from the local Playlists
-    /// section). Unconsumed until the sidebar's frontend phase enables the
-    /// account entries — the same forward-contract pattern
-    /// `OpenShortsFeed` followed.
-    #[allow(dead_code)]
+    /// (`YtApp.account_playlists` — separate from the local Playlists section).
     OpenAccountPlaylists,
-    /// Google account library: open the signed-in account's Liked-videos
-    /// page (`YtApp.account_liked` — separate from the local Favorites
-    /// section). Unconsumed until the sidebar's frontend phase enables the
-    /// account entries.
-    #[allow(dead_code)]
+    /// Google account library: open the signed-in account's Liked-videos page
+    /// (`YtApp.account_liked` — separate from the local Favorites section).
     OpenAccountLikedVideos,
     OpenLibrary(LibrarySection),
     TogglePrivateSession,
@@ -158,6 +151,10 @@ pub enum UiAction {
     /// Dedicated Shorts feed: re-arm the failed shorts seed/page (the same
     /// genuine upstream token is re-issued).
     RetryShortsFeed,
+    /// Google account library: request the next playlists page on scroll.
+    LoadMoreAccountPlaylists,
+    /// Google account library: request the next liked-videos page on scroll.
+    LoadMoreAccountLikedVideos,
     /// Google account library: re-arm the failed account playlists seed/page
     /// (the same genuine upstream token is re-issued).
     RetryAccountPlaylists,

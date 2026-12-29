@@ -406,14 +406,13 @@ pub(super) fn draw_sidebar_contents(
                         action: Some(UiAction::SelectTab(BrowseTab::Subscriptions)),
                         font_size: ITEM_FONT_SIZE,
                     },
-                    // No dedicated account Playlists route exists (local Playlists live under On this device).
                     NavEntry {
                         icon: SidebarIcon::Playlists,
                         label: "Playlists",
-                        accessible_label: "Playlists · Google account · Unavailable",
-                        badge: Some("Unavailable"),
-                        selected: false,
-                        action: None,
+                        accessible_label: "Playlists · Google account",
+                        badge: None,
+                        selected: p.account_playlists_active,
+                        action: Some(UiAction::OpenAccountPlaylists),
                         font_size: ITEM_FONT_SIZE,
                     },
                     NavEntry {
@@ -425,14 +424,13 @@ pub(super) fn draw_sidebar_contents(
                         action: Some(UiAction::SelectTab(BrowseTab::WatchLater)),
                         font_size: ITEM_FONT_SIZE,
                     },
-                    // No dedicated Liked videos route exists.
                     NavEntry {
                         icon: SidebarIcon::Liked,
                         label: "Liked videos",
-                        accessible_label: "Liked videos · Google account · Unavailable",
-                        badge: Some("Unavailable"),
-                        selected: false,
-                        action: None,
+                        accessible_label: "Liked videos · Google account",
+                        badge: None,
+                        selected: p.account_liked_active,
+                        action: Some(UiAction::OpenAccountLikedVideos),
                         font_size: ITEM_FONT_SIZE,
                     },
                     NavEntry {
@@ -981,6 +979,8 @@ mod tests {
             window_controls: false,
             watch_mode: false,
             shorts_active: false,
+            account_playlists_active: false,
+            account_liked_active: false,
         }
     }
 
@@ -1223,9 +1223,9 @@ mod tests {
             "Shorts",
             "History · Google account",
             "Subscriptions · Google account",
-            "Playlists · Google account · Unavailable",
+            "Playlists · Google account",
             "Watch later · Google account",
-            "Liked videos · Google account · Unavailable",
+            "Liked videos · Google account",
             "Downloads · Google account · Upcoming",
             "On this device",
             "Explore",
@@ -1247,20 +1247,49 @@ mod tests {
         assert_eq!(acts, vec![UiAction::OpenShortsFeed]);
         acts.clear();
 
-        // Unavailable / upcoming entries must remain disabled and emit zero actions.
-        for disabled_lbl in [
-            "Playlists · Google account · Unavailable",
-            "Liked videos · Google account · Unavailable",
-            "Downloads · Google account · Upcoming",
-        ] {
-            let (pos, _, disabled) = node_by_label(&out, disabled_lbl).unwrap();
-            assert!(disabled, "{disabled_lbl} must be disabled");
-            let _ = click_point(&ctx, screen, pos, &mut t, &props, &mut acts);
-            assert!(
-                acts.is_empty(),
-                "{disabled_lbl} must not emit actions: {acts:?}"
-            );
-        }
+        // Account Playlists and Liked videos are enabled and emit dedicated account actions.
+        let (acct_pl_pos, _, acct_pl_disabled) =
+            node_by_label(&out, "Playlists · Google account").unwrap();
+        assert!(!acct_pl_disabled, "Account Playlists must be enabled");
+        let _ = click_point(&ctx, screen, acct_pl_pos, &mut t, &props, &mut acts);
+        assert_eq!(acts, vec![UiAction::OpenAccountPlaylists]);
+        acts.clear();
+
+        let (acct_lk_pos, _, acct_lk_disabled) =
+            node_by_label(&out, "Liked videos · Google account").unwrap();
+        assert!(!acct_lk_disabled, "Account Liked videos must be enabled");
+        let _ = click_point(&ctx, screen, acct_lk_pos, &mut t, &props, &mut acts);
+        assert_eq!(acts, vec![UiAction::OpenAccountLikedVideos]);
+        acts.clear();
+
+        // Active highlights render on account Playlists / Liked videos without lighting Home.
+        let mut active_pl = base_props(&profiles, true);
+        active_pl.active_tab = None;
+        active_pl.account_playlists_active = true;
+        let (out_pl, _) = run_nav(&ctx, screen, t + 0.05, Vec::new(), &active_pl, &mut acts);
+        let (_, pl_rect, _) = node_by_label(&out_pl, "Playlists · Google account").unwrap();
+        assert!(has_red_stroke_in_rect(&out_pl, pl_rect));
+        let (_, home_rect, _) = node_by_label(&out_pl, "Home").unwrap();
+        assert!(!has_red_stroke_in_rect(&out_pl, home_rect));
+
+        let mut active_lk = base_props(&profiles, true);
+        active_lk.active_tab = None;
+        active_lk.account_liked_active = true;
+        let (out_lk, _) = run_nav(&ctx, screen, t + 0.10, Vec::new(), &active_lk, &mut acts);
+        let (_, lk_rect, _) = node_by_label(&out_lk, "Liked videos · Google account").unwrap();
+        assert!(has_red_stroke_in_rect(&out_lk, lk_rect));
+        let (_, home_rect, _) = node_by_label(&out_lk, "Home").unwrap();
+        assert!(!has_red_stroke_in_rect(&out_lk, home_rect));
+
+        // Upcoming Downloads entry remains disabled and emits zero actions.
+        let (dl_pos, _, dl_disabled) =
+            node_by_label(&out, "Downloads · Google account · Upcoming").unwrap();
+        assert!(dl_disabled, "Downloads must remain disabled");
+        let _ = click_point(&ctx, screen, dl_pos, &mut t, &props, &mut acts);
+        assert!(
+            acts.is_empty(),
+            "Downloads must not emit actions: {acts:?}"
+        );
 
         // Account History emits SelectTab(BrowseTab::History), NOT local LibrarySection::History.
         let (acc_hist_pos, _, _) = node_by_label(&out, "History · Google account").unwrap();

@@ -21,6 +21,7 @@ use super::helpers::{LibraryFormState, LibrarySection, UiAction};
 use super::library_views::{CollectionDrag, LibraryPageProps};
 
 const ACCOUNT_WL_MENU_SRC: &str = "account-watch-later";
+const ACCOUNT_LIKED_MENU_SRC: &str = "account-liked";
 
 // ---------- Palette ----------
 
@@ -2336,6 +2337,439 @@ fn draw_account_wl_row(
         } else if right_clicked {
             let ptr = ui.input(|i| i.pointer.interact_pos());
             open_card_menu(ui.ctx(), card, dots_resp.rect, ptr, ACCOUNT_WL_MENU_SRC);
+        }
+    }
+}
+
+// ---------- Account Liked Videos ----------
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_account_liked_page(
+    ui: &mut Ui,
+    signed_in: bool,
+    private_mode: bool,
+    signing_in: bool,
+    loading: bool,
+    in_flight: bool,
+    loaded: bool,
+    failed: bool,
+    capped: bool,
+    cards: &[VideoCard],
+    continuation: Option<&str>,
+    card_ctx: &CardViewCtx<'_>,
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    let pal = collection_palette(ui);
+    let appear = design::timed_appear(
+        ui,
+        Id::unique("account-liked-appear"),
+        design::COLLECTION_APPEAR_SECS,
+    );
+    if appear < 1.0 {
+        ui.set_opacity(appear);
+    }
+
+    let outer_rect = ui.available_rect_before_wrap();
+    let outer_w = outer_rect.width().max(180.0);
+    let col_w = outer_w.min(design::COLLECTION_MAX_WIDTH);
+    let side_pad = ((outer_w - col_w) * 0.5).max(0.0);
+    let col_rect = Rect::from_min_max(
+        pos2(outer_rect.left() + side_pad, outer_rect.top()),
+        pos2(outer_rect.left() + side_pad + col_w, outer_rect.bottom()),
+    );
+    ui.allocate_space(outer_rect.size());
+    {
+        let mut col_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(col_rect)
+                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+        );
+        let ui = &mut col_ui;
+        ui.set_width(col_w);
+
+        draw_title_block(
+            ui,
+            true,
+            "Liked videos",
+            "Videos liked on your Google account",
+            col_w,
+            &pal,
+        );
+
+        if private_mode {
+            draw_empty_state(
+                ui,
+                CGlyph::User,
+                "Unavailable in private session",
+                "Exit private session to view your Google account's liked videos.",
+                None,
+                false,
+                &pal,
+            );
+            return;
+        }
+        if !signed_in {
+            let btn = if signing_in {
+                None
+            } else {
+                Some(("Sign in with Google", true))
+            };
+            if draw_empty_state(
+                ui,
+                CGlyph::User,
+                "Sign in to view Liked videos",
+                "Your local Favorites remain available without signing in.",
+                btn,
+                signing_in,
+                &pal,
+            ) {
+                acts.push(UiAction::SignIn);
+            }
+            return;
+        }
+
+        let list_w = ui.available_width().max(180.0);
+        let metrics = design::history_row_metrics(list_w);
+        if loading && cards.is_empty() {
+            for _ in 0..4 {
+                draw_skeleton_row(ui, list_w, metrics, &pal);
+                ui.add_space(design::COLLECTION_ROW_GAP);
+            }
+            return;
+        }
+        if failed && !loaded {
+            if draw_empty_state(
+                ui,
+                CGlyph::Heart,
+                "Unable to load Liked videos",
+                "Check your connection and try again.",
+                Some(("Retry", true)),
+                false,
+                &pal,
+            ) {
+                acts.push(UiAction::RetryAccountLikedVideos);
+            }
+            return;
+        }
+        if cards.is_empty() {
+            draw_empty_state(
+                ui,
+                CGlyph::Heart,
+                "No liked videos yet",
+                "Videos you like on your Google account will appear here.",
+                None,
+                false,
+                &pal,
+            );
+            return;
+        }
+
+        let stride = metrics.min_row_h + design::COLLECTION_ROW_GAP;
+        let scroll = ScrollArea::vertical()
+            .id_salt("account-liked-scroll")
+            .auto_shrink([false, false]);
+        let out = scroll.show_viewport(ui, |ui, viewport| {
+            ui.set_width(list_w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let total_h = cards.len() as f32 * stride;
+            let first = ((viewport.min.y - 40.0).max(0.0) / stride).floor() as usize;
+            let first = first.min(cards.len());
+            let end =
+                (((viewport.max.y + 40.0).max(0.0) / stride).ceil() as usize).min(cards.len());
+            if first > 0 {
+                ui.allocate_exact_size(vec2(list_w, first as f32 * stride), Sense::hover());
+            }
+            for (offset, card) in cards[first..end].iter().enumerate() {
+                let index = first + offset;
+                draw_account_liked_row(ui, list_w, index, metrics, card, thumbs, &pal, acts);
+                ui.allocate_exact_size(vec2(list_w, design::COLLECTION_ROW_GAP), Sense::hover());
+            }
+            if end < cards.len() {
+                let rem = (total_h - end as f32 * stride).max(0.0);
+                if rem > 0.0 {
+                    ui.allocate_exact_size(vec2(list_w, rem), Sense::hover());
+                }
+            }
+            draw_account_liked_footer(
+                ui,
+                list_w,
+                in_flight && loaded,
+                failed && loaded,
+                capped,
+                continuation.is_none(),
+                &pal,
+                acts,
+            );
+        });
+
+        let offset_y = out.state.clamped_offset().y;
+        let remaining = out.content_size.y - (offset_y + out.inner_rect.height());
+        if let Some(tok) = continuation
+            && !failed
+            && !capped
+            && !loading
+            && !in_flight
+            && remaining <= design::COLLECTION_AUTO_LOAD_PX
+        {
+            let auto_id = Id::unique("account-liked-auto-load");
+            let now = ui.input(|i| i.time);
+            let prev = ui.ctx().data(|d| d.get_temp::<(String, f64)>(auto_id));
+            let cooled_down = prev
+                .as_ref()
+                .is_none_or(|(last, at)| last != tok || (now - *at) >= 2.0);
+            if cooled_down {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(auto_id, (tok.to_owned(), now)));
+                acts.push(UiAction::LoadMoreAccountLikedVideos);
+            }
+        }
+    }
+    draw_card_action_menu(ui.ctx(), ACCOUNT_LIKED_MENU_SRC, card_ctx, acts);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_account_liked_footer(
+    ui: &mut Ui,
+    list_w: f32,
+    loading_more: bool,
+    failed_more: bool,
+    capped: bool,
+    exhausted: bool,
+    pal: &CollectionPalette,
+    acts: &mut Vec<UiAction>,
+) {
+    if failed_more {
+        let (fr, _) = ui.allocate_exact_size(vec2(list_w, 48.0), Sense::hover());
+        if ui.is_rect_visible(fr) {
+            let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(fr).layout(
+                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+            ));
+            fui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Couldn't load more videos.")
+                        .size(12.0)
+                        .color(pal.muted),
+                );
+                ui.add_space(8.0);
+                if ui.small_button("Retry").clicked() {
+                    acts.push(UiAction::RetryAccountLikedVideos);
+                }
+            });
+        }
+        return;
+    }
+    let end_text = if capped {
+        "Showing the first 512 videos."
+    } else {
+        "End of list"
+    };
+    draw_list_footer(
+        ui,
+        list_w,
+        loading_more,
+        false,
+        exhausted || capped,
+        "Loading more videos…",
+        "",
+        end_text,
+        pal,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_account_liked_row(
+    ui: &mut Ui,
+    row_w: f32,
+    index: usize,
+    metrics: HistoryRowMetrics,
+    card: &VideoCard,
+    thumbs: &mut ThumbCache,
+    pal: &CollectionPalette,
+    acts: &mut Vec<UiAction>,
+) {
+    let row_h = metrics.min_row_h;
+    let (row_rect, row_resp) = ui.allocate_exact_size(vec2(row_w, row_h), Sense::hover());
+    if !ui.is_rect_visible(row_rect) {
+        return;
+    }
+    let menu_open = card_menu_open_for(ui.ctx(), ACCOUNT_LIKED_MENU_SRC, &card.id);
+    let hovered = ui.rect_contains_pointer(row_rect) || row_resp.hovered() || menu_open;
+    let ht = design::timed_bool(
+        ui,
+        ui.make_persistent_id(("acct-liked-row-h", index, &card.id)),
+        hovered,
+        design::SHELL_HOVER_SECS,
+    );
+    if ht > 0.01 {
+        ui.painter().rect_filled(
+            row_rect,
+            CornerRadius::same(design::HISTORY_ROW_RADIUS as u8),
+            pal.row_hover.gamma_multiply(ht),
+        );
+    }
+
+    let thumb_rect = Rect::from_min_size(
+        pos2(
+            row_rect.left() + metrics.pad,
+            row_rect.center().y - metrics.thumb_h * 0.5,
+        ),
+        vec2(metrics.thumb_w, metrics.thumb_h),
+    );
+    let dots_rect = Rect::from_center_size(
+        pos2(
+            row_rect.right() - metrics.pad - metrics.dots_size * 0.5,
+            row_rect.center().y,
+        ),
+        vec2(metrics.dots_size, metrics.dots_size),
+    );
+    let text_left = thumb_rect.right() + metrics.text_gap;
+    let text_right = (dots_rect.left() - metrics.text_gap).max(text_left + 40.0);
+    let text_rect = Rect::from_min_max(
+        pos2(text_left, row_rect.top() + metrics.pad),
+        pos2(text_right, row_rect.bottom() - metrics.pad),
+    );
+
+    let clickable = !card.unavailable && !card.id.is_empty();
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let thumb_resp = ui.interact(
+        thumb_rect,
+        ui.make_persistent_id(("acct-liked-th", index, &card.id)),
+        sense,
+    );
+    let text_resp = ui.interact(
+        text_rect,
+        ui.make_persistent_id(("acct-liked-tx", index, &card.id)),
+        sense,
+    );
+
+    let badge = if card.is_live {
+        Some("LIVE")
+    } else if card.is_upcoming {
+        Some("UPCOMING")
+    } else if !card.duration.is_empty() {
+        Some(card.duration.as_str())
+    } else if card.is_short {
+        Some("SHORT")
+    } else {
+        None
+    };
+    draw_thumb(
+        ui,
+        thumbs,
+        thumb_rect,
+        &card.thumbnail_url,
+        badge,
+        card.is_live,
+        pal,
+    );
+
+    let mut title_job = egui::text::LayoutJob::single_section(
+        card.title.clone(),
+        egui::TextFormat {
+            font_id: FontId::proportional(metrics.title_size),
+            color: pal.text,
+            line_height: Some((metrics.title_size * 1.35).round()),
+            ..Default::default()
+        },
+    );
+    title_job.wrap = egui::text::TextWrapping {
+        max_width: text_rect.width().max(40.0),
+        max_rows: 2,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    let title_g = ui.painter().layout_job(title_job);
+    let line1 = if !card.channel.trim().is_empty() {
+        Some(card.channel.as_str())
+    } else {
+        None
+    };
+    let line2 = if card.unavailable {
+        Some("Unavailable")
+    } else if !card.meta.trim().is_empty() {
+        Some(card.meta.as_str())
+    } else if card.is_short {
+        Some("Short")
+    } else {
+        None
+    };
+    let make_meta = |s: &str| {
+        let mut job = egui::text::LayoutJob::single_section(
+            s.to_owned(),
+            egui::TextFormat {
+                font_id: FontId::proportional(metrics.meta_size),
+                color: pal.muted,
+                ..Default::default()
+            },
+        );
+        job.wrap = egui::text::TextWrapping {
+            max_width: text_rect.width().max(40.0),
+            max_rows: 1,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        ui.painter().layout_job(job)
+    };
+    let m1 = line1.map(make_meta);
+    let m2 = line2.map(make_meta);
+    let block_h = title_g.size().y
+        + m1.as_ref().map_or(0.0, |g| 5.0 + g.size().y)
+        + m2.as_ref().map_or(0.0, |g| 3.0 + g.size().y);
+    let mut y = (row_rect.center().y - block_h * 0.5).max(row_rect.top() + 4.0);
+    let th = title_g.size().y;
+    ui.painter()
+        .galley(pos2(text_rect.left(), y), title_g, pal.text);
+    y += th;
+    if let Some(g) = m1 {
+        y += 5.0;
+        let h = g.size().y;
+        ui.painter().galley(pos2(text_rect.left(), y), g, pal.muted);
+        y += h;
+    }
+    if let Some(g) = m2 {
+        y += 3.0;
+        ui.painter().galley(pos2(text_rect.left(), y), g, pal.muted);
+    }
+
+    let open_label = format!("Open {}", card.title);
+    thumb_resp
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, &open_label));
+    text_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, &card.title));
+    let right_clicked = thumb_resp.secondary_clicked()
+        || text_resp.secondary_clicked()
+        || row_resp.secondary_clicked();
+    if clickable
+        && (thumb_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+            || text_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked())
+    {
+        acts.push(UiAction::OpenWatch(card.id.clone()));
+    }
+
+    if !card.unavailable && !card.id.is_empty() {
+        let mut dui = ui.new_child(egui::UiBuilder::new().max_rect(dots_rect));
+        let dots_resp = draw_icon_btn(
+            &mut dui,
+            ("acct-liked-dots", index, &card.id),
+            CGlyph::Dots,
+            &format!("More actions for {}", card.title),
+            metrics.dots_size,
+            menu_open,
+            pal,
+        );
+        if dots_resp.clicked() {
+            open_card_menu(ui.ctx(), card, dots_resp.rect, None, ACCOUNT_LIKED_MENU_SRC);
+        } else if right_clicked {
+            let ptr = ui.input(|i| i.pointer.interact_pos());
+            open_card_menu(ui.ctx(), card, dots_resp.rect, ptr, ACCOUNT_LIKED_MENU_SRC);
         }
     }
 }

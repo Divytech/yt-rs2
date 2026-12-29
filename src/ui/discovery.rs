@@ -4820,13 +4820,19 @@ fn skeleton_channel_playlists(ui: &mut egui::Ui, avail_w: f32, rows: usize) {
     }
 }
 
-fn channel_playlist_meta_line(link: &crate::api::DiscoveryLink) -> String {
+fn channel_playlist_meta_line(
+    link: &crate::api::DiscoveryLink,
+    extra_meta: Option<&str>,
+) -> String {
     let mut parts = Vec::new();
     if !link.video_count.trim().is_empty() {
         parts.push(link.video_count.trim());
     }
     if !link.owner.trim().is_empty() {
         parts.push(link.owner.trim());
+    }
+    if let Some(extra) = extra_meta.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(extra);
     }
     parts.join(" · ")
 }
@@ -4854,7 +4860,7 @@ fn channel_playlist_grid(
             for link in row {
                 let menu_open = open_target.as_ref() == Some(&link.target);
                 draw_channel_playlist_card(
-                    ui, link, card_w, menu_id, menu_open, thumbs, &pal, now, acts,
+                    ui, link, None, card_w, menu_id, menu_open, thumbs, &pal, now, acts,
                 );
             }
         });
@@ -4866,6 +4872,7 @@ fn channel_playlist_grid(
 fn draw_channel_playlist_card(
     ui: &mut egui::Ui,
     link: &crate::api::DiscoveryLink,
+    extra_meta: Option<&str>,
     card_w: f32,
     menu_id: egui::Id,
     menu_open: bool,
@@ -4992,7 +4999,7 @@ fn draw_channel_playlist_card(
             pal.text,
         );
 
-        let meta = channel_playlist_meta_line(link);
+        let meta = channel_playlist_meta_line(link, extra_meta);
         if !meta.is_empty() {
             let mut meta_job = egui::text::LayoutJob::single_section(
                 meta,
@@ -5134,6 +5141,55 @@ fn channel_playlist_menu(ui: &egui::Ui, channel_key: &str, acts: &mut Vec<UiActi
     if clicked_outside {
         ctx.data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
     }
+}
+
+pub(super) fn draw_account_playlists_skeleton(ui: &mut egui::Ui, avail_w: f32, rows: usize) {
+    skeleton_channel_playlists(ui, avail_w, rows);
+}
+
+pub(super) fn draw_account_playlists_grid(
+    ui: &mut egui::Ui,
+    menu_key: &str,
+    entries: &[crate::api::PlaylistEntry],
+    thumbs: &mut ThumbCache,
+    acts: &mut Vec<UiAction>,
+) {
+    let pal = remote_playlist_palette(ui);
+    let avail_w = ui.available_width().max(150.0);
+    let (cols, card_w) = channel_playlist_grid_columns(avail_w);
+    let menu_id = channel_playlist_menu_id(menu_key);
+    let open_target = ui
+        .ctx()
+        .data(|d| d.get_temp::<ChannelPlaylistMenuState>(menu_id))
+        .map(|s| s.target);
+    let now = ui.input(|i| i.time);
+
+    for row in entries.chunks(cols) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = super::home::HOME_GRID_GAP_X;
+            for entry in row {
+                let menu_open = open_target.as_ref() == Some(&entry.link.target);
+                let extra_meta = entry.is_mix.then_some("Mix");
+                draw_channel_playlist_card(
+                    ui,
+                    &entry.link,
+                    extra_meta,
+                    card_w,
+                    menu_id,
+                    menu_open,
+                    thumbs,
+                    &pal,
+                    now,
+                    acts,
+                );
+            }
+        });
+        ui.add_space(super::home::HOME_GRID_GAP_Y);
+    }
+}
+
+pub(super) fn draw_account_playlists_menu(ui: &egui::Ui, menu_key: &str, acts: &mut Vec<UiAction>) {
+    channel_playlist_menu(ui, menu_key, acts);
 }
 
 // ---------------------------------------------------------------------------

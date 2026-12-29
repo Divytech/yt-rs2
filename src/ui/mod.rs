@@ -10,8 +10,7 @@ pub use design::{
 };
 pub use shell::{NavBarProps, last_header_chrome_map_id, nav_bar};
 mod collections;
-// Google account library (Playlists & Liked videos): the state-honest
-// placeholder surfaces behind the backend-phase routes.
+// Google account library (Playlists & Liked videos): dedicated account pages.
 mod account_library;
 mod controls;
 mod discovery;
@@ -28,7 +27,9 @@ mod shorts;
 mod storage;
 mod subscriptions;
 
-pub use account_library::{account_liked_state_view, account_playlists_state_view};
+pub use account_library::{
+    AccountLikedPageProps, AccountPlaylistsPageProps, account_liked_page, account_playlists_page,
+};
 pub use components::CardViewCtx;
 pub use controls::RepliesView;
 pub use discovery::{QueuePageProps, browse_controls, queue_page, remote_page, search_filter};
