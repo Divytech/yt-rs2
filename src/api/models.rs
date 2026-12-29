@@ -15,6 +15,13 @@ pub struct VideoCard {
     pub is_live: bool,
     pub is_upcoming: bool,
     pub unavailable: bool,
+    /// The genuine per-occurrence playlist-entry identifier
+    /// (`playlistVideoRenderer.setVideoId`) — present only on
+    /// playlist-detail rows, where it identifies one specific entry of the
+    /// playlist (YouTube's own `ACTION_REMOVE_VIDEO` targets it so removing
+    /// one occurrence preserves every other occurrence of the same video).
+    /// `None` everywhere else.
+    pub set_video_id: Option<String>,
 }
 
 /// Signed-out Home Feed Part B2: one genuine related-recommendation page for

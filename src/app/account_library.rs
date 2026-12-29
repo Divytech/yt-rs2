@@ -46,12 +46,40 @@ use eframe::egui;
 
 use crate::api::{PlaylistEntry, VideoCard};
 
-use super::state::YtApp;
+use super::state::{Route, YtApp};
 
 /// Total bound of one account-library session (bounded memory). When the
 /// bound is reached the session ends pagination honestly — a fresh
 /// activation rebuilds the list from the current upstream state.
 pub(super) const ACCOUNT_LIBRARY_MAX_ITEMS: usize = 512;
+
+/// One eligible destination of the add-to-account-playlist picker: a
+/// playlist the signed-in account owns, parsed from the verified
+/// account-playlists list (`FEplaylist_aggregation` — the same source
+/// youtube.com's own picker and the maintained YouTube.js /
+/// PlaylistPlus implementations use). Upstream stays the authority on edit
+/// permission: a saved playlist that is not the account's own parses into the
+/// list too (the list response carries no ownership flag), and a rejected
+/// add surfaces its genuine upstream error verbatim.
+///
+/// Forward contract: consumed by the frontend picker phase; the backend
+/// tests exercise it directly.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct EligibleAccountPlaylist {
+    pub(super) playlist_id: String,
+    pub(super) title: String,
+}
+
+/// The special upstream playlist families that are never destinations of the
+/// account-playlist picker: `WL` (Watch Later) and `LL` (Liked videos) are
+/// system playlists with their own dedicated upstream flows (the existing
+/// Watch Later save and like/dislike actions), and every `RD…` id is an
+/// auto-generated radio mix, not an editable playlist.
+#[allow(dead_code)]
+fn is_special_playlist_id(id: &str) -> bool {
+    matches!(id, "WL" | "LL") || id.starts_with("RD")
+}
 
 /// The account playlists session state carried on `YtApp`.
 #[derive(Default)]
@@ -79,6 +107,10 @@ pub(super) struct AccountPlaylistsState {
     pub(super) failed: bool,
     /// The pagination bound ended the session (honest terminal state).
     pub(super) capped: bool,
+    /// A confirmed account-playlist mutation made the list stale — the next
+    /// `Route::AccountPlaylists` activation rebuilds it instead of replaying
+    /// the accumulated (now outdated) list.
+    pub(super) dirty: bool,
     /// Identity keys the content was built under — a mismatched key never
     /// serves a warm replay (account / profile isolation: another account's
     /// or profile's list is never reused).
@@ -130,9 +162,11 @@ impl YtApp {
     /// (Back / Forward replay, return from a playlist detail page) reuses the
     /// accumulated list without a refetch — including an honestly empty
     /// account and a failed continuation (the renderer's Retry re-arms that);
-    /// a stale, unsettled session starts a fresh build.
+    /// a stale, unsettled session — or one made stale by a confirmed playlist
+    /// mutation (`dirty`) — starts a fresh build.
     pub(super) fn open_account_playlists(&mut self, ctx: &egui::Context) {
         if self.account_playlists_identity_valid()
+            && !self.account_playlists.dirty
             && (self.account_playlists.loaded || self.account_playlists.in_flight)
         {
             return;
@@ -523,5 +557,166 @@ impl YtApp {
     /// True when the liked session has settled content.
     pub(super) fn account_liked_has_content(&self) -> bool {
         self.account_liked.loaded && !self.account_liked.entries.is_empty()
+    }
+
+    // ------------------------------------------------------------------
+    // Account playlist management (create / add / remove — backend +
+    // application-state contracts; the dialogs and menus are the frontend
+    // phase). Everything here reuses the existing account authentication and
+    // the shared `perform_account_action` mutation infrastructure.
+    // ------------------------------------------------------------------
+
+    /// The eligible, editable destination playlists for the signed-in
+    /// account, in upstream order from the settled account-playlists session.
+    /// Mixes and the special system families are excluded structurally;
+    /// nothing is invented (an empty session answers an empty picker).
+    ///
+    /// Forward contract: consumed by the frontend picker phase; the backend
+    /// tests exercise it directly.
+    #[allow(dead_code)]
+    pub(super) fn eligible_account_playlists(&self) -> Vec<EligibleAccountPlaylist> {
+        self.account_playlists
+            .entries
+            .iter()
+            .filter(|entry| !entry.is_mix)
+            .filter_map(|entry| {
+                let id = match &entry.link.target {
+                    crate::api::RemoteTarget::Playlist(id) => id,
+                    crate::api::RemoteTarget::Channel(_) => return None,
+                };
+                (!is_special_playlist_id(id) && crate::api::is_playlist_id(id)).then(|| {
+                    EligibleAccountPlaylist {
+                        playlist_id: id.clone(),
+                        title: entry.link.title.clone(),
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// True when a duplicate of this playlist mutation is still in flight —
+    /// the caller drops it instead of re-issuing the write (writes are never
+    /// re-sent blind after ambiguous outcomes; only an explicit user retry
+    /// re-arms one).
+    fn account_playlist_mutation_duplicate(&self, key: &str) -> bool {
+        self.account_playlist_mutation_in_flight.as_deref() == Some(key)
+    }
+
+    /// Marks the playlist mutation `key` as the one in flight (replacing any
+    /// previous one, which the backend's single mutation slot has already
+    /// replaced task-wise).
+    fn mark_account_playlist_mutation(&mut self, key: String) {
+        self.account_playlist_mutation_in_flight = Some(key);
+    }
+
+    /// Clears the in-flight playlist mutation gate (the result settled).
+    pub(super) fn settle_account_playlist_mutation(&mut self) {
+        self.account_playlist_mutation_in_flight = None;
+    }
+
+    /// Refreshes the account data affected by a confirmed playlist mutation:
+    /// the account playlists list becomes stale (`dirty` — the next
+    /// `Route::AccountPlaylists` activation rebuilds it) and a currently-open
+    /// playlist detail page of `playlist_id` rebuilds immediately so the
+    /// removed/added entry shows.
+    pub(super) fn mark_account_playlists_dirty(&mut self, playlist_id: &str, ctx: &egui::Context) {
+        self.account_playlists.dirty = true;
+        if let Route::Remote(crate::api::RemoteTarget::Playlist(cur), _) = self.current_route()
+            && cur == playlist_id
+        {
+            self.refresh_discovery(ctx);
+        }
+    }
+
+    /// Creates a Google-account playlist (`playlist/create`): the explicit
+    /// title and privacy selection go upstream, the confirmed response
+    /// supplies the genuine playlist ID and the account playlists list
+    /// refreshes after the confirmation (see the `AccountActionDone`
+    /// handler). Guest and private sessions are refused locally — no
+    /// credentialed request is ever made for them.
+    pub(super) fn create_account_playlist(
+        &mut self,
+        title: &str,
+        privacy: crate::api::PlaylistPrivacy,
+        ctx: &egui::Context,
+    ) {
+        let action = crate::api::AccountActionKind::CreateAccountPlaylist {
+            title: title.to_owned(),
+            privacy,
+        };
+        let key = action.mutation_key();
+        if !self.account_library_available() || self.account_playlist_mutation_duplicate(&key) {
+            return;
+        }
+        self.mark_account_playlist_mutation(key);
+        self.backend.perform_account_action(None, action, ctx);
+    }
+
+    /// Adds a normal video or Short to the chosen account playlist
+    /// (`browse/edit_playlist` `ACTION_ADD_VIDEO`). The destination is a
+    /// remote playlist ID from the eligible account playlists (never a local
+    /// collection id — the local library is untouched by this flow); the
+    /// upstream order is preserved (the add appends at the end) and duplicate
+    /// entries follow verified upstream behaviour (an add of an already
+    /// present video creates a further occurrence, each identified by its own
+    /// `setVideoId`).
+    pub(super) fn add_video_to_account_playlist(
+        &mut self,
+        playlist_id: &str,
+        video_id: &str,
+        ctx: &egui::Context,
+    ) {
+        let action = crate::api::AccountActionKind::AddToPlaylist {
+            playlist_id: playlist_id.to_owned(),
+            video_id: video_id.to_owned(),
+        };
+        let key = action.mutation_key();
+        if !self.account_library_available()
+            || !crate::api::is_playlist_id(playlist_id)
+            || !crate::api::is_video_id(video_id)
+            || self.account_playlist_mutation_duplicate(&key)
+        {
+            return;
+        }
+        self.mark_account_playlist_mutation(key);
+        self.backend.perform_account_action(None, action, ctx);
+    }
+
+    /// Removes one specific playlist entry from the signed-in account's
+    /// playlist (`browse/edit_playlist` `ACTION_REMOVE_VIDEO` keyed by the
+    /// genuine per-occurrence `setVideoId` parsed from the playlist detail
+    /// page). Other occurrences of the same video stay untouched (removal is
+    /// keyed by the entry, never by the video). When the currently-viewed
+    /// playlist detail page states `isEditable: false`, the removal is
+    /// refused locally — upstream remains the authority for every page that
+    /// does not state the flag.
+    pub(super) fn remove_account_playlist_item(
+        &mut self,
+        playlist_id: &str,
+        set_video_id: &str,
+        ctx: &egui::Context,
+    ) {
+        let action = crate::api::AccountActionKind::RemoveFromAccountPlaylist {
+            playlist_id: playlist_id.to_owned(),
+            set_video_id: set_video_id.to_owned(),
+        };
+        let key = action.mutation_key();
+        if !self.account_library_available()
+            || !crate::api::is_playlist_id(playlist_id)
+            || self.account_playlist_mutation_duplicate(&key)
+        {
+            return;
+        }
+        // Ownership / edit permission: a playlist detail page that explicitly
+        // states non-editability (`playlistVideoListRenderer.isEditable` =
+        // false) is never mutated from here.
+        if let Route::Remote(crate::api::RemoteTarget::Playlist(cur), _) = self.current_route()
+            && cur == playlist_id
+            && self.discovery.page.editable == Some(false)
+        {
+            return;
+        }
+        self.mark_account_playlist_mutation(key);
+        self.backend.perform_account_action(None, action, ctx);
     }
 }

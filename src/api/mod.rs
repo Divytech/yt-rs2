@@ -30,7 +30,8 @@ pub use discovery::{FeedShelf, ShortsShelf};
 // contract pages (`FEplaylist_aggregation` / `VLLL`).
 pub use account_library::{AccountLikedPage, AccountPlaylistsPage, PlaylistEntry};
 pub use enrich::{
-    AccountActionKind, DeArrowInfo, RydVotes, SPONSOR_CATEGORIES, parse_sb_categories,
+    AccountActionKind, AccountMutationOutcome, DeArrowInfo, PlaylistPrivacy, RydVotes,
+    SPONSOR_CATEGORIES, parse_sb_categories,
 };
 pub use innertube::InnerTubeSession;
 #[cfg(test)]

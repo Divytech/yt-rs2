@@ -8,10 +8,10 @@ use tokio::sync::Semaphore;
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::api::{
-    AccountActionKind, AccountLikedPage, AccountPlaylistsPage, BrowsePage, CaptionCue, Comment,
-    DeArrowInfo, FeedEntry, GuestRelatedPage, InnerTubeSession, LiveChatMessage, PlayerStreams,
-    PlaylistAction, RemoteTarget, RydVotes, SearchFilter, ShortsFeedPage, ShortsFeedSeed,
-    SkipSegment, VideoCard, WatchDetails, WatchLoad,
+    AccountActionKind, AccountLikedPage, AccountMutationOutcome, AccountPlaylistsPage, BrowsePage,
+    CaptionCue, Comment, DeArrowInfo, FeedEntry, GuestRelatedPage, InnerTubeSession,
+    LiveChatMessage, PlayerStreams, PlaylistAction, RemoteTarget, RydVotes, SearchFilter,
+    ShortsFeedPage, ShortsFeedSeed, SkipSegment, VideoCard, WatchDetails, WatchLoad,
 };
 use crate::auth::{self, Session};
 use crate::error::AppError;
@@ -269,7 +269,7 @@ pub enum BgMessage {
         epoch: u64,
         video_id: Option<String>,
         action: AccountActionKind,
-        res: Result<(), AppError>,
+        res: Result<AccountMutationOutcome, AppError>,
     },
     /// FP4.6C: verified authenticated subscription state for a channel, from a
     /// dedicated channel `browse` refresh (channel revisit / sign-in while a channel

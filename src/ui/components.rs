@@ -3073,6 +3073,7 @@ mod fp45d3_tests {
             is_live: false,
             is_upcoming: false,
             unavailable: false,
+            set_video_id: None,
         }
     }
 

@@ -225,6 +225,12 @@ pub struct BrowsePage {
     /// stated by the channel `browse` response header (`Some` only when the response
     /// was answered logged-in and speaks about this channel; `None` = unknown).
     pub account_subscribed: Option<bool>,
+    /// Account playlist management: whether the signed-in account may edit
+    /// this playlist, as stated by the playlist detail response's
+    /// `playlistVideoListRenderer.isEditable` (`Some` only on playlist pages
+    /// that ship the flag; `None` = unknown and upstream stays the authority
+    /// on the mutation).
+    pub editable: Option<bool>,
 }
 
 pub const MAX_BROWSE_ITEMS: usize = 2048;
@@ -661,6 +667,7 @@ fn short_card(short: &Value) -> Option<VideoCard> {
         is_live: false,
         is_upcoming: false,
         unavailable: false,
+        set_video_id: None,
     })
 }
 
@@ -680,6 +687,7 @@ fn reel_card(reel: &Value) -> Option<VideoCard> {
         is_live: false,
         is_upcoming: false,
         unavailable: false,
+        set_video_id: None,
     })
 }
 
@@ -1469,6 +1477,17 @@ fn parse_page_with_mode(
     };
     // FP4.5D.11A.1: the typed ordered entries are authoritative for every route.
     page.entries = feed_entries;
+    // Account playlist management: the playlist detail page states whether the
+    // signed-in account may edit this playlist (`playlistVideoListRenderer
+    // .isEditable`, the same flag the maintained YouTube.js client's
+    // `PlaylistVideoList` parser reads). Only the classic playlist layout
+    // ships it; the lockup layout leaves it unknown (`None`) and upstream
+    // stays the authority on the mutation.
+    if allow_unavailable {
+        page.editable = playlist_scope
+            .and_then(|scope| scope.get("isEditable"))
+            .and_then(Value::as_bool);
+    }
     if is_search {
         // Legacy projection so the unchanged Search UI keeps rendering the collapsed
         // channel/playlist list exactly as `collect_links` did (first 100, document order).
@@ -3100,5 +3119,145 @@ mod tests {
         let details: crate::api::WatchDetails =
             serde_json::from_value(legacy_details).expect("legacy watch row loads");
         assert!(details.related_entries.is_empty());
+    }
+
+    #[test]
+    fn playlist_detail_rows_parse_per_occurrence_set_video_ids_and_editability() {
+        // A playlist detail page (`browse VL…`) in the classic layout: the
+        // same video appears twice — a legitimate repeated entry — and each
+        // occurrence carries its own genuine `setVideoId` (the identifier
+        // YouTube's own `ACTION_REMOVE_VIDEO` targets, so removing one
+        // occurrence preserves the other). The items container states
+        // `isEditable` (the flag the maintained YouTube.js `PlaylistVideoList`
+        // parser reads).
+        let json = json!({
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{
+                "tabRenderer": {
+                    "selected": true,
+                    "content": {"playlistVideoListRenderer": {
+                        "playlistId": "PLdup000000000000001",
+                        "isEditable": true,
+                        "contents": [
+                            {"playlistVideoRenderer": {
+                                "videoId": "aqz-KE-bpKQ",
+                                "setVideoId": "OCC1",
+                                "title": {"simpleText": "First occurrence"},
+                                "lengthSeconds": "61",
+                                "isPlayable": true
+                            }},
+                            {"playlistVideoRenderer": {
+                                "videoId": "aqz-KE-bpKQ",
+                                "setVideoId": "OCC2",
+                                "title": {"simpleText": "Second occurrence (repeat)"},
+                                "lengthSeconds": "61",
+                                "isPlayable": true
+                            }},
+                            {"playlistVideoRenderer": {
+                                "videoId": "5qap5aO4i9A",
+                                "title": {"simpleText": "Unrelated video"},
+                                "lengthSeconds": "120",
+                                "isPlayable": true
+                            }}
+                        ]
+                    }}
+                }
+            }]}}
+        });
+        let page = parse_page_with_mode(&json, None, true, false);
+        assert_eq!(
+            page.videos.len(),
+            3,
+            "repeated entries preserved, order kept"
+        );
+        assert_eq!(page.videos[0].id, "aqz-KE-bpKQ");
+        assert_eq!(page.videos[0].set_video_id.as_deref(), Some("OCC1"));
+        assert_eq!(page.videos[1].id, "aqz-KE-bpKQ");
+        assert_eq!(
+            page.videos[1].set_video_id.as_deref(),
+            Some("OCC2"),
+            "the second occurrence keeps its own entry id"
+        );
+        assert_eq!(page.videos[2].set_video_id, None, "no invented ids");
+        assert_eq!(
+            page.editable,
+            Some(true),
+            "isEditable parsed from the container"
+        );
+
+        // A non-editable playlist (someone else's saved playlist) states it.
+        let not_editable = json!({
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{
+                "tabRenderer": {
+                    "selected": true,
+                    "content": {"playlistVideoListRenderer": {
+                        "playlistId": "PLother0000000000000",
+                        "isEditable": false,
+                        "contents": [
+                            {"playlistVideoRenderer": {
+                                "videoId": "aqz-KE-bpKQ",
+                                "setVideoId": "OCC9",
+                                "title": {"simpleText": "Row"},
+                                "isPlayable": true
+                            }}
+                        ]
+                    }}
+                }
+            }]}}
+        });
+        let page = parse_page_with_mode(&not_editable, None, true, false);
+        assert_eq!(page.editable, Some(false));
+        assert_eq!(page.videos[0].set_video_id.as_deref(), Some("OCC9"));
+
+        // The modern lockup-based playlist layout ships neither the flag nor
+        // per-row setVideoIds — editability stays unknown (`None`) and rows
+        // carry no invented ids; upstream stays the authority.
+        let lockup_layout = json!({
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{
+                "tabRenderer": {
+                    "selected": true,
+                    "content": {"richGridRenderer": {"contents": [
+                        {"richItemRenderer": {"content": {
+                            "lockupViewModel": {
+                                "contentId": "aqz-KE-bpKQ",
+                                "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                "metadata": {"lockupMetadataViewModel": {
+                                    "title": {"content": "Lockup row"},
+                                    "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                                        {"metadataParts": [{"text": {"content": "Channel"}}]}
+                                    ]}}
+                                }}
+                            }
+                        }}}
+                    ]}}
+                }
+            }]}}
+        });
+        let page = parse_page_with_mode(&lockup_layout, None, true, false);
+        assert_eq!(page.editable, None);
+        assert_eq!(page.videos[0].set_video_id, None);
+
+        // Non-playlist feeds never carry a setVideoId (search rows).
+        let search = parse_search_page(&json!({
+            "contents": {"twoColumnSearchResultsRenderer": {"primaryContents": [
+                {"itemSectionRenderer": {"contents": [
+                    {"videoRenderer": {"videoId": "aaaaaaaaaaa", "title": {"simpleText": "V"}}}
+                ]}}
+            ]}}
+        }));
+        assert!(search.videos[0].set_video_id.is_none());
+    }
+
+    #[test]
+    fn legacy_cached_video_card_json_without_set_video_id_deserializes() {
+        // Offline cache compatibility: VideoCard rows written by the
+        // pre-playlist-management build load unchanged (serde default None).
+        let legacy = serde_json::json!([
+            {"id": "aaaaaaaaaaa", "title": "Video A", "channel": "C", "channel_id": "",
+             "channel_avatar": "", "meta": "", "duration": "", "thumbnail_url": "",
+             "is_short": false, "is_live": false, "is_upcoming": false, "unavailable": false}
+        ]);
+        let cards: Vec<VideoCard> = serde_json::from_value(legacy).expect("legacy cards load");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].set_video_id, None);
     }
 }

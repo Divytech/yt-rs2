@@ -291,6 +291,12 @@ pub(super) fn parse_video_renderer(vr: &Value, allow_unavailable: bool) -> Optio
         is_live,
         is_upcoming,
         unavailable,
+        // The genuine per-occurrence playlist-entry identifier: only
+        // playlist-detail rows (`playlistVideoRenderer`) carry it upstream.
+        set_video_id: vr["setVideoId"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .map(str::to_owned),
     })
 }
 
@@ -434,6 +440,7 @@ pub(super) fn parse_lockup(lv: &Value) -> Option<VideoCard> {
         is_live,
         is_upcoming,
         unavailable: false,
+        set_video_id: None,
     })
 }
 
@@ -486,6 +493,7 @@ fn collect_cards(v: &Value, out: &mut Vec<VideoCard>, limit: usize, allow_unavai
                         is_live: false,
                         is_upcoming: false,
                         unavailable: false,
+                        set_video_id: None,
                     });
                 }
                 return;

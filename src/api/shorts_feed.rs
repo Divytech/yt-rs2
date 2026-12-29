@@ -157,6 +157,7 @@ fn shorts_entry_card(endpoint: &Value) -> Option<VideoCard> {
         is_live: false,
         is_upcoming: false,
         unavailable: false,
+        set_video_id: None,
     })
 }
 

@@ -1694,6 +1694,7 @@ fn rank_sub_entries(
             is_live: false,
             is_upcoming: false,
             unavailable: false,
+            set_video_id: None,
         }));
     }
     out
@@ -1791,6 +1792,7 @@ fn rank_guest_sub_window(
             is_live: false,
             is_upcoming: false,
             unavailable: false,
+            set_video_id: None,
         }));
         if candidates.len() >= GUEST_APPEND_WINDOW * 2 {
             break;

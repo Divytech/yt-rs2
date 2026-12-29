@@ -12,6 +12,40 @@ use super::media_parse::parse_sponsor_segments;
 use super::models::{LiveChatMessage, SkipSegment, is_video_id};
 use super::{InnerTubeSession, TIMEOUT};
 
+/// The explicit privacy selections YouTube's own create-playlist dialog
+/// offers (the genuine `privacyStatus` request values of the verified
+/// `playlist/create` contract — `PUBLIC`, `UNLISTED`, `PRIVATE`).
+///
+/// `Public` and `Unlisted` are part of the frontend integration contract
+/// (the create dialog's explicit selections) and are exercised by the
+/// regression tests; `Private` is the safe default the app itself uses.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaylistPrivacy {
+    Public,
+    Unlisted,
+    Private,
+}
+
+impl PlaylistPrivacy {
+    /// The genuine upstream `privacyStatus` string of this selection.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlaylistPrivacy::Public => "PUBLIC",
+            PlaylistPrivacy::Unlisted => "UNLISTED",
+            PlaylistPrivacy::Private => "PRIVATE",
+        }
+    }
+}
+
+impl Default for PlaylistPrivacy {
+    /// YouTube's own dialog defaults new playlists to private; the app keeps
+    /// the same safe default.
+    fn default() -> Self {
+        PlaylistPrivacy::Private
+    }
+}
+
 pub const SPONSOR_CATEGORIES: &[&str] = &[
     "sponsor",
     "selfpromo",
@@ -51,6 +85,58 @@ pub enum AccountActionKind {
         playlist_id: String,
         video_id: String,
     },
+    /// Create a Google-account playlist with an explicit title and a
+    /// supported privacy selection (`playlist/create` — verified contract;
+    /// see `docs/ACCOUNT_PLAYLIST_MANAGEMENT_HANDOFF.md`).
+    CreateAccountPlaylist {
+        title: String,
+        privacy: PlaylistPrivacy,
+    },
+    /// Remove one specific playlist entry from a Google-account playlist
+    /// (`browse/edit_playlist` `ACTION_REMOVE_VIDEO` keyed by the genuine
+    /// per-occurrence `setVideoId` parsed from the playlist detail page —
+    /// other occurrences of the same video stay untouched).
+    RemoveFromAccountPlaylist {
+        playlist_id: String,
+        set_video_id: String,
+    },
+}
+
+impl AccountActionKind {
+    /// A stable key identifying this mutation for duplicate in-flight
+    /// prevention (the same mutation is never re-issued while it is still in
+    /// flight). Different mutations remain distinct.
+    pub fn mutation_key(&self) -> String {
+        match self {
+            AccountActionKind::Like => "like".to_owned(),
+            AccountActionKind::RemoveLike => "remove-like".to_owned(),
+            AccountActionKind::Dislike => "dislike".to_owned(),
+            AccountActionKind::SubscribeChannel(cid) => format!("subscribe:{cid}"),
+            AccountActionKind::UnsubscribeChannel(cid) => format!("unsubscribe:{cid}"),
+            AccountActionKind::AddToPlaylist {
+                playlist_id,
+                video_id,
+            } => format!("add:{playlist_id}:{video_id}"),
+            AccountActionKind::CreateAccountPlaylist { title, privacy } => {
+                format!("create:{privacy:?}:{title}")
+            }
+            AccountActionKind::RemoveFromAccountPlaylist {
+                playlist_id,
+                set_video_id,
+            } => format!("remove:{playlist_id}:{set_video_id}"),
+        }
+    }
+}
+
+/// The confirmed outcome of an account mutation. `Applied` means upstream
+/// answered success (the `STATUS_SUCCEEDED` / error-free shapes the transport
+/// verifies); `PlaylistCreated` additionally carries the genuine playlist ID
+/// from the confirmed `playlist/create` response — success is never reported
+/// without it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountMutationOutcome {
+    Applied,
+    PlaylistCreated { playlist_id: String },
 }
 
 pub fn parse_sb_categories(raw: &str) -> Vec<String> {
@@ -67,6 +153,17 @@ pub fn parse_sb_categories(raw: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Normalizes a requested playlist title: trimmed, non-empty and at most
+/// 150 characters (YouTube's own playlist-title bound). `None` = the title
+/// is unusable and the creation must be refused instead of guessed.
+pub(crate) fn sanitize_playlist_title(raw: &str) -> Option<&str> {
+    let title = raw.trim();
+    if title.is_empty() || title.len() > 150 {
+        return None;
+    }
+    Some(title)
 }
 
 impl InnerTubeSession {
@@ -301,7 +398,7 @@ impl InnerTubeSession {
         &self,
         video_id: Option<&str>,
         kind: &AccountActionKind,
-    ) -> Result<(), AppError> {
+    ) -> Result<AccountMutationOutcome, AppError> {
         if self.account().is_none() {
             return Err(AppError::Auth(
                 "Sign in with a Google account first for account actions.".into(),
@@ -356,6 +453,44 @@ impl InnerTubeSession {
                     }),
                 )
             }
+            AccountActionKind::CreateAccountPlaylist { title, privacy } => {
+                let title = sanitize_playlist_title(title).ok_or_else(|| {
+                    AppError::Parse("a playlist title of 1 to 150 characters is required".into())
+                })?;
+                (
+                    "playlist/create",
+                    json!({
+                        "title": title,
+                        "privacyStatus": privacy.as_str(),
+                    }),
+                )
+            }
+            AccountActionKind::RemoveFromAccountPlaylist {
+                playlist_id,
+                set_video_id,
+            } => {
+                if !is_playlist_id(playlist_id) {
+                    return Err(AppError::Parse(
+                        "invalid playlist ID for playlist item removal".into(),
+                    ));
+                }
+                let set_video_id = set_video_id.trim();
+                if set_video_id.is_empty() || set_video_id.len() > 128 {
+                    return Err(AppError::Parse(
+                        "a genuine playlist entry ID is required to remove this item".into(),
+                    ));
+                }
+                (
+                    "browse/edit_playlist",
+                    json!({
+                        "playlistId": playlist_id,
+                        "actions": [{
+                            "action": "ACTION_REMOVE_VIDEO",
+                            "setVideoId": set_video_id,
+                        }]
+                    }),
+                )
+            }
         };
         let resp = self.post_web(endpoint, body).await?;
         if let Some(err) = resp.get("error") {
@@ -372,7 +507,34 @@ impl InnerTubeSession {
                 "YouTube playlist update failed ({status})"
             )));
         }
-        Ok(())
+        if matches!(kind, AccountActionKind::CreateAccountPlaylist { .. }) {
+            // The genuine playlist ID comes from the confirmed response only —
+            // never from a locally generated placeholder. YouTube's current
+            // shape answers a top-level `playlistId`; two documented fallback
+            // shapes carry it inside `actions[].createPlaylistAction.playlistId`
+            // (verified against the maintained YouTube.js client and the
+            // PlaylistPlus user-script, both live implementations of this
+            // contract).
+            let playlist_id = resp["playlistId"]
+                .as_str()
+                .or_else(|| {
+                    resp["actions"].as_array().and_then(|actions| {
+                        actions.iter().find_map(|action| {
+                            action
+                                .pointer("/createPlaylistAction/playlistId")
+                                .and_then(Value::as_str)
+                        })
+                    })
+                })
+                .filter(|id| is_playlist_id(id))
+                .ok_or_else(|| {
+                    AppError::Parse("YouTube confirmed the playlist without a playlist ID".into())
+                })?;
+            return Ok(AccountMutationOutcome::PlaylistCreated {
+                playlist_id: playlist_id.to_owned(),
+            });
+        }
+        Ok(AccountMutationOutcome::Applied)
     }
 }
 
@@ -514,7 +676,280 @@ mod tests {
                 video_id: "aqz-KE-bpKQ".into(),
             },
         ));
-        assert!(pl_ok.is_ok());
+        assert_eq!(pl_ok, Ok(AccountMutationOutcome::Applied));
+        task.abort();
+    }
+
+    /// A mock InnerTube origin that serves one canned JSON body per request
+    /// (in order) and records every captured request body. Mutation tests
+    /// must never touch a real account — this server is loopback-only.
+    async fn serve_capture_sequence(
+        responses: Vec<&'static str>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let cap = std::sync::Arc::clone(&captured);
+        let handle = tokio::spawn(async move {
+            for body in responses {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 65536];
+                let mut had = 0usize;
+                while let Ok(n) = sock.read(&mut buf[had..]).await {
+                    if n == 0 {
+                        break;
+                    }
+                    had += n;
+                    if had >= 4 && buf[..4] == *b"POST" {
+                        // Read until the end of headers + the declared body.
+                        let text = String::from_utf8_lossy(&buf[..had]).to_string();
+                        if let Some(pos) = text.find("\r\n\r\n") {
+                            let len = text
+                                .lines()
+                                .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                                .and_then(|l| l.split(':').nth(1))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            if had - pos - 4 >= len {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Ok(mut rec) = cap.lock() {
+                    rec.push(String::from_utf8_lossy(&buf[..had]).to_string());
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (format!("http://{addr}"), captured, handle)
+    }
+
+    /// Signs a session into a loopback mock origin.
+    fn mock_api(base_url: String) -> InnerTubeSession {
+        InnerTubeSession::with_base_url(base_url, Some(Session::new("SAPISID=s1".into(), None)))
+    }
+
+    #[test]
+    fn playlist_create_sends_verified_body_and_parses_confirmed_playlist_id() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // Current upstream shape: a top-level playlistId.
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![
+            r#"{"playlistId":"PLmock000000000000000"}"#,
+        ]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::CreateAccountPlaylist {
+                title: "  Rust gems  ".into(),
+                privacy: PlaylistPrivacy::Public,
+            },
+        ));
+        assert_eq!(
+            outcome,
+            Ok(AccountMutationOutcome::PlaylistCreated {
+                playlist_id: "PLmock000000000000000".into()
+            })
+        );
+        // The request body carries the trimmed title and the genuine
+        // `privacyStatus` value of the explicit selection.
+        let req = captured.lock().unwrap().join("");
+        assert!(req.contains("\"title\":\"Rust gems\""), "{req}");
+        assert!(req.contains("\"privacyStatus\":\"PUBLIC\""), "{req}");
+        assert!(req.contains("playlist/create"), "{req}");
+        task.abort();
+
+        // Documented fallback shape: actions[].createPlaylistAction.playlistId.
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![
+            r#"{"actions":[{"createPlaylistAction":{"playlistId":"PLfbck00000000000000"}}]}"#,
+        ]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::CreateAccountPlaylist {
+                title: "Unlisted things".into(),
+                privacy: PlaylistPrivacy::Unlisted,
+            },
+        ));
+        assert_eq!(
+            outcome,
+            Ok(AccountMutationOutcome::PlaylistCreated {
+                playlist_id: "PLfbck00000000000000".into()
+            })
+        );
+        assert!(
+            captured
+                .lock()
+                .unwrap()
+                .join("")
+                .contains("playlist/create")
+        );
+        task.abort();
+
+        // A confirmed-looking response without a playlist ID is never a
+        // success — the ID is the confirmed creation, never fabricated.
+        let (base, _captured, task) = rt.block_on(serve_capture_sequence(vec![
+            r#"{"status":"STATUS_SUCCEEDED"}"#,
+        ]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::CreateAccountPlaylist {
+                title: "No id".into(),
+                privacy: PlaylistPrivacy::Private,
+            },
+        ));
+        assert!(matches!(outcome, Err(AppError::Parse(_))));
+        task.abort();
+    }
+
+    #[test]
+    fn playlist_create_refuses_invalid_input_and_signed_out_sessions() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // Signed-out sessions never reach the network.
+        let anon = InnerTubeSession::new(None);
+        assert!(matches!(
+            rt.block_on(anon.perform_account_action(
+                None,
+                &AccountActionKind::CreateAccountPlaylist {
+                    title: "T".into(),
+                    privacy: PlaylistPrivacy::Private,
+                }
+            )),
+            Err(AppError::Auth(_))
+        ));
+
+        let (base, captured, task) =
+            rt.block_on(serve_capture_sequence(vec![r#"{"playlistId":"PLx"}"#]));
+        let api = mock_api(base);
+        // An empty or whitespace-only title is refused locally (no request).
+        for bad in ["", "   "] {
+            let outcome = rt.block_on(api.perform_account_action(
+                None,
+                &AccountActionKind::CreateAccountPlaylist {
+                    title: bad.into(),
+                    privacy: PlaylistPrivacy::Private,
+                },
+            ));
+            assert!(matches!(outcome, Err(AppError::Parse(_))));
+        }
+        // An over-length title (YouTube's own bound is 150) is refused too.
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::CreateAccountPlaylist {
+                title: "x".repeat(151),
+                privacy: PlaylistPrivacy::Private,
+            },
+        ));
+        assert!(matches!(outcome, Err(AppError::Parse(_))));
+        assert!(
+            captured.lock().unwrap().is_empty(),
+            "no request may be sent for a refused title"
+        );
+        task.abort();
+    }
+
+    #[test]
+    fn playlist_item_removal_sends_set_video_id_and_preserves_occurrence_scoping() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![
+            r#"{"status":"STATUS_SUCCEEDED"}"#,
+            r#"{"status":"STATUS_FAILED"}"#,
+        ]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::RemoveFromAccountPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+                set_video_id: "A1B2C3D4E5".into(),
+            },
+        ));
+        assert_eq!(outcome, Ok(AccountMutationOutcome::Applied));
+        // The removal targets the genuine per-occurrence entry identifier
+        // (`setVideoId`), never the video id — that is what preserves the
+        // other occurrences of the same video upstream.
+        let req = captured.lock().unwrap().join("");
+        assert!(req.contains("\"action\":\"ACTION_REMOVE_VIDEO\""), "{req}");
+        assert!(req.contains("\"setVideoId\":\"A1B2C3D4E5\""), "{req}");
+        assert!(
+            req.contains("\"playlistId\":\"PLmock000000000000000\""),
+            "{req}"
+        );
+        assert!(!req.contains("addedVideoId"), "{req}");
+        assert!(req.contains("browse/edit_playlist"), "{req}");
+
+        // A non-succeeded status is an honest failure (never a success).
+        let failed = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::RemoveFromAccountPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+                set_video_id: "Z9Y8X7".into(),
+            },
+        ));
+        assert!(matches!(failed, Err(AppError::Unavailable(_))));
+        task.abort();
+
+        // Invalid entry ids / playlist ids are refused locally (no request).
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![
+            r#"{"status":"STATUS_SUCCEEDED"}"#,
+        ]));
+        let api = mock_api(base);
+        for bad in ["", "  ", &"x".repeat(129)] {
+            let outcome = rt.block_on(api.perform_account_action(
+                None,
+                &AccountActionKind::RemoveFromAccountPlaylist {
+                    playlist_id: "PLmock000000000000000".into(),
+                    set_video_id: bad.into(),
+                },
+            ));
+            assert!(matches!(outcome, Err(AppError::Parse(_))));
+        }
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::RemoveFromAccountPlaylist {
+                playlist_id: "bad id!".into(),
+                set_video_id: "A1B2C3D4E5".into(),
+            },
+        ));
+        assert!(matches!(outcome, Err(AppError::Parse(_))));
+        assert!(captured.lock().unwrap().is_empty());
+        task.abort();
+    }
+
+    #[test]
+    fn playlist_item_add_sends_verified_action_shape() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![
+            r#"{"status":"STATUS_SUCCEEDED"}"#,
+        ]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::AddToPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+                video_id: "aqz-KE-bpKQ".into(),
+            },
+        ));
+        assert_eq!(outcome, Ok(AccountMutationOutcome::Applied));
+        let req = captured.lock().unwrap().join("");
+        assert!(req.contains("\"action\":\"ACTION_ADD_VIDEO\""), "{req}");
+        assert!(req.contains("\"addedVideoId\":\"aqz-KE-bpKQ\""), "{req}");
+        assert!(
+            req.contains("\"playlistId\":\"PLmock000000000000000\""),
+            "{req}"
+        );
         task.abort();
     }
 }

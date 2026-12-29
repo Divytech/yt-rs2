@@ -1014,6 +1014,32 @@ impl YtApp {
                     let vid = self.watch.as_ref().map(|w| w.streams.video_id.clone());
                     self.backend.perform_account_action(vid, kind, ctx);
                 }
+                // Account playlist management (backend + application state;
+                // the dialogs and menus are the frontend phase): each route
+                // through the guarded app-state methods — guest / private
+                // sessions, invalid ids and duplicate in-flight writes are
+                // dropped there before any request is made.
+                UiAction::AccountCreatePlaylist { title, privacy } => {
+                    self.create_account_playlist(&title, privacy, ctx);
+                }
+                UiAction::AccountAddVideoToPlaylist {
+                    playlist_id,
+                    video_id,
+                } => {
+                    self.add_video_to_account_playlist(&playlist_id, &video_id, ctx);
+                }
+                UiAction::AccountRemovePlaylistItem {
+                    playlist_id,
+                    set_video_id,
+                } => {
+                    self.remove_account_playlist_item(&playlist_id, &set_video_id, ctx);
+                }
+                UiAction::RefreshAccountPlaylists => {
+                    // A fresh build of the account playlists list (guest and
+                    // private sessions latch their honest unavailable state —
+                    // the same guards as the route activation).
+                    self.start_account_playlists(ctx);
+                }
                 UiAction::SignIn => {
                     if !self.signing_in {
                         self.signing_in = true;

@@ -2377,7 +2377,7 @@ fn private_session_account_actions_content_filters_and_remote_playlist_play() {
         epoch: app.account_epoch,
         video_id: Some("aqz-KE-bpKQ".into()),
         action: AccountActionKind::Like,
-        res: Ok(()),
+        res: Ok(crate::api::AccountMutationOutcome::Applied),
     });
     app.drain_messages(&ctx);
     assert_eq!(app.account_liked_state, Some(true));
@@ -12700,7 +12700,9 @@ mod shorts_feed_tests {
 
 mod account_library_tests {
     use super::*;
-    use crate::api::{AccountLikedPage, AccountPlaylistsPage, PlaylistEntry, RemoteTarget};
+    use crate::api::{
+        AccountLikedPage, AccountPlaylistsPage, BrowsePage, PlaylistEntry, RemoteTarget,
+    };
 
     fn playlist_entry(id: &str, title: &str) -> PlaylistEntry {
         PlaylistEntry {
@@ -13455,6 +13457,627 @@ mod account_library_tests {
         );
         app.account_liked_load_more(&ctx);
         assert!(!app.account_liked.in_flight);
+    }
+
+    // ------------------------------------------------------------------
+    // Account playlist management (create / add / remove). Every mutation
+    // runs against a loopback mock origin — a real user's playlists are
+    // never modified by automated tests.
+    // ------------------------------------------------------------------
+
+    /// A loopback InnerTube origin that answers mutation requests with
+    /// canned confirmations and playlist `browse` requests with a fixed
+    /// editable playlist page (two occurrences of the same video plus one
+    /// unrelated row). It records every request it receives.
+    struct PlaylistMutationMock {
+        addr: std::net::SocketAddr,
+        requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    /// The mock's playlist detail page: rows `OCC1`/`OCC2` are two genuine
+    /// occurrences of the same video, each with its own `setVideoId`; the
+    /// container states editability.
+    const MOCK_PLAYLIST_PAGE: &str = r#"{"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"playlistVideoListRenderer":{"playlistId":"PLmock000000000000000","isEditable":true,"contents":[
+        {"playlistVideoRenderer":{"videoId":"aqz-KE-bpKQ","setVideoId":"OCC1","title":{"simpleText":"First occurrence"},"isPlayable":true}},
+        {"playlistVideoRenderer":{"videoId":"aqz-KE-bpKQ","setVideoId":"OCC2","title":{"simpleText":"Second occurrence"},"isPlayable":true}},
+        {"playlistVideoRenderer":{"videoId":"5qap5aO4i9A","title":{"simpleText":"Unrelated"},"isPlayable":true}}
+    ]}}}}]}}}"#;
+
+    impl PlaylistMutationMock {
+        /// Answers every playlist write with a confirmation.
+        fn spawn() -> Self {
+            Self::spawn_with_edit_response(r#"{"status":"STATUS_SUCCEEDED"}"#)
+        }
+
+        /// Answers every playlist write with `edit_response` (a rejection
+        /// body for failure-path tests).
+        fn spawn_with_edit_response(edit_response: &'static str) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let requests: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+                std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let rec = std::sync::Arc::clone(&requests);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { break };
+                    let rec = std::sync::Arc::clone(&rec);
+                    std::thread::spawn(move || {
+                        use std::io::{Read, Write};
+                        let mut buf = vec![0u8; 65536];
+                        let mut had = 0usize;
+                        loop {
+                            let Ok(n) = stream.read(&mut buf[had..]) else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            had += n;
+                            let text = String::from_utf8_lossy(&buf[..had]).to_string();
+                            if let Some(pos) = text.find("\r\n\r\n") {
+                                let len = text
+                                    .lines()
+                                    .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                                    .and_then(|l| l.split(':').nth(1))
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                                    .unwrap_or(0);
+                                if had - pos - 4 >= len {
+                                    break;
+                                }
+                            }
+                        }
+                        let text = String::from_utf8_lossy(&buf[..had]).to_string();
+                        let body = if text.contains("playlist/create") {
+                            r#"{"playlistId":"PLnew0000000000000000"}"#
+                        } else if text.contains("edit_playlist") {
+                            edit_response
+                        } else {
+                            MOCK_PLAYLIST_PAGE
+                        };
+                        if let Ok(mut log) = rec.lock() {
+                            log.push(text);
+                        }
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                    });
+                }
+            });
+            Self { addr, requests }
+        }
+
+        /// A signed-in headless app whose backend talks to this mock origin.
+        fn app(&self) -> YtApp {
+            let api = std::sync::Arc::new(crate::api::InnerTubeSession::with_base_url(
+                format!("http://{}", self.addr),
+                Some(Session::new("SAPISID=s1; SIDCC=c1".into(), None)),
+            ));
+            let mut app = YtApp::new_headless();
+            app.backend = crate::backend::Backend::with_api(std::sync::Arc::clone(&api));
+            app.account_epoch = app.backend.api.epoch();
+            app
+        }
+
+        /// The mutation (write) requests the mock received — playlist
+        /// detail browses do not count.
+        fn mutation_requests(&self) -> Vec<String> {
+            self.requests
+                .lock()
+                .map(|log| {
+                    log.iter()
+                        .filter(|req| {
+                            req.contains("playlist/create") || req.contains("edit_playlist")
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+    }
+
+    /// Drains the app's backend messages until `check` passes (bounded wait).
+    fn wait_mutation_settle(app: &mut YtApp, mut check: impl FnMut(&YtApp) -> bool) -> bool {
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            app.drain_messages(&ctx);
+            if check(app) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.drain_messages(&ctx);
+        check(app)
+    }
+
+    #[test]
+    fn account_playlist_mutations_prevent_duplicate_in_flight_writes() {
+        let ctx = egui::Context::default();
+        let mock = PlaylistMutationMock::spawn();
+        let mut app = mock.app();
+
+        let remove = UiAction::AccountRemovePlaylistItem {
+            playlist_id: "PLmock000000000000000".into(),
+            set_video_id: "OCC1".into(),
+        };
+        app.apply_actions(vec![remove.clone()], &ctx);
+        assert!(
+            app.account_playlist_mutation_in_flight.is_some(),
+            "the write is gated as in flight"
+        );
+        // Duplicate emissions while the write is unsettled are dropped —
+        // the same mutation is never re-issued in flight.
+        app.apply_actions(vec![remove.clone()], &ctx);
+        app.apply_actions(vec![remove.clone()], &ctx);
+        assert!(wait_mutation_settle(&mut app, |app| {
+            app.account_playlist_mutation_in_flight.is_none()
+        }));
+        assert_eq!(
+            mock.mutation_requests().len(),
+            1,
+            "duplicate in-flight write never reaches upstream"
+        );
+        // Once settled, an explicit re-issue is allowed (an explicit user
+        // retry, never an automatic one).
+        app.apply_actions(vec![remove.clone()], &ctx);
+        assert!(app.account_playlist_mutation_in_flight.is_some());
+        assert!(wait_mutation_settle(&mut app, |app| {
+            app.account_playlist_mutation_in_flight.is_none()
+        }));
+        assert_eq!(mock.mutation_requests().len(), 2);
+    }
+
+    #[test]
+    fn account_playlist_create_confirmed_response_refreshes_the_list() {
+        let ctx = egui::Context::default();
+        let mock = PlaylistMutationMock::spawn();
+        let mut app = mock.app();
+
+        // Settle an existing account playlists list first so the
+        // post-confirmation refresh is observable.
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLold0000000000000000", "Old list")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        let before_gen = app.account_playlists.gen_id;
+
+        app.apply_actions(
+            vec![UiAction::AccountCreatePlaylist {
+                title: "  Rust gems  ".into(),
+                privacy: crate::api::PlaylistPrivacy::Private,
+            }],
+            &ctx,
+        );
+        assert!(app.account_playlist_mutation_in_flight.is_some());
+        assert!(wait_mutation_settle(&mut app, |app| {
+            app.account_playlists.gen_id != before_gen
+        }));
+        // The list refreshed: a fresh build is in flight and the stale
+        // entries are gone (the new list comes from upstream).
+        assert!(app.account_playlists.in_flight);
+        assert!(!app.account_playlists.loaded);
+        assert!(app.account_playlists.entries.is_empty());
+        assert!(
+            !app.account_playlists.dirty,
+            "the fresh build clears staleness"
+        );
+        // The status note reports the genuine playlist ID from the
+        // confirmed response — never a locally fabricated one.
+        assert_eq!(
+            app.status_note.as_deref(),
+            Some("Created playlist PLnew0000000000000000 on your Google account.")
+        );
+        // The request carried the verified create body.
+        let req = mock.mutation_requests().join("");
+        assert!(req.contains("playlist/create"), "{req}");
+        assert!(req.contains("\"title\":\"Rust gems\""), "{req}");
+        assert!(req.contains("\"privacyStatus\":\"PRIVATE\""), "{req}");
+    }
+
+    #[test]
+    fn confirmed_item_mutations_refresh_affected_account_data() {
+        let ctx = egui::Context::default();
+        let mock = PlaylistMutationMock::spawn();
+        let mut app = mock.app();
+
+        // Settle the account playlists list, then open the playlist detail
+        // page of the playlist that will be mutated.
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLmock000000000000000", "Mutable")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        app.navigate(
+            Route::Remote(RemoteTarget::Playlist("PLmock000000000000000".into()), None),
+            &ctx,
+        );
+        let before_gen = app.list_gen;
+        app.backend.send_test(BgMessage::Discovery {
+            epoch: app.account_epoch,
+            gen_id: app.list_gen,
+            append: false,
+            sub_seq: 0,
+            result: Ok(BrowsePage {
+                editable: Some(true),
+                videos: vec![
+                    VideoCard {
+                        id: "aqz-KE-bpKQ".into(),
+                        set_video_id: Some("OCC1".into()),
+                        ..Default::default()
+                    },
+                    VideoCard {
+                        id: "aqz-KE-bpKQ".into(),
+                        set_video_id: Some("OCC2".into()),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+        });
+        app.drain_messages(&ctx);
+        assert_eq!(app.discovery.page.videos.len(), 2);
+
+        // A confirmed removal of the specific entry OCC1…
+        app.apply_actions(
+            vec![UiAction::AccountRemovePlaylistItem {
+                playlist_id: "PLmock000000000000000".into(),
+                set_video_id: "OCC1".into(),
+            }],
+            &ctx,
+        );
+        assert!(wait_mutation_settle(&mut app, |app| {
+            app.account_playlist_mutation_in_flight.is_none()
+        }));
+        // …refreshes the affected account data: the playlists list is stale…
+        assert!(
+            app.account_playlists.dirty,
+            "a confirmed mutation marks the account playlists list stale"
+        );
+        // …and the currently-viewed detail page of that playlist rebuilds.
+        assert!(
+            app.list_gen > before_gen,
+            "the viewed playlist page refreshes after the confirmed mutation"
+        );
+        // A different playlist's confirmation also marks the list stale but
+        // does not refresh an unrelated detail page.
+        let other_gen = app.list_gen;
+        app.account_playlist_mutation_in_flight = None;
+        app.backend.send_test(BgMessage::AccountActionDone {
+            epoch: app.account_epoch,
+            video_id: None,
+            action: crate::api::AccountActionKind::RemoveFromAccountPlaylist {
+                playlist_id: "PLother0000000000000".into(),
+                set_video_id: "X".into(),
+            },
+            res: Ok(crate::api::AccountMutationOutcome::Applied),
+        });
+        app.drain_messages(&ctx);
+        assert!(app.account_playlists.dirty);
+        assert_eq!(app.list_gen, other_gen, "unrelated pages are untouched");
+
+        // The dirty list rebuilds on the next account playlists activation.
+        let list_gen_before = app.account_playlists.gen_id;
+        open_playlists(&mut app, &ctx);
+        assert!(app.account_playlists.gen_id != list_gen_before);
+        assert!(app.account_playlists.in_flight);
+    }
+
+    #[test]
+    fn failed_playlist_mutations_are_honest_and_never_blindly_retried() {
+        let ctx = egui::Context::default();
+        let mock = PlaylistMutationMock::spawn_with_edit_response(
+            r#"{"error":{"message":"not editable"}}"#,
+        );
+        let mut app = mock.app();
+
+        // Settle a list so a failure's effect on it is observable.
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLkeep000000000000000", "Kept")],
+            None,
+        );
+        app.drain_messages(&ctx);
+
+        // The write reaches the mock, which answers a rejection.
+        app.apply_actions(
+            vec![UiAction::AccountAddVideoToPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+                video_id: "aqz-KE-bpKQ".into(),
+            }],
+            &ctx,
+        );
+        assert!(wait_mutation_settle(&mut app, |app| {
+            app.account_playlist_mutation_in_flight.is_none()
+        }));
+        // The failure is recorded honestly…
+        assert!(app.error.is_some());
+        // …no success was reported for the affected data…
+        assert!(app.status_note.is_none());
+        // …the settled content is preserved and never marked stale…
+        assert!(!app.account_playlists.dirty);
+        assert_eq!(app.account_playlists.entries.len(), 1);
+        // …and no automatic retry happens (the mock saw exactly one write).
+        assert_eq!(mock.mutation_requests().len(), 1);
+        let note_after_error = app.error.clone();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        app.drain_messages(&ctx);
+        assert_eq!(mock.mutation_requests().len(), 1);
+        assert_eq!(app.error, note_after_error);
+
+        // A network-level failure (unreachable origin) surfaces the same
+        // honest way: the gate settles, nothing auto-retries, and an explicit
+        // re-issue is possible afterwards.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_addr = listener.local_addr().unwrap();
+        drop(listener);
+        let api = std::sync::Arc::new(crate::api::InnerTubeSession::with_base_url(
+            format!("http://{dead_addr}"),
+            Some(Session::new("SAPISID=s2".into(), None)),
+        ));
+        let mut dead_app = YtApp::new_headless();
+        dead_app.backend = crate::backend::Backend::with_api(api);
+        dead_app.account_epoch = dead_app.backend.api.epoch();
+        dead_app.apply_actions(
+            vec![UiAction::AccountAddVideoToPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+                video_id: "aqz-KE-bpKQ".into(),
+            }],
+            &ctx,
+        );
+        assert!(wait_mutation_settle(&mut dead_app, |app| {
+            app.account_playlist_mutation_in_flight.is_none() && app.error.is_some()
+        }));
+        // The failed write is re-armable explicitly.
+        dead_app.apply_actions(
+            vec![UiAction::AccountAddVideoToPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+                video_id: "aqz-KE-bpKQ".into(),
+            }],
+            &ctx,
+        );
+        assert!(dead_app.account_playlist_mutation_in_flight.is_some());
+    }
+
+    #[test]
+    fn playlist_mutations_are_isolated_by_account_and_private_sessions() {
+        let ctx = egui::Context::default();
+        let mock = PlaylistMutationMock::spawn();
+        let mut app = mock.app();
+
+        // Private sessions never issue account playlist writes.
+        app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+        app.apply_actions(
+            vec![UiAction::AccountCreatePlaylist {
+                title: "Nope".into(),
+                privacy: crate::api::PlaylistPrivacy::Private,
+            }],
+            &ctx,
+        );
+        app.apply_actions(
+            vec![UiAction::AccountAddVideoToPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+                video_id: "aqz-KE-bpKQ".into(),
+            }],
+            &ctx,
+        );
+        app.apply_actions(
+            vec![UiAction::AccountRemovePlaylistItem {
+                playlist_id: "PLmock000000000000000".into(),
+                set_video_id: "OCC1".into(),
+            }],
+            &ctx,
+        );
+        assert!(app.account_playlist_mutation_in_flight.is_none());
+        assert_eq!(mock.mutation_requests().len(), 0);
+        app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+
+        // A write in flight followed by an account switch: the gate settles
+        // with the session and a stale answer from the old account is
+        // rejected (it must not re-arm or mutate the new session's state).
+        app.apply_actions(
+            vec![UiAction::AccountRemovePlaylistItem {
+                playlist_id: "PLmock000000000000000".into(),
+                set_video_id: "OCC1".into(),
+            }],
+            &ctx,
+        );
+        assert!(app.account_playlist_mutation_in_flight.is_some());
+        let old_epoch = app.account_epoch;
+        // The real sign-out path: the backend clears the session (bumping
+        // the epoch), aborts in-flight tasks and the app resets the
+        // account-scoped UI.
+        app.account_epoch = app.backend.sign_out();
+        app.reset_account_session_ui();
+        assert!(app.account_playlist_mutation_in_flight.is_none());
+        assert_ne!(app.account_epoch, old_epoch);
+        app.backend.send_test(BgMessage::AccountActionDone {
+            epoch: old_epoch,
+            video_id: None,
+            action: crate::api::AccountActionKind::CreateAccountPlaylist {
+                title: "Stale".into(),
+                privacy: crate::api::PlaylistPrivacy::Private,
+            },
+            res: Ok(crate::api::AccountMutationOutcome::PlaylistCreated {
+                playlist_id: "PLstale00000000000000".into(),
+            }),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            app.status_note.is_none(),
+            "a stale account's playlist answer never applies"
+        );
+        assert!(
+            !app.account_playlists.in_flight,
+            "a stale answer never refreshes the new session's list"
+        );
+    }
+
+    #[test]
+    fn eligible_account_playlists_exclude_mixes_and_special_families() {
+        let ctx = egui::Context::default();
+        let mock = PlaylistMutationMock::spawn();
+        let mut app = mock.app();
+        open_playlists(&mut app, &ctx);
+        let mix = PlaylistEntry {
+            link: crate::api::DiscoveryLink {
+                title: "Mix – Rust".into(),
+                target: RemoteTarget::Playlist("RDaqz-KE-bpKQ".into()),
+                owner: "YouTube".into(),
+                video_count: "50 videos".into(),
+                thumb_url: String::new(),
+            },
+            is_mix: true,
+        };
+        send_playlists_page(
+            &app,
+            vec![
+                playlist_entry("PLmine000000000000001", "Mine first"),
+                mix,
+                playlist_entry("WL", "Watch Later"),
+                playlist_entry("LL", "Liked videos"),
+                playlist_entry("PLsaved0000000000000", "Saved from someone else"),
+                playlist_entry("PLmine000000000000002", "Mine second"),
+            ],
+            None,
+        );
+        app.drain_messages(&ctx);
+        let eligible = app.eligible_account_playlists();
+        let ids: Vec<&str> = eligible.iter().map(|e| e.playlist_id.as_str()).collect();
+        // Upstream order preserved; mixes and the system families excluded;
+        // saved playlists stay candidates (upstream is the edit authority).
+        assert_eq!(
+            ids,
+            vec![
+                "PLmine000000000000001",
+                "PLsaved0000000000000",
+                "PLmine000000000000002",
+            ]
+        );
+        assert_eq!(eligible[0].title, "Mine first");
+    }
+
+    #[test]
+    fn non_editable_playlist_pages_refuse_removal_locally() {
+        let ctx = egui::Context::default();
+        let mock = PlaylistMutationMock::spawn();
+        let mut app = mock.app();
+        // Open the playlist detail page of a non-editable playlist (the
+        // page the mock serves states `isEditable` — override it here).
+        app.navigate(
+            Route::Remote(RemoteTarget::Playlist("PLother0000000000000".into()), None),
+            &ctx,
+        );
+        app.backend.send_test(BgMessage::Discovery {
+            epoch: app.account_epoch,
+            gen_id: app.list_gen,
+            append: false,
+            sub_seq: 0,
+            result: Ok(BrowsePage {
+                editable: Some(false),
+                videos: vec![VideoCard {
+                    id: "aqz-KE-bpKQ".into(),
+                    set_video_id: Some("OCC9".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        });
+        app.drain_messages(&ctx);
+        // The removal of an entry of a page that states non-editability is
+        // refused locally — no request is made.
+        app.apply_actions(
+            vec![UiAction::AccountRemovePlaylistItem {
+                playlist_id: "PLother0000000000000".into(),
+                set_video_id: "OCC9".into(),
+            }],
+            &ctx,
+        );
+        assert!(app.account_playlist_mutation_in_flight.is_none());
+        assert_eq!(mock.mutation_requests().len(), 0);
+    }
+
+    #[test]
+    fn account_playlist_mutations_leave_local_collections_untouched() {
+        let ctx = egui::Context::default();
+        let mock = PlaylistMutationMock::spawn();
+        let mut app = mock.app();
+        // A settled account list plus a settled local-library footprint to
+        // compare against (queue, favorites, history).
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLmock000000000000000", "Remote")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        let queue_before = app.lib.queue.clone();
+        let history_before = app.lib.history_items.len();
+        let collections_before = app.lib.collections.clone();
+        let watched_before = app.lib.watched_ids.clone();
+
+        // The local `AddCurrentToPlaylist` action takes a local collection
+        // id (i64) — the account flow's remote playlist id is a distinct
+        // type that can never alias into local storage.
+        app.apply_actions(
+            vec![UiAction::AccountAddVideoToPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+                video_id: "aqz-KE-bpKQ".into(),
+            }],
+            &ctx,
+        );
+        assert!(wait_mutation_settle(&mut app, |_| true));
+        app.apply_actions(
+            vec![UiAction::AccountRemovePlaylistItem {
+                playlist_id: "PLmock000000000000000".into(),
+                set_video_id: "OCC1".into(),
+            }],
+            &ctx,
+        );
+        assert!(wait_mutation_settle(&mut app, |_| true));
+        app.apply_actions(
+            vec![UiAction::AccountCreatePlaylist {
+                title: "Remote only".into(),
+                privacy: crate::api::PlaylistPrivacy::Unlisted,
+            }],
+            &ctx,
+        );
+        assert!(wait_mutation_settle(&mut app, |_| true));
+
+        // The local library state is exactly what it was.
+        assert_eq!(app.lib.queue, queue_before);
+        assert_eq!(app.lib.history_items.len(), history_before);
+        assert_eq!(app.lib.collections, collections_before);
+        assert_eq!(app.lib.watched_ids, watched_before);
+    }
+
+    #[test]
+    fn refresh_account_playlists_action_rebuilds_the_session() {
+        let ctx = egui::Context::default();
+        let mock = PlaylistMutationMock::spawn();
+        let mut app = mock.app();
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLkeep000000000000000", "First build")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        assert!(app.account_playlists.loaded);
+        let before = app.account_playlists.gen_id;
+        app.apply_actions(vec![UiAction::RefreshAccountPlaylists], &ctx);
+        assert!(app.account_playlists.gen_id != before);
+        assert!(app.account_playlists.in_flight);
+        assert!(!app.account_playlists.loaded);
+        assert!(app.account_playlists.entries.is_empty());
     }
 }
 

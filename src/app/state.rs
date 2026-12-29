@@ -264,6 +264,12 @@ pub struct YtApp {
     /// Liked-videos session behind the sidebar's `Liked videos` entry (see
     /// `app::account_library`; separate from the local Favorites section).
     pub(super) account_liked: AccountLikedState,
+    /// Account playlist management: the mutation key of the account playlist
+    /// mutation currently in flight (duplicate-request prevention — the
+    /// same write is never re-issued while its result is unsettled; see
+    /// `app::account_library`). Cleared when the result settles and on every
+    /// account / profile / private-session reset.
+    pub(super) account_playlist_mutation_in_flight: Option<String>,
     /// Signed-out Home Feed Part B1 test seam: headless apps never fire the
     /// real guest network tasks (the related batch, the bounded channel
     /// refresh and the dedicated Shorts feed) — tests answer them through
@@ -510,6 +516,7 @@ impl YtApp {
             shorts_feed: ShortsFeedState::default(),
             account_playlists: AccountPlaylistsState::default(),
             account_liked: AccountLikedState::default(),
+            account_playlist_mutation_in_flight: None,
             #[cfg(test)]
             guest_stub_transports: false,
             watch: None,
@@ -723,6 +730,7 @@ impl YtApp {
             shorts_feed: ShortsFeedState::default(),
             account_playlists: AccountPlaylistsState::default(),
             account_liked: AccountLikedState::default(),
+            account_playlist_mutation_in_flight: None,
             #[cfg(test)]
             guest_stub_transports: true,
             watch: None,
@@ -1068,6 +1076,10 @@ impl YtApp {
         // account change.
         self.reset_account_playlists();
         self.reset_account_liked();
+        // Account playlist management: the account change settles any pending
+        // playlist mutation gate — a stale answer from the previous account
+        // never re-arms the new one (it is epoch-rejected below too).
+        self.account_playlist_mutation_in_flight = None;
         self.thumbs.clear();
     }
 
@@ -3059,40 +3071,109 @@ impl YtApp {
                         } {
                             self.account_subs.settle_pending(&cid);
                         }
+                        // Account playlist management: the settled result
+                        // re-arms the duplicate-request gate for this write.
+                        if matches!(
+                            &action,
+                            AccountActionKind::AddToPlaylist { .. }
+                                | AccountActionKind::CreateAccountPlaylist { .. }
+                                | AccountActionKind::RemoveFromAccountPlaylist { .. }
+                        ) {
+                            self.settle_account_playlist_mutation();
+                        }
                         match res {
-                            Ok(()) => {
-                                let note = match &action {
-                                    AccountActionKind::Like => {
+                            Ok(outcome) => {
+                                let note: String = match (&action, &outcome) {
+                                    (AccountActionKind::Like, _) => {
                                         if self.current_route().watch_id() == video_id.as_deref() {
                                             self.account_liked_state = Some(true);
                                         }
-                                        "Liked on your YouTube account."
+                                        "Liked on your YouTube account.".to_owned()
                                     }
-                                    AccountActionKind::RemoveLike => {
+                                    (AccountActionKind::RemoveLike, _) => {
                                         if self.current_route().watch_id() == video_id.as_deref() {
                                             self.account_liked_state = None;
                                         }
-                                        "Removed rating on your YouTube account."
+                                        "Removed rating on your YouTube account.".to_owned()
                                     }
-                                    AccountActionKind::Dislike => {
+                                    (AccountActionKind::Dislike, _) => {
                                         if self.current_route().watch_id() == video_id.as_deref() {
                                             self.account_liked_state = Some(false);
                                         }
-                                        "Disliked on your YouTube account."
+                                        "Disliked on your YouTube account.".to_owned()
                                     }
-                                    AccountActionKind::SubscribeChannel(cid) => {
+                                    (AccountActionKind::SubscribeChannel(cid), _) => {
                                         self.account_subs.confirm(cid, true);
-                                        "Subscribed on your YouTube account."
+                                        "Subscribed on your YouTube account.".to_owned()
                                     }
-                                    AccountActionKind::UnsubscribeChannel(cid) => {
+                                    (AccountActionKind::UnsubscribeChannel(cid), _) => {
                                         self.account_subs.confirm(cid, false);
-                                        "Unsubscribed on your YouTube account."
+                                        "Unsubscribed on your YouTube account.".to_owned()
                                     }
-                                    AccountActionKind::AddToPlaylist { .. } => {
-                                        "Added to your Google account playlist."
+                                    (
+                                        AccountActionKind::AddToPlaylist { playlist_id, .. },
+                                        crate::api::AccountMutationOutcome::Applied,
+                                    ) => {
+                                        // Refresh the affected account data: the
+                                        // playlists list is stale now (item count
+                                        // changed) and a currently-open detail page
+                                        // of this playlist rebuilds immediately.
+                                        self.mark_account_playlists_dirty(playlist_id, ctx);
+                                        "Added to your Google account playlist.".to_owned()
+                                    }
+                                    (
+                                        AccountActionKind::AddToPlaylist { playlist_id, .. },
+                                        crate::api::AccountMutationOutcome::PlaylistCreated {
+                                            ..
+                                        },
+                                    ) => {
+                                        // Unreachable pairing (the add action
+                                        // never answers a created playlist) —
+                                        // handled honestly for exhaustiveness.
+                                        self.mark_account_playlists_dirty(playlist_id, ctx);
+                                        "Added to your Google account playlist.".to_owned()
+                                    }
+                                    (
+                                        AccountActionKind::CreateAccountPlaylist { .. },
+                                        crate::api::AccountMutationOutcome::PlaylistCreated {
+                                            playlist_id,
+                                        },
+                                    ) => {
+                                        // A confirmed creation refreshes the
+                                        // account playlists list right away
+                                        // (the genuine playlist ID came from
+                                        // the confirmed upstream response).
+                                        self.start_account_playlists(ctx);
+                                        format!(
+                                            "Created playlist {playlist_id} on your Google account."
+                                        )
+                                    }
+                                    (
+                                        AccountActionKind::CreateAccountPlaylist { .. },
+                                        crate::api::AccountMutationOutcome::Applied,
+                                    ) => {
+                                        // Unreachable pairing (creation only
+                                        // succeeds with a confirmed playlist
+                                        // ID) — handled honestly for
+                                        // exhaustiveness.
+                                        "Created a playlist on your Google account.".to_owned()
+                                    }
+                                    (
+                                        AccountActionKind::RemoveFromAccountPlaylist {
+                                            playlist_id,
+                                            ..
+                                        },
+                                        _,
+                                    ) => {
+                                        // Refresh the affected account data: the
+                                        // removed entry leaves the list (and a
+                                        // currently-open detail page of this
+                                        // playlist rebuilds immediately).
+                                        self.mark_account_playlists_dirty(playlist_id, ctx);
+                                        "Removed from your Google account playlist.".to_owned()
                                     }
                                 };
-                                self.status_note = Some(note.to_owned());
+                                self.status_note = Some(note);
                             }
                             Err(e) => {
                                 if let AccountActionKind::SubscribeChannel(cid)

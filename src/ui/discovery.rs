@@ -822,7 +822,9 @@ struct RemotePlaylistMenuState {
 #[derive(Clone)]
 enum RemotePlaylistMenuKind {
     Summary,
-    Row(crate::api::VideoCard),
+    // Boxed: the row card grew past the clippy large-variant bound with the
+    // playlist-entry identifier, and the menu kind is constructed rarely.
+    Row(Box<crate::api::VideoCard>),
 }
 
 struct RemotePlaylistPalette {
@@ -1508,14 +1510,14 @@ fn draw_remote_playlist_menu(
                             }
                             if draw_rp_menu_item(ui, iw, RpGlyph::Queue, "Add to queue", can_play) {
                                 acts.push(UiAction::EnqueueCard {
-                                    card: card.clone(),
+                                    card: (**card).clone(),
                                     next: false,
                                 });
                                 close_now = true;
                             }
                             if draw_rp_menu_item(ui, iw, RpGlyph::Queue, "Play next", can_play) {
                                 acts.push(UiAction::EnqueueCard {
-                                    card: card.clone(),
+                                    card: (**card).clone(),
                                     next: true,
                                 });
                                 close_now = true;
@@ -2175,7 +2177,7 @@ fn draw_remote_playlist_row(
             playlist_id,
             more_resp.rect,
             now,
-            RemotePlaylistMenuKind::Row(card.clone()),
+            RemotePlaylistMenuKind::Row(Box::new(card.clone())),
         );
     }
 
@@ -6860,6 +6862,7 @@ mod fp45d5_tests {
             is_live: false,
             is_upcoming: false,
             unavailable: false,
+            set_video_id: None,
         }
     }
 
