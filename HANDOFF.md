@@ -2,6 +2,16 @@
 
 2026-12-17 · branch `fix/fp1-fp2-corrective` (from `220ca9a`)
 
+**2026-12-29 backend handoff:** the browsing-identity phase (independent
+browsing identities + private-session feed isolation; baseline `aca6b4e`)
+is fully documented in
+[docs/BROWSING_IDENTITY_BACKEND_HANDOFF.md](docs/BROWSING_IDENTITY_BACKEND_HANDOFF.md)
+— identity architecture, the frontend action/state contract, and the
+Linux gate results (682/682 tests, clippy identical to the 5-finding
+baseline, release build + version smoke). Windows runtime verification of
+that phase is **PENDING** (not claimed); its frontend integration
+(identity switcher in the account popup / sidebar) is the next phase.
+
 The [FP4 Windows outcome](#fp4-windows-outcome) has the current UI validation. The [Corrective Pass 2 Windows follow-up](#corrective-pass-2-windows-runtime-follow-up) preserves the prior FP1 and FP2 verdicts.
 
 The latest taskbar results are in the [FP3.1 Windows corrective reverification](#fp31-windows-corrective-reverification). The [initial runtime outcome](#fp31-windows-runtime-outcome) and [corrective implementation](#fp31-taskbar-state-corrective-pass-2026-12-18) preserve the earlier record.

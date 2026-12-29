@@ -155,7 +155,11 @@ impl YtApp {
     /// sessions never fetch account data (the same restriction that keeps
     /// the account avatar and history reporting off).
     fn account_library_available(&self) -> bool {
-        self.backend.api.account().is_some() && !self.lib.private_mode
+        // Browsing identities: the account library is an account-only
+        // destination — it requires *browsing as* the connected account (a
+        // connected account alone no longer grants it while browsing a
+        // local profile), and never operates in private sessions.
+        self.authenticated_browsing()
     }
 
     /// `Route::AccountPlaylists` activation. A still-valid settled session

@@ -492,7 +492,7 @@ impl InnerTubeSession {
                 )
             }
         };
-        let resp = self.post_web(endpoint, body).await?;
+        let resp = self.post_web_account(endpoint, body).await?;
         if let Some(err) = resp.get("error") {
             let msg = err["message"]
                 .as_str()

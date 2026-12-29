@@ -63,7 +63,7 @@ impl YtApp {
     pub(super) fn probe_guest_home_signals(&mut self) {
         let Some(st) = &self.storage else { return };
         if !self.lib.snapshot_ready
-            || self.backend.api.account().is_some()
+            || self.browsing_as_account()
             || self.lib.private_mode
             || self.lib.private_route
             || !matches!(self.current_route(), Route::Feed(BrowseTab::Home))
@@ -214,9 +214,7 @@ impl YtApp {
             // verified state of the restored channel (skipped in private sessions,
             // consistent with enrichment gating).
             if let Route::Remote(RemoteTarget::Channel(_), _) = &route
-                && !self.lib.private_mode
-                && !self.lib.private_route
-                && self.backend.api.account().is_some()
+                && self.authenticated_browsing()
                 && let Some(cid) = self.discovery.page.channel_id.clone()
                 && crate::api::is_channel_id(&cid)
             {
@@ -251,7 +249,7 @@ impl YtApp {
         // and a no-op for every other route, signed-in sessions, private
         // sessions and unknown-signal states).
         if matches!(self.current_route(), Route::Feed(BrowseTab::Home))
-            && self.backend.api.account().is_none()
+            && !self.browsing_as_account()
         {
             self.reset_guest_feed();
             self.maybe_start_guest_feed(ctx);
@@ -260,14 +258,18 @@ impl YtApp {
         self.error = None;
         self.loading_list = true;
         match self.current_route().clone() {
-            Route::Feed(tab) if !tab.requires_auth() || self.backend.api.account().is_some() => {
-                self.backend.fetch_feed(self.list_gen, tab, ctx);
+            route @ Route::Feed(tab) if self.route_accessible(&route) => {
+                // Browsing identities: local browsing caches under its own
+                // profile-scoped key; account/private browsing never caches.
+                self.backend
+                    .fetch_feed(self.list_gen, tab, self.browsing_cache_profile(), ctx);
             }
             Route::Search(query) => self.backend.fetch_search(
                 self.list_gen,
                 query,
                 self.discovery.filter,
                 self.discovery.search_params.clone(),
+                self.browsing_cache_profile(),
                 ctx,
             ),
             Route::Remote(target, params) => {

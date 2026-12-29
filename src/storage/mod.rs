@@ -12,8 +12,9 @@ pub use backup::BackupSummary;
 pub use dirs::StoragePaths;
 pub use disk_cache::{
     CachedFeed, CachedSearch, CachedWatchMeta, DiskThumbBacking, guest_feed_cache_key,
+    profiled_feed_cache_key, profiled_search_cache_key,
 };
-pub use global::{CloseBehavior, DesktopConfig, GlobalConfig};
+pub use global::{BrowsingIdentityPref, CloseBehavior, DesktopConfig, GlobalConfig};
 pub use models::{
     AutoplayPolicy, CollectionItem, CollectionKind, CollectionSummary, GuestHistorySeeds,
     GuestSubFeed, HistoryEntry, LocalSubscription, ProfileSummary, QueueEntry, RepeatMode,

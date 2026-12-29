@@ -141,6 +141,14 @@ pub enum UiAction {
     OpenLibrary(LibrarySection),
     TogglePrivateSession,
     SwitchProfile(i64),
+    /// Browsing identities: select the connected Google account as the
+    /// active browsing identity (`YtApp::select_browsing_identity(Account)` —
+    /// authenticated recommendations, account library routes and authorized
+    /// account actions). Requires a connected account (never issues a
+    /// sign-in); a no-op when already browsing as the account. Forward
+    /// contract for the frontend phase — no widget emits it yet.
+    #[allow(dead_code)]
+    SelectAccountBrowsing,
     SubmitSearch(String),
     EditSearch,
     RefreshBrowse,

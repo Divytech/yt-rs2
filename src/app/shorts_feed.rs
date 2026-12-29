@@ -143,7 +143,13 @@ impl YtApp {
             profile_epoch: self.lib.profile_epoch,
             account_epoch: self.account_epoch,
             region: self.backend.api.content_region(),
-            anonymous: self.lib.private_mode,
+            // Browsing identities: private sessions and browsing a local
+            // profile while an account is connected build over the fully
+            // isolated anonymous request path; the account identity uses
+            // its client context, and a plain guest (no connected account)
+            // keeps the documented signed-out client context.
+            anonymous: self.lib.private_mode
+                || (self.account_connected() && !self.browsing_as_account()),
             in_flight: true,
             ..Default::default()
         };
@@ -155,7 +161,7 @@ impl YtApp {
             return;
         }
         self.backend
-            .fetch_shorts_feed(self.shorts_feed.gen_id, self.lib.private_mode, ctx);
+            .fetch_shorts_feed(self.shorts_feed.gen_id, self.shorts_feed.anonymous, ctx);
     }
 
     /// True when the session's identity keys still match the current app
@@ -164,7 +170,9 @@ impl YtApp {
         self.shorts_feed.profile_epoch == self.lib.profile_epoch
             && self.shorts_feed.account_epoch == self.account_epoch
             && self.shorts_feed.region == self.backend.api.content_region()
-            && self.shorts_feed.anonymous == self.lib.private_mode
+            && self.shorts_feed.anonymous
+                == (self.lib.private_mode
+                    || (self.account_connected() && !self.browsing_as_account()))
     }
 
     /// Backend contract for the future feed renderer: request the next page
@@ -218,7 +226,7 @@ impl YtApp {
         self.backend.fetch_shorts_feed_continuation(
             self.shorts_feed.gen_id,
             token,
-            self.lib.private_mode,
+            self.shorts_feed.anonymous,
             ctx,
         );
     }
@@ -249,7 +257,7 @@ impl YtApp {
         self.backend.fetch_shorts_feed_continuation(
             self.shorts_feed.gen_id,
             token,
-            self.lib.private_mode,
+            self.shorts_feed.anonymous,
             ctx,
         );
     }

@@ -341,7 +341,7 @@ impl InnerTubeSession {
     pub async fn fetch_account_playlists(&self) -> Result<AccountPlaylistsPage, AppError> {
         require_signed_in(self)?;
         let response = self
-            .post_web("browse", json!({"browseId": ACCOUNT_PLAYLISTS_BROWSE_ID}))
+            .post_web_account("browse", json!({"browseId": ACCOUNT_PLAYLISTS_BROWSE_ID}))
             .await?;
         parse_account_playlists_page(&response)
     }
@@ -357,7 +357,7 @@ impl InnerTubeSession {
             return Err(AppError::Parse("invalid account playlists token".into()));
         }
         let response = self
-            .post_web("browse", json!({"continuation": token.trim()}))
+            .post_web_account("browse", json!({"continuation": token.trim()}))
             .await?;
         parse_account_playlists_continuation(&response)
     }
@@ -367,7 +367,7 @@ impl InnerTubeSession {
     pub async fn fetch_account_liked(&self) -> Result<AccountLikedPage, AppError> {
         require_signed_in(self)?;
         let response = self
-            .post_web("browse", json!({"browseId": LIKED_VIDEOS_BROWSE_ID}))
+            .post_web_account("browse", json!({"browseId": LIKED_VIDEOS_BROWSE_ID}))
             .await?;
         parse_account_liked_page(&response)
     }
@@ -383,7 +383,7 @@ impl InnerTubeSession {
             return Err(AppError::Parse("invalid liked videos token".into()));
         }
         let response = self
-            .post_web("browse", json!({"continuation": token.trim()}))
+            .post_web_account("browse", json!({"continuation": token.trim()}))
             .await?;
         parse_account_liked_continuation(&response)
     }

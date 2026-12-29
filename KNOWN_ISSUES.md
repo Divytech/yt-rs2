@@ -687,3 +687,15 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 - **Remaining bug: Playlist header video count remains stale after adding a Short until refreshing or reopening the playlist (`Low` — OPEN, logged 2026-12-29):**
   Priority: Low — metadata synchronization issue.
 
+
+
+## Browsing identities (2026-12-29 backend phase)
+
+| Area | Status | Notes |
+| --- | --- | --- |
+| Connected account kept showing its Home feed after switching local profiles (the reported bug) | **CLOSED — behavior change (backend).** Browsing requests now dispatch on the active identity's `BrowsingScope`; a connected account no longer authenticates anonymous browsing (`docs/BROWSING_IDENTITY_BACKEND_HANDOFF.md`). Regression-tested (`two_local_profiles_browse_anonymously_while_account_stays_connected`, `api::innertube::browsing_scope_local_requests_stay_anonymous_and_isolated`). | Windows runtime verification pending (not claimed). |
+| Private mode left the previously personalized account feed visible (the reported bug) | **CLOSED — behavior change (backend).** The private toggle removes the account identity's rendered feed, snapshots and continuation state on entry and refetches through the isolated `Private` scope; exit restores the selected identity. Regression-tested (`private_mode_entry_and_exit_with_account_identity_restores_correctly`). | Windows runtime verification pending (not claimed). |
+| No identity switcher UI yet | **Known, by design (frontend next phase).** `UiAction::SelectAccountBrowsing` is a forward contract with no emitting widget; account identity selection is reachable through tests only until the account popup/sidebar phase wires it. | See handoff §6 for the exact contract. |
+| Account identity browsing skips local-profile disk state | **By design (unchanged legacy rule, now identity-keyed).** Account browsing never writes local disk thumbs/caches; local browsing with a connected account persists into its own profile. | — |
+| Watch-metadata disk cache shared across local profiles | **Known limitation.** Watch pages are anonymous, video-keyed metadata (the legacy signed-out behaviour); feed/search/guest caches are fully profile-isolated. | Left untouched per the no-unnecessary-rewrite scope. |
+| Pre-existing CI/test side effects | **Unchanged.** The `cargo-audit`/`cargo-deny` CI failure and the `Backend::sign_out()` Credential Manager test side effect documented above remain. | — |

@@ -221,7 +221,13 @@ impl YtApp {
             ctx.request_repaint_after(Duration::from_secs_f64(rem));
         }
 
-        let signed_in = self.backend.api.account().is_some();
+        // Browsing identities: `signed_in` stays the *connected-account*
+        // availability (the account popup and identity switcher render from
+        // it); the active browsing identity is exposed separately through the
+        // identity props below so a connected account never silently makes
+        // anonymous browsing authenticated.
+        let signed_in = self.account_connected();
+        let account_browsing = self.authenticated_browsing();
         let active_tab = match self.current_route() {
             Route::Feed(tab) => Some(*tab),
             _ => None,
@@ -230,29 +236,27 @@ impl YtApp {
             Route::Library(sec) => Some(*sec),
             _ => None,
         };
-        let account_pl_candidates: Vec<crate::ui::AccountPlaylistCandidate> =
-            if signed_in && !self.lib.private_mode {
-                self.eligible_account_playlists()
-                    .into_iter()
-                    .map(|p| crate::ui::AccountPlaylistCandidate {
-                        playlist_id: p.playlist_id,
-                        title: p.title,
-                    })
-                    .collect()
-            } else {
-                crate::ui::clear_account_playlist_dialogs(&ctx);
-                Vec::new()
-            };
-        let account_pl_ctx =
-            (signed_in && !self.lib.private_mode).then_some(crate::ui::AccountPlaylistMenuCtx {
-                items: &account_pl_candidates,
-                in_flight: self.account_playlists.in_flight,
-                loaded: self.account_playlists.loaded,
-                failed: self.account_playlists.failed,
-                dirty: self.account_playlists.dirty,
-                mutation_in_flight: self.account_playlist_mutation_in_flight.is_some(),
-                account_epoch: self.account_epoch,
-            });
+        let account_pl_candidates: Vec<crate::ui::AccountPlaylistCandidate> = if account_browsing {
+            self.eligible_account_playlists()
+                .into_iter()
+                .map(|p| crate::ui::AccountPlaylistCandidate {
+                    playlist_id: p.playlist_id,
+                    title: p.title,
+                })
+                .collect()
+        } else {
+            crate::ui::clear_account_playlist_dialogs(&ctx);
+            Vec::new()
+        };
+        let account_pl_ctx = account_browsing.then_some(crate::ui::AccountPlaylistMenuCtx {
+            items: &account_pl_candidates,
+            in_flight: self.account_playlists.in_flight,
+            loaded: self.account_playlists.loaded,
+            failed: self.account_playlists.failed,
+            dirty: self.account_playlists.dirty,
+            mutation_in_flight: self.account_playlist_mutation_in_flight.is_some(),
+            account_epoch: self.account_epoch,
+        });
         // Part C (Google account profile picture): resolve the signed-in
         // account's genuine avatar through the existing image/texture cache
         // for this frame (fetches on demand, reuses the memory/disk caches,
@@ -313,6 +317,7 @@ impl YtApp {
                         && self.shorts.feed_sourced),
                 account_playlists_active: matches!(self.current_route(), Route::AccountPlaylists),
                 account_liked_active: matches!(self.current_route(), Route::AccountLikedVideos),
+                account_browsing,
             };
             nav_bar(ui, &nav, &mut self.search_input, &mut acts);
         }
@@ -453,8 +458,7 @@ impl YtApp {
             && !self.account_playlists.loaded
             && !self.account_playlists.in_flight
             && !self.account_playlists.failed
-            && self.backend.api.account().is_some()
-            && !self.lib.private_mode
+            && account_browsing
         {
             self.start_account_playlists(&ctx);
         }
@@ -462,8 +466,7 @@ impl YtApp {
             && !self.account_liked.loaded
             && !self.account_liked.in_flight
             && !self.account_liked.failed
-            && self.backend.api.account().is_some()
-            && !self.lib.private_mode
+            && account_browsing
         {
             self.start_account_liked(&ctx);
         }
@@ -745,10 +748,10 @@ impl YtApp {
             // public continuation token. Computed before the render closure
             // so no whole-`self` borrow conflicts with the captured props.
             let guest_more = route == Route::Feed(crate::backend::BrowseTab::Home)
-                && self.backend.api.account().is_none()
+                && !self.browsing_as_account()
                 && self.guest_feed_more_available();
             let guest_pagination_failed = route == Route::Feed(crate::backend::BrowseTab::Home)
-                && self.backend.api.account().is_none()
+                && !self.browsing_as_account()
                 && self.guest_feed_pagination_failed();
             let account_playlists_loading = self.account_playlists_loading();
             let account_liked_loading = self.account_liked_loading();
@@ -905,7 +908,7 @@ impl YtApp {
                                     crate::backend::BrowseTab::History
                                         | crate::backend::BrowseTab::Subscriptions
                                         | crate::backend::BrowseTab::WatchLater
-                                ) && (!tab.requires_auth() || signed_in)
+                                ) && (!tab.requires_auth() || account_browsing)
                                 {
                                     crate::ui::browse_controls(
                                         ui,
@@ -938,7 +941,7 @@ impl YtApp {
                                                 == self.discovery.page.continuation;
                                     account_history_page(
                                         ui,
-                                        signed_in,
+                                        account_browsing,
                                         self.signing_in,
                                         self.lib
                                             .offline_notice
@@ -963,7 +966,7 @@ impl YtApp {
                                                 == self.discovery.page.continuation;
                                     account_subscriptions_page(
                                         ui,
-                                        signed_in,
+                                        account_browsing,
                                         self.signing_in,
                                         self.lib
                                             .offline_notice
@@ -989,7 +992,7 @@ impl YtApp {
                                                 == self.discovery.page.continuation;
                                     account_watch_later_page(
                                         ui,
-                                        signed_in,
+                                        account_browsing,
                                         self.signing_in,
                                         self.lib
                                             .offline_notice
@@ -1167,7 +1170,7 @@ impl YtApp {
                         // videos pages reusing existing card/list designs.
                         Route::AccountPlaylists => {
                             let props = crate::ui::AccountPlaylistsPageProps {
-                                signed_in,
+                                signed_in: account_browsing,
                                 private_mode: self.lib.private_mode,
                                 signing_in: self.signing_in,
                                 loading: account_playlists_loading,
@@ -1191,7 +1194,7 @@ impl YtApp {
                         }
                         Route::AccountLikedVideos => {
                             let props = crate::ui::AccountLikedPageProps {
-                                signed_in,
+                                signed_in: account_browsing,
                                 private_mode: self.lib.private_mode,
                                 signing_in: self.signing_in,
                                 loading: account_liked_loading,

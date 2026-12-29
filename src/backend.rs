@@ -15,9 +15,7 @@ use crate::api::{
 };
 use crate::auth::{self, Session};
 use crate::error::AppError;
-use crate::storage::{
-    CachedFeed, CachedSearch, CachedWatchMeta, StorageCmd, disk_cache::search_cache_key,
-};
+use crate::storage::{CachedFeed, CachedSearch, CachedWatchMeta, StorageCmd};
 use crate::streams::resolver;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -587,10 +585,21 @@ impl Backend {
         replace_slot(&mut slots.account, h);
     }
 
-    pub fn fetch_feed(&self, gen_id: u64, tab: BrowseTab, ctx: &egui::Context) {
+    /// Browsing identities: `fetch_feed` with an explicit cache scope.
+    /// `cache_profile = Some(profile_id)` — local browsing: the public-feed
+    /// disk cache applies, keyed to that profile (`feed:<tab>:<profile>`);
+    /// `None` — account or private browsing: no feed caching at all (the
+    /// legacy `account().is_some()` rule generalized to the active identity).
+    pub fn fetch_feed(
+        &self,
+        gen_id: u64,
+        tab: BrowseTab,
+        cache_profile: Option<i64>,
+        ctx: &egui::Context,
+    ) {
         let epoch = self.api.epoch();
         let (browse_id, params) = tab.browse_target();
-        let cache_key = feed_cache_key(tab, self.api.account().is_some());
+        let cache_key = feed_cache_key(tab, cache_profile);
         let cache_tx = self.cache_sender();
         let private = Arc::clone(&self.private_mode);
         let cache_enabled = Arc::clone(&self.meta_cache_enabled);
@@ -603,7 +612,7 @@ impl Backend {
         let h = self.rt.spawn(async move {
             let cached = if cache_allowed
                 && fallback.load(Ordering::Relaxed)
-                && let (Some(key), Some(ct)) = (cache_key, &cache_tx)
+                && let (Some(key), Some(ct)) = (cache_key.as_deref(), &cache_tx)
             {
                 lookup_feed_async(ct, key).await
             } else {
@@ -633,7 +642,7 @@ impl Backend {
                         && cache_enabled.load(Ordering::Relaxed)
                         && api.epoch() == epoch
                         && !private.load(Ordering::Relaxed)
-                        && let (Some(key), Some(ct)) = (cache_key, &cache_tx) =>
+                        && let (Some(key), Some(ct)) = (cache_key.as_deref(), &cache_tx) =>
                 {
                     let _ = ct.try_send(StorageCmd::StoreFeedCache {
                         cache_key: key.to_owned(),
@@ -656,24 +665,30 @@ impl Backend {
         replace_slot(&mut slots.list, h);
     }
 
+    /// Browsing identities: `fetch_search` with an explicit cache scope.
+    /// `cache_profile = Some(profile_id)` — local browsing: the anonymized
+    /// search disk cache applies, keyed to that profile
+    /// (`search:p<profile>:<hex>`); `None` — account or private browsing: no
+    /// search caching (the legacy `account().is_none()` rule generalized to
+    /// the active identity).
     pub fn fetch_search(
         &self,
         gen_id: u64,
         query: String,
         filter: SearchFilter,
         params: Option<String>,
+        cache_profile: Option<i64>,
         ctx: &egui::Context,
     ) {
         let epoch = self.api.epoch();
-        let cache_key = if self.api.account().is_none() {
-            Some(search_cache_key(
+        let cache_key = cache_profile.and_then(|profile_id| {
+            crate::storage::profiled_search_cache_key(
+                profile_id,
                 &query,
                 &format!("{filter:?}"),
                 params.as_deref(),
-            ))
-        } else {
-            None
-        };
+            )
+        });
         let cache_tx = self.cache_sender();
         let private = Arc::clone(&self.private_mode);
         let cache_enabled = Arc::clone(&self.meta_cache_enabled);
@@ -845,16 +860,26 @@ impl Backend {
         replace_slot(&mut slots.list, handle);
     }
 
-    pub fn fetch_watch(&self, gen_id: u64, video_id: String, ctx: &egui::Context) {
+    /// Browsing identities: `fetch_watch` with an explicit cache scope.
+    /// `cache_meta = true` — anonymous (local/legacy signed-out) browsing: the
+    /// watch-metadata disk cache applies; `false` — account or private
+    /// browsing: never cached (the legacy `account().is_none()` rule
+    /// generalized to the active identity).
+    pub fn fetch_watch(
+        &self,
+        gen_id: u64,
+        video_id: String,
+        cache_meta: bool,
+        ctx: &egui::Context,
+    ) {
         let epoch = self.api.epoch();
         let sub_seq = self.account_sub_seq();
         let cache_tx = self.cache_sender();
         let private = Arc::clone(&self.private_mode);
         let cache_enabled = Arc::clone(&self.meta_cache_enabled);
         let fallback = Arc::clone(&self.offline_fallback);
-        let cache_allowed = self.api.account().is_none()
-            && !private.load(Ordering::Relaxed)
-            && cache_enabled.load(Ordering::Relaxed);
+        let cache_allowed =
+            cache_meta && !private.load(Ordering::Relaxed) && cache_enabled.load(Ordering::Relaxed);
         let api = Arc::clone(&self.api);
         let tx = self.tx.clone();
         let ctx_w = ctx.clone();
@@ -1710,18 +1735,23 @@ impl Drop for Backend {
     }
 }
 
-fn feed_cache_key(tab: BrowseTab, has_auth: bool) -> Option<&'static str> {
-    if has_auth {
-        return None;
-    }
-    match tab {
-        BrowseTab::Home => Some("feed:home_public"),
-        BrowseTab::Music => Some("feed:music"),
-        BrowseTab::Gaming => Some("feed:gaming"),
-        BrowseTab::Live => Some("feed:live"),
-        BrowseTab::Podcasts => Some("feed:podcasts"),
-        _ => None,
-    }
+/// Browsing identities: the feed cache key for the active identity.
+/// `Some(profile_id)` — local browsing: the tab's public cache key scoped to
+/// that profile (`"feed:home_public:3"`), so local profiles never share rows;
+/// `None` — account or private browsing: authenticated/personalized feeds are
+/// never persisted (the legacy `has_auth` rule generalized to the identity —
+/// account browsing never caches, and private sessions are blocked by the
+/// private-mode gates on every cache read/write).
+fn feed_cache_key(tab: BrowseTab, cache_profile: Option<i64>) -> Option<String> {
+    let base = match tab {
+        BrowseTab::Home => "feed:home_public",
+        BrowseTab::Music => "feed:music",
+        BrowseTab::Gaming => "feed:gaming",
+        BrowseTab::Live => "feed:live",
+        BrowseTab::Podcasts => "feed:podcasts",
+        _ => return None,
+    };
+    cache_profile.and_then(|pid| crate::storage::profiled_feed_cache_key(base, pid))
 }
 
 async fn lookup_feed_async(ct: &SyncSender<StorageCmd>, cache_key: &str) -> Option<CachedFeed> {

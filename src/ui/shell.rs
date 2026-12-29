@@ -529,6 +529,14 @@ pub struct NavBarProps<'a> {
     pub shorts_active: bool,
     pub account_playlists_active: bool,
     pub account_liked_active: bool,
+    /// Browsing identities: `true` when the *active browsing identity* is
+    /// the connected Google account (and not a private session) — the
+    /// permission gate for the sidebar's account-only destinations and
+    /// account actions. Deliberately separate from `signed_in` (connected
+    /// account availability): a connected account with local-profile
+    /// browsing keeps the account popup available while its destinations
+    /// stay inaccessible.
+    pub account_browsing: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -2642,6 +2650,7 @@ mod tests {
             shorts_active: false,
             account_playlists_active: false,
             account_liked_active: false,
+            account_browsing: false,
         }
     }
 

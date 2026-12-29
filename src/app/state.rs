@@ -252,6 +252,11 @@ pub struct YtApp {
     /// (source selection, generation guards, applied-state memory). See
     /// `app::guest_feed`.
     pub(super) guest_feed: GuestFeedState,
+    /// Browsing identities: the active non-private browsing identity (the
+    /// connected Google account, or one local device profile). Private
+    /// sessions override it temporarily and restore it on exit — never a
+    /// third stored identity (see `app::identity`).
+    pub(super) browsing_identity: super::identity::BrowsingIdentity,
     /// Dedicated Shorts discovery feed: the ordered, deduplicated,
     /// paginated recommendation session behind the sidebar's Shorts entry
     /// (see `app::shorts_feed`).
@@ -422,6 +427,13 @@ impl YtApp {
         let account_avatar = saved_session
             .as_ref()
             .and_then(|s| s.account_avatar.clone());
+        // Browsing identities: resolve the startup identity before the
+        // config is moved into the app — an explicitly persisted selection
+        // wins, and a never-touched (legacy) configuration derives the
+        // pre-identity behaviour (account when connected, local profile
+        // otherwise).
+        let saved_identity_pref = global_cfg.browsing_identity;
+        let app_identity_connected = saved_session.is_some();
         let backend = Backend::new(saved_session);
         let account_epoch = backend.api.epoch();
         let rt_handle = backend.runtime_handle();
@@ -493,6 +505,11 @@ impl YtApp {
             update_status: None,
             checking_updates: false,
             signing_in: false,
+            browsing_identity: super::identity::resolve_browsing_identity(
+                saved_identity_pref,
+                app_identity_connected,
+                initial_profile_id,
+            ),
             upstream_watch_reported: true,
             account_name,
             account_avatar,
@@ -662,6 +679,11 @@ impl YtApp {
                 &cc.egui_ctx,
             );
         }
+        // Browsing identities: apply the resolved startup identity to the
+        // InnerTube session (a stored local selection keeps anonymous
+        // browsing even with a connected account; a private launch state
+        // overrides everything as usual).
+        app.apply_browsing_scope();
         app.apply_cli_launch(cli_launch, &cc.egui_ctx);
         app.activate_route(initial, &cc.egui_ctx);
         app
@@ -692,7 +714,11 @@ impl YtApp {
         let effective_desktop_cfg = effective_desktop_config(&global_cfg.desktop, safe_mode);
         let desktop = DesktopState::new_headless(&effective_desktop_cfg);
         let selected_audio_device = global_cfg.desktop.preferred_audio_device.clone();
-        Self {
+        // Browsing identities: resolve the headless identity before the
+        // config moves into the app (no connected account in tests unless
+        // explicitly installed).
+        let headless_identity_pref = global_cfg.browsing_identity;
+        let mut app = Self {
             backend,
             mpv: None,
             mpv_init: None,
@@ -707,6 +733,11 @@ impl YtApp {
             update_status: None,
             checking_updates: false,
             signing_in: false,
+            browsing_identity: super::identity::resolve_browsing_identity(
+                headless_identity_pref,
+                false,
+                initial_profile_id,
+            ),
             upstream_watch_reported: true,
             account_name: None,
             account_avatar: None,
@@ -840,7 +871,14 @@ impl YtApp {
             bench_pending: None,
             video_size_px: [1280, 720],
             error: None,
-        }
+        };
+        // Browsing identities: apply the resolved headless identity to the
+        // InnerTube session (guest apps browse through the Local(profile)
+        // anonymous scope — the same contract `YtApp::new` applies at
+        // startup; tests that install an account session select the
+        // account identity explicitly).
+        app.apply_browsing_scope();
+        app
     }
 
     pub(super) fn current_route(&self) -> &Route {
@@ -1010,8 +1048,12 @@ impl YtApp {
                 self.neutral_video_load = false;
                 self.playback.begin_resolving();
                 self.status.phase = self.playback.phase;
-                self.backend
-                    .fetch_watch(self.watch_gen, video_id.clone(), ctx);
+                self.backend.fetch_watch(
+                    self.watch_gen,
+                    video_id.clone(),
+                    self.browsing_cache_meta(),
+                    ctx,
+                );
                 self.request_watch_metadata_sync(&video_id, "");
             }
             Route::Queue => {}
@@ -2088,10 +2130,14 @@ impl YtApp {
             return None;
         }
         self.upstream_watch_reported = true;
-        self.backend.api.account()?;
-        if self.lib.private_mode || self.lib.private_route || !self.lib.record_watch_history {
+        // Browsing identities: the upstream Google watch-history report is
+        // an account-identity action — a connected account while browsing a
+        // local profile never reports watches to it, and private sessions
+        // never report either (`authenticated_browsing` covers both).
+        if !self.authenticated_browsing() || !self.lib.record_watch_history {
             return None;
         }
+        self.backend.api.account()?;
         let video_id = self.watch.as_ref()?.streams.video_id.clone();
         is_video_id(&video_id).then_some(video_id)
     }
@@ -2337,12 +2383,11 @@ impl YtApp {
                         // Part A removal of the Music Discover redirect — so
                         // loading, storage trouble, private sessions and
                         // signed-in Home never change.
-                        let guest_gate =
-                            if tab == BrowseTab::Home && self.backend.api.account().is_none() {
-                                Some(self.guest_home_state())
-                            } else {
-                                None
-                            };
+                        let guest_gate = if tab == BrowseTab::Home && !self.browsing_as_account() {
+                            Some(self.guest_home_state())
+                        } else {
+                            None
+                        };
                         match guest_gate {
                             // The guest feed owns the Home content: discard
                             // the generic public cards (the personalized build
@@ -2628,9 +2673,7 @@ impl YtApp {
                                 // is already known; never a mutation, never per-frame.
                                 if is_channel_id(&chan_id)
                                     && self.account_subs.shown(&chan_id).is_none()
-                                    && !self.lib.private_mode
-                                    && !self.lib.private_route
-                                    && self.backend.api.account().is_some()
+                                    && self.authenticated_browsing()
                                 {
                                     self.backend
                                         .fetch_account_subscription(chan_id.clone(), ctx);
@@ -2780,7 +2823,7 @@ impl YtApp {
                     if epoch == self.account_epoch
                         && profile_epoch == self.lib.profile_epoch
                         && guest_gen == self.guest_feed.request_gen
-                        && self.backend.api.account().is_none()
+                        && !self.browsing_as_account()
                         && !self.lib.private_mode
                         && !self.lib.private_route
                         && matches!(self.current_route(), Route::Feed(BrowseTab::Home))
@@ -2803,7 +2846,7 @@ impl YtApp {
                     if epoch == self.account_epoch
                         && profile_epoch == self.lib.profile_epoch
                         && guest_gen == self.guest_feed.request_gen
-                        && self.backend.api.account().is_none()
+                        && !self.browsing_as_account()
                         && !self.lib.private_mode
                         && !self.lib.private_route
                         && matches!(self.current_route(), Route::Feed(BrowseTab::Home))
@@ -3239,6 +3282,13 @@ impl YtApp {
                             self.reset_account_session_ui();
                             self.backend.save_session_for_epoch(sess, vault_ep, ctx);
                             self.backend.refresh_account_name(ctx);
+                            // Browsing identities: a fresh sign-in selects the
+                            // account identity when the persisted preference
+                            // chose it (or was never explicitly set — the legacy
+                            // auto-select); an explicit local selection keeps
+                            // browsing locally, account connected but unused.
+                            // (No-op when the identity already matches.)
+                            self.account_signed_in(ctx);
                             let route = self.current_route().clone();
                             self.activate_route(route, ctx);
                             // FP4.6C: a sign-in while a Channel page is open must not
@@ -3338,7 +3388,7 @@ impl YtApp {
                         // re-reads the refreshed sub-feed rows and settles if
                         // that was its last source.
                         if matches!(self.current_route(), Route::Feed(BrowseTab::Home))
-                            && self.backend.api.account().is_none()
+                            && !self.browsing_as_account()
                             && !self.lib.private_mode
                             && !self.lib.private_route
                         {

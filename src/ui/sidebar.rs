@@ -383,8 +383,13 @@ pub(super) fn draw_sidebar_contents(
             ];
             picked_destination |= draw_entries(ui, &primary, item_w, expand_t, pal, acts);
 
-            // 2. Your account (signed-in only, non-collapsible).
-            if p.signed_in {
+            // 2. Your account (active account browsing only, non-collapsible).
+            // Browsing identities: the Google-account destinations are
+            // account-only routes — a connected account without active
+            // account browsing (a local profile or private session) keeps
+            // them inaccessible. The account popup (sign-in/out, profiles,
+            // private toggle) stays available through `signed_in`.
+            if p.signed_in && p.account_browsing {
                 draw_section_divider(ui, item_w, expand_t, pal);
                 draw_static_group_title(ui, "Your account", item_w, expand_t, pal);
                 let account_items = [
@@ -981,6 +986,7 @@ mod tests {
             shorts_active: false,
             account_playlists_active: false,
             account_liked_active: false,
+            account_browsing: signed_in,
         }
     }
 

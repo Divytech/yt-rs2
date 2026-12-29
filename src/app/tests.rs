@@ -7547,6 +7547,11 @@ mod fp45d9_shorts_tests {
             .api
             .set_account(Some(Session::new("SAPISID=s1; SIDCC=orig".into(), None)));
         app.account_epoch = epoch;
+        // Browsing identities: these regressions exercise the signed-in
+        // (account-identity) report path — select the account browsing
+        // identity the way a real sign-in does. The default InnerTube scope
+        // is already Account, so this stays epoch-stable.
+        app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
         app
     }
 
@@ -7687,6 +7692,7 @@ mod fp45d9_shorts_tests {
             .api
             .set_account(Some(Session::new("SAPISID=s1; SIDCC=orig".into(), None)));
         app.account_epoch = epoch;
+        app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
         app.watch = Some(mock_watch("aqz-KE-bpKQ", "FP4.6B Watch"));
         app.load_stream_quality(QualityMode::Auto, None, false, false);
         assert_eq!(
@@ -7734,6 +7740,9 @@ mod fp46c_subscription_status_tests {
             .api
             .set_account(Some(Session::new("SAPISID=s1; SIDCC=orig".into(), None)));
         app.account_epoch = epoch;
+        // Browsing identities: the dedicated credentialed refresh is an
+        // account-identity action.
+        app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
         app
     }
 
@@ -7809,6 +7818,9 @@ mod fp46c_subscription_status_tests {
             let mut app = YtApp::new_headless();
             app.backend = crate::backend::Backend::with_api(std::sync::Arc::clone(&api));
             app.account_epoch = app.backend.api.epoch();
+            // Browsing identities: signed-in regressions browse as the
+            // account (the mock origin answers credentialed requests).
+            app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
             app
         }
     }
@@ -8242,6 +8254,9 @@ mod fp46c_subscription_status_tests {
                 let mut app = YtApp::new_headless();
                 app.backend = crate::backend::Backend::with_api(std::sync::Arc::clone(&api));
                 app.account_epoch = app.backend.api.epoch();
+                // Browsing identities: the dedicated credentialed refresh
+                // is an account-identity action.
+                app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
                 app
             }
         }
@@ -9955,6 +9970,12 @@ fn signed_in_home_stays_on_home_without_the_guest_empty_state() {
     let mut app = guest_app_with_seeds("signed-in-home", 0, 0, 1);
     let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), Some("@alice".into()));
     app.account_epoch = app.backend.api.set_account(Some(sess));
+    // Browsing identities: signed-in library/mutation regressions browse
+    // as the account (the loopback mock answers the credentialed paths).
+    app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
+    // Browsing identities: the signed-in Home browses as the account — the
+    // identity a real sign-in selects.
+    app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
     assert!(app.backend.api.account().is_some());
 
     app.backend.send_test(BgMessage::Feed {
@@ -10467,6 +10488,9 @@ fn guest_feed_rejects_stale_answers_after_account_profile_or_route_changes() {
     let old_gen = app.guest_feed.request_gen;
     let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), Some("@alice".into()));
     app.account_epoch = app.backend.api.set_account(Some(sess));
+    // Browsing identities: signed-in library/mutation regressions browse
+    // as the account (the loopback mock answers the credentialed paths).
+    app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
     app.backend.send_test(BgMessage::GuestRelated {
         epoch: old_epoch,
         guest_gen: old_gen,
@@ -10642,6 +10666,9 @@ fn guest_feed_signed_in_home_applies_public_feed_despite_local_signals() {
     );
     let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), Some("@alice".into()));
     app.account_epoch = app.backend.api.set_account(Some(sess));
+    // Browsing identities: signed-in library/mutation regressions browse
+    // as the account (the loopback mock answers the credentialed paths).
+    app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
 
     app.backend.send_test(BgMessage::Feed {
         epoch: app.account_epoch,
@@ -12005,6 +12032,7 @@ fn account_metadata_updates_name_and_avatar_with_stale_rejection() {
         .api
         .set_account_with_vault_epoch(Some(sess), Session::bump_epoch());
     app.account_epoch = epoch;
+    app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
 
     // The signed-in metadata answer applies the name and the genuine avatar.
     app.backend.send_test(BgMessage::AccountMetadata {
@@ -12737,6 +12765,10 @@ mod account_library_tests {
             .api
             .set_account_with_vault_epoch(Some(sess), Session::bump_epoch());
         app.account_epoch = epoch;
+        // Browsing identities: signed-in library regressions browse as the
+        // account (the default InnerTube scope is already Account, so this
+        // stays epoch-stable).
+        app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
         (app, epoch)
     }
 
@@ -13275,10 +13307,15 @@ mod account_library_tests {
             "another profile's late answer is never applied"
         );
 
-        // The new profile builds its own session on the next activation of
-        // the route (the user's next navigation re-enters it; an already
-        // active route would be rebuilt by the frame loop's dead-session
-        // guard).
+        // Browsing identities: after a profile switch the user browses
+        // locally — the account library is inaccessible until the account
+        // identity is selected again (no credentialed request fires while
+        // local). Re-selecting it resumes the fresh-build coverage below.
+        assert!(
+            !app.browsing_as_account(),
+            "the profile switch selects local browsing"
+        );
+        app.select_browsing_identity(crate::app::identity::BrowsingIdentity::Account, &ctx);
         app.apply_actions(vec![UiAction::SelectTab(BrowseTab::Home)], &ctx);
         app.navigate(Route::AccountLikedVideos, &ctx);
         assert!(
@@ -13581,6 +13618,9 @@ mod account_library_tests {
             let mut app = YtApp::new_headless();
             app.backend = crate::backend::Backend::with_api(std::sync::Arc::clone(&api));
             app.account_epoch = app.backend.api.epoch();
+            // Browsing identities: mutation regressions browse as the
+            // account (the loopback mock answers the credentialed paths).
+            app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
             app
         }
 
@@ -14314,6 +14354,9 @@ mod account_library_tests {
         let mut dead_app = YtApp::new_headless();
         dead_app.backend = crate::backend::Backend::with_api(api);
         dead_app.account_epoch = dead_app.backend.api.epoch();
+        // Browsing identities: the unreachable-origin mutation regression
+        // browses as the account.
+        dead_app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
         dead_app.apply_actions(
             vec![UiAction::AccountAddVideoToPlaylist {
                 playlist_id: "PLmock000000000000000".into(),
@@ -14573,4 +14616,542 @@ mod account_library_tests {
 /// cap test above).
 fn account_library_tests_cap() -> usize {
     super::account_library::ACCOUNT_LIBRARY_MAX_ITEMS
+}
+
+// ---------------------------------------------------------------------------
+// Browsing identities — independent identities & private-session isolation
+// ---------------------------------------------------------------------------
+
+mod browsing_identity_tests {
+    use super::*;
+    use crate::api::BrowsingScope;
+
+    // Browsing identities: the app's identity module is two levels up from
+    // this nested test module.
+    use super::super::identity::BrowsingIdentity;
+
+    /// A connected Google session on a headless app whose browsing identity
+    /// is then selectable (the way a real sign-in selects the account).
+    fn app_with_connected_account() -> YtApp {
+        let mut app = YtApp::new_headless();
+        let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), Some("@alice".into()));
+        app.account_epoch = app.backend.api.set_account(Some(sess));
+        // The headless identity stays the derived Local(1) until a test
+        // selects the account through the production action path — the
+        // "connected but browsing locally" example shape.
+        app
+    }
+
+    /// Selects the account browsing identity through the production action
+    /// path (the exact `UiAction` the frontend phase will emit), on a
+    /// non-discovery route so no network fetch competes with the injected
+    /// answers below.
+    fn select_account_identity(app: &mut YtApp, ctx: &egui::Context) {
+        app.navigate(Route::Queue, ctx);
+        app.apply_actions(vec![UiAction::SelectAccountBrowsing], ctx);
+    }
+
+    /// Selects a local browsing identity through the production action path.
+    fn select_local_identity(app: &mut YtApp, profile_id: i64, ctx: &egui::Context) {
+        app.navigate(Route::Queue, ctx);
+        app.apply_actions(vec![UiAction::SwitchProfile(profile_id)], ctx);
+    }
+
+    fn feed_msg(app: &YtApp, cards: Vec<VideoCard>) {
+        feed_tab_msg(app, BrowseTab::Home, cards);
+    }
+
+    fn feed_tab_msg(app: &YtApp, tab: BrowseTab, cards: Vec<VideoCard>) {
+        app.backend.send_test(BgMessage::Feed {
+            epoch: app.account_epoch,
+            gen_id: app.list_gen,
+            tab,
+            cards: Ok(crate::api::BrowsePage {
+                videos: cards,
+                ..Default::default()
+            }),
+        });
+    }
+
+    fn home_cards(n: usize, tag: &str) -> Vec<VideoCard> {
+        (0..n)
+            .map(|i| VideoCard {
+                id: format!("{tag}{i:07}"),
+                title: format!("{tag} {i}"),
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    fn on_home(app: &mut YtApp) {
+        // Hand-set the current route to Feed(Home) without activating it
+        // (tests inject their own Feed answers; the guards only check
+        // epoch + generation + route).
+        app.history.clear();
+        app.history.push(Route::Feed(BrowseTab::Home));
+        app.hist_idx = 0;
+    }
+
+    // 1. Google account browsing: authenticated scope, account routes and
+    //    library actions available, feed applies directly (no guest gate).
+    #[test]
+    fn google_account_browsing_is_authenticated_and_unlocks_account_routes() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_connected_account();
+        select_account_identity(&mut app, &ctx);
+        assert!(app.account_connected(), "account stays connected");
+        assert!(app.browsing_as_account());
+        assert!(app.authenticated_browsing());
+        assert_eq!(app.backend.api.browsing_scope(), BrowsingScope::Account);
+        // Account-only routes accessible for the account identity.
+        assert!(app.route_accessible(&Route::AccountPlaylists));
+        assert!(app.route_accessible(&Route::AccountLikedVideos));
+        assert!(app.route_accessible(&Route::Feed(BrowseTab::History)));
+        assert!(app.route_accessible(&Route::Feed(BrowseTab::Subscriptions)));
+        assert!(app.route_accessible(&Route::Feed(BrowseTab::WatchLater)));
+        // The account library is available (account identity, non-private).
+        // `account_library_available` is private; the runner gate it drives
+        // is asserted indirectly through the accessible routes above.
+        // The cache scope: account browsing never persists feeds.
+        assert_eq!(app.browsing_cache_profile(), None);
+        assert!(!app.browsing_cache_meta());
+        // The account Home applies its cards directly (no guest gate).
+        on_home(&mut app);
+        feed_msg(&app, home_cards(2, "acc"));
+        app.drain_messages(&ctx);
+        assert_eq!(app.feed_cards.len(), 2, "account feed cards apply");
+    }
+
+    // 2. Two independent local profiles while the Google account remains
+    //    connected: anonymous scopes keyed per profile, guest gates apply.
+    #[test]
+    fn two_local_profiles_browse_anonymously_while_account_stays_connected() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_connected_account();
+        select_local_identity(&mut app, 1, &ctx);
+        assert!(app.account_connected(), "the account stays connected");
+        assert!(!app.browsing_as_account(), "browsing is anonymous");
+        assert_eq!(
+            app.backend.api.browsing_scope(),
+            BrowsingScope::Local(1),
+            "profile 1 browses through its own anonymous scope"
+        );
+        assert_eq!(app.lib.active_profile_id, 1);
+        assert_eq!(app.browsing_cache_profile(), Some(1));
+        assert!(
+            app.browsing_cache_meta(),
+            "anonymous browsing caches locally"
+        );
+        // Account-only destinations stay inaccessible while browsing locally.
+        assert!(!app.route_accessible(&Route::AccountPlaylists));
+        assert!(!app.route_accessible(&Route::Feed(BrowseTab::History)));
+        assert!(!app.route_accessible(&Route::Feed(BrowseTab::Subscriptions)));
+        assert!(!app.route_accessible(&Route::Feed(BrowseTab::WatchLater)));
+        // Public destinations stay reachable.
+        assert!(app.route_accessible(&Route::Feed(BrowseTab::Home)));
+        assert!(app.route_accessible(&Route::Feed(BrowseTab::Music)));
+
+        // Switching to the second local profile re-keys the scope.
+        select_local_identity(&mut app, 2, &ctx);
+        assert!(app.account_connected());
+        assert_eq!(app.backend.api.browsing_scope(), BrowsingScope::Local(2));
+        assert_eq!(app.lib.active_profile_id, 2);
+        assert_eq!(app.browsing_cache_profile(), Some(2));
+        assert!(!app.route_accessible(&Route::AccountPlaylists));
+    }
+
+    // 3. Google -> local -> Google switching: content resets each hop, the
+    //    scope follows, and late answers from a previous identity are
+    //    rejected by the epoch/generation guards.
+    #[test]
+    fn google_local_google_round_trip_switches_identity_scope_and_content() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_connected_account();
+        select_account_identity(&mut app, &ctx);
+        on_home(&mut app);
+        feed_msg(&app, home_cards(3, "acc"));
+        app.drain_messages(&ctx);
+        assert_eq!(app.feed_cards.len(), 3);
+
+        // Google -> local: the account feed is removed immediately, the
+        // scope switches, the epoch bumps.
+        let account_epoch_before = app.account_epoch;
+        select_local_identity(&mut app, 1, &ctx);
+        assert_eq!(app.backend.api.browsing_scope(), BrowsingScope::Local(1));
+        assert!(app.account_epoch > account_epoch_before, "epoch bumped");
+        assert!(
+            app.feed_cards.is_empty() && app.discovery.snapshots.is_empty(),
+            "the previous identity's content and snapshots are gone"
+        );
+        // A late account-identity answer must never apply.
+        app.backend.send_test(BgMessage::Feed {
+            epoch: account_epoch_before,
+            gen_id: app.list_gen,
+            tab: BrowseTab::Home,
+            cards: Ok(crate::api::BrowsePage {
+                videos: home_cards(1, "stale"),
+                ..Default::default()
+            }),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            app.feed_cards.is_empty(),
+            "a late answer from the previous identity is rejected"
+        );
+
+        // Local -> Google: back to the account identity and scope.
+        select_account_identity(&mut app, &ctx);
+        assert_eq!(app.backend.api.browsing_scope(), BrowsingScope::Account);
+        assert!(app.browsing_as_account());
+        assert!(app.route_accessible(&Route::AccountPlaylists));
+        on_home(&mut app);
+        feed_msg(&app, home_cards(2, "acc2"));
+        app.drain_messages(&ctx);
+        assert_eq!(app.feed_cards.len(), 2, "account feed applies again");
+    }
+
+    // 4. Local profile A -> B: content, snapshots and guest sessions reset,
+    //    the storage profile follows, the account stays connected.
+    #[test]
+    fn local_profile_a_to_b_switch_resets_content_and_rekeys_scope() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_connected_account();
+        select_local_identity(&mut app, 1, &ctx);
+        on_home(&mut app);
+        feed_msg(&app, home_cards(2, "p1"));
+        app.drain_messages(&ctx);
+        assert_eq!(app.feed_cards.len(), 2);
+        let guest_gen_before = app.guest_feed.request_gen;
+
+        select_local_identity(&mut app, 2, &ctx);
+        assert_eq!(app.lib.active_profile_id, 2);
+        assert_eq!(app.backend.api.browsing_scope(), BrowsingScope::Local(2));
+        assert!(
+            app.feed_cards.is_empty(),
+            "profile A's rendered feed is gone"
+        );
+        assert!(app.discovery.snapshots.is_empty(), "no shared snapshots");
+        assert!(
+            app.guest_feed.request_gen > guest_gen_before,
+            "the guest build generation is rejected"
+        );
+        assert!(app.guest_feed.applied_state.is_none());
+        assert!(app.account_connected(), "account stays connected");
+    }
+
+    // 5. Private-mode entry and exit with the account identity: the
+    //    personalized account feed is removed immediately, the scope is
+    //    fully isolated while private, and exiting restores the account
+    //    identity (the previously reported bug).
+    #[test]
+    fn private_mode_entry_and_exit_with_account_identity_restores_correctly() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_connected_account();
+        select_account_identity(&mut app, &ctx);
+        on_home(&mut app);
+        feed_msg(&app, home_cards(4, "acc"));
+        app.drain_messages(&ctx);
+        assert_eq!(app.feed_cards.len(), 4);
+        // Give the account Home a snapshot too (cross-identity snapshot
+        // reuse must be prevented).
+        app.navigate(Route::Feed(BrowseTab::Music), &ctx);
+        feed_tab_msg(&app, BrowseTab::Music, home_cards(2, "m"));
+        app.drain_messages(&ctx);
+        assert_eq!(app.feed_cards.len(), 2);
+
+        // Enter private mode: the account's personalized feed (rendered
+        // content, route snapshots, continuation state) is removed and the
+        // scope becomes fully isolated anonymous.
+        app.handle_library_action(UiAction::TogglePrivateSession, &ctx);
+        app.drain_messages(&ctx);
+        assert!(app.lib.private_mode);
+        assert_eq!(app.backend.api.browsing_scope(), BrowsingScope::Private);
+        assert!(
+            app.feed_cards.is_empty() && app.discovery.page.videos.is_empty(),
+            "the account's personalized content is cleared on entry"
+        );
+        assert!(
+            app.discovery.snapshots.is_empty(),
+            "no route snapshot can restore the account feed while private"
+        );
+        assert!(app.account_connected(), "the account stays connected");
+        assert!(!app.browsing_as_account() || !app.authenticated_browsing());
+        assert!(!app.authenticated_browsing(), "no credentialed browsing");
+        // Account mutations and routes stay inaccessible while private.
+        assert!(!app.route_accessible(&Route::AccountPlaylists));
+
+        // Exit private mode: the selected (account) identity is restored —
+        // the scope returns to Account, and the account routes re-open.
+        app.handle_library_action(UiAction::TogglePrivateSession, &ctx);
+        app.drain_messages(&ctx);
+        assert!(!app.lib.private_mode);
+        assert_eq!(app.backend.api.browsing_scope(), BrowsingScope::Account);
+        assert!(app.browsing_as_account());
+        assert!(app.route_accessible(&Route::AccountPlaylists));
+        assert_eq!(
+            app.browsing_identity,
+            BrowsingIdentity::Account,
+            "exiting private mode restores the previous identity"
+        );
+    }
+
+    // 5b. Private mode with a local identity: the same override contract.
+    #[test]
+    fn private_mode_with_local_identity_overrides_and_restores() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_connected_account();
+        select_local_identity(&mut app, 3, &ctx);
+        assert_eq!(app.backend.api.browsing_scope(), BrowsingScope::Local(3));
+        app.handle_library_action(UiAction::TogglePrivateSession, &ctx);
+        app.drain_messages(&ctx);
+        assert_eq!(app.backend.api.browsing_scope(), BrowsingScope::Private);
+        app.handle_library_action(UiAction::TogglePrivateSession, &ctx);
+        app.drain_messages(&ctx);
+        assert_eq!(
+            app.backend.api.browsing_scope(),
+            BrowsingScope::Local(3),
+            "exit restores the local identity"
+        );
+    }
+
+    // 6. Anonymous requests never carry authenticated credentials: verified
+    //    against a loopback mock origin at the API level
+    //    (`api::innertube::tests::browsing_scope_local_requests_stay_anonymous_and_isolated`).
+    //    Here: the watch-history upstream report (an account-identity
+    //    action) never fires while browsing locally or privately, even with
+    //    the account connected — history attribution follows the identity.
+    #[test]
+    fn upstream_watch_history_never_reports_for_local_or_private_browsing() {
+        let ctx = egui::Context::default();
+        let id = "aqz-KE-bpKQ";
+        let mut app = app_with_connected_account();
+
+        // Local browsing with a connected account: no upstream report.
+        select_local_identity(&mut app, 1, &ctx);
+        app.watch = Some(mock_watch(id, "Local Watch"));
+        app.load_stream_quality(QualityMode::Auto, None, false, false);
+        assert!(!app.upstream_watch_reported);
+        assert_eq!(
+            app.upstream_watch_report_due(),
+            None,
+            "a connected account while browsing locally never reports watches"
+        );
+
+        // Account browsing: reported exactly once (the existing gate). A
+        // fresh load re-arms the one-shot latch the same way production
+        // does across a video switch.
+        select_account_identity(&mut app, &ctx);
+        app.load_stream_quality(QualityMode::Auto, None, false, false);
+        assert!(
+            !app.upstream_watch_reported,
+            "re-armed after the identity switch"
+        );
+        assert_eq!(app.upstream_watch_report_due(), Some(id.to_owned()));
+
+        // Private session: never reported.
+        let mut app = app_with_connected_account();
+        select_account_identity(&mut app, &ctx);
+        app.handle_library_action(UiAction::TogglePrivateSession, &ctx);
+        app.drain_messages(&ctx);
+        app.watch = Some(mock_watch(id, "Private Watch"));
+        app.load_stream_quality(QualityMode::Auto, None, false, false);
+        assert_eq!(app.upstream_watch_report_due(), None);
+    }
+
+    // 7. Independent Home and Shorts sessions across identities: the Shorts
+    //    feed rebuilds anonymously for local/private browsing and
+    //    credentialed only for the account identity.
+    #[test]
+    fn shorts_feed_identity_key_follows_the_browsing_identity() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_connected_account();
+        select_account_identity(&mut app, &ctx);
+        assert!(
+            !app.shorts_feed.anonymous,
+            "account Shorts are credentialed"
+        );
+        // Start the account-era session so its identity keys are recorded.
+        app.start_shorts_feed(&ctx);
+        let account_key_epoch = app.shorts_feed.account_epoch;
+
+        // Local browsing: the account-era session is dropped (identity keys
+        // mismatch) and the next build is anonymous.
+        select_local_identity(&mut app, 2, &ctx);
+        assert!(
+            app.shorts_feed.entries.is_empty(),
+            "the account-era Shorts session content is gone"
+        );
+        assert!(
+            app.shorts_feed.account_epoch != account_key_epoch
+                || app.shorts_feed.profile_epoch != app.lib.profile_epoch,
+            "the account-era Shorts session is not reusable while local"
+        );
+        app.start_shorts_feed(&ctx);
+        assert!(
+            app.shorts_feed.anonymous,
+            "local-profile Shorts build over the anonymous request path"
+        );
+
+        // Private browsing: anonymous too, and identities never share it.
+        app.handle_library_action(UiAction::TogglePrivateSession, &ctx);
+        app.drain_messages(&ctx);
+        app.start_shorts_feed(&ctx);
+        assert!(app.shorts_feed.anonymous);
+    }
+
+    // 8. Cache and route snapshot isolation: local browsing caches under
+    //    its profile-scoped keys only; snapshots never cross identities.
+    #[test]
+    fn cache_scope_and_snapshots_isolate_identities() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_connected_account();
+        select_local_identity(&mut app, 1, &ctx);
+        assert_eq!(app.browsing_cache_profile(), Some(1));
+        // Private latching (a watch route opened while private) keeps the
+        // cache off entirely.
+        app.lib.private_route = true;
+        assert_eq!(app.browsing_cache_profile(), None);
+        assert!(!app.browsing_cache_meta());
+        app.lib.private_route = false;
+        assert_eq!(app.browsing_cache_profile(), Some(1));
+        // A snapshot saved under one identity never serves another.
+        app.navigate(Route::Feed(BrowseTab::Music), &ctx);
+        assert!(!app.discovery.snapshots.is_empty() || app.discovery.owner.is_some());
+        select_account_identity(&mut app, &ctx);
+        assert!(
+            app.discovery.snapshots.is_empty(),
+            "identity switches drop every route snapshot"
+        );
+        assert_eq!(app.browsing_cache_profile(), None);
+    }
+
+    // 9. Stale asynchronous response rejection after an identity switch:
+    //    the epoch bump rejects the previous identity's late answers (the
+    //    round-trip test covers the Feed answer; this covers the discovery
+    //    generation path too).
+    #[test]
+    fn stale_responses_from_previous_identity_are_rejected() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_connected_account();
+        select_local_identity(&mut app, 1, &ctx);
+        let stale_epoch = app.account_epoch;
+        let stale_gen = app.list_gen;
+        select_local_identity(&mut app, 2, &ctx);
+        on_home(&mut app);
+        // A late answer carrying the profile-1 epoch must be dropped.
+        app.backend.send_test(BgMessage::Feed {
+            epoch: stale_epoch,
+            gen_id: stale_gen,
+            tab: BrowseTab::Home,
+            cards: Ok(crate::api::BrowsePage {
+                videos: home_cards(1, "late"),
+                ..Default::default()
+            }),
+        });
+        app.drain_messages(&ctx);
+        assert!(app.feed_cards.is_empty(), "stale identity answer rejected");
+        // The current identity's answer applies.
+        feed_msg(&app, home_cards(1, "fresh"));
+        app.drain_messages(&ctx);
+        assert_eq!(app.feed_cards.len(), 1);
+    }
+
+    // 10. Account mutation restrictions: with the account connected but
+    //     browsing a local profile (or privately), account playlist
+    //     mutations are refused locally, request-free.
+    #[test]
+    fn account_mutations_refused_while_browsing_locally_or_privately() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_connected_account();
+        select_local_identity(&mut app, 1, &ctx);
+        app.create_account_playlist("Nope", crate::api::PlaylistPrivacy::Private, &ctx);
+        app.add_video_to_account_playlist("PLabc123", "aqz-KE-bpKQ", &ctx);
+        app.remove_account_playlist_item("PLabc123", "set123", &ctx);
+        assert!(
+            app.account_playlist_mutation_in_flight.is_none(),
+            "no mutation starts while browsing locally"
+        );
+        // The account library sessions stay unloaded (no credentialed fetch).
+        assert!(!app.account_playlists.loaded && !app.account_playlists.in_flight);
+        assert!(!app.account_liked.loaded && !app.account_liked.in_flight);
+
+        // Private session: same refusal with the account identity selected.
+        let mut app = app_with_connected_account();
+        select_account_identity(&mut app, &ctx);
+        app.handle_library_action(UiAction::TogglePrivateSession, &ctx);
+        app.drain_messages(&ctx);
+        app.create_account_playlist("Nope", crate::api::PlaylistPrivacy::Private, &ctx);
+        app.add_video_to_account_playlist("PLabc123", "aqz-KE-bpKQ", &ctx);
+        app.remove_account_playlist_item("PLabc123", "set123", &ctx);
+        assert!(app.account_playlist_mutation_in_flight.is_none());
+    }
+
+    // 11. Configuration migration and restart persistence: the persisted
+    //     preference selects the startup identity, and a never-touched
+    //     legacy configuration keeps the derived behaviour. (The config-file
+    //     round-trip itself is covered by the storage tests.)
+    #[test]
+    fn stored_identity_preference_selects_the_startup_identity() {
+        let ctx = egui::Context::default();
+        // Legacy (None) + connected session -> derived account behaviour.
+        let cfg = crate::storage::GlobalConfig::default();
+        assert_eq!(cfg.browsing_identity, None);
+        let app = YtApp::new_headless_with_cfg(cfg);
+        assert_eq!(
+            app.browsing_identity,
+            BrowsingIdentity::Local(1),
+            "headless apps start local (no connected session at construction)"
+        );
+
+        // An explicit local selection survives even when a session is
+        // installed afterwards and the sign-in lands: `account_signed_in`
+        // keeps local browsing.
+        let cfg = crate::storage::GlobalConfig {
+            browsing_identity: Some(crate::storage::BrowsingIdentityPref::Local),
+            ..Default::default()
+        };
+        let mut app = YtApp::new_headless_with_cfg(cfg);
+        assert_eq!(app.browsing_identity, BrowsingIdentity::Local(1));
+        let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), Some("@alice".into()));
+        app.account_epoch = app.backend.api.set_account(Some(sess));
+        app.browsing_identity = BrowsingIdentity::Local(1);
+        // The production sign-in hook honours the explicit local selection.
+        app.account_signed_in(&ctx);
+        assert_eq!(
+            app.browsing_identity,
+            BrowsingIdentity::Local(1),
+            "an explicit local selection survives a sign-in"
+        );
+        // Sign-out from the account identity falls back to the local profile.
+        let mut app = app_with_connected_account();
+        select_account_identity(&mut app, &ctx);
+        app.account_signed_out(&ctx);
+        assert_eq!(
+            app.browsing_identity,
+            BrowsingIdentity::Local(app.lib.active_profile_id)
+        );
+    }
+
+    // 12. The frontend contract's action path: SwitchProfile selects the
+    //     local identity even when the profile id equals the active one
+    //     (returning from account browsing to the same profile).
+    #[test]
+    fn switch_profile_action_selects_local_identity_for_the_same_profile() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_connected_account();
+        select_account_identity(&mut app, &ctx);
+        assert!(app.browsing_as_account());
+        app.apply_actions(vec![UiAction::SwitchProfile(1)], &ctx);
+        assert!(!app.browsing_as_account());
+        assert_eq!(app.backend.api.browsing_scope(), BrowsingScope::Local(1));
+        assert!(app.account_connected());
+        // Selecting the account without a connected session is a no-op.
+        let mut guest = YtApp::new_headless();
+        guest.apply_actions(vec![UiAction::SelectAccountBrowsing], &ctx);
+        assert_eq!(
+            guest.browsing_identity,
+            BrowsingIdentity::Local(1),
+            "no implicit sign-in is issued"
+        );
+    }
 }

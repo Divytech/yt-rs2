@@ -43,6 +43,80 @@ struct AccountState {
     enrich: EnrichCache,
 }
 
+/// Browsing identities: the request-credential scope every browsing
+/// (`post_web`) request dispatches on. Separated from the *connected* Google
+/// account (the stored session — which stays untouched by scope changes) so
+/// a connected account never automatically authenticates anonymous
+/// browsing.
+///
+/// - [`BrowsingScope::Account`] — credentialed browsing: the connected
+///   session signs requests, the account's cached `visitorData` carries over
+///   and `gl` stays the fixed `"US"` geolocation. Without a connected
+///   session this degrades to the exact legacy signed-out shape (consent
+///   cookie, shared visitor slot, configured content region) — the
+///   pre-identity behaviour, preserved byte-for-byte.
+/// - [`BrowsingScope::Local(i64)`] — anonymous browsing keyed to one local
+///   device profile: only the mandatory consent cookie, a per-profile
+///   `visitorData` slot (never the account's, never another profile's) and
+///   the configured content region.
+/// - [`BrowsingScope::Private`] — a private session: fully isolated
+///   anonymous requests (consent cookie only, no visitor, no credentials,
+///   never the account's or a profile's cache) — the `post_web_anonymous`
+///   contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowsingScope {
+    Account,
+    Local(i64),
+    Private,
+}
+
+impl Default for BrowsingScope {
+    /// The pre-identity legacy behaviour: requests carry the connected
+    /// account's credentials whenever a session exists.
+    fn default() -> Self {
+        Self::Account
+    }
+}
+
+/// Browsing identities: the bounded per-profile anonymous `visitorData`
+/// slots (local profiles keep isolated anonymous recommendation contexts;
+/// never written or read by any other scope).
+#[derive(Default)]
+struct AnonymousVisitors {
+    slots: HashMap<i64, String>,
+    order: VecDeque<i64>,
+}
+
+impl AnonymousVisitors {
+    const MAX: usize = 16;
+
+    fn get(&self, profile_id: i64) -> Option<&str> {
+        self.slots.get(&profile_id).map(String::as_str)
+    }
+
+    /// Records the profile's visitor under the requesting epoch (a stale
+    /// answer never wins).
+    fn put(&mut self, profile_id: i64, expected_epoch: u64, current_epoch: u64, vis: &str) {
+        if expected_epoch != current_epoch || vis.is_empty() {
+            return;
+        }
+        if !self.slots.contains_key(&profile_id) {
+            if self.order.len() >= Self::MAX
+                && let Some(evict) = self.order.pop_front()
+            {
+                self.slots.remove(&evict);
+            }
+            self.order.push_back(profile_id);
+        }
+        self.slots.insert(profile_id, vis.to_owned());
+    }
+
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.order.clear();
+    }
+}
+
 pub struct InnerTubeSession {
     pub http: Client,
     pub(crate) api_http: Client,
@@ -50,6 +124,15 @@ pub struct InnerTubeSession {
     base_url: String,
     epoch: AtomicU64,
     state: Mutex<AccountState>,
+    /// Browsing identities: the active browsing credential scope (see
+    /// [`BrowsingScope`]). Changed only through
+    /// [`InnerTubeSession::set_browsing_scope`], which bumps the epoch so
+    /// every request still in flight for the previous scope is cancelled
+    /// (its answer would arrive through the wrong identity).
+    browsing_scope: Mutex<BrowsingScope>,
+    /// Browsing identities: per-local-profile anonymous visitor slots
+    /// (only ever touched by the `Local(profile_id)` scope).
+    anon_visitors: Mutex<AnonymousVisitors>,
     /// Signed-out Home Feed Part A: the content region (`gl`) used by signed-out
     /// discovery requests. Signed-in requests keep the previous fixed `"US"`
     /// geolocation (see [`InnerTubeSession::post_web`]); the playback resolver
@@ -183,6 +266,8 @@ impl InnerTubeSession {
                 visitor_data: None,
                 enrich: EnrichCache::default(),
             }),
+            browsing_scope: Mutex::new(BrowsingScope::default()),
+            anon_visitors: Mutex::new(AnonymousVisitors::default()),
             content_region: Mutex::new(super::region::FALLBACK_REGION.to_owned()),
             signature_timestamp: tokio::sync::Mutex::default(),
         }
@@ -190,6 +275,57 @@ impl InnerTubeSession {
 
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
+    }
+
+    /// Browsing identities: the active browsing credential scope
+    /// (see [`BrowsingScope`]).
+    pub fn browsing_scope(&self) -> BrowsingScope {
+        self.browsing_scope
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Browsing identities: selects the browsing credential scope. A scope
+    /// change never touches the connected account's stored session or its
+    /// secure credential storage — it only redirects *browsing* requests and
+    /// cancels everything still in flight for the previous scope (the epoch
+    /// bump makes every late answer arrive as `AppError::Cancelled`), so a
+    /// response can never be applied through the wrong identity. Returns
+    /// the post-switch epoch (mirrored by the app's identity guards). A
+    /// no-op when the scope is already current.
+    pub fn set_browsing_scope(&self, scope: BrowsingScope) -> u64 {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next_scope = self
+            .browsing_scope
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *next_scope == scope {
+            return guard.epoch;
+        }
+        *next_scope = scope;
+        guard.epoch = guard.epoch.wrapping_add(1);
+        // A visitor captured under one scope never serves another scope.
+        guard.visitor_data = None;
+        self.anon_visitors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let next = guard.epoch;
+        self.epoch.store(next, Ordering::Release);
+        next
+    }
+
+    /// Browsing identities: the per-profile anonymous visitor a `Local`
+    /// browsing request would carry (`None` before the profile's first
+    /// response arrived).
+    #[cfg(test)]
+    pub fn anon_visitor_for_profile(&self, profile_id: i64) -> Option<String> {
+        self.anon_visitors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(profile_id)
+            .map(str::to_owned)
     }
 
     /// Sets the content region applied to signed-out InnerTube discovery
@@ -354,20 +490,45 @@ impl InnerTubeSession {
     }
 
     pub(crate) fn remember_visitor_for_epoch(&self, expected_epoch: u64, resp: &Value) -> String {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(vis) = resp["responseContext"]["visitorData"]
-            .as_str()
-            .filter(|v| !v.is_empty())
-        {
-            if guard.epoch == expected_epoch {
-                guard.visitor_data = Some(vis.to_owned());
+        // Browsing identities: the visitor belongs to the browsing scope the
+        // response arrived under — the account slot (Account scope), the
+        // profile's own isolated slot (Local scope), or nowhere at all
+        // (Private scope: extract-only, never cached).
+        match self.browsing_scope() {
+            BrowsingScope::Account => {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(vis) = resp["responseContext"]["visitorData"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                {
+                    if guard.epoch == expected_epoch {
+                        guard.visitor_data = Some(vis.to_owned());
+                    }
+                    return vis.to_owned();
+                }
+                if guard.epoch == expected_epoch {
+                    guard.visitor_data.clone().unwrap_or_default()
+                } else {
+                    String::new()
+                }
             }
-            return vis.to_owned();
-        }
-        if guard.epoch == expected_epoch {
-            guard.visitor_data.clone().unwrap_or_default()
-        } else {
-            String::new()
+            BrowsingScope::Local(profile_id) => {
+                let mut slots = self.anon_visitors.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(vis) = resp["responseContext"]["visitorData"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                {
+                    slots.put(profile_id, expected_epoch, self.epoch(), vis);
+                    vis.to_owned()
+                } else {
+                    slots.get(profile_id).map(str::to_owned).unwrap_or_default()
+                }
+            }
+            BrowsingScope::Private => resp["responseContext"]["visitorData"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_default(),
         }
     }
 
@@ -407,7 +568,70 @@ impl InnerTubeSession {
         }
     }
 
-    pub async fn post_web(&self, endpoint: &str, mut body: Value) -> Result<Value, AppError> {
+    /// Browsing identities: the browsing request path, dispatched on the
+    /// active [`BrowsingScope`].
+    ///
+    /// - [`BrowsingScope::Account`] — the legacy credentialed-or-signed-out
+    ///   path (a connected session signs the request and `gl` stays the fixed
+    ///   `"US"` geolocation; without a session the consent cookie and the
+    ///   shared visitor slot apply), byte-for-byte the pre-identity
+    ///   behaviour.
+    /// - [`BrowsingScope::Local(i64)`] — anonymous requests with the
+    ///   profile's own isolated `visitorData` slot and the configured
+    ///   content region; the connected account's credentials, rotated
+    ///   cookies and visitor are never attached.
+    /// - [`BrowsingScope::Private`] — the fully isolated anonymous path (see
+    ///   [`InnerTubeSession::post_web_anonymous`]).
+    pub async fn post_web(&self, endpoint: &str, body: Value) -> Result<Value, AppError> {
+        match self.browsing_scope() {
+            BrowsingScope::Account => self.post_web_credentialed(endpoint, body).await,
+            BrowsingScope::Local(profile_id) => {
+                let visitor = self
+                    .anon_visitors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(profile_id)
+                    .map(str::to_owned);
+                self.post_web_anonymous_with_visitor(endpoint, body, visitor, profile_id)
+                    .await
+            }
+            BrowsingScope::Private => {
+                self.post_web_anonymous_with_visitor(endpoint, body, None, -1)
+                    .await
+            }
+        }
+    }
+
+    /// Account-scoped InnerTube POST (the connected account's own library,
+    /// mutations, subscription status, watch-stats player calls): always
+    /// runs through the credentialed path regardless of the active browsing
+    /// scope, and fails honestly with `AppError::Auth` when no account
+    /// session is connected. It never feeds any browsing visitor cache while
+    /// an anonymous (local/private) scope is active.
+    pub(crate) async fn post_web_account(
+        &self,
+        endpoint: &str,
+        body: Value,
+    ) -> Result<Value, AppError> {
+        if self.account().is_none() {
+            return Err(AppError::Auth(
+                "Sign in with a Google account first.".into(),
+            ));
+        }
+        self.post_web_credentialed(endpoint, body).await
+    }
+
+    /// The legacy `post_web` body: authenticated when a session is connected
+    /// (signed, cookie rotation persisted, `gl="US"`), signed-out otherwise
+    /// (consent cookie, shared visitor slot, configured content region).
+    /// Visitor bookkeeping only runs for the account browsing scope, so an
+    /// account-scoped answer can never feed a local profile's (or a private
+    /// session's) anonymous visitor slot.
+    async fn post_web_credentialed(
+        &self,
+        endpoint: &str,
+        mut body: Value,
+    ) -> Result<Value, AppError> {
         let (req_epoch, signed_in, cached_vis) = self.snapshot_request_auth();
         // Signed-out Home Feed Part A: signed-out discovery requests carry the
         // configured content region (auto-detected system country or validated
@@ -464,7 +688,9 @@ impl InnerTubeSession {
         if self.epoch() != req_epoch {
             return Err(AppError::Cancelled);
         }
-        self.remember_visitor_for_epoch(req_epoch, &json);
+        if self.browsing_scope() == BrowsingScope::Account {
+            self.remember_visitor_for_epoch(req_epoch, &json);
+        }
         Ok(json)
     }
 
@@ -478,18 +704,37 @@ impl InnerTubeSession {
     pub(crate) async fn post_web_anonymous(
         &self,
         endpoint: &str,
+        body: Value,
+    ) -> Result<Value, AppError> {
+        self.post_web_anonymous_with_visitor(endpoint, body, None, -1)
+            .await
+    }
+
+    /// Browsing identities: the shared anonymous request path. A
+    /// `Local(profile_id)` browsing scope carries that profile's isolated
+    /// visitor slot and remembers the response's genuine `visitorData` back
+    /// into the same slot (epoch-guarded); a private scope (profile id `-1`,
+    /// no visitor) stays fully stateless. Credentials, rotated cookies and
+    /// the account's visitor are never attached in either shape.
+    async fn post_web_anonymous_with_visitor(
+        &self,
+        endpoint: &str,
         mut body: Value,
+        visitor: Option<String>,
+        remember_profile: i64,
     ) -> Result<Value, AppError> {
         let req_epoch = self.epoch();
         let gl = self.content_region();
-        body["context"] = json!({
-            "client": {
-                "clientName": "WEB",
-                "clientVersion": WEB_VERSION,
-                "hl": "en",
-                "gl": gl,
-            }
+        let mut client_ctx = json!({
+            "clientName": "WEB",
+            "clientVersion": WEB_VERSION,
+            "hl": "en",
+            "gl": gl,
         });
+        if let Some(vis) = visitor {
+            client_ctx["visitorData"] = Value::String(vis);
+        }
+        body["context"] = json!({"client": client_ctx});
 
         let resp = self
             .api_http
@@ -515,6 +760,18 @@ impl InnerTubeSession {
         if self.epoch() != req_epoch {
             return Err(AppError::Cancelled);
         }
+        if remember_profile > 0 {
+            let vis = json["responseContext"]["visitorData"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_default();
+            if !vis.is_empty() {
+                self.anon_visitors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .put(remember_profile, req_epoch, self.epoch(), vis);
+            }
+        }
         Ok(json)
     }
 
@@ -530,7 +787,9 @@ impl InnerTubeSession {
             return Ok(None);
         };
         let login_id = sess.login_id;
-        let json = self.post_web("account/account_menu", json!({})).await?;
+        let json = self
+            .post_web_account("account/account_menu", json!({}))
+            .await?;
         let handle = parse_account_handle(&json);
         let avatar = parse_account_avatar(&json);
         Ok(handle.map(|h| (login_id, h, avatar)))
@@ -557,7 +816,7 @@ impl InnerTubeSession {
             ));
         }
         let response = self
-            .post_web("browse", json!({"browseId": channel_id}))
+            .post_web_account("browse", json!({"browseId": channel_id}))
             .await?;
         Ok(crate::api::channel_subscription(&response, channel_id))
     }
@@ -776,6 +1035,211 @@ mod tests {
 
     use super::*;
     use crate::api::FeedEntry;
+
+    /// Browsing identities: with a connected account, every anonymous
+    /// browsing scope (`Local(profile)`, `Private`) keeps requests free of
+    /// the account's credentials while the account scope stays fully
+    /// credentialed — and per-profile visitor slots never leak across
+    /// identities (verified against a loopback mock that captures the raw
+    /// request bytes).
+    #[test]
+    fn browsing_scope_local_requests_stay_anonymous_and_isolated() {
+        use std::sync::Mutex as SyncMutex;
+
+        fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+            haystack.windows(needle.len()).position(|w| w == needle)
+        }
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        struct Captured {
+            raw: String,
+            body: String,
+        }
+        let captured: std::sync::Arc<SyncMutex<Vec<Captured>>> = std::sync::Arc::default();
+        let visitor_for: std::sync::Arc<SyncMutex<&'static str>> =
+            std::sync::Arc::new(SyncMutex::new("V7"));
+
+        let (base_url, task) = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let captured = std::sync::Arc::clone(&captured);
+            let visitor_for = std::sync::Arc::clone(&visitor_for);
+            let task = tokio::spawn(async move {
+                for _ in 0..8 {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let captured = std::sync::Arc::clone(&captured);
+                    let visitor_for = std::sync::Arc::clone(&visitor_for);
+                    tokio::spawn(async move {
+                        // Read the full request (headers + Content-Length body).
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let mut header_end = None;
+                        loop {
+                            let n = sock.read(&mut tmp).await.unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if header_end.is_none()
+                                && let Some(pos) = find_subsequence(&buf, b"\r\n\r\n")
+                            {
+                                header_end = Some(pos);
+                            }
+                            if let Some(he) = header_end {
+                                let headers = String::from_utf8_lossy(&buf[..he]).to_string();
+                                let len = headers
+                                    .lines()
+                                    .find_map(|l| l.strip_prefix("content-length:"))
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                                    .unwrap_or(0);
+                                if buf.len() >= he + 4 + len {
+                                    break;
+                                }
+                            }
+                        }
+                        let he = header_end.unwrap_or(buf.len());
+                        let raw = String::from_utf8_lossy(&buf[..he]).to_ascii_lowercase();
+                        let body = String::from_utf8_lossy(&buf[he + 4..]).to_string();
+                        captured.lock().unwrap().push(Captured { raw, body });
+                        let vis = *visitor_for.lock().unwrap();
+                        let reply = format!(
+                            "{{\"responseContext\":{{\"visitorData\":\"{vis}\"}}}}"
+                        );
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            reply.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        let _ = sock.write_all(reply.as_bytes()).await;
+                    });
+                }
+            });
+            (format!("http://{addr}"), task)
+        });
+
+        let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), Some("@alice".into()));
+        let api = Arc::new(InnerTubeSession::with_base_url(base_url, Some(sess)));
+
+        // 1. Local(profile 7): anonymous — no Authorization, only the consent
+        //    cookie, no visitor on the very first request.
+        let e1 = api.set_browsing_scope(BrowsingScope::Local(7));
+        rt.block_on(api.post_web("browse", json!({"browseId": "X"})))
+            .unwrap();
+        assert_eq!(api.epoch(), e1);
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert!(
+            !reqs[0].raw.contains("authorization:"),
+            "local browsing must never carry account credentials"
+        );
+        assert!(
+            reqs[0].raw.contains("cookie: socs=caisaiad"),
+            "local browsing carries only the consent cookie"
+        );
+        assert!(
+            !reqs[0].body.contains("visitorData"),
+            "no visitor exists before the first response"
+        );
+        drop(reqs);
+
+        // 2. Same profile again: the response's genuine visitor is
+        //    remembered for that profile and carried on its next request.
+        rt.block_on(api.post_web("browse", json!({"browseId": "X"})))
+            .unwrap();
+        assert_eq!(
+            api.anon_visitor_for_profile(7).as_deref(),
+            Some("V7"),
+            "the response's visitor is remembered in profile 7's own slot"
+        );
+        assert_eq!(
+            api.anon_visitor_for_profile(8),
+            None,
+            "another profile's slot stays untouched"
+        );
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(
+            reqs[1].body.contains("V7"),
+            "the profile's own visitor is reused for its requests"
+        );
+        assert!(!reqs[1].raw.contains("authorization:"));
+        drop(reqs);
+
+        // 3. A different local profile: its own isolated slot — never
+        //    profile 7's visitor, never credentials. The first request
+        //    carries no visitor (the slot starts empty); the response's
+        //    V8 is remembered and the profile's next request carries it.
+        api.set_browsing_scope(BrowsingScope::Local(8));
+        *visitor_for.lock().unwrap() = "V8";
+        rt.block_on(api.post_web("browse", json!({"browseId": "X"})))
+            .unwrap();
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        assert!(
+            !reqs[2].body.contains("V7"),
+            "another profile's visitor never leaks across identities"
+        );
+        drop(reqs);
+        rt.block_on(api.post_web("browse", json!({"browseId": "X"})))
+            .unwrap();
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 4);
+        assert!(
+            reqs[3].body.contains("V8"),
+            "the new profile learns its own visitor"
+        );
+        assert!(!reqs[3].raw.contains("authorization:"));
+        drop(reqs);
+
+        // 4. Private session: fully stateless anonymous requests — even a
+        //    visitor the response carries is never reused by a later one.
+        api.set_browsing_scope(BrowsingScope::Private);
+        *visitor_for.lock().unwrap() = "VPRIVATE";
+        rt.block_on(api.post_web("browse", json!({"browseId": "X"})))
+            .unwrap();
+        rt.block_on(api.post_web("browse", json!({"browseId": "X"})))
+            .unwrap();
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 6);
+        assert!(!reqs[4].raw.contains("authorization:"));
+        assert!(
+            !reqs[4].body.contains("visitorData"),
+            "private sessions never carry a stored visitor"
+        );
+        assert!(
+            !reqs[5].body.contains("VPRIVATE"),
+            "a private response's visitor is never persisted or reused"
+        );
+        drop(reqs);
+
+        // 5. Account scope: the connected session's credentials return
+        //    (Authorization header + account cookies), and the visitor cache
+        //    the anonymous scopes held was wiped on every scope change.
+        *visitor_for.lock().unwrap() = "VACC";
+        api.set_browsing_scope(BrowsingScope::Account);
+        rt.block_on(api.post_web("browse", json!({"browseId": "X"})))
+            .unwrap();
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 7);
+        assert!(
+            reqs[6].raw.contains("authorization:"),
+            "account browsing is authenticated"
+        );
+        assert!(
+            reqs[6].raw.contains("sapisid"),
+            "account browsing carries the session cookies"
+        );
+        assert!(
+            !reqs[6].body.contains("V7")
+                && !reqs[6].body.contains("V8")
+                && !reqs[6].body.contains("VPRIVATE"),
+            "a scope change wipes the previous identities' visitors"
+        );
+        drop(reqs);
+        task.abort();
+    }
 
     #[test]
     fn stale_set_cookie_after_sign_out_cannot_resurrect_account_or_visitor() {

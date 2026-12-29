@@ -205,6 +205,31 @@ pub enum Scheme {
     Black,
 }
 
+/// Browsing identities: the explicitly selected non-private browsing
+/// identity, persisted across restarts so the app restores exactly what the
+/// user picked (`"account"` / `"local"`). `None` is the never-touched
+/// legacy default (existing configurations have no field at all): the
+/// identity is then derived — the connected Google account when a session
+/// is stored, the active local profile otherwise — which preserves the
+/// pre-identity behaviour byte-for-byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowsingIdentityPref {
+    Account,
+    Local,
+}
+
+impl BrowsingIdentityPref {
+    /// The lowercase tag stored in the config file (serde `rename_all`)
+    #[cfg(test)]
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Account => "account",
+            Self::Local => "local",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GlobalConfig {
@@ -228,6 +253,12 @@ pub struct GlobalConfig {
     /// when detection fails. No settings UI writes this yet — it is an
     /// advanced, config-file-level override.
     pub content_region: Option<String>,
+    /// Browsing identities: the explicitly selected non-private browsing
+    /// identity (`None` = never explicitly chosen — the legacy derived
+    /// behaviour: connected account when a session is stored, active local
+    /// profile otherwise). Private sessions are never persisted here; they
+    /// only temporarily override the active identity.
+    pub browsing_identity: Option<BrowsingIdentityPref>,
 }
 
 impl Default for GlobalConfig {
@@ -247,6 +278,7 @@ impl Default for GlobalConfig {
             desktop: DesktopConfig::default(),
             updates: UpdateConfig::default(),
             content_region: None,
+            browsing_identity: None,
         }
     }
 }
@@ -343,6 +375,59 @@ mod tests {
         assert!(!loaded.desktop.notifications_enabled);
         assert!(!loaded.desktop.discord_rpc_enabled);
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn browsing_identity_pref_is_backward_compatible_and_round_trips() {
+        // Legacy configs have no `browsing_identity` field at all: serde
+        // defaults keep them loading as `None` (the derived legacy
+        // behaviour — never an explicit selection), with every existing
+        // field untouched.
+        let legacy = r#"{
+            "version": 1,
+            "active_profile_id": 2,
+            "sidebar_visible": true,
+            "backup_retention": 5,
+            "disk_thumb_budget_mb": 64,
+            "content_region": "IN"
+        }"#;
+        let loaded = serde_json::from_str::<GlobalConfig>(legacy)
+            .map(GlobalConfig::sanitized)
+            .unwrap();
+        assert_eq!(loaded.browsing_identity, None);
+        assert_eq!(loaded.active_profile_id, 2);
+        assert_eq!(loaded.content_region.as_deref(), Some("IN"));
+
+        // An explicitly selected identity round-trips through the config
+        // file (the stored selection survives restarts).
+        for (pref, tag) in [
+            (BrowsingIdentityPref::Account, "account"),
+            (BrowsingIdentityPref::Local, "local"),
+        ] {
+            assert_eq!(pref.tag(), tag);
+            let cfg = GlobalConfig {
+                browsing_identity: Some(pref),
+                ..Default::default()
+            };
+            let tmp = std::env::temp_dir().join(format!(
+                "yt-rs-identity-{}-{}.json",
+                tag,
+                std::process::id()
+            ));
+            cfg.save(&tmp).unwrap();
+            let restored = GlobalConfig::load(&tmp);
+            assert_eq!(restored.browsing_identity, Some(pref), "tag {tag}");
+            let _ = std::fs::remove_file(&tmp);
+        }
+
+        // Unknown tags (a future or hand-edited value) fail closed: the whole
+        // config falls back to the sanitized default rather than guessing an
+        // identity — the pre-existing load contract for malformed configs.
+        let bad = r#"{
+            "version": 1,
+            "browsing_identity": "telepathy"
+        }"#;
+        assert!(serde_json::from_str::<GlobalConfig>(bad).is_err());
     }
 
     #[test]

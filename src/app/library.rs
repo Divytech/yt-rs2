@@ -355,12 +355,20 @@ impl YtApp {
         }
     }
 
-    pub(super) fn sync_route_privacy(&self) {
+    pub(super) fn sync_route_privacy(&mut self) {
+        // Browsing identities: apply the identity-derived browsing scope to
+        // the InnerTube session (a no-op while current; a change cancels
+        // everything still in flight for the previous scope) and mirror the
+        // post-switch epoch into the identity guards.
+        self.apply_browsing_scope();
         let private = self.lib.private_mode || self.lib.private_route;
-        self.private_mode_flag.store(
-            private || self.backend.api.account().is_some(),
-            Ordering::Relaxed,
-        );
+        // The local disk persistence gate: private sessions and *account*
+        // browsing never write local-profile disk state (thumbnails, disk
+        // caches) — the legacy `account.is_some()` rule, now keyed on the
+        // active browsing identity so local browsing with a connected
+        // account persists normally into its own profile.
+        self.private_mode_flag
+            .store(private || self.browsing_as_account(), Ordering::Relaxed);
         self.backend.set_private_mode(private);
     }
 
@@ -712,7 +720,13 @@ impl YtApp {
     }
 
     pub(super) fn switch_profile(&mut self, target_profile_id: i64) {
-        if target_profile_id == self.lib.active_profile_id {
+        let target_profile_id = target_profile_id.max(1);
+        if target_profile_id == self.lib.active_profile_id
+            && matches!(
+                self.browsing_identity,
+                super::identity::BrowsingIdentity::Local(p) if p == target_profile_id
+            )
+        {
             return;
         }
         self.flush_playback_progress(true);
@@ -724,12 +738,21 @@ impl YtApp {
         self.private_mode_flag.store(true, Ordering::Relaxed);
         self.backend.set_private_mode(true);
         self.thumbs.clear();
+        // Browsing identities: selecting a local device profile is also
+        // selecting it as the browsing identity — anonymous browsing keyed
+        // to this profile. The account stays connected (no sign-out); the
+        // browsing scope switches immediately so every request still in
+        // flight for the previous identity is cancelled (the epoch bump)
+        // and can never apply under the new one.
+        self.browsing_identity = super::identity::BrowsingIdentity::Local(target_profile_id);
+        self.apply_browsing_scope();
         self.lib.active_profile_id = target_profile_id;
         self.global_cfg.active_profile_id = target_profile_id;
 
         self.clear_profile_search();
         self.reset_discovery();
         self.clear_profile_view();
+        self.persist_browsing_identity_pref();
 
         if let Some(st) = &self.storage {
             st.send(StorageCmd::SaveGlobalConfig(self.global_cfg.clone()));
@@ -1566,7 +1589,7 @@ impl YtApp {
                             self.current_route(),
                             Route::Feed(crate::backend::BrowseTab::Home)
                         )
-                        && self.backend.api.account().is_none()
+                        && !self.browsing_as_account()
                         && !self.lib.private_mode
                         && !self.lib.private_route
                     {
@@ -1580,7 +1603,7 @@ impl YtApp {
                             self.current_route(),
                             Route::Feed(crate::backend::BrowseTab::Home)
                         )
-                        && self.backend.api.account().is_none()
+                        && !self.browsing_as_account()
                         && !self.lib.private_mode
                         && !self.lib.private_route
                     {
@@ -1604,7 +1627,7 @@ impl YtApp {
                             self.current_route(),
                             Route::Feed(crate::backend::BrowseTab::Home)
                         )
-                        && self.backend.api.account().is_none()
+                        && !self.browsing_as_account()
                         && !self.lib.private_mode
                         && !self.lib.private_route
                     {
@@ -2160,7 +2183,40 @@ impl YtApp {
                 if matches!(self.current_route(), Route::AccountLikedVideos) {
                     self.start_account_liked(ctx);
                 }
+                // The browsing scope flips *after* the resets above (they
+                // only drop state) and *before* any refetch: entering a
+                // private session must never issue one more credentialed
+                // request, and leaving one rebuilds over the restored
+                // identity's scope (see `apply_browsing_scope`).
                 self.sync_privacy_and_global();
+                // Browsing identities: private sessions override the active
+                // identity temporarily — entering one from the *account*
+                // identity also removes its previously rendered personalized
+                // feed (content, snapshots and continuation state) so the
+                // anonymous public route refetches without a manual refresh,
+                // and leaving private mode restores the selected identity's
+                // feed the same way. (The guest/local feed's equivalent is
+                // handled by the B2 calls above.)
+                let on_discovery_route = matches!(
+                    self.current_route(),
+                    Route::Feed(_) | Route::Search(_) | Route::Remote(_, _)
+                );
+                if self.browsing_as_account() && on_discovery_route {
+                    // Entry: the account's personalized content (and its route
+                    // snapshots / continuation state) goes now, and the route
+                    // refetches anonymously through the Private scope. Exit:
+                    // the private session's content goes and the route
+                    // refetches over the restored account identity's scope —
+                    // both without a manual refresh.
+                    self.discovery.snapshots.clear();
+                    self.discovery.page = Default::default();
+                    self.feed_cards.clear();
+                    self.search_cards.clear();
+                    self.discovery.search_flat.clear();
+                    self.discovery.loaded = false;
+                    self.discovery.failed_continuation = None;
+                    self.refresh_discovery(ctx);
+                }
                 if exited_search {
                     let route = self.current_route().clone();
                     self.activate_route(route, ctx);
@@ -2171,7 +2227,15 @@ impl YtApp {
                     tr!(library_private_session_disabled).into()
                 });
             }
-            UiAction::SwitchProfile(target) => self.switch_profile(target),
+            UiAction::SwitchProfile(target) => {
+                // Browsing identities: selecting a local device profile is
+                // selecting it as the browsing identity (anonymous, keyed to
+                // that profile; the connected account stays connected).
+                self.select_browsing_identity(
+                    super::identity::BrowsingIdentity::Local(target),
+                    ctx,
+                );
+            }
             UiAction::ToggleSubscribeCurrent => self.toggle_subscribe_current(ctx),
             UiAction::ToggleWatchLaterCurrent => {
                 if let Some(w) = self.watch.clone() {

@@ -157,7 +157,7 @@ impl YtApp {
     /// `NoLocalSignals` branch of the `BgMessage::Feed` gate).
     #[allow(dead_code)]
     pub(super) fn guest_home_empty(&self) -> bool {
-        self.backend.api.account().is_none()
+        !self.browsing_as_account()
             && matches!(self.current_route(), Route::Feed(BrowseTab::Home))
             && !self.loading_list
             && self.discovery.loaded

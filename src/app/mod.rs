@@ -5,6 +5,10 @@ mod actions;
 mod account_library;
 mod desktop;
 mod discovery;
+// Browsing identities: the explicit separation between the connected
+// Google account, the active browsing identity, the active local storage
+// profile and the private-session state (see the module docs).
+mod identity;
 // Signed-out Home Feed Part A: the guest-Home states are the backend contract
 // consumed by Part B's guest feed (`app::guest_feed`) and the future welcome
 // screen.

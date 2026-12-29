@@ -33,9 +33,9 @@ pub use enrich::{
     AccountActionKind, AccountMutationOutcome, DeArrowInfo, PlaylistPrivacy, RydVotes,
     SPONSOR_CATEGORIES, parse_sb_categories,
 };
-pub use innertube::InnerTubeSession;
 #[cfg(test)]
 pub use innertube::build_http_client;
+pub use innertube::{BrowsingScope, InnerTubeSession};
 pub(crate) use innertube::{CONSENT, TIMEOUT, WEB_UA, YOUTUBE};
 pub use links::{
     RemoteTarget, VideoLink, YouTubeLink, is_channel_id, is_playlist_id, parse_youtube_link,

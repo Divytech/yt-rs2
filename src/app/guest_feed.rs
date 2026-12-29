@@ -427,7 +427,7 @@ impl YtApp {
     fn guest_home_ready_for_feed(&self) -> bool {
         self.storage.is_some()
             && self.lib.snapshot_ready
-            && self.backend.api.account().is_none()
+            && !self.browsing_as_account()
             && !self.lib.private_mode
             && !self.lib.private_route
             && matches!(self.current_route(), Route::Feed(BrowseTab::Home))
@@ -1204,7 +1204,7 @@ impl YtApp {
     /// True when the personalized guest feed owns the Home pagination: the
     /// Home content is guest-built and a settled session exists.
     pub(super) fn guest_feed_owns_pagination(&self) -> bool {
-        self.backend.api.account().is_none()
+        !self.browsing_as_account()
             && matches!(self.current_route(), Route::Feed(BrowseTab::Home))
             && self.guest_feed.applied_state.is_some()
             && self.guest_feed.page.is_some()
@@ -1515,7 +1515,7 @@ impl YtApp {
             return; // nothing personalized existed
         }
         if self.storage.is_some()
-            && self.backend.api.account().is_none()
+            && !self.browsing_as_account()
             && matches!(self.current_route(), Route::Feed(BrowseTab::Home))
         {
             // The rendered Home content is personalized: clear it and load
@@ -1534,7 +1534,7 @@ impl YtApp {
     /// own the Home).
     pub(super) fn guest_feed_private_session_ended(&mut self, _ctx: &egui::Context) {
         if self.storage.is_some()
-            && self.backend.api.account().is_none()
+            && !self.browsing_as_account()
             && matches!(self.current_route(), Route::Feed(BrowseTab::Home))
         {
             self.probe_guest_home_signals();

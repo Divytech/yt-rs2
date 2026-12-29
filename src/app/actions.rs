@@ -1054,8 +1054,20 @@ impl YtApp {
                     // profile's initials avatar.
                     self.account_avatar = None;
                     self.reset_account_session_ui();
+                    // Browsing identities: the account identity is
+                    // impossible without a session — fall back to the active
+                    // local storage profile (identity, scope and content all
+                    // switch; the routes rebuild over anonymous browsing).
+                    self.account_signed_out(ctx);
                     let route = self.current_route().clone();
                     self.activate_route(route, ctx);
+                }
+                UiAction::SelectAccountBrowsing => {
+                    // Browsing identities: select the connected account as
+                    // the active browsing identity (identity switch lifecycle:
+                    // content reset, scope change, route rebuild; no sign-in
+                    // is issued — the action is a no-op without a session).
+                    self.select_browsing_identity(super::identity::BrowsingIdentity::Account, ctx);
                 }
                 other => {
                     if let Some(unhandled) = self.handle_desktop_action(other, ctx) {

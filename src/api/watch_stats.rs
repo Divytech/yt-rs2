@@ -164,7 +164,7 @@ impl InnerTubeSession {
                 }
             });
         }
-        let resp = self.post_web("player", body).await?;
+        let resp = self.post_web_account("player", body).await?;
         let playability = resp["playabilityStatus"]["status"]
             .as_str()
             .unwrap_or("UNKNOWN");

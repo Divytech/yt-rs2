@@ -570,15 +570,79 @@ pub fn load_video_meta(
     }))
 }
 
-pub fn is_public_cacheable_feed_key(key: &str) -> bool {
+/// True when `profile_id` is a valid local-storage profile key component
+/// (positive, bounded, digits only — never an arbitrary string).
+fn valid_profile_tag(profile_id: i64) -> bool {
+    (1..=999_999).contains(&profile_id)
+}
+
+/// Browsing identities: the profile-scoped public-feed cache key for local
+/// browsing (`"feed:home_public:3"`). Local profiles never share feed cache
+/// rows with each other or with the legacy unscoped keys; the legacy
+/// unscoped keys stay valid so pre-identity rows keep loading (they simply
+/// stop being written and age out through the existing LRU/expiry).
+pub fn profiled_feed_cache_key(base_key: &str, profile_id: i64) -> Option<String> {
+    let base = is_unscoped_public_feed_key(base_key).then_some(base_key)?;
+    valid_profile_tag(profile_id).then(|| format!("{base}:{profile_id}"))
+}
+
+/// The legacy (pre-identity) unscoped public feed keys.
+fn is_unscoped_public_feed_key(key: &str) -> bool {
     matches!(
         key,
         "feed:home_public" | "feed:music" | "feed:gaming" | "feed:live" | "feed:podcasts"
-    ) || (key.starts_with("search:")
+    )
+}
+
+pub fn is_public_cacheable_feed_key(key: &str) -> bool {
+    if is_unscoped_public_feed_key(key) {
+        return true;
+    }
+    // Browsing identities: profile-scoped feed keys ("feed:<tab>:<pid>").
+    if let Some((base, profile)) = key.rsplit_once(':')
+        && is_unscoped_public_feed_key(base)
+        && !profile.is_empty()
+        && profile.len() <= 6
+        && profile.bytes().all(|b| b.is_ascii_digit())
+        && profile.parse::<i64>().is_ok_and(valid_profile_tag)
+    {
+        return true;
+    }
+    // Browsing identities: profile-scoped search keys ("search:p<pid>:<hex>").
+    if let Some(rest) = key.strip_prefix("search:p")
+        && let Some((profile, hex)) = rest.split_once(':')
+        && !profile.is_empty()
+        && profile.len() <= 6
+        && profile.bytes().all(|b| b.is_ascii_digit())
+        && profile.parse::<i64>().is_ok_and(valid_profile_tag)
+        && !hex.is_empty()
+        && hex.len() <= 64
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return true;
+    }
+    key.starts_with("search:")
         && key.len() <= 64
         && key["search:".len()..]
             .bytes()
-            .all(|b| b.is_ascii_hexdigit()))
+            .all(|b| b.is_ascii_hexdigit())
+}
+
+/// Browsing identities: the profile-scoped search cache key for local
+/// browsing (`"search:p3:<hex>"` — same SHA-1 digest as the legacy key, with
+/// the profile tag in front so local profiles never share search rows).
+pub fn profiled_search_cache_key(
+    profile_id: i64,
+    query: &str,
+    filter_tag: &str,
+    params: Option<&str>,
+) -> Option<String> {
+    if !valid_profile_tag(profile_id) {
+        return None;
+    }
+    let legacy = search_cache_key(query, filter_tag, params);
+    let hex = legacy.strip_prefix("search:")?;
+    Some(format!("search:p{profile_id}:{hex}"))
 }
 
 pub fn search_cache_key(query: &str, filter_tag: &str, params: Option<&str>) -> String {
@@ -975,6 +1039,74 @@ mod tests {
     use super::*;
     use crate::api::Chapter;
     use crate::storage::schema::open_cache_db;
+
+    #[test]
+    fn profiled_cache_keys_isolate_local_profiles_and_keep_legacy_valid() {
+        // Legacy unscoped keys stay cacheable (pre-identity rows keep
+        // loading); profile-scoped feed keys are validated structurally and
+        // reject non-profile garbage.
+        assert!(is_public_cacheable_feed_key("feed:home_public"));
+        assert!(
+            profiled_feed_cache_key("feed:home_public", 3).as_deref() == Some("feed:home_public:3")
+        );
+        assert!(profiled_feed_cache_key("feed:music", 7).as_deref() == Some("feed:music:7"));
+        assert!(is_public_cacheable_feed_key("feed:home_public:3"));
+        assert!(is_public_cacheable_feed_key("feed:home_public:999999"));
+        // Invalid profile tags / bases never produce a key.
+        assert_eq!(profiled_feed_cache_key("feed:home_public", 0), None);
+        assert_eq!(profiled_feed_cache_key("feed:home_public", -2), None);
+        assert_eq!(profiled_feed_cache_key("feed:home_public", 1_000_000), None);
+        assert_eq!(profiled_feed_cache_key("feed:subscriptions", 3), None);
+        assert!(!is_public_cacheable_feed_key("feed:home_public:0"));
+        assert!(!is_public_cacheable_feed_key("feed:home_public:x"));
+        assert!(!is_public_cacheable_feed_key("feed:home_public:3:4"));
+        assert!(!is_public_cacheable_feed_key("feed:subscriptions:3"));
+
+        // Search keys: profile-scoped digests are the same digest as the
+        // legacy key with a profile tag; legacy keys stay valid; junk with a
+        // `search:p` prefix that is not a valid profile tag is rejected.
+        let legacy = search_cache_key("rust lang", "All", None);
+        let scoped = profiled_search_cache_key(3, "rust lang", "All", None).unwrap();
+        assert_eq!(
+            scoped,
+            format!("search:p3:{}", legacy.strip_prefix("search:").unwrap())
+        );
+        assert!(is_public_cacheable_feed_key(&scoped));
+        assert!(is_public_cacheable_feed_key(&legacy));
+        assert_eq!(profiled_search_cache_key(0, "q", "All", None), None);
+        assert_eq!(profiled_search_cache_key(-1, "q", "All", None), None);
+        assert!(!is_public_cacheable_feed_key("search:p0:abcdef"));
+        assert!(!is_public_cacheable_feed_key("search:p:abcdef"));
+        assert!(!is_public_cacheable_feed_key("search:p3:"));
+        assert!(!is_public_cacheable_feed_key("search:p3:xyznot"));
+
+        // Two local profiles never share rows: each stores and loads only
+        // its own scoped key.
+        let dir = TestTempDir::new("identity_keys");
+        let paths = StoragePaths::for_root(dir.path());
+        paths.ensure_dirs().unwrap();
+        let cache = open_cache_db(&paths.cache_db_path()).unwrap();
+        let card = VideoCard {
+            id: "ccccccccccc".into(),
+            title: "Scoped card".into(),
+            ..Default::default()
+        };
+        let key_a = profiled_feed_cache_key("feed:home_public", 1).unwrap();
+        let key_b = profiled_feed_cache_key("feed:home_public", 2).unwrap();
+        store_feed_cache(&cache, &key_a, &[card], 1000).unwrap();
+        assert!(
+            load_feed_cache(&cache, &key_a, 1100)
+                .unwrap()
+                .is_some_and(|c| c.cards.len() == 1)
+        );
+        assert!(load_feed_cache(&cache, &key_b, 1100).unwrap().is_none());
+        // The legacy unscoped row is a different row too (no bleed).
+        assert!(
+            load_feed_cache(&cache, "feed:home_public", 1100)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     struct TestTempDir(PathBuf);
 
