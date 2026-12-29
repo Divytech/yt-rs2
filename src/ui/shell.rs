@@ -1789,6 +1789,7 @@ fn paint_account_avatar_button_at(
             // unchanged circular size/design; every other case keeps the
             // existing fallbacks (local profile initials / generic user icon).
             if p.signed_in
+                && p.account_browsing
                 && let Some(tex_id) = p.account_avatar
             {
                 let mesh_uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
@@ -1898,55 +1899,30 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             account_section_label(ui, "Google account");
-                            let (sum_r, _) =
-                                ui.allocate_exact_size(vec2(inner_w, 34.0), Sense::hover());
-                            let sp = ui.painter();
-                            let title = if p.signed_in {
-                                p.account_name.unwrap_or("Signed in")
-                            } else {
-                                "Signed out"
-                            };
-                            let desc = if p.signed_in {
-                                "Connected to Google account"
-                            } else {
-                                "Sign in to access Google account features"
-                            };
-                            sp.text(
-                                pos2(sum_r.left() + 10.0, sum_r.top() + 8.0),
-                                Align2::LEFT_CENTER,
-                                title,
-                                FontId::proportional(13.0),
-                                POPUP_TEXT,
-                            );
-                            sp.text(
-                                pos2(sum_r.left() + 10.0, sum_r.top() + 24.0),
-                                Align2::LEFT_CENTER,
-                                desc,
-                                FontId::proportional(11.0),
-                                POPUP_SUBTEXT,
-                            );
-                            // Part C: the signed-in account's genuine Google
-                            // avatar beside the summary (same resolved texture
-                            // as the top-right button; nothing renders when it
-                            // is unavailable — the row keeps its text-only
-                            // design). Private sessions show no account
-                            // artwork.
-                            if !p.private_mode
-                                && p.signed_in
-                                && let Some(tex_id) = p.account_avatar
-                            {
-                                let av_r = Rect::from_min_max(
-                                    pos2(sum_r.right() - 26.0 - 10.0, sum_r.center().y - 13.0),
-                                    pos2(sum_r.right() - 10.0, sum_r.center().y + 13.0),
-                                );
-                                let mesh_uv =
-                                    Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                                egui::Image::new((tex_id, av_r.size()))
-                                    .uv(mesh_uv)
-                                    .corner_radius(CornerRadius::same(13))
-                                    .paint_at(ui, av_r);
-                            }
                             if p.signed_in {
+                                let acct_active = !p.private_mode && p.account_browsing;
+                                let av_tex = if p.private_mode { None } else { p.account_avatar };
+                                let av_name = if p.private_mode || av_tex.is_some() {
+                                    None
+                                } else {
+                                    p.account_name
+                                };
+                                let label = p.account_name.unwrap_or("Google account");
+                                if account_row_inner(
+                                    ui,
+                                    inner_w,
+                                    Some(Icon::User),
+                                    av_name,
+                                    av_tex,
+                                    label,
+                                    true,
+                                    acct_active,
+                                    None,
+                                    None,
+                                ) {
+                                    acts.push(UiAction::SelectAccountBrowsing);
+                                    close_now = true;
+                                }
                                 if account_row(
                                     ui,
                                     inner_w,
@@ -1962,6 +1938,23 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                                     close_now = true;
                                 }
                             } else {
+                                let (sum_r, _) =
+                                    ui.allocate_exact_size(vec2(inner_w, 34.0), Sense::hover());
+                                let sp = ui.painter();
+                                sp.text(
+                                    pos2(sum_r.left() + 10.0, sum_r.top() + 8.0),
+                                    Align2::LEFT_CENTER,
+                                    "Signed out",
+                                    FontId::proportional(13.0),
+                                    POPUP_TEXT,
+                                );
+                                sp.text(
+                                    pos2(sum_r.left() + 10.0, sum_r.top() + 24.0),
+                                    Align2::LEFT_CENTER,
+                                    "Sign in to access Google account features",
+                                    FontId::proportional(11.0),
+                                    POPUP_SUBTEXT,
+                                );
                                 let label = if p.signing_in {
                                     "Signing in…"
                                 } else {
@@ -1985,7 +1978,9 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                             popup_divider(ui, inner_w);
                             account_section_label(ui, "Local profile");
                             for profile in p.profiles {
-                                let active = profile.id == p.active_profile_id;
+                                let active = !p.private_mode
+                                    && !p.account_browsing
+                                    && profile.id == p.active_profile_id;
                                 if account_row(
                                     ui,
                                     inner_w,
@@ -2121,6 +2116,33 @@ fn account_row(
     switch_on: Option<bool>,
     disabled_tip: Option<&str>,
 ) -> bool {
+    account_row_inner(
+        ui,
+        width,
+        icon,
+        avatar_name,
+        None,
+        label,
+        enabled,
+        active,
+        switch_on,
+        disabled_tip,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn account_row_inner(
+    ui: &mut Ui,
+    width: f32,
+    icon: Option<Icon>,
+    avatar_name: Option<&str>,
+    avatar_tex: Option<egui::TextureId>,
+    label: &str,
+    enabled: bool,
+    active: bool,
+    switch_on: Option<bool>,
+    disabled_tip: Option<&str>,
+) -> bool {
     let (r, resp) = ui.allocate_exact_size(
         vec2(width, 36.0),
         if enabled {
@@ -2154,7 +2176,16 @@ fn account_row(
             POPUP_TEXT.gamma_multiply(0.45)
         };
         let mut text_x = r.left() + 10.0;
-        if let Some(av_name) = avatar_name {
+        if let Some(tex_id) = avatar_tex {
+            let av_rect =
+                Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(25.0, 25.0));
+            let mesh_uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            egui::Image::new((tex_id, av_rect.size()))
+                .uv(mesh_uv)
+                .corner_radius(CornerRadius::same(13))
+                .paint_at(ui, av_rect);
+            text_x = r.left() + 44.0;
+        } else if let Some(av_name) = avatar_name {
             let av_rect =
                 Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(25.0, 25.0));
             design::paint_initials_avatar(ui, av_rect, av_name);
@@ -3265,5 +3296,119 @@ mod tests {
             avail_home.width()
         );
         assert!(ctx.data(|d| d.get_temp::<bool>(watch_nav_drawer_id()).is_none()));
+    }
+
+    #[test]
+    fn browsing_identity_switcher_and_header_reflect_active_identity() {
+        fn node_selected(out: &egui::FullOutput, label: &str) -> Option<bool> {
+            out.platform_output.accesskit_update.as_ref().and_then(|u| {
+                u.nodes.iter().find_map(|(_, n)| {
+                    (n.label() == Some(label)).then_some(n.is_selected().unwrap_or(false))
+                })
+            })
+        }
+        fn has_texture(shapes: &[egui::epaint::ClippedShape], tex: egui::TextureId) -> bool {
+            let needle = format!("{tex:?}");
+            shapes.iter().any(|cs| format!("{:?}", cs.shape).contains(&needle))
+        }
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let profiles = sample_profiles();
+        let tex = egui::TextureId::User(42);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1240.0, 760.0));
+        let mut input = String::new();
+        let mut acts = Vec::new();
+
+        // Connected + local: header hides Google avatar; popup keeps it selectable.
+        let mut local_props = sample_props(&profiles, &[], &[]);
+        local_props.signed_in = true;
+        local_props.account_browsing = false;
+        local_props.account_name = Some("Ada Lovelace");
+        local_props.account_avatar = Some(tex);
+        let mut closed = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| nav_bar(ui, &local_props, &mut input, &mut acts),
+        );
+        closed.textures_delta.clear();
+        assert!(
+            !has_texture(&closed.shapes, tex),
+            "header must not show Google avatar while browsing locally"
+        );
+        let av_btn = center_for_label(&closed, "Account and profile").unwrap();
+        click_label(&ctx, screen, av_btn, &local_props, &mut input, &mut acts);
+        let mut open_local = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| nav_bar(ui, &local_props, &mut input, &mut acts),
+        );
+        open_local.textures_delta.clear();
+        assert_eq!(node_selected(&open_local, "Ada Lovelace"), Some(false));
+        assert_eq!(node_selected(&open_local, "Default"), Some(true));
+        assert_eq!(node_selected(&open_local, "Work"), Some(false));
+        assert!(center_for_label(&open_local, "Sign out").is_some());
+
+        // Clicking Google row emits SelectAccountBrowsing without signing out.
+        let acct_pos = center_for_label(&open_local, "Ada Lovelace").unwrap();
+        click_label(&ctx, screen, acct_pos, &local_props, &mut input, &mut acts);
+        assert!(acts.contains(&UiAction::SelectAccountBrowsing));
+        assert!(!acts.contains(&UiAction::SignOut));
+        acts.clear();
+
+        // Google identity active: header shows Google avatar; popup checks Google, not local.
+        let mut acct_props = sample_props(&profiles, &[], &[]);
+        acct_props.signed_in = true;
+        acct_props.account_browsing = true;
+        acct_props.account_name = Some("Ada Lovelace");
+        acct_props.account_avatar = Some(tex);
+        let mut o_acct = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| nav_bar(ui, &acct_props, &mut input, &mut acts),
+        );
+        o_acct.textures_delta.clear();
+        assert!(
+            has_texture(&o_acct.shapes, tex),
+            "header must show Google avatar when account identity is active"
+        );
+        let av_btn = center_for_label(&o_acct, "Account and profile").unwrap();
+        click_label(&ctx, screen, av_btn, &acct_props, &mut input, &mut acts);
+        let mut open_acct = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| nav_bar(ui, &acct_props, &mut input, &mut acts),
+        );
+        open_acct.textures_delta.clear();
+        assert_eq!(node_selected(&open_acct, "Ada Lovelace"), Some(true));
+        assert_eq!(node_selected(&open_acct, "Default"), Some(false));
+
+        // Private mode hides identity checkmarks and Google avatar artwork.
+        let mut priv_props = sample_props(&profiles, &[], &[]);
+        priv_props.signed_in = true;
+        priv_props.private_mode = true;
+        priv_props.account_browsing = false;
+        priv_props.account_name = Some("Ada Lovelace");
+        priv_props.account_avatar = Some(tex);
+        let mut open_priv = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| nav_bar(ui, &priv_props, &mut input, &mut acts),
+        );
+        open_priv.textures_delta.clear();
+        assert!(!has_texture(&open_priv.shapes, tex));
+        assert_eq!(node_selected(&open_priv, "Ada Lovelace"), Some(false));
+        assert_eq!(node_selected(&open_priv, "Default"), Some(false));
     }
 }

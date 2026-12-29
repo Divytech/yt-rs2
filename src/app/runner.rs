@@ -609,7 +609,7 @@ impl YtApp {
             library_flags: self.lib.current_flags.clone(),
             playlists: &self.lib.collections,
             watched_ids: &self.lib.watched_ids,
-            signed_in,
+            signed_in: account_browsing,
             account_liked: self.account_liked_state,
             // FP4.6C: verified account subscription state for this video's channel
             // (shared with the Channel and Shorts views; None = Unknown).
@@ -734,7 +734,7 @@ impl YtApp {
             let card_ctx = CardViewCtx {
                 playlists: &self.lib.collections,
                 watched_ids: &self.lib.watched_ids,
-                signed_in,
+                signed_in: account_browsing,
                 remote_playlist_id: match &route {
                     Route::Remote(crate::api::RemoteTarget::Playlist(id), _) => Some(id.as_str()),
                     _ => None,
@@ -1015,7 +1015,7 @@ impl YtApp {
                                     feed_page(
                                         ui,
                                         tab,
-                                        signed_in,
+                                        account_browsing,
                                         self.signing_in,
                                         self.lib
                                             .offline_notice
@@ -1281,7 +1281,7 @@ impl YtApp {
                                 library_flags: &self.lib.current_flags,
                                 playlists: &self.lib.collections,
                                 watched_ids: &self.lib.watched_ids,
-                                signed_in,
+                                signed_in: account_browsing,
                                 account_liked: self.account_liked_state,
                                 // FP4.6C: same verified shared state the Watch and Channel
                                 // views read (None = Unknown, never fabricated).

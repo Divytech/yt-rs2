@@ -508,9 +508,10 @@ pub(super) fn draw_sidebar_contents(
                     font_size: ITEM_FONT_SIZE,
                 },
             ];
+            let account_mode = p.signed_in && p.account_browsing;
             let device_contains_active = device_items.iter().any(|it| it.selected);
             draw_section_divider(ui, item_w, expand_t, pal);
-            let device_open = state.is_open(p.signed_in, SidebarGroup::Device);
+            let device_open = state.is_open(account_mode, SidebarGroup::Device);
             if draw_group_toggle(
                 ui,
                 "sidebar-group-device",
@@ -524,7 +525,7 @@ pub(super) fn draw_sidebar_contents(
             ) {
                 toggle_group(&mut state, p, SidebarGroup::Device, wide_browse, acts);
             }
-            if state.is_open(p.signed_in, SidebarGroup::Device) && expand_t > 0.05 {
+            if state.is_open(account_mode, SidebarGroup::Device) && expand_t > 0.05 {
                 ui.add_space(4.0);
                 picked_destination |= draw_entries(ui, &device_items, item_w, expand_t, pal, acts);
             }
@@ -570,7 +571,7 @@ pub(super) fn draw_sidebar_contents(
             ];
             let explore_contains_active = explore_items.iter().any(|it| it.selected);
             draw_section_divider(ui, item_w, expand_t, pal);
-            let explore_open = state.is_open(p.signed_in, SidebarGroup::Explore);
+            let explore_open = state.is_open(account_mode, SidebarGroup::Explore);
             if draw_group_toggle(
                 ui,
                 "sidebar-group-explore",
@@ -584,7 +585,7 @@ pub(super) fn draw_sidebar_contents(
             ) {
                 toggle_group(&mut state, p, SidebarGroup::Explore, wide_browse, acts);
             }
-            if state.is_open(p.signed_in, SidebarGroup::Explore) && expand_t > 0.05 {
+            if state.is_open(account_mode, SidebarGroup::Explore) && expand_t > 0.05 {
                 ui.add_space(4.0);
                 picked_destination |= draw_entries(ui, &explore_items, item_w, expand_t, pal, acts);
             }
@@ -646,12 +647,13 @@ fn toggle_group(
     acts: &mut Vec<UiAction>,
 ) {
     // Matches reference: clicking a collapsed rail group icon expands the sidebar and opens that group.
+    let account_mode = p.signed_in && p.account_browsing;
     if wide_browse && !p.expanded {
-        state.set_open(p.signed_in, group, true);
+        state.set_open(account_mode, group, true);
         acts.push(UiAction::ToggleSidebar);
     } else {
-        let next = !state.is_open(p.signed_in, group);
-        state.set_open(p.signed_in, group, next);
+        let next = !state.is_open(account_mode, group);
+        state.set_open(account_mode, group, next);
     }
 }
 
@@ -1458,5 +1460,44 @@ mod tests {
         }
         assert_ne!(bgs[0].1, bgs[1].1, "Light and Dark sidebars must differ");
         assert_ne!(bgs[1].1, bgs[2].1, "Dark and Black sidebars must differ");
+    }
+
+    #[test]
+    fn local_browsing_with_connected_account_uses_guest_sidebar() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, Scheme::Dark, true);
+        let profiles = test_profiles();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 760.0));
+        let mut acts = Vec::new();
+        let mut t = 0.0;
+
+        // Connected account, browsing locally: Your account is hidden and On this device opens.
+        let mut local = base_props(&profiles, true);
+        local.account_browsing = false;
+        let (o_local, _) = run_nav(&ctx, screen, t, Vec::new(), &local, &mut acts);
+        assert!(!has_text(&o_local, "Your account"));
+        assert!(node_by_label(&o_local, "History · On this device").is_some());
+
+        // Switching to account identity shows Your account and uses its collapsed default.
+        let acct = base_props(&profiles, true);
+        t += 0.02;
+        let (o_acct, _) = run_nav(&ctx, screen, t, Vec::new(), &acct, &mut acts);
+        assert!(has_text(&o_acct, "Your account"));
+        assert!(node_by_label(&o_acct, "History · On this device").is_none());
+
+        // Private mode hides Your account; exiting restores account browsing sidebar.
+        let mut priv_props = base_props(&profiles, true);
+        priv_props.private_mode = true;
+        priv_props.account_browsing = false;
+        t += 0.02;
+        let (o_priv, _) = run_nav(&ctx, screen, t, Vec::new(), &priv_props, &mut acts);
+        assert!(!has_text(&o_priv, "Your account"));
+        assert!(node_by_label(&o_priv, "History · On this device").is_some());
+
+        t += 0.02;
+        let (o_back, _) = run_nav(&ctx, screen, t, Vec::new(), &acct, &mut acts);
+        assert!(has_text(&o_back, "Your account"));
+        assert!(node_by_label(&o_back, "History · On this device").is_none());
     }
 }

@@ -145,9 +145,7 @@ pub enum UiAction {
     /// active browsing identity (`YtApp::select_browsing_identity(Account)` —
     /// authenticated recommendations, account library routes and authorized
     /// account actions). Requires a connected account (never issues a
-    /// sign-in); a no-op when already browsing as the account. Forward
-    /// contract for the frontend phase — no widget emits it yet.
-    #[allow(dead_code)]
+    /// sign-in); a no-op when already browsing as the account.
     SelectAccountBrowsing,
     SubmitSearch(String),
     EditSearch,
