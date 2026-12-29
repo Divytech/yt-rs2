@@ -2462,3 +2462,17 @@ Zero changes to `src/api/*`, `src/app/account_library.rs`, `src/backend.rs`, `sr
 - **Manual Windows verification:** **PENDING**.
 
 **VERDICT: PASS (automated gates, 659/659 tests, release build, and live 110-video multi-page fetch PASS; awaiting user manual verification)**
+
+## Google Account Playlist Management Frontend Handoff (2026-12-29)
+
+- **Status:** Implemented and preserved on `main` at `45749129857bc92075fd92c3738f80809a9ccef8` (baseline `398fb7a5a045951cc994c97346c7a13b251fbf27`). Stopped at the strict **2-failed-CI-run cap** (`52469910315` fmt failure -> fixed; `52470391323` `cargo fmt` PASS, `cargo check` 4 trivial fixes).
+- **Modified files (10):** `src/app/runner.rs`, `src/ui/account_library.rs`, `src/ui/components.rs`, `src/ui/discovery.rs`, `src/ui/helpers.rs`, `src/ui/history.rs`, `src/ui/library_views.rs`, `src/ui/mod.rs`, `src/ui/pages.rs`, `src/ui/shorts.rs`.
+- **Exact fixes for local Antigravity (`cargo check --locked --all-targets`):**
+  1. `src/app/runner.rs:243` (`E0308`): `crate::ui::clear_account_playlist_dialogs(&ctx);` (was `ctx`).
+  2. `src/ui/components.rs:238` (`E0382`, flagged at `:250`): `for pl in &user_playlists {` (was `for pl in user_playlists {`).
+  3. `src/ui/account_library.rs:223` (`E0596`, flagged at `:243`, `:245`): `let mut render_list = |ui: &mut Ui, clicked: &mut bool| {`.
+  4. `src/ui/account_library.rs:288` (`E0596`, flagged at `:314`, `:316`): `let mut render_items = |ui: &mut Ui, close: &mut bool| {`.
+- **Next steps:** apply those 4 lines, run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked -- --test-threads=1` (note: 2 pre-existing `Backend::sign_out()` tests clear host Credential Manager `google-session.yt-rs`), `cargo build --release --locked`, then execute the manual signed-in Windows checklist in `PROGRESS.md` (Create / Add on card+Watch+Shorts / Remove single occurrence / Guest & Private hiding / Epoch invalidation).
+- **Manual Windows verification:** **PENDING**. *(Do not merge/release until automated gates and signed-in checks pass.)*
+
+**VERDICT: FAIL (2/2 CI failure cap reached at `4574912985`; 4 one-line fixes documented for local Antigravity)**

@@ -2511,3 +2511,32 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - **Manual Windows verification:** **PENDING** (interactive scroll-to-bottom check on `My playlist #1` after signing back in).
 
 **VERDICT: PASS (surgical fix, 659/659 tests, release build, and live signed-in 110-video multi-page fetch PASS; awaiting user manual verification)**
+
+## Google Account Playlist Management Frontend (`Create · Add · Remove`, 2026-12-29)
+
+- **Baseline `main` HEAD:** `398fb7a5a045951cc994c97346c7a13b251fbf27` (CI run `52468346617`: `Build, Lint & Test (Windows x64)` `success`; `Dependency & License Policy Audit` pre-existing `failure` on `step 6 Run cargo-audit & cargo-deny`).
+- **Implementation commits:** `d5989dc263a8f7e3f9ee4324c360d391b0c32337` (10 files) -> `45749129857bc92075fd92c3738f80809a9ccef8` (`cargo fmt` fixes across 4 files).
+- **Modified files (frontend only; zero backend/lockfile/workflow changes):**
+  `src/app/runner.rs`, `src/ui/account_library.rs`, `src/ui/components.rs`, `src/ui/discovery.rs`, `src/ui/helpers.rs`, `src/ui/history.rs`, `src/ui/library_views.rs`, `src/ui/mod.rs`, `src/ui/pages.rs`, `src/ui/shorts.rs`.
+- **Implemented scope:**
+  - `Create playlist` and `Refresh` buttons on `Route::AccountPlaylists` (hidden in guest/private modes); modal reusing local dialog styling (`Private` default, `Unlisted`, `Public`, trimmed 1–150 char validation, `Creating…` spinner + disabled controls while `mutation_in_flight`, `UiAction::AccountCreatePlaylist`, closes on epoch change/sign-out/private mode).
+  - Add-to-playlist menus extended across card context menu (`CardViewCtx` / `paint_card_menu_items`), Watch (`WatchMetaPop::Save`), and Shorts (`ShortsPop::Save`): separates `ON THIS DEVICE` vs `GOOGLE ACCOUNT`, consumes `eligible_account_playlists()`, lazy-loads via `UiAction::RefreshAccountPlaylists` with 2.0 s cooldown (`!loaded || dirty`), shows loading/empty/error/Retry and `"Edit permission checked by YouTube"`, dispatches `UiAction::AccountAddVideoToPlaylist`. Also gates `"Save to YT Watch Later"` on `account_playlists` (`signed_in && !private_mode`) instead of `signed_in` alone.
+  - `"Remove from playlist"` row action in `RemotePlaylistMenuKind::Row` gated on `account_playlists.is_some() && page.editable != Some(false) && card.set_video_id` non-empty; opens single-occurrence confirmation modal dispatching `UiAction::AccountRemovePlaylistItem { playlist_id, set_video_id }`.
+  - Removed `#[allow(dead_code)]` on the 4 consumed `UiAction` variants in `src/ui/helpers.rs`; added 2 unit tests in `src/ui/account_library.rs` (`create_dialog_defaults_private_validates_and_clears_on_epoch_change`, `remove_confirm_dialog_dispatches_single_occurrence_and_account_menu_lazy_loads_once`).
+- **Automated Windows CI results (strict 2-failure cap reached — stopped without 3rd code attempt):**
+  - Attempt 1 — commit `d5989dc263`, run `52469910315` (job `162318793950`): **FAIL** on `step 5 Verify formatting` (`14` `cargo fmt --check` hunks across `runner.rs`, `account_library.rs`, `components.rs`, `shorts.rs`); steps 6–11 skipped.
+  - Attempt 2 — commit `4574912985`, run `52470391323` (job `162320397311`): `step 5 Verify formatting` **PASS**; **FAIL** on `step 6 Check all targets (--locked)` with 6 borrow/type errors (4 one-line fixes); `clippy`, tests, release build, and smoke test skipped.
+  - Exact errors in `4574912985`:
+    1. `src/app/runner.rs:243` (`E0308`): pass `&ctx` instead of `ctx` to `clear_account_playlist_dialogs`.
+    2. `src/ui/components.rs:238` (`E0382`, reported at `:250`): iterate `for pl in &user_playlists` instead of moving `user_playlists`.
+    3. `src/ui/account_library.rs:223` (`E0596`, reported at `:243`, `:245`): `let mut render_list = ...`.
+    4. `src/ui/account_library.rs:288` (`E0596`, reported at `:314`, `:316`): `let mut render_items = ...`.
+- **Remaining limitations:** upstream edit permission is unknown on candidate playlists (checked by YouTube on submit); signed-in create/add/remove endpoints not live-verified in sandbox; no rename/delete/reorder; 512-entry session cap; pre-existing `cargo-audit`/`cargo-deny` CI failure and `Backend::sign_out()` Credential Manager test side effect remain untouched.
+- **Manual Windows verification:** **PENDING** (blocked until local Antigravity applies the 4 fixes above and runs Windows gates). Checklist:
+  - Guest & Private Session: verify no `Create playlist`, `Refresh`, `GOOGLE ACCOUNT` submenu/popover items, `"Save to YT Watch Later"`, or `"Remove from playlist"` controls appear.
+  - Signed-in Create: open `Playlists` -> `Create playlist`, confirm `Private` default, test blank validation, create a disposable playlist, verify `Creating…` in-flight feedback and list refresh showing genuine ID.
+  - Signed-in Add: test card menu, Watch Save popover, and Shorts Save popover (including before visiting `Playlists` page); confirm `ON THIS DEVICE` vs `GOOGLE ACCOUNT` separation, lazy load once, and confirmed add notification.
+  - Signed-in Remove: open owned playlist (`editable == Some(true)`), add a video twice if testing duplicates, confirm `"Remove from playlist"` appears and cancels/confirms single-occurrence removal via `set_video_id`; confirm `"Remove from playlist"` is absent on non-editable/saved playlists.
+  - Account isolation: open a dialog, switch account / sign out / enter Private Session, confirm dialog closes immediately and no stale action submits.
+
+**VERDICT: FAIL (2/2 CI failure cap reached at `4574912985`: `cargo fmt` PASS, `cargo check` failed on 4 trivial one-line fixes; handoff ready for local Antigravity; Manual Windows verification: PENDING)**
