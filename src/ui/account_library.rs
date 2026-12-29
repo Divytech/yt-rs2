@@ -64,10 +64,17 @@ fn playlists_state_card(
     action: Option<UiAction>,
     acts: &mut Vec<UiAction>,
 ) {
-    let visuals = ui.visuals();
+    let (fill, stroke_col, weak) = {
+        let visuals = ui.visuals();
+        (
+            visuals.faint_bg_color,
+            visuals.window_stroke.color,
+            visuals.weak_text_color(),
+        )
+    };
     egui::Frame::NONE
-        .fill(visuals.faint_bg_color)
-        .stroke(Stroke::new(1.0, visuals.window_stroke.color))
+        .fill(fill)
+        .stroke(Stroke::new(1.0, stroke_col))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::symmetric(24, 34))
         .show(ui, |ui| {
@@ -75,11 +82,7 @@ fn playlists_state_card(
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new(title).size(17.0).strong());
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new(body)
-                        .size(13.0)
-                        .color(visuals.weak_text_color()),
-                );
+                ui.label(RichText::new(body).size(13.0).color(weak));
                 if spinning {
                     ui.add_space(12.0);
                     ui.spinner();
