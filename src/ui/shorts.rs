@@ -1435,11 +1435,7 @@ fn draw_shorts_popover(
                                     close = true;
                                 }
                                 super::account_library::draw_account_playlist_pop_items(
-                                    ui,
-                                    ap,
-                                    vid,
-                                    acts,
-                                    &mut close,
+                                    ui, ap, vid, acts, &mut close,
                                 );
                             }
                         }

@@ -171,7 +171,12 @@ pub(super) fn draw_account_playlist_submenu_items(
     acts: &mut Vec<UiAction>,
 ) -> bool {
     let muted = ui.visuals().weak_text_color();
-    ui.label(RichText::new("GOOGLE ACCOUNT").size(10.0).strong().color(muted));
+    ui.label(
+        RichText::new("GOOGLE ACCOUNT")
+            .size(10.0)
+            .strong()
+            .color(muted),
+    );
     if !is_video_id(video_id) {
         return false;
     }
@@ -184,20 +189,35 @@ pub(super) fn draw_account_playlist_submenu_items(
         return false;
     }
     if ap.failed && !ap.loaded {
-        ui.label(RichText::new("Couldn't load account playlists.").size(11.5).color(muted));
+        ui.label(
+            RichText::new("Couldn't load account playlists.")
+                .size(11.5)
+                .color(muted),
+        );
         if ui.button("Retry").clicked() {
             acts.push(UiAction::RefreshAccountPlaylists);
         }
         return false;
     }
     if ap.items.is_empty() {
-        ui.label(RichText::new("No eligible playlists found.").size(11.5).color(muted));
-        if ui.add_enabled(!ap.in_flight, egui::Button::new("Refresh")).clicked() {
+        ui.label(
+            RichText::new("No eligible playlists found.")
+                .size(11.5)
+                .color(muted),
+        );
+        if ui
+            .add_enabled(!ap.in_flight, egui::Button::new("Refresh"))
+            .clicked()
+        {
             acts.push(UiAction::RefreshAccountPlaylists);
         }
         return false;
     }
-    ui.label(RichText::new("Edit permission checked by YouTube").size(10.5).color(muted));
+    ui.label(
+        RichText::new("Edit permission checked by YouTube")
+            .size(10.5)
+            .color(muted),
+    );
     let mut clicked = false;
     let enabled = !ap.mutation_in_flight;
     let render_list = |ui: &mut Ui, clicked: &mut bool| {
@@ -274,7 +294,9 @@ pub(super) fn draw_account_playlist_pop_items(
             };
             let label = format!("Add to · {title}");
             if ui
-                .add_enabled_ui(enabled, |ui| super::pages::watch_pop_item(ui, &label, false))
+                .add_enabled_ui(enabled, |ui| {
+                    super::pages::watch_pop_item(ui, &label, false)
+                })
                 .inner
             {
                 acts.push(UiAction::AccountAddVideoToPlaylist {
@@ -399,7 +421,10 @@ fn draw_account_create_playlist_dialog(
     let center_y = screen.center().y - (1.0 - enter_t) * 5.0;
     egui::Area::new(Id::unique("account-create-playlist-card"))
         .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, center_y - screen.center().y))
+        .anchor(
+            Align2::CENTER_CENTER,
+            vec2(0.0, center_y - screen.center().y),
+        )
         .show(ctx, |ui| {
             ui.set_width(dlg_w);
             if enter_t < 1.0 {
@@ -427,11 +452,10 @@ fn draw_account_create_playlist_dialog(
                                 .color(text_col),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let close_btn = egui::Button::new(
-                                RichText::new("×").size(18.0).color(muted_col),
-                            )
-                            .frame(false)
-                            .min_size(vec2(28.0, 28.0));
+                            let close_btn =
+                                egui::Button::new(RichText::new("×").size(18.0).color(muted_col))
+                                    .frame(false)
+                                    .min_size(vec2(28.0, 28.0));
                             if ui
                                 .add_enabled(!in_flight, close_btn)
                                 .on_hover_text("Close")
@@ -884,7 +908,10 @@ pub fn account_playlists_page(
                                 egui::Button::new(RichText::new("Create playlist").size(13.0))
                                     .corner_radius(CornerRadius::same(9))
                                     .min_size(vec2(118.0, design::COLLECTION_BTN_H));
-                            if ui.add_enabled(!props.mutation_in_flight, create_btn).clicked() {
+                            if ui
+                                .add_enabled(!props.mutation_in_flight, create_btn)
+                                .clicked()
+                            {
                                 open_account_create_playlist_dialog(ui.ctx(), props.account_epoch);
                             }
                             let refresh_btn =
@@ -1280,11 +1307,18 @@ mod tests {
             |ui| account_playlists_page(ui, &props, &mut thumbs, &mut acts),
         );
         o2.textures_delta.clear();
-        assert!(all_text(&o2).iter().any(|t| t.contains("Enter a playlist name.")));
+        assert!(
+            all_text(&o2)
+                .iter()
+                .any(|t| t.contains("Enter a playlist name."))
+        );
         assert!(acts.is_empty());
 
         // Account change invalidates and closes the open dialog.
-        let switched = AccountPlaylistsPageProps { account_epoch: 6, ..props };
+        let switched = AccountPlaylistsPageProps {
+            account_epoch: 6,
+            ..props
+        };
         let mut o3 = ctx.run_ui(
             RawInput {
                 screen_rect: Some(screen),

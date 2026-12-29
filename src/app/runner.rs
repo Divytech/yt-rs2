@@ -243,8 +243,8 @@ impl YtApp {
                 crate::ui::clear_account_playlist_dialogs(ctx);
                 Vec::new()
             };
-        let account_pl_ctx = (signed_in && !self.lib.private_mode).then_some(
-            crate::ui::AccountPlaylistMenuCtx {
+        let account_pl_ctx =
+            (signed_in && !self.lib.private_mode).then_some(crate::ui::AccountPlaylistMenuCtx {
                 items: &account_pl_candidates,
                 in_flight: self.account_playlists.in_flight,
                 loaded: self.account_playlists.loaded,
@@ -252,8 +252,7 @@ impl YtApp {
                 dirty: self.account_playlists.dirty,
                 mutation_in_flight: self.account_playlist_mutation_in_flight.is_some(),
                 account_epoch: self.account_epoch,
-            },
-        );
+            });
         // Part C (Google account profile picture): resolve the signed-in
         // account's genuine avatar through the existing image/texture cache
         // for this frame (fetches on demand, reuses the memory/disk caches,

@@ -228,7 +228,12 @@ fn paint_card_menu_items(
             let muted = ui.visuals().weak_text_color();
             if !user_playlists.is_empty() {
                 if ctx.account_playlists.is_some() {
-                    ui.label(RichText::new("ON THIS DEVICE").size(10.0).strong().color(muted));
+                    ui.label(
+                        RichText::new("ON THIS DEVICE")
+                            .size(10.0)
+                            .strong()
+                            .color(muted),
+                    );
                 }
                 for pl in user_playlists {
                     if ui.button(&pl.name).clicked() {
