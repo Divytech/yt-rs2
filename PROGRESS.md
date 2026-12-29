@@ -2489,4 +2489,25 @@ feed — no player redesign, no sidebar changes, no frontend work.
   - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
   - Runtime smoke (`--portable-dir --private`, `PLTM-jhAiq_emtxOinzsh4VMLTSqTjd9yL`): `TRACE_FIRST_UI elapsed_ms=5`, `TRACE_STORAGE_INIT elapsed_ms=29.939`, `TRACE_DISCOVERY appended=false videos=100 links=0 tabs=0 posts=0 more=true`, `ERR_BYTES=0`.
 
-**VERDICT: PASS (backend scope; Windows fmt/clippy/658 tests incl. 44/44 account_library/release build/smoke PASS; frontend integration & mutation smoke pending; not committed/pushed)**
+**VERDICT: PASS (backend scope; Windows fmt/clippy/658 tests incl. 44/44 account_library/release build/smoke PASS; pushed in `f75a53d`)**
+
+## Owned signed-in playlist pagination fix (`commandExecutorCommand`, 2026-12-29)
+
+- **Baseline `main` SHA:** `f75a53d7c33bf17b90048e373b5c4facf8e1b5fa`.
+- **Root cause (live structural trace on signed-in `PL2O1xhdl4OFRLi8pXdGnKIcGqYBrBcthE`, `My playlist #1`, 110 videos):** YouTube's owner/editable signed-in playlist layout returns `playlistVideoListRenderer` (`isEditable: true`, `100` `playlistVideoRenderer` items + `continuationItemRenderer` at `contents[100]`) and wraps the page-2 `continuationCommand` (`188`-char token) inside `continuationEndpoint.commandExecutorCommand.commands[1]`. Saved playlists (e.g. `PLTM-jhAiq_emtxOinzsh4VMLTSqTjd9yL`, 223 videos) and anonymous responses return `itemSectionRenderer` + `continuationItemViewModel`, which already worked. `continuation()` in [src/api/discovery.rs](src/api/discovery.rs) only checked direct `continuationCommand/token`, so `scope_cont_len` was `None` (`100 videos`, `more=false`).
+- **Fix (strictly scoped to [src/api/discovery.rs](src/api/discovery.rs)):**
+  - Updated `continuation()` ([src/api/discovery.rs](src/api/discovery.rs#L952-L977)) with a small `fn valid(&Value) -> Option<&str>` helper and fallback scanning `continuationItemRenderer.continuationEndpoint.commandExecutorCommand.commands[]` for `/continuationCommand/token` (skipping empty/oversized tokens).
+  - Added regression test `owned_playlist_extracts_command_executor_continuation_after_100_items` (verifying `100` items, `editable == Some(true)`, empty `commands[0]` skipped, `commands[1]` page-2 token preferred over shallower sibling shelf token).
+- **Windows verification gates (all PASS on fresh compile):**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors, `5.31s`).
+  - `cargo build --release --locked`: pass (`3m 37s`, full `fat` LTO).
+  - `cargo test --locked -- --test-threads=1`: **`659 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`45.16s`). *(Side effect noted in [KNOWN_ISSUES.md](KNOWN_ISSUES.md): 2 pre-existing `Backend::sign_out()` tests clear host Credential Manager `google-session.yt-rs`.)*
+- **Staged release artifact & live signed-in verification:**
+  - Staged [dist/windows-owned-playlist-pagination-fix/](dist/windows-owned-playlist-pagination-fix/): `yt-rs.exe` (`19,778,048` B, SHA-256 `4AD28BC3AF9E8840D829A5BCF44248B81557E64D279F6048A1A3A4E86BE35E7F`, matches `target/release/yt-rs.exe`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+  - Live signed-in `My playlist #1` (`fixed_my_playlist_100plus.png`): badge & header now display **`100+ videos`** (`TRACE_DISCOVERY appended=false videos=100 links=0 tabs=0 posts=0 more=true`, `ERR_BYTES=0`).
+  - Live end-to-end multi-page fetch (`Save locally` inside disposable `--portable-dir`): `collect_remote_playlist` fetched **all `110` videos** across page 1 (`100`) and page 2 (`10`), saving all **`109` unique video IDs** in `collection_items` (playlist contains 1 duplicate track, confirmed read-only).
+- **Manual Windows verification:** **PENDING** (interactive scroll-to-bottom check on `My playlist #1` after signing back in).
+
+**VERDICT: PASS (surgical fix, 659/659 tests, release build, and live signed-in 110-video multi-page fetch PASS; awaiting user manual verification)**

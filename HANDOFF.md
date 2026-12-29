@@ -2450,4 +2450,15 @@ Zero changes to `src/api/*`, `src/app/account_library.rs`, `src/backend.rs`, `sr
 
 **Next agent (frontend phase):** wire the create dialog (title + explicit privacy selector emitting `AccountCreatePlaylist`), the add-to-playlist picker (`eligible_account_playlists()` emitting `AccountAddVideoToPlaylist`), and the playlist-detail row menu (`discovery.page.videos[i].set_video_id` emitting `AccountRemovePlaylistItem`, gated on `editable != Some(false)`), per §3 of the handoff doc. In-flight feedback: `account_playlist_mutation_in_flight`. A refresh affordance emits `RefreshAccountPlaylists`. Then run the signed-in Windows smoke checks (creation confirmation carries the genuine ID; removal of one occurrence preserves the other).
 
-**VERDICT: PASS (backend scope; Windows fmt/clippy/658 tests incl. 44/44 account_library/release build/smoke PASS; frontend integration & mutation smoke pending; not committed/pushed)**
+**VERDICT: PASS (backend scope; Windows fmt/clippy/658 tests incl. 44/44 account_library/release build/smoke PASS; pushed in `f75a53d`)**
+
+## Owned signed-in playlist pagination fix (`commandExecutorCommand`, 2026-12-29)
+
+- **Root cause:** On owned/editable signed-in playlists (`PL2O1xhdl4OFRLi8pXdGnKIcGqYBrBcthE`, `My playlist #1`, 110 videos), YouTube serves `playlistVideoListRenderer` (`isEditable: true`, `100` `playlistVideoRenderer` items + `continuationItemRenderer` at `contents[100]`) with the page-2 `continuationCommand` nested inside `continuationEndpoint.commandExecutorCommand.commands[1]`. `continuation()` in `src/api/discovery.rs` only matched direct `continuationCommand/token`, dropping the continuation (`more=false`).
+- **Changed file:** `src/api/discovery.rs` (`continuation()` fallback + `owned_playlist_extracts_command_executor_continuation_after_100_items` test).
+- **Artifact:** `dist/windows-owned-playlist-pagination-fix/yt-rs.exe` (`19,778,048` B, SHA-256 `4AD28BC3AF9E8840D829A5BCF44248B81557E64D279F6048A1A3A4E86BE35E7F`) + pinned `libmpv-2.dll`.
+- **Verification:** `fmt` clean; `clippy -D warnings` `0` warnings (`5.31s`); release build `3m 37s`; `cargo test --locked -- --test-threads=1` **`659/659`** (`45.16s`); live signed-in `My playlist #1` showed **`100+ videos`** (`more=true`, `ERR_BYTES=0`) and `Save locally` in an isolated `--portable-dir` fetched all `110` items (`109` unique video IDs — 1 duplicate track in the playlist).
+- **Note:** Running `cargo test` cleared `google-session.yt-rs` from Windows Credential Manager (pre-existing `Backend::sign_out()` test bug logged in [KNOWN_ISSUES.md](KNOWN_ISSUES.md); untouched to stay within scope). Sign back in once before manually scrolling `My playlist #1` to verify `100+` → `110`.
+- **Manual Windows verification:** **PENDING**.
+
+**VERDICT: PASS (automated gates, 659/659 tests, release build, and live 110-video multi-page fetch PASS; awaiting user manual verification)**

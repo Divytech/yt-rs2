@@ -950,12 +950,33 @@ pub(super) fn find_playlist_items_container(content: &Value) -> Option<&Value> {
 }
 
 fn continuation(value: &Value, depth: usize) -> Option<(usize, &str)> {
+    fn valid(v: &Value) -> Option<&str> {
+        v.as_str().filter(|t| !t.is_empty() && t.len() <= 8192)
+    }
     if let Some(token) = value
         .pointer("/continuationItemRenderer/continuationEndpoint/continuationCommand/token")
-        .or_else(|| value.pointer("/continuationItemViewModel/continuationCommand/innertubeCommand/continuationCommand/token"))
-        .or_else(|| value.pointer("/nextContinuationData/continuation"))
-        .and_then(Value::as_str)
-        .filter(|t| !t.is_empty() && t.len() <= 8192)
+        .and_then(valid)
+        .or_else(|| {
+            // Owned/editable signed-in playlist pages wrap the page-2 continuationCommand
+            // inside continuationEndpoint.commandExecutorCommand.commands[].
+            value
+                .pointer(
+                    "/continuationItemRenderer/continuationEndpoint/commandExecutorCommand/commands",
+                )
+                .and_then(Value::as_array)?
+                .iter()
+                .find_map(|cmd| cmd.pointer("/continuationCommand/token").and_then(valid))
+        })
+        .or_else(|| {
+            value
+                .pointer("/continuationItemViewModel/continuationCommand/innertubeCommand/continuationCommand/token")
+                .and_then(valid)
+        })
+        .or_else(|| {
+            value
+                .pointer("/nextContinuationData/continuation")
+                .and_then(valid)
+        })
     {
         return Some((depth, token));
     }
@@ -2337,6 +2358,63 @@ mod tests {
     fn unrecognizable_continuation_response_still_reports_parse_error() {
         assert!(parse_continuation_response(&json!({"trackingParams": "xyz"}), "browse").is_none());
         assert!(parse_continuation_response(&Value::Null, "next").is_none());
+    }
+
+    #[test]
+    fn owned_playlist_extracts_command_executor_continuation_after_100_items() {
+        let mut items: Vec<Value> = (0..100)
+            .map(|i| {
+                json!({
+                    "playlistVideoRenderer": {
+                        "videoId": format!("vid{i:08}"),
+                        "title": {"simpleText": format!("Track {i}")},
+                        "setVideoId": format!("SET{i:04}")
+                    }
+                })
+            })
+            .collect();
+        items.push(json!({
+            "continuationItemRenderer": {
+                "trigger": "CONTINUATION_TRIGGER_ON_ITEM_SHOWN",
+                "continuationEndpoint": {
+                    "commandExecutorCommand": {
+                        "commands": [
+                            {"continuationCommand": {"token": ""}},
+                            {"continuationCommand": {"request": "CONTINUATION_REQUEST_TYPE_BROWSE", "token": "owned-page-2-token"}}
+                        ]
+                    }
+                }
+            }
+        }));
+        let response = json!({
+            "header": {"pageHeaderRenderer": {"pageTitle": "My playlist #1"}},
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{
+                "tabRenderer": {
+                    "selected": true,
+                    "content": {"sectionListRenderer": {"contents": [
+                        {"itemSectionRenderer": {"contents": [{
+                            "playlistVideoListRenderer": {
+                                "isEditable": true,
+                                "contents": items
+                            }
+                        }]}},
+                        {"continuationItemRenderer": {
+                            "continuationEndpoint": {
+                                "continuationCommand": {"token": "shallow-shelf-token"}
+                            }
+                        }}
+                    ]}}
+                }
+            }]}}
+        });
+        let page = parse_page_with_mode(&response, None, true, false);
+        assert_eq!(page.videos.len(), 100);
+        assert_eq!(page.editable, Some(true));
+        assert_eq!(
+            page.continuation.as_deref(),
+            Some("owned-page-2-token"),
+            "must extract continuation from commandExecutorCommand.commands[] inside playlistVideoListRenderer"
+        );
     }
 
     #[test]
