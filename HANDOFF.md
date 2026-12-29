@@ -2499,3 +2499,16 @@ Zero changes to `src/api/*`, `src/app/account_library.rs`, `src/backend.rs`, `sr
 - **Reminder:** `cargo test` still triggers the 2 pre-existing `Backend::sign_out()` tests that clear `google-session.yt-rs` from Windows Credential Manager; untouched/out of scope.
 
 **VERDICT: PASS (T1/T3 automated scope: fmt/clippy/667 tests/release build/smoke and user manual verification PASS)**
+
+## Browsing Identity Frontend Integration Handoff (2026-12-29)
+
+- **Status:** Implemented and preserved on `main` at `3ecee291bf2fa40b63f2c1d9ae06f146969f362b` (baseline `084462c65d5e3a4e327c0d597dec5a2af5e507f2`). Stopped at the strict **2-failed-CI-run cap**.
+- **Modified files (4):** `src/app/runner.rs`, `src/ui/helpers.rs`, `src/ui/shell.rs`, `src/ui/sidebar.rs`.
+- **CI outcome:**
+  - `a225f97243` (run `52534072478`): failed `cargo fmt --check` (2 hunks in `src/ui/shell.rs`).
+  - `3ecee291bf` (run `52534417282`): `cargo fmt --check` **PASS**, `cargo check --locked --all-targets` **PASS**, `cargo clippy --locked --all-targets -- -D warnings` **PASS**, `cargo test --locked` **684 passed; 1 failed** (`ui::shell::tests::browsing_identity_switcher_and_header_reflect_active_identity` at `src/ui/shell.rs:3359:9`). Release build and smoke skipped.
+- **Exact fix for local Antigravity:**
+  - In `src/ui/shell.rs:3306` (`node_selected` inside `browsing_identity_switcher_and_header_reflect_active_identity`), `WidgetInfo::selected(egui::Role::Button, enabled, active, label)` exposes the toggled state on `accesskit::Node` (rather than `is_selected()`, which returned `None` -> coerced to `false`). Read `n.toggled()` (matching `egui::accesskit::Toggled::True` / `Toggled::False`) or `n.is_selected().or_else(|| n.toggled().map(|t| t == egui::accesskit::Toggled::True))` in that helper, then run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked -- --test-threads=1` *(reminder: 2 pre-existing `Backend::sign_out()` tests clear host Credential Manager `google-session.yt-rs`)*, and `cargo build --release --locked`.
+- **Manual Windows verification:** **PENDING** (checklist in `PROGRESS.md`).
+
+**VERDICT: FAIL (2/2 CI failure cap reached at `3ecee291bf`: fmt/check/clippy PASS, 684/685 tests PASS, 1 test-helper assertion in `src/ui/shell.rs:3306,3359`)**

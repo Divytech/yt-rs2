@@ -2593,3 +2593,29 @@ feed — no player redesign, no sidebar changes, no frontend work.
   - Runtime smoke (`--portable-dir --private`): `TRACE_FIRST_UI elapsed_ms=7 route=feed`, `TRACE_STORAGE_INIT elapsed_ms=51.574`, `ERR_BYTES=0`.
 
 **VERDICT: PASS (backend scope; Windows fmt/clippy/683/683 tests/release build/smoke PASS; frontend switcher & live manual verification pending)**
+
+## Browsing Identity Frontend Integration (2026-12-29)
+
+- **Baseline `main` HEAD:** `084462c65d5e3a4e327c0d597dec5a2af5e507f2` (CI run `52528812563`: `Build, Lint & Test (Windows x64)` `success`; `Dependency & License Policy Audit` pre-existing `failure` on `step 6 Run cargo-audit & cargo-deny`).
+- **Implementation commits:** `a225f97243c1cb7363a13aef122fd1e13781b595` (4 files) -> `3ecee291bf2fa40b63f2c1d9ae06f146969f362b` (`cargo fmt` fixes in `src/ui/shell.rs`).
+- **Modified files (frontend only; zero backend/storage/lockfile/workflow changes):**
+  `src/app/runner.rs`, `src/ui/helpers.rs`, `src/ui/shell.rs`, `src/ui/sidebar.rs`.
+- **Implemented scope:**
+  - **Account & profile switcher (`src/ui/shell.rs`):** when a Google account is connected, renders a selectable Google account row with its actual name and profile picture (initials fallback when unavailable; hidden in private mode) emitting `UiAction::SelectAccountBrowsing` without signing out; keeps explicit `Sign out`, `Sign in`, `Manage profiles and data`, and `Private session` untouched; displays the active checkmark on `!p.private_mode && p.account_browsing` (Google) or `!p.private_mode && !p.account_browsing && profile.id == p.active_profile_id` (local). Added `account_row_inner` so the 7 unrelated `account_row` callers remain unchanged.
+  - **Header account indicator (`src/ui/shell.rs`):** gates the header Google profile picture on `p.signed_in && p.account_browsing` so local browsing shows the local profile initials/fallback and never displays the Google avatar as active.
+  - **Adaptive sidebar (`src/ui/sidebar.rs`):** keys `SidebarGroupState` (`is_open` / `set_open` + `toggle_group`) on `let account_mode = p.signed_in && p.account_browsing;` so local browsing with a connected account uses the guest/local sidebar (expanded `On this device`, hidden `Your account`), and exiting private mode restores the previous identity's sidebar state.
+  - **Permission gating & action cleanup (`src/app/runner.rs`, `src/ui/helpers.rs`):** passes `account_browsing` (rather than `signed_in`) as `signed_in` to `WatchPageProps`, `CardViewCtx`, fallback `feed_page`, and `ShortsPageProps` so authenticated account controls stay hidden during local/private browsing; removed `#[allow(dead_code)]` on `UiAction::SelectAccountBrowsing`.
+  - **Tests added:** `ui::sidebar::tests::local_browsing_with_connected_account_uses_guest_sidebar` (**PASS**) and `ui::shell::tests::browsing_identity_switcher_and_header_reflect_active_identity` (**FAIL** — test assertion getter only; see below).
+- **Automated Windows CI results (strict 2-failure cap reached — stopped without 3rd code attempt):**
+  - Attempt 1 — commit `a225f97243`, run `52534072478` (job `162534682183`): **FAIL** on `step 5 Verify formatting` (`2` `cargo fmt --check` hunks in `src/ui/shell.rs:1901, 3309`); steps 6–11 skipped.
+  - Attempt 2 — commit `3ecee291bf`, run `52534417282` (job `162535872526`): `step 5 Verify formatting` **PASS**; `step 6 Check all targets (--locked)` **PASS**; `step 7 Clippy (-D warnings)` **PASS**; `step 8 Unit & integration tests (--locked)` **FAIL** (`684 passed; 1 failed; 0 ignored; finished in 60.53s`). Release build and smoke test skipped.
+  - Single failure: `ui::shell::tests::browsing_identity_switcher_and_header_reflect_active_identity` panicked at `src/ui/shell.rs:3359:9` (`left: Some(false), right: Some(true)`). Cause: `account_row_inner` sets `WidgetInfo::selected(egui::Role::Button, enabled, active, label)` which AccessKit maps for `Role::Button` to the toggled state (`n.toggled()` / `Toggled::True`), not `n.is_selected()` (which returns `None`, coerced to `false` by `.unwrap_or(false)` in `node_selected` at `src/ui/shell.rs:3306`).
+- **Remaining limitations:** release build & Windows smoke test skipped after test failure; pre-existing `cargo-audit`/`cargo-deny` CI failure, `Backend::sign_out()` Credential Manager test side effect, shared watch-metadata disk cache across local profiles, and stale playlist header count after adding a Short remain untouched.
+- **Manual Windows verification:** **PENDING** (not claimed). Checklist:
+  - Connected Google + 2 local profiles: open account popup, verify Google account name/avatar + both local profiles appear, checkmark moves to active identity only, and switching Google <-> Local 1 <-> Local 2 never signs out or prompts login.
+  - Header indicator: confirm Google avatar appears when Google is active, local initials/fallback appears when browsing locally (even with Google connected), and private icon appears in Private Session.
+  - Adaptive sidebar: confirm `Your account` shows and `On this device` starts collapsed when Google is active; `Your account` hides and `On this device` opens when a local profile is active; entering Private Session hides account routes/mutations and exiting restores the previous identity's sidebar.
+  - Feed switching: confirm switching identities or toggling Private Session immediately clears the previous feed, shows loading state, and loads the selected identity's Home/Shorts/Browse content with no stale account cards.
+  - Existing flows preserved: verify Google sign-in, explicit sign-out, profile creation/management, and local library operations.
+
+**VERDICT: FAIL (2/2 CI failure cap reached at `3ecee291bf`: fmt/check/clippy PASS, 684/685 tests PASS, 1 test-helper assertion in `src/ui/shell.rs:3306,3359`; Manual Windows verification: PENDING)**
