@@ -28,7 +28,9 @@ mod storage;
 mod subscriptions;
 
 pub use account_library::{
-    AccountLikedPageProps, AccountPlaylistsPageProps, account_liked_page, account_playlists_page,
+    AccountLikedPageProps, AccountPlaylistCandidate, AccountPlaylistMenuCtx,
+    AccountPlaylistsPageProps, account_liked_page, account_playlists_page,
+    clear_account_playlist_dialogs,
 };
 pub use components::CardViewCtx;
 pub use controls::RepliesView;
@@ -1697,6 +1699,7 @@ mod tests {
             watched_ids: &std::collections::HashSet::new(),
             signed_in: false,
             remote_playlist_id: None,
+            account_playlists: None,
         };
 
         for (fullscreen, paused) in [(false, true), (false, false), (true, true), (true, false)] {
@@ -1735,6 +1738,7 @@ mod tests {
                 signed_in: false,
                 account_liked: None,
                 account_subscribed: None,
+                account_playlists: None,
                 offline_notice: None,
                 queue_pos: None,
                 queue_len: 0,

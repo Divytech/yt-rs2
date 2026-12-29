@@ -2506,6 +2506,7 @@ mod tests {
             watched_ids: &watched,
             signed_in: false,
             remote_playlist_id: None,
+            account_playlists: None,
         };
         let mut scroll_y = 0.0;
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -2579,6 +2580,7 @@ mod tests {
             watched_ids: &watched,
             signed_in: true,
             remote_playlist_id: None,
+            account_playlists: None,
         };
         let mut out2 = ctx.run_ui(
             egui::RawInput {

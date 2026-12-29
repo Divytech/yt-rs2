@@ -549,6 +549,7 @@ pub fn remote_page(
             playlist_id,
             page,
             loading,
+            card_ctx,
             scroll_y,
             pending_scroll_y,
             thumbs,
@@ -1384,6 +1385,7 @@ fn draw_remote_playlist_menu(
     playlist_id: &str,
     page: &BrowsePage,
     loading: bool,
+    card_ctx: &CardViewCtx<'_>,
     menu: &RemotePlaylistMenuState,
     now: f64,
     acts: &mut Vec<UiAction>,
@@ -1407,9 +1409,18 @@ fn draw_remote_playlist_menu(
     let min_x = screen.left() + 8.0;
     let max_x = (screen.right() - pop_w - 8.0).max(min_x);
     let pos_x = (menu.anchor.right() - pop_w).clamp(min_x, max_x);
-    let est_h = match menu.kind {
+    let est_h = match &menu.kind {
         RemotePlaylistMenuKind::Summary => 210.0,
-        RemotePlaylistMenuKind::Row(_) => 200.0,
+        RemotePlaylistMenuKind::Row(card) => {
+            if card_ctx.account_playlists.is_some()
+                && page.editable != Some(false)
+                && card.set_video_id.as_deref().is_some_and(|s| !s.is_empty())
+            {
+                244.0
+            } else {
+                200.0
+            }
+        }
     };
     let base_y = if menu.anchor.bottom() + 5.0 + est_h > screen.bottom() - 8.0 {
         (menu.anchor.top() - est_h - 5.0).max(screen.top() + 8.0)
@@ -1540,6 +1551,29 @@ fn draw_remote_playlist_menu(
                                     card.id
                                 )));
                                 close_now = true;
+                            }
+                            if let Some(ap) = card_ctx.account_playlists
+                                && page.editable != Some(false)
+                                && let Some(set_id) =
+                                    card.set_video_id.as_deref().filter(|s| !s.is_empty())
+                            {
+                                draw_rp_menu_divider(ui, iw);
+                                if draw_rp_menu_item(
+                                    ui,
+                                    iw,
+                                    RpGlyph::Alert,
+                                    "Remove from playlist",
+                                    !ap.mutation_in_flight,
+                                ) {
+                                    super::account_library::open_account_remove_item_dialog(
+                                        &ctx,
+                                        ap.account_epoch,
+                                        playlist_id,
+                                        set_id,
+                                        &card.title,
+                                    );
+                                    close_now = true;
+                                }
                             }
                         }
                     }
@@ -2354,6 +2388,7 @@ fn remote_playlist_page(
     playlist_id: &str,
     page: &BrowsePage,
     loading: bool,
+    card_ctx: &CardViewCtx<'_>,
     scroll_y: &mut f32,
     pending_scroll_y: Option<f32>,
     thumbs: &mut ThumbCache,
@@ -2555,8 +2590,19 @@ fn remote_playlist_page(
     }
 
     if let Some(menu) = open_menu {
-        draw_remote_playlist_menu(ui, target, playlist_id, page, loading, &menu, now, acts);
+        draw_remote_playlist_menu(
+            ui,
+            target,
+            playlist_id,
+            page,
+            loading,
+            card_ctx,
+            &menu,
+            now,
+            acts,
+        );
     }
+    super::account_library::draw_account_remove_item_dialog(ui.ctx(), card_ctx, acts);
 }
 
 // ---------------------------------------------------------------------------

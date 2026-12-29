@@ -102,6 +102,7 @@ pub struct WatchPageProps<'a> {
     /// FP4.6C: verified Google-account subscription state for this video's channel
     /// (shared with Channel / Shorts; `None` = Unknown — never fabricated).
     pub account_subscribed: Option<bool>,
+    pub account_playlists: Option<&'a super::account_library::AccountPlaylistMenuCtx<'a>>,
     pub offline_notice: Option<&'a str>,
     pub queue_pos: Option<usize>,
     pub queue_len: usize,
@@ -5592,7 +5593,7 @@ pub fn watch_page(
                                             *close = true;
                                         }
                                     }
-                                    if props.signed_in {
+                                    if let Some(ap) = props.account_playlists {
                                         watch_pop_divider(ui);
                                         watch_pop_section(ui, "GOOGLE ACCOUNT");
                                         if watch_pop_item(ui, "Save to YT Watch Later", false) {
@@ -5604,6 +5605,13 @@ pub fn watch_page(
                                             ));
                                             *close = true;
                                         }
+                                        super::account_library::draw_account_playlist_pop_items(
+                                            ui,
+                                            ap,
+                                            &w.streams.video_id,
+                                            acts,
+                                            close,
+                                        );
                                     }
                                 }
                                 WatchMetaPop::More => {
@@ -6566,6 +6574,7 @@ mod watch_action_icon_tests {
                 signed_in: false,
                 account_liked: None,
                 account_subscribed: None,
+                account_playlists: None,
                 offline_notice: None,
                 queue_pos: None,
                 queue_len: 0,
@@ -6964,6 +6973,7 @@ mod watch_action_icon_tests {
                 signed_in: false,
                 account_liked: None,
                 account_subscribed: None,
+                account_playlists: None,
                 offline_notice: None,
                 queue_pos: None,
                 queue_len: 0,

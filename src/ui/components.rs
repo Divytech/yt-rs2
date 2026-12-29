@@ -18,6 +18,7 @@ pub struct CardViewCtx<'a> {
     pub watched_ids: &'a HashSet<String>,
     pub signed_in: bool,
     pub remote_playlist_id: Option<&'a str>,
+    pub account_playlists: Option<&'a super::account_library::AccountPlaylistMenuCtx<'a>>,
 }
 
 impl Default for CardViewCtx<'_> {
@@ -29,6 +30,7 @@ impl Default for CardViewCtx<'_> {
             watched_ids: &EMPTY_WATCHED,
             signed_in: false,
             remote_playlist_id: None,
+            account_playlists: None,
         }
     }
 }
@@ -221,14 +223,31 @@ fn paint_card_menu_items(
         .iter()
         .filter(|c| c.kind == CollectionKind::Playlist)
         .collect();
-    if !user_playlists.is_empty() {
+    if !user_playlists.is_empty() || ctx.account_playlists.is_some() {
         ui.menu_button(tr!(library_add_to_playlist), |ui| {
-            for pl in user_playlists {
-                if ui.button(&pl.name).clicked() {
-                    acts.push(UiAction::AddCardToPlaylist {
-                        collection_id: pl.id,
-                        card: card.clone(),
-                    });
+            let muted = ui.visuals().weak_text_color();
+            if !user_playlists.is_empty() {
+                if ctx.account_playlists.is_some() {
+                    ui.label(RichText::new("ON THIS DEVICE").size(10.0).strong().color(muted));
+                }
+                for pl in user_playlists {
+                    if ui.button(&pl.name).clicked() {
+                        acts.push(UiAction::AddCardToPlaylist {
+                            collection_id: pl.id,
+                            card: card.clone(),
+                        });
+                        ui.close();
+                        close = true;
+                    }
+                }
+            }
+            if let Some(ap) = ctx.account_playlists {
+                if !user_playlists.is_empty() {
+                    ui.separator();
+                }
+                if super::account_library::draw_account_playlist_submenu_items(
+                    ui, ap, &card.id, acts,
+                ) {
                     ui.close();
                     close = true;
                 }

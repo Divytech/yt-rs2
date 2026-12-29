@@ -230,6 +230,30 @@ impl YtApp {
             Route::Library(sec) => Some(*sec),
             _ => None,
         };
+        let account_pl_candidates: Vec<crate::ui::AccountPlaylistCandidate> =
+            if signed_in && !self.lib.private_mode {
+                self.eligible_account_playlists()
+                    .into_iter()
+                    .map(|p| crate::ui::AccountPlaylistCandidate {
+                        playlist_id: p.playlist_id,
+                        title: p.title,
+                    })
+                    .collect()
+            } else {
+                crate::ui::clear_account_playlist_dialogs(ctx);
+                Vec::new()
+            };
+        let account_pl_ctx = (signed_in && !self.lib.private_mode).then_some(
+            crate::ui::AccountPlaylistMenuCtx {
+                items: &account_pl_candidates,
+                in_flight: self.account_playlists.in_flight,
+                loaded: self.account_playlists.loaded,
+                failed: self.account_playlists.failed,
+                dirty: self.account_playlists.dirty,
+                mutation_in_flight: self.account_playlist_mutation_in_flight.is_some(),
+                account_epoch: self.account_epoch,
+            },
+        );
         // Part C (Google account profile picture): resolve the signed-in
         // account's genuine avatar through the existing image/texture cache
         // for this frame (fetches on demand, reuses the memory/disk caches,
@@ -593,6 +617,7 @@ impl YtApp {
                 .map(|w| w.details.channel_id.as_str())
                 .filter(|cid| crate::api::is_channel_id(cid))
                 .and_then(|cid| self.account_subs.shown(cid)),
+            account_playlists: account_pl_ctx.as_ref(),
             offline_notice: self.lib.offline_notice.as_deref(),
             queue_pos: self.lib.queue_idx,
             queue_len: self.lib.queue.len(),
@@ -712,6 +737,7 @@ impl YtApp {
                     Route::Remote(crate::api::RemoteTarget::Playlist(id), _) => Some(id.as_str()),
                     _ => None,
                 },
+                account_playlists: account_pl_ctx.as_ref(),
             };
             let on_shorts = matches!(route, Route::Shorts(_) | Route::ShortsFeed);
             // Signed-out Home Feed Part B2: the personalized guest feed pages
@@ -1150,6 +1176,10 @@ impl YtApp {
                                 loaded: self.account_playlists.loaded,
                                 failed: self.account_playlists.failed,
                                 capped: self.account_playlists.capped,
+                                mutation_in_flight: self
+                                    .account_playlist_mutation_in_flight
+                                    .is_some(),
+                                account_epoch: self.account_epoch,
                                 entries: &self.account_playlists.entries,
                                 continuation: self.account_playlists.continuation.as_deref(),
                             };
@@ -1259,6 +1289,7 @@ impl YtApp {
                                     .map(|w| w.details.channel_id.as_str())
                                     .filter(|cid| crate::api::is_channel_id(cid))
                                     .and_then(|cid| self.account_subs.shown(cid)),
+                                account_playlists: account_pl_ctx.as_ref(),
                                 ryd_enabled: self.lib.ryd_enabled,
                                 ryd_votes: self.ryd_votes.as_ref(),
                                 comments: &self.comments,

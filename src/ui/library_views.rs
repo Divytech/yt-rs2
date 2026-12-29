@@ -5515,6 +5515,7 @@ mod settings_tests {
             watched_ids: watched,
             signed_in: false,
             remote_playlist_id: None,
+            account_playlists: None,
         };
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
@@ -5598,6 +5599,7 @@ mod settings_tests {
             watched_ids: watched,
             signed_in: false,
             remote_playlist_id: None,
+            account_playlists: None,
         };
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
@@ -6946,6 +6948,7 @@ mod playlist_tests {
             watched_ids: &watched,
             signed_in: false,
             remote_playlist_id: None,
+            account_playlists: None,
         };
 
         // Pre-open the playlist context menu to verify RGBA(8,8,8,240) rendering.
@@ -7091,6 +7094,7 @@ mod playlist_tests {
             watched_ids: &watched,
             signed_in: false,
             remote_playlist_id: None,
+            account_playlists: None,
         };
         ctx.data_mut(|d| {
             d.insert_temp(

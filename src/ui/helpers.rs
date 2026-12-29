@@ -165,18 +165,11 @@ pub enum UiAction {
     /// account's playlists list (also happens automatically after a confirmed
     /// playlist creation). No-op for guest / private sessions.
     ///
-    /// Forward contract: emitted by the frontend phase (the account playlists
-    /// page's refresh affordance); the backend tests exercise it directly.
-    #[allow(dead_code)]
     RefreshAccountPlaylists,
     /// Account playlist management: create a Google-account playlist with an
     /// explicit title and privacy selection (`playlist/create` — the confirmed
     /// upstream response supplies the genuine playlist ID; the account
     /// playlists list refreshes after confirmation).
-    ///
-    /// Forward contract: emitted by the frontend create dialog phase; the
-    /// backend tests exercise it directly.
-    #[allow(dead_code)]
     AccountCreatePlaylist {
         title: String,
         privacy: crate::api::PlaylistPrivacy,
@@ -185,10 +178,6 @@ pub enum UiAction {
     /// editable account playlist (`browse/edit_playlist`
     /// `ACTION_ADD_VIDEO`; the destination comes from the eligible account
     /// playlists list, never a local collection id).
-    ///
-    /// Forward contract: emitted by the frontend save-to-playlist dialog
-    /// phase; the backend tests exercise it directly.
-    #[allow(dead_code)]
     AccountAddVideoToPlaylist {
         playlist_id: String,
         video_id: String,
@@ -197,10 +186,6 @@ pub enum UiAction {
     /// the signed-in account's playlist (`browse/edit_playlist`
     /// `ACTION_REMOVE_VIDEO` keyed by the genuine per-occurrence `setVideoId`
     /// — other occurrences of the same video stay untouched).
-    ///
-    /// Forward contract: emitted by the frontend playlist item menu phase;
-    /// the backend tests exercise it directly.
-    #[allow(dead_code)]
     AccountRemovePlaylistItem {
         playlist_id: String,
         set_video_id: String,

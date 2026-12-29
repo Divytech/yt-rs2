@@ -648,6 +648,7 @@ pub struct ShortsPageProps<'a> {
     /// FP4.6C: verified Google-account subscription state for the current short's
     /// channel (shared with Channel / Watch; `None` = Unknown — never fabricated).
     pub account_subscribed: Option<bool>,
+    pub account_playlists: Option<&'a super::account_library::AccountPlaylistMenuCtx<'a>>,
     pub ryd_enabled: bool,
     pub ryd_votes: Option<&'a RydVotes>,
     pub comments: &'a [Comment],
@@ -1419,7 +1420,9 @@ fn draw_shorts_popover(
                                     close = true;
                                 }
                             }
-                            if props.signed_in && is_video_id(vid) {
+                            if let Some(ap) = props.account_playlists
+                                && is_video_id(vid)
+                            {
                                 watch_pop_divider(ui);
                                 watch_pop_section(ui, "GOOGLE ACCOUNT");
                                 if watch_pop_item(ui, "Save to YT Watch Later", false) {
@@ -1431,6 +1434,13 @@ fn draw_shorts_popover(
                                     ));
                                     close = true;
                                 }
+                                super::account_library::draw_account_playlist_pop_items(
+                                    ui,
+                                    ap,
+                                    vid,
+                                    acts,
+                                    &mut close,
+                                );
                             }
                         }
                         ShortsPop::More => {
@@ -2904,6 +2914,7 @@ mod tests {
             signed_in: false,
             account_liked: None,
             account_subscribed: None,
+            account_playlists: None,
             ryd_enabled: false,
             ryd_votes: None,
             comments: &[],
