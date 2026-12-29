@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicU64, Ordering, compiler_fence};
 use crate::platform;
 
 const SERVICE: &str = "yt-rs";
+#[cfg(not(test))]
 pub(super) const SESSION_ENTRY: &str = "google-session";
+#[cfg(test)]
+pub(super) const SESSION_ENTRY: &str = "google-session-test";
 // Bounded read/cleanup ceiling prevents unbounded chunk loops on corrupted keyring stores.
 const MAX_VAULT_CHUNKS: usize = 32;
 

@@ -2657,3 +2657,15 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - **Manual Windows verification (2026-12-29): PASS (tested by user).** T1a, T1b, T8, T9, and local history thumbnail cover cropping all approved. User-noted follow-up logged in [KNOWN_ISSUES.md](KNOWN_ISSUES.md): Google account history does not show newly watched videos instantly and requires a manual refresh.
 
 **VERDICT: PASS (automated gates, 689/689 tests, release build, live signed-in verification, and user manual verification PASS)**
+
+## Isolate test vault keyring entry (2026-12-29)
+
+- **Change:** `src/auth/vault.rs:7-10` — gated `SESSION_ENTRY` on `#[cfg(not(test))]` (`"google-session"`) vs `#[cfg(test)]` (`"google-session-test"`) so unit tests (`load`/`save`/`sign_out`) can never read, overwrite, or delete the host OS Credential Manager login.
+- **Verification (Windows x64, uncommitted on top of `48f3395`):**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `9.42s`).
+  - `cargo test --locked -- --test-threads=1`: **`689 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`54.68s`).
+  - Live Credential Manager check after full test run: `google-session.yt-rs` (`Generic`) **preserved intact**; `google-session-test.yt-rs` = `* NONE *`.
+- **Closed issue:** updated [KNOWN_ISSUES.md](KNOWN_ISSUES.md) (`cargo test` wipes host Google login).
+
+**VERDICT: PASS**
