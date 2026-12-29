@@ -554,6 +554,7 @@ impl YtApp {
     pub(super) fn flush_playback_progress(&mut self, force: bool) {
         if self.lib.private_mode
             || self.lib.discard_watch_progress
+            || self.browsing_as_account()
             || (self.storage.is_some() && !self.lib.snapshot_ready)
         {
             return;
@@ -650,7 +651,7 @@ impl YtApp {
 
     pub(super) fn on_video_switching(&mut self) {
         self.flush_playback_progress(true);
-        self.lib.discard_watch_progress = self.lib.private_mode;
+        self.lib.discard_watch_progress = self.lib.private_mode || self.browsing_as_account();
         self.lib.pending_resume_seek = None;
         self.lib.current_flags = VideoLibraryFlags::default();
         self.lib.offline_notice = None;
@@ -768,6 +769,7 @@ impl YtApp {
         // Dedicated Shorts feed: profiles never share a feed — the previous
         // profile's session (content, pagination, in-flight fetch) goes now.
         self.reset_shorts_feed();
+        self.reset_active_shorts_player();
         // Google account library: profiles never share account library
         // sessions either — the previous profile's playlists / liked
         // sessions (content, pagination, in-flight fetches) go now, and late
@@ -2140,6 +2142,7 @@ impl YtApp {
                     // session); a private re-entry rebuilds it over the
                     // isolated anonymous request path.
                     self.reset_shorts_feed();
+                    self.reset_active_shorts_player();
                     // Google account library: private sessions never fetch
                     // or keep account content — the playlists and liked
                     // sessions (content, in-flight fetches, pagination state)
@@ -2161,17 +2164,12 @@ impl YtApp {
                     // anonymous private feed; the next activation rebuilds
                     // over the normal (signed-in or guest) client context.
                     self.reset_shorts_feed();
+                    self.reset_active_shorts_player();
                     // Google account library: leaving private mode drops the
                     // private (unavailable) sessions; the next activation
                     // rebuilds over the signed-in client context.
                     self.reset_account_playlists();
                     self.reset_account_liked();
-                }
-                // Dedicated Shorts feed: an active feed route rebuilds over
-                // the now-current privacy shape immediately (the same
-                // no-manual-refresh contract as the guest Home).
-                if matches!(self.current_route(), Route::ShortsFeed) {
-                    self.start_shorts_feed(ctx);
                 }
                 // Google account library: an active account route rebuilds
                 // over the now-current privacy shape immediately — signed-in
@@ -2189,6 +2187,12 @@ impl YtApp {
                 // request, and leaving one rebuilds over the restored
                 // identity's scope (see `apply_browsing_scope`).
                 self.sync_privacy_and_global();
+                // Dedicated Shorts feed: an active feed route rebuilds after
+                // the browsing scope and epoch flip so its seed response is
+                // not dropped as stale or sent over the previous scope.
+                if matches!(self.current_route(), Route::ShortsFeed) {
+                    self.start_shorts_feed(ctx);
+                }
                 // Browsing identities: private sessions override the active
                 // identity temporarily — entering one from the *account*
                 // identity also removes its previously rendered personalized

@@ -644,9 +644,6 @@ impl YtApp {
             video_size_px: [1280, 720],
             error,
         };
-        if app.backend.api.account().is_some() && app.account_name.is_none() {
-            app.backend.refresh_account_name(&cc.egui_ctx);
-        }
         // Signed-out Home Feed Part A: resolve the content region once at
         // startup (validated manual override > detected system country > safe
         // `US` fallback) and apply it to the InnerTube client. Only signed-out
@@ -684,6 +681,13 @@ impl YtApp {
         // browsing even with a connected account; a private launch state
         // overrides everything as usual).
         app.apply_browsing_scope();
+        // Fetch account name/avatar after applying the startup browsing scope
+        // so the initial scope bump does not invalidate the response epoch.
+        if app.backend.api.account().is_some()
+            && (app.account_name.is_none() || app.account_avatar.is_none())
+        {
+            app.backend.refresh_account_name(&cc.egui_ctx);
+        }
         app.apply_cli_launch(cli_launch, &cc.egui_ctx);
         app.activate_route(initial, &cc.egui_ctx);
         app
@@ -967,6 +971,8 @@ impl YtApp {
             | Route::Shorts(video_id) => {
                 if matches!(self.current_route(), Route::Shorts(_)) {
                     self.shorts.ensure_single(&video_id);
+                } else {
+                    self.shorts.feed_sourced = false;
                 }
                 if self.playback.phase != PlaybackPhase::Error
                     && self

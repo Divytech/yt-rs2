@@ -2513,3 +2513,20 @@ Zero changes to `src/api/*`, `src/app/account_library.rs`, `src/backend.rs`, `sr
 - **Manual & live Windows verification (2026-12-29): FIX NEEDED.** T2–T7 and T10–T12 pass (T4/T6 aside from T1a's missing PFP; T10 aside from T8's miniplayer Short). **Open fixes needed:** **T1a** (Google PFP/name dropped after `set_browsing_scope` epoch bump), **T1b** (`resolve_browsing_identity` returns `Local` when `pref == None`), **T8** (Shorts keeps same Short and miniplayer across identity switches), **T9** (Google-account watch writes leak into `Default`'s local `watch_history` because `flush_playback_progress` lacks `self.browsing_as_account()`), and **Local history thumbnail black bars** (`hqdefault.jpg` 4:3 letterboxed).
 
 **VERDICT: FAIL (FIX NEEDED — T1, T8, T9, and local history thumbnail black bars)**
+
+## Browsing-Identity & Local History Thumbnail Fixes Handoff (2026-12-29)
+
+- **Status:** Fixed and verified locally (uncommitted on top of `cc01ce7`; **not committed or pushed**, awaiting user approval).
+- **Artifact:** `dist/windows-bi-fixes/yt-rs.exe` (`19,912,704` B, SHA-256 `F302BBE1D4A9BF719C2A112252742D66ED2F3959CDC2BA83D720004630EE8181`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+- **Changed files (8):** `src/app/identity.rs`, `src/app/shorts_feed.rs`, `src/app/state.rs`, `src/app/library.rs`, `src/ui/mod.rs`, `src/thumbs.rs`, `src/ui/history.rs`, `src/app/tests.rs`.
+- **Root causes fixed:**
+  - **T1a:** startup `refresh_account_name` ran before `apply_browsing_scope()`, so the scope epoch bump discarded the `AccountMetadata` answer; now runs after `apply_browsing_scope()` and refreshes on identity switch when `account_name` or `account_avatar` is missing.
+  - **T1b:** `resolve_browsing_identity(None, true, ...)` fell into `_ => Local`; now selects `BrowsingIdentity::Account`.
+  - **T8:** switching identities or toggling private mode did not clear `self.shorts`/`self.watch`/`mpv`/`Route::Shorts(old_id)`; added `reset_active_shorts_player()`, restarted `Route::ShortsFeed` after `switch_profile` and after `sync_privacy_and_global()` in `TogglePrivateSession`, and cleared `feed_sourced` on normal Watch routes.
+  - **T9:** `flush_playback_progress` and `on_video_switching` lacked `self.browsing_as_account()`, leaking Google-account watches into local profile 1; guarded both and updated legacy `fp46b` test.
+  - **Local history thumbnails:** `draw_thumb` painted 4:3 letterboxed `hqdefault.jpg` with uncropped `0..1` UVs; re-exported `ui::cover_uv` (`pub(crate)`), added `ThumbCache::paint_cover`, and wired `draw_thumb` to it.
+- **Verification (Windows x64):** `cargo fmt --check` clean; `cargo clippy --locked --all-targets -- -D warnings` `0` warnings; `cargo build --release --locked` pass (`3m 56s`); `cargo test --locked -- --test-threads=1` **`689 passed; 0 failed; 0 ignored`** (`48.00s`); live isolated signed-in verification confirmed T1b, T1a (fresh launch + after Local restart), T8 (distinct Shorts feeds + no stuck miniplayer), T9 (`0` local rows on Google watch; profile 2 only on `LocalSeeded`), and crisp 16:9 edge-to-edge local history thumbnails.
+- **Reminder:** Running `cargo test` triggered the 2 pre-existing `Backend::sign_out()` tests and cleared `google-session.yt-rs` from Windows Credential Manager (`* NONE *`). Sign in once more before manually testing signed-in flows.
+- **Manual Windows verification (2026-12-29): PASS (tested by user).** T1a, T1b, T8, T9, and local history thumbnail cover cropping all approved. Note logged in [KNOWN_ISSUES.md](KNOWN_ISSUES.md): Google account history does not show newly watched videos instantly and requires a manual refresh.
+
+**VERDICT: PASS (automated gates, 689/689 tests, release build, live signed-in checks, and user manual verification PASS)**

@@ -333,6 +333,44 @@ impl YtApp {
         self.shorts_feed = ShortsFeedState::default();
     }
 
+    /// Stops and clears an active or docked feed-sourced Shorts player when
+    /// switching browsing identities or toggling private mode so a Short from
+    /// the previous identity never keeps playing or carries into a miniplayer.
+    /// If currently viewing `Route::Shorts(_)`, replaces the route slot with
+    /// `Route::ShortsFeed` so the caller rebuilds a fresh feed for the new
+    /// identity. Unrelated non-Short Watch playback is untouched.
+    pub(super) fn reset_active_shorts_player(&mut self) {
+        let on_shorts_route = matches!(self.current_route(), super::state::Route::Shorts(_));
+        if !on_shorts_route && !self.shorts.feed_sourced {
+            return;
+        }
+        if let Some(mpv) = &mut self.mpv {
+            mpv.stop();
+        }
+        self.playback.mark_stop();
+        self.status.phase = self.playback.phase;
+        self.status.time_pos = 0.0;
+        self.status.duration = 0.0;
+        self.status.buffered_ranges.clear();
+        self.desktop.pip_open = false;
+        self.watch_gen = self.watch_gen.wrapping_add(1);
+        self.loading_watch = false;
+        self.watch = None;
+        self.cached_variants.clear();
+        self.cached_audio_tracks.clear();
+        self.pending_autoplay = None;
+        self.shorts = crate::ui::ShortsSession::default();
+        if on_shorts_route {
+            let feed = super::state::Route::ShortsFeed;
+            if let Some(slot) = self.history.get_mut(self.hist_idx) {
+                *slot = feed;
+            } else {
+                self.history.push(feed);
+                self.hist_idx = self.history.len() - 1;
+            }
+        }
+    }
+
     /// True when the shorts-feed route should render its loading surface
     /// (backend contract for the future feed renderer).
     #[allow(dead_code)]

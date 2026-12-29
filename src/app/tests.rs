@@ -7681,12 +7681,13 @@ mod fp45d9_shorts_tests {
     }
 
     #[test]
-    fn fp46b_local_history_still_written_while_upstream_report_is_eligible() {
+    fn fp46b_account_watch_does_not_leak_into_local_history_while_local_persists() {
         let dir = TestStorageDir::new("fp46b_history");
         let mut app = YtApp::new_headless_with_storage(&dir.0);
         wait_snapshot_ready(&mut app);
 
-        // Sign in on the storage-backed app: upstream reporting becomes eligible...
+        // Browsing as the connected Google account: upstream reporting is
+        // eligible, and T9 requires local profile history stay untouched.
         let epoch = app
             .backend
             .api
@@ -7700,8 +7701,6 @@ mod fp45d9_shorts_tests {
             Some("aqz-KE-bpKQ".to_owned())
         );
 
-        // ...and the local watch record still lands in this profile's history,
-        // independently of the upstream report.
         app.playback.phase = crate::mpv::state::PlaybackPhase::Playing;
         app.status.duration = 120.0;
         app.status.seekable = true;
@@ -7712,13 +7711,42 @@ mod fp45d9_shorts_tests {
         let mut app2 = YtApp::new_headless_with_storage(&dir.0);
         wait_snapshot_ready(&mut app2);
         assert!(
-            app2.lib
+            !app2
+                .lib
                 .history_items
                 .iter()
                 .any(|entry| entry.video_id == "aqz-KE-bpKQ"),
-            "local watch history must survive restart independently of upstream sync"
+            "Google account watch must not leak into local profile history (T9)"
         );
+
+        // Switching to the local profile (account still connected) disables
+        // upstream reporting and persists into local profile history normally.
+        let epoch2 = app2
+            .backend
+            .api
+            .set_account(Some(Session::new("SAPISID=s1; SIDCC=orig".into(), None)));
+        app2.account_epoch = epoch2;
+        app2.browsing_identity = crate::app::identity::BrowsingIdentity::Local(1);
+        app2.watch = Some(mock_watch("aqz-KE-bpKQ", "FP4.6B Local Watch"));
+        app2.load_stream_quality(QualityMode::Auto, None, false, false);
+        assert_eq!(app2.upstream_watch_report_due(), None);
+        app2.playback.phase = crate::mpv::state::PlaybackPhase::Playing;
+        app2.status.duration = 120.0;
+        app2.status.seekable = true;
+        app2.status.time_pos = 30.0;
+        app2.flush_playback_progress(true);
         app2.flush_and_shutdown_storage();
+
+        let mut app3 = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app3);
+        assert!(
+            app3.lib
+                .history_items
+                .iter()
+                .any(|entry| entry.video_id == "aqz-KE-bpKQ"),
+            "local watch history must survive restart while browsing locally"
+        );
+        app3.flush_and_shutdown_storage();
     }
 }
 
@@ -15152,6 +15180,162 @@ mod browsing_identity_tests {
             guest.browsing_identity,
             BrowsingIdentity::Local(1),
             "no implicit sign-in is issued"
+        );
+    }
+
+    // 13. T1b: legacy `None` preference defaults to the connected Google
+    //     account on startup; explicit `Local` or disconnected sessions stay local.
+    #[test]
+    fn resolve_browsing_identity_defaults_to_connected_account_on_legacy_none() {
+        use super::super::identity::resolve_browsing_identity;
+        use crate::storage::BrowsingIdentityPref;
+        assert_eq!(
+            resolve_browsing_identity(None, true, 1),
+            BrowsingIdentity::Account
+        );
+        assert_eq!(
+            resolve_browsing_identity(None, false, 1),
+            BrowsingIdentity::Local(1)
+        );
+        assert_eq!(
+            resolve_browsing_identity(Some(BrowsingIdentityPref::Local), true, 2),
+            BrowsingIdentity::Local(2)
+        );
+        assert_eq!(
+            resolve_browsing_identity(Some(BrowsingIdentityPref::Account), true, 2),
+            BrowsingIdentity::Account
+        );
+        assert_eq!(
+            resolve_browsing_identity(Some(BrowsingIdentityPref::Account), false, 2),
+            BrowsingIdentity::Local(2)
+        );
+    }
+
+    // 14. T8: switching identities or toggling private mode stops and clears
+    //     active or docked feed-sourced Shorts and rebuilds a fresh feed on
+    //     the post-switch scope/epoch without touching normal Watch playback.
+    #[test]
+    fn switching_identity_or_private_mode_clears_active_and_docked_short_but_preserves_normal_watch()
+     {
+        let ctx = egui::Context::default();
+        let mut app = app_with_connected_account();
+        app.guest_stub_transports = true;
+
+        let arm_short = |app: &mut YtApp, id: &str| {
+            app.history.clear();
+            app.history.push(Route::Shorts(id.into()));
+            app.hist_idx = 0;
+            app.shorts.feed_sourced = true;
+            app.watch = Some(mock_watch(id, "Active Short"));
+            app.loading_watch = true;
+            app.desktop.pip_open = true;
+        };
+
+        // Account -> Local(1) while viewing a Short.
+        select_account_identity(&mut app, &ctx);
+        arm_short(&mut app, "oldShort001");
+        app.apply_actions(vec![UiAction::SwitchProfile(1)], &ctx);
+        assert!(app.watch.is_none());
+        assert!(!app.loading_watch);
+        assert!(!app.desktop.pip_open);
+        assert!(!app.shorts.feed_sourced);
+        assert_eq!(app.current_route(), &Route::ShortsFeed);
+        assert!(app.shorts_feed.in_flight);
+        assert!(app.shorts_feed.anonymous);
+        assert_eq!(app.shorts_feed.account_epoch, app.account_epoch);
+
+        // Local(1) -> Local(2) while viewing a Short.
+        arm_short(&mut app, "locShort002");
+        app.apply_actions(vec![UiAction::SwitchProfile(2)], &ctx);
+        assert!(app.watch.is_none());
+        assert!(!app.shorts.feed_sourced);
+        assert_eq!(app.current_route(), &Route::ShortsFeed);
+        assert!(app.shorts_feed.in_flight);
+        assert!(app.shorts_feed.anonymous);
+        assert_eq!(app.shorts_feed.account_epoch, app.account_epoch);
+
+        // Toggle private mode while viewing a Short (must start on post-toggle epoch).
+        arm_short(&mut app, "privShort03");
+        app.handle_library_action(UiAction::TogglePrivateSession, &ctx);
+        assert!(app.lib.private_mode);
+        assert!(app.watch.is_none());
+        assert!(!app.shorts.feed_sourced);
+        assert_eq!(app.current_route(), &Route::ShortsFeed);
+        assert!(app.shorts_feed.in_flight);
+        assert!(app.shorts_feed.anonymous);
+        assert_eq!(app.shorts_feed.account_epoch, app.account_epoch);
+
+        // Exit private mode, dock a feed-sourced Short on Home, then switch to Account.
+        app.handle_library_action(UiAction::TogglePrivateSession, &ctx);
+        on_home(&mut app);
+        app.shorts.feed_sourced = true;
+        app.watch = Some(mock_watch("dockShort04", "Docked Short"));
+        app.apply_actions(vec![UiAction::SelectAccountBrowsing], &ctx);
+        assert!(app.watch.is_none());
+        assert!(!app.shorts.feed_sourced);
+        assert_eq!(app.current_route(), &Route::Feed(BrowseTab::Home));
+
+        // Normal Watch playback is unaffected by identity switching.
+        app.shorts.feed_sourced = true;
+        app.navigate(Route::Watch("normalVid01".into()), &ctx);
+        assert!(!app.shorts.feed_sourced);
+        app.watch = Some(mock_watch("normalVid01", "Normal Video"));
+        app.apply_actions(vec![UiAction::SwitchProfile(1)], &ctx);
+        assert!(
+            app.watch
+                .as_ref()
+                .is_some_and(|w| w.streams.video_id == "normalVid01"),
+            "unrelated normal Watch playback stays untouched"
+        );
+    }
+
+    // 15. T9: browsing as the Google account never records into local profile
+    //     watch history, even if `discard_watch_progress` is false.
+    #[test]
+    fn account_browsing_does_not_record_local_watch_history_while_local_does() {
+        let dir = TestStorageDir::new("bi-t9-history");
+        let ctx = egui::Context::default();
+        {
+            let mut app = YtApp::new_headless_with_storage(&dir.0);
+            wait_snapshot_ready(&mut app);
+            let sess = Session::new("SAPISID=s1; SIDCC=orig".into(), Some("@alice".into()));
+            app.account_epoch = app.backend.api.set_account(Some(sess));
+            select_account_identity(&mut app, &ctx);
+            app.lib.discard_watch_progress = false;
+            app.watch = Some(mock_watch("accVid00001", "Account Video"));
+            app.playback.phase = crate::mpv::state::PlaybackPhase::Playing;
+            app.status.duration = 200.0;
+            app.status.seekable = true;
+            app.status.time_pos = 45.0;
+            app.flush_playback_progress(true);
+
+            select_local_identity(&mut app, 1, &ctx);
+            app.lib.discard_watch_progress = false;
+            app.watch = Some(mock_watch("locVid00001", "Local Video"));
+            app.playback.phase = crate::mpv::state::PlaybackPhase::Playing;
+            app.status.duration = 200.0;
+            app.status.seekable = true;
+            app.status.time_pos = 45.0;
+            app.flush_playback_progress(true);
+            app.flush_and_shutdown_storage();
+        }
+        let mut reopened = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut reopened);
+        assert!(
+            !reopened
+                .lib
+                .history_items
+                .iter()
+                .any(|h| h.video_id == "accVid00001"),
+            "Google account watch must not leak into local profile history"
+        );
+        assert!(
+            reopened
+                .lib
+                .history_items
+                .iter()
+                .any(|h| h.video_id == "locVid00001"),
+            "local profile watch continues to record normally"
         );
     }
 }

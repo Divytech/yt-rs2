@@ -63,7 +63,9 @@ pub fn resolve_browsing_identity(
     active_profile_id: i64,
 ) -> BrowsingIdentity {
     match pref {
-        Some(BrowsingIdentityPref::Account) if account_connected => BrowsingIdentity::Account,
+        Some(BrowsingIdentityPref::Account) | None if account_connected => {
+            BrowsingIdentity::Account
+        }
         _ => BrowsingIdentity::Local(active_profile_id.max(1)),
     }
 }
@@ -231,6 +233,9 @@ impl YtApp {
                     // (since this task) also the local browsing identity —
                     // switch_profile selects it as the active identity.
                     self.switch_profile(pid);
+                    if matches!(self.current_route(), Route::ShortsFeed) {
+                        self.start_shorts_feed(ctx);
+                    }
                     return;
                 }
                 if self.browsing_identity == BrowsingIdentity::Local(pid) {
@@ -255,10 +260,11 @@ impl YtApp {
         self.apply_browsing_scope();
         self.backend.abort_list();
         self.reset_discovery();
-        // Shorts: identities never share a feed — content, pagination and
-        // in-flight fetch go now; the next activation rebuilds over the new
-        // scope.
+        // Shorts: identities never share a feed or an active Shorts session —
+        // content, pagination, in-flight fetch and any active/docked Short go
+        // now; the next activation rebuilds over the new scope.
         self.reset_shorts_feed();
+        self.reset_active_shorts_player();
         // Account library sessions belong to the account identity only.
         self.reset_account_playlists();
         self.reset_account_liked();
@@ -277,6 +283,11 @@ impl YtApp {
         self.backend.api.clear_enrichment_cache();
         self.clear_suggestions();
         self.sync_privacy_and_global();
+        if self.account_connected()
+            && (self.account_name.is_none() || self.account_avatar.is_none())
+        {
+            self.backend.refresh_account_name(ctx);
+        }
         let route = self.current_route().clone();
         self.activate_route(route, ctx);
     }

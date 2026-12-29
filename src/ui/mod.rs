@@ -56,6 +56,7 @@ pub use pip::{
     PIP_MIN_WIDTH, PipRenderProps, PipUiState, apply_native_rounded_corners, draw_pip_ui,
     enforce_pip_aspect, pip_aspect_ratio, sync_pip_aspect_lock,
 };
+pub(crate) use shorts::cover_uv;
 pub use shorts::{
     ShortsFeedStatus, ShortsPageProps, ShortsSession, ShortsSnapshot, close_shorts_popup,
     shorts_any_popup_open, shorts_feed_state_view, shorts_page,

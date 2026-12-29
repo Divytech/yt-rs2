@@ -326,6 +326,23 @@ impl ThumbCache {
                 .paint_at(ui, rect);
         }
     }
+
+    /// Paint a thumbnail cropped to fill `rect` without distortion or baked-in
+    /// 4:3 letterbox bars (e.g. YouTube `hqdefault.jpg` drawn into 16:9 history rows).
+    pub fn paint_cover(&mut self, ui: &mut Ui, rect: Rect, url: &str, rounding: f32) {
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        ui.painter()
+            .rect_filled(rect, rounding, ui.visuals().faint_bg_color);
+        if let Some((tex_id, tex_size)) = self.texture(ui, rect, url) {
+            let mesh_uv = crate::ui::cover_uv(tex_size, rect.size());
+            egui::Image::new((tex_id, rect.size()))
+                .uv(mesh_uv)
+                .corner_radius(rounding)
+                .paint_at(ui, rect);
+        }
+    }
 }
 
 fn decode_and_scale_thumb(bytes: &[u8], max_w: u32, max_h: u32) -> Option<ColorImage> {

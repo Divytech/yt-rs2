@@ -639,7 +639,7 @@ fn draw_thumb(
     let r = design::HISTORY_THUMB_RADIUS;
     let has_url = !thumb_url.is_empty() && thumb_url.starts_with("https://");
     if has_url {
-        thumbs.paint(ui, rect, thumb_url, r);
+        thumbs.paint_cover(ui, rect, thumb_url, r);
     } else {
         let p = ui.painter();
         p.rect_filled(rect, CornerRadius::same(r as u8), pal.thumb_bg);
@@ -2618,5 +2618,20 @@ mod tests {
                     .any(|(_, n)| n.label() == Some("Account Video"))
             });
         assert!(has_video);
+    }
+
+    #[test]
+    fn history_thumbnail_cover_uv_crops_4_3_bars_and_preserves_16_9() {
+        let uv_4_3 = crate::ui::cover_uv(vec2(480.0, 360.0), vec2(160.0, 90.0));
+        assert!((uv_4_3.min.x - 0.0).abs() < 1e-4);
+        assert!((uv_4_3.max.x - 1.0).abs() < 1e-4);
+        assert!((uv_4_3.min.y - 0.125).abs() < 1e-4);
+        assert!((uv_4_3.max.y - 0.875).abs() < 1e-4);
+
+        let uv_16_9 = crate::ui::cover_uv(vec2(320.0, 180.0), vec2(160.0, 90.0));
+        assert!((uv_16_9.min.x - 0.0).abs() < 1e-4);
+        assert!((uv_16_9.max.x - 1.0).abs() < 1e-4);
+        assert!((uv_16_9.min.y - 0.0).abs() < 1e-4);
+        assert!((uv_16_9.max.y - 1.0).abs() < 1e-4);
     }
 }
