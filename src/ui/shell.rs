@@ -1901,7 +1901,11 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                             account_section_label(ui, "Google account");
                             if p.signed_in {
                                 let acct_active = !p.private_mode && p.account_browsing;
-                                let av_tex = if p.private_mode { None } else { p.account_avatar };
+                                let av_tex = if p.private_mode {
+                                    None
+                                } else {
+                                    p.account_avatar
+                                };
                                 let av_name = if p.private_mode || av_tex.is_some() {
                                     None
                                 } else {
@@ -3309,7 +3313,9 @@ mod tests {
         }
         fn has_texture(shapes: &[egui::epaint::ClippedShape], tex: egui::TextureId) -> bool {
             let needle = format!("{tex:?}");
-            shapes.iter().any(|cs| format!("{:?}", cs.shape).contains(&needle))
+            shapes
+                .iter()
+                .any(|cs| format!("{:?}", cs.shape).contains(&needle))
         }
 
         let ctx = egui::Context::default();
