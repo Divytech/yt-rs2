@@ -2360,3 +2360,71 @@ captured live in this sandbox, no Windows verification) is recorded in
 [KNOWN_ISSUES.md](KNOWN_ISSUES.md) and the handoff doc.
 
 **VERDICT: PASS (backend scope; frontend connection pending)**
+
+# Google account library frontend integration handoff (2026-12-29)
+
+Base `main` SHA: `43a8a895971341dac03919eb0c4b036d7105a9d2`.
+Latest code SHA: `a70c116df1c406a5f4b2840e3ff6588f37fdc546`.
+
+## Changed files (10)
+- `src/app/actions.rs`
+- `src/app/runner.rs`
+- `src/ui/account_library.rs`
+- `src/ui/collections.rs`
+- `src/ui/components.rs`
+- `src/ui/discovery.rs`
+- `src/ui/helpers.rs`
+- `src/ui/mod.rs`
+- `src/ui/shell.rs`
+- `src/ui/sidebar.rs`
+
+Zero changes to `src/api/*`, `src/app/account_library.rs`, `src/backend.rs`, `src/app/state.rs`, `src/app/library.rs`, playback/Shorts, local playlists/Favorites, animations/trackpad scroll, `Cargo.toml`, `Cargo.lock`, `.github/workflows/*`, or `reference/`.
+
+## Implemented functionality
+- **Sidebar (`src/ui/sidebar.rs`, `src/ui/shell.rs`, `src/app/runner.rs`):** Enabled `Playlists` (`OpenAccountPlaylists`) and `Liked videos` (`OpenAccountLikedVideos`) under `Your account` with dedicated active highlights (`account_playlists_active`, `account_liked_active`); kept `Downloads` disabled (`Upcoming`).
+- **Account Playlists (`src/ui/account_library.rs`, `src/ui/discovery.rs`):** Reuses existing playlist card grid, shimmer skeleton, and read-only card menu (`Open playlist` / `Open in browser`), shows `Mix` metadata when `entry.is_mix`, routes opened playlists through existing credentialed `Route::Remote(RemoteTarget::Playlist(id), _)` (whose detail page already auto-loads playlist items via `maybe_auto_load_playlist_more`), handles private/signed-out/loading/initial-failure+Retry/empty/pagination-loading/pagination-failure+Retry/512-capped/exhausted states, and triggers bottom-proximity `LoadMoreAccountPlaylists` with 2.0s per-token cooldown.
+- **Liked videos (`src/ui/account_library.rs`, `src/ui/collections.rs`, `src/ui/components.rs`):** Reuses Favorites/Watch Later virtualized row layout and `draw_thumb` badges (`LIVE`/`UPCOMING`/duration/`SHORT`), routes clicks via `UiAction::OpenWatch(id)` (Shorts route to the immersive Shorts player via existing `collect_shorts_context`), preserves legitimate repeated entries with index-scoped widget IDs, exposes only safe local/client menu actions (`"account-liked"`), handles all feed/error/unavailable states, and triggers bottom-proximity `LoadMoreAccountLikedVideos` with 2.0s per-token cooldown.
+- **Tests:** Updated `signed_in_sidebar_routes_separation_and_disabled_downloads` (`src/ui/sidebar.rs`) and added `account_playlists_page_states_cards_and_auto_load` and `account_liked_page_preserves_repeats_routes_watch_and_auto_loads` (`src/ui/account_library.rs`).
+
+## CI status (stopped after 2 failed attempts per cap)
+- **Attempt 1 (run `52449746661`, `2e4f55e96d5b9c9fe5648fa618a8f4f5ab8f19a4`):** `Verify formatting` failed on 2 `rustfmt` diffs (`src/ui/account_library.rs:117`, `src/ui/sidebar.rs:1286`). Fixed in `a70c116df1c406a5f4b2840e3ff6588f37fdc546`.
+- **Attempt 2 (run `52450022394`, `a70c116df1c406a5f4b2840e3ff6588f37fdc546`):**
+  - `Verify formatting`: **pass**
+  - `Check all targets (--locked)`: **fail** (sole error in both `yt-rs` and `yt-rs` test targets). Clippy, tests, release build, smoke test, and artifact upload were skipped.
+  - **Exact compiler error:**
+    `error[E0502]: cannot borrow '*ui' as mutable because it is also borrowed as immutable` at `src/ui/account_library.rs:68:5` (`let visuals = ui.visuals();` on line 67 is kept alive across `.show(ui, |ui| { ... })` on lines 68–96 because `visuals.weak_text_color()` is read inside the closure at line 81).
+  - **Recommended fix for local Antigravity:** In `playlists_state_card` (`src/ui/account_library.rs:67-82`), copy the three values before calling `.show(ui, |ui| { ... })`:
+    ```rust
+    let (fill, stroke_col, weak) = {
+        let visuals = ui.visuals();
+        (
+            visuals.faint_bg_color,
+            visuals.window_stroke.color,
+            visuals.weak_text_color(),
+        )
+    };
+    ```
+    Then pass `fill`, `stroke_col`, and `weak` into `.fill(fill)`, `.stroke(Stroke::new(1.0, stroke_col))`, and `.color(weak)`. Then run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, and `cargo build --release --locked`.
+- **Pre-existing external CI failure:** `Dependency & License Policy Audit` (`cargo-audit`/`cargo-deny`) already fails on baseline `main` (`43a8a895971341dac03919eb0c4b036d7105a9d2`); untouched.
+
+## Remaining limitations
+- 512-item session bound per list (no disk persistence / offline cache).
+- Signed-in `FEplaylist_aggregation` / `VLLL` response shapes were not live-captured in the backend sandbox.
+- Read-only remote view (no remote playlist create/rename/delete or unlike/add-to-playlist mutations).
+- Pre-existing `cargo-audit`/`cargo-deny` CI failure remains untouched.
+
+## Windows manual verification checklist
+**Manual Windows verification: PENDING** (do not mark passed until built and tested on Windows after fixing `src/ui/account_library.rs:67-82`):
+1. Signed-in: open `Playlists` under `Your account` -> real YouTube playlists load with thumbnails, titles, video counts, owner metadata, and `Mix` label on Mix entries; zero local playlists mixed in.
+2. Open a public, unlisted, and authorized private playlist -> routes into existing playlist-detail page; verify playlist items auto-load when scrolling.
+3. Scroll account `Playlists` to the bottom -> next page auto-loads cleanly without duplicates; verify terminal `"End of list"` or 512-item cap text.
+4. Signed-in: open `Liked videos` under `Your account` -> real liked videos load in Favorites/Watch Later row style with thumbnails, channel, duration/LIVE/UPCOMING/SHORT badges; local Favorites remain separate.
+5. Verify legitimate repeated liked video entries stay visible with independent hover/click/menu interactions.
+6. Click a liked normal video (opens Watch page) and a liked Short (opens immersive Shorts player with liked list context).
+7. Scroll `Liked videos` to the bottom -> next page auto-loads cleanly; verify `"End of list"` / 512-item cap text.
+8. Verify sidebar highlights (`Playlists`, `Liked videos`) do not light `Home` or local entries; verify Back/Forward navigation works; verify `Downloads` stays disabled.
+9. Verify sign-out, account switch, and private-session entry/exit show honest unavailable/sign-in states (never bogus Retry) and reject stale responses.
+10. Verify offline/network failure shows Retry for both initial load and pagination, and empty lists show honest empty states.
+11. Confirm card menus expose only read-only/local actions (zero unsupported remote mutations) and guest/local library pages still work unchanged.
+
+**VERDICT: FAIL (stopped after 2 failed CI attempts; E0502 fix ready for local Antigravity)**

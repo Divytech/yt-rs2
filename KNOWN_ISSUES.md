@@ -660,6 +660,10 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
   In the Shorts player (`src/ui/shorts.rs:1374`, `ShortsPop::Share`), sharing routes through `UiAction::CopyVideoLink` (`src/app/actions.rs:469`) and `UiAction::OpenVideoInBrowser` (`src/app/actions.rs:487`), which format `https://www.youtube.com/watch?v={id}` (with `&t={seconds}s` when timestamped) instead of a Shorts link (`https://www.youtube.com/shorts/{id}`). Fix pending.
 - **Pre-existing `Dependency & License Policy Audit` CI failure:**
   `cargo-audit`/`cargo-deny` already fails on baseline `main`
-  (`1e4ef1155da51c20efe3383dc2189571c194b9d9`); `Cargo.toml`, `Cargo.lock`,
-  and `.github/workflows/*` were intentionally not modified.
+  (`1e4ef1155da51c20efe3383dc2189571c194b9d9` and `43a8a895971341dac03919eb0c4b036d7105a9d2`);
+  `Cargo.toml`, `Cargo.lock`, and `.github/workflows/*` were intentionally not modified.
+- **Google account library frontend CI blocker (`E0502` — OPEN, 2-failure cap reached, 2026-12-29):**
+  Latest commit `a70c116df1c406a5f4b2840e3ff6588f37fdc546` (CI run `52450022394`) passes `cargo fmt --check`, then fails `cargo check --locked --all-targets` on one borrow error in `playlists_state_card` (`src/ui/account_library.rs:67-82`): `let visuals = ui.visuals();` borrows `ui` immutably across `.show(ui, |ui| { ... })` because `visuals.weak_text_color()` is read inside the closure. Fix by copying `faint_bg_color`, `window_stroke.color`, and `weak_text_color()` before `.show(...)`. Clippy, tests, and release build were not run because of this error; **manual Windows verification: PENDING.**
+- **Google account library known limitations (2026-12-29):**
+  512-entry session cap per list (no disk persistence / offline cache); signed-in `FEplaylist_aggregation` and `VLLL` response shapes were not captured live in the backend sandbox; remote views are read-only (no remote playlist edits/deletions or like/unlike mutations).
 

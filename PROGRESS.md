@@ -2426,3 +2426,28 @@ feed — no player redesign, no sidebar changes, no frontend work.
   - Signed-in interactive UI testing remains pending (backend-only phase; sidebar buttons remain disabled until frontend integration).
 
 **VERDICT: PASS (backend scope; Windows build & 641/641 tests PASS; frontend integration pending)**
+
+## Google account library frontend integration — Playlists & Liked videos (2026-12-29)
+
+- **Baseline `main` SHA:** `43a8a895971341dac03919eb0c4b036d7105a9d2` (`feat(account): playlists and liked videos backend + Windows build`). Baseline Windows CI run `52447841944`: `Build, Lint & Test (Windows x64)` **success**; `Dependency & License Policy Audit` **failure** (pre-existing on `main`).
+- **Implementation commits:**
+  - `2e4f55e96d5b9c9fe5648fa618a8f4f5ab8f19a4` — 10 modified files (`src/app/actions.rs`, `src/app/runner.rs`, `src/ui/account_library.rs`, `src/ui/collections.rs`, `src/ui/components.rs`, `src/ui/discovery.rs`, `src/ui/helpers.rs`, `src/ui/mod.rs`, `src/ui/shell.rs`, `src/ui/sidebar.rs`).
+  - `a70c116df1c406a5f4b2840e3ff6588f37fdc546` — `rustfmt` fixes in `src/ui/account_library.rs` and `src/ui/sidebar.rs`.
+- **What changed (frontend only; zero backend, playback, local-library, or dependency changes):**
+  - Enabled `Playlists` (`OpenAccountPlaylists`) and `Liked videos` (`OpenAccountLikedVideos`) under `Your account` in `src/ui/sidebar.rs`; kept `Downloads` disabled (`Upcoming`). Added `account_playlists_active` and `account_liked_active` on `NavBarProps` (`src/ui/shell.rs`) and drove them from `src/app/runner.rs`.
+  - Removed `#[allow(dead_code)]` on `OpenAccountPlaylists`/`OpenAccountLikedVideos` and added `LoadMoreAccountPlaylists`/`LoadMoreAccountLikedVideos` (`src/ui/helpers.rs`), wired in `src/app/actions.rs` to `account_playlists_load_more`/`account_liked_load_more`.
+  - Replaced `src/ui/account_library.rs` placeholders with `account_playlists_page` (reusing `discovery::draw_account_playlists_{skeleton,grid,menu}` with `Mix` metadata, read-only `Open playlist` / `Open in browser` menu, private/signed-out/loading/failed+Retry/empty/pagination-footer/capped/exhausted states, and 2.0s-cooled bottom-proximity `LoadMoreAccountPlaylists`) and `account_liked_page` (delegating to `collections::draw_account_liked_page`).
+  - Added `extra_meta: Option<&str>` to `channel_playlist_meta_line`/`draw_channel_playlist_card` and `pub(super)` account playlist grid/skeleton/menu helpers in `src/ui/discovery.rs` (channel calls pass `None`).
+  - Added `draw_account_liked_page`, `draw_account_liked_footer`, and `draw_account_liked_row` in `src/ui/collections.rs` reusing Favorites/Watch Later layout, virtualized `ScrollArea::show_viewport`, `draw_thumb` badges (LIVE/UPCOMING/duration/SHORT), index-scoped widget IDs so legitimate repeated liked entries never collide, safe local-only `draw_card_action_menu` (`"account-liked"` added in `src/ui/components.rs`), and 2.0s-cooled bottom-proximity `LoadMoreAccountLikedVideos`.
+  - Re-exported `AccountPlaylistsPageProps`, `AccountLikedPageProps`, `account_playlists_page`, and `account_liked_page` from `src/ui/mod.rs`.
+  - Updated `signed_in_sidebar_routes_separation_and_disabled_downloads` (`src/ui/sidebar.rs`) and added 2 UI unit tests (`account_playlists_page_states_cards_and_auto_load`, `account_liked_page_preserves_repeats_routes_watch_and_auto_loads` in `src/ui/account_library.rs`).
+- **Windows CI results (2-failure cap reached — STOPPED before 3rd code attempt):**
+  - **Attempt 1 (`52449746661`, `2e4f55e96d5b9c9fe5648fa618a8f4f5ab8f19a4`):** `Build, Lint & Test (Windows x64)` failed at `Verify formatting` (`cargo fmt --check`, 2 diffs: `src/ui/account_library.rs:117` and `src/ui/sidebar.rs:1286`). Fixed in `a70c116df1c406a5f4b2840e3ff6588f37fdc546`.
+  - **Attempt 2 (`52450022394`, `a70c116df1c406a5f4b2840e3ff6588f37fdc546`):**
+    - `Verify formatting`: **pass**
+    - `Check all targets (--locked)`: **fail** (`1` error in both `bin "yt-rs"` and `bin "yt-rs" test`): `error[E0502]: cannot borrow '*ui' as mutable because it is also borrowed as immutable` at `src/ui/account_library.rs:68:5` (`let visuals = ui.visuals();` at line 67 held across `.show(ui, |ui| { ... })` at lines 68–96 because `visuals.weak_text_color()` is used inside the closure).
+    - `Clippy (-D warnings)`, `Unit & integration tests (--locked)`, `Build release binary (--locked)`, CLI smoke, and artifact upload were skipped due to that compile error.
+    - `Dependency & License Policy Audit`: **failure** (pre-existing on baseline `main` `43a8a895971341dac03919eb0c4b036d7105a9d2`; `Cargo.toml`/`Cargo.lock`/`.github/workflows/*` untouched).
+- **Manual Windows verification:** **PENDING** (not yet run).
+
+**VERDICT: FAIL (2-failure CI cap reached; single E0502 borrow fix in `src/ui/account_library.rs:67-82` handed off to local Antigravity)**
