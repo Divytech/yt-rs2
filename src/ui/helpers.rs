@@ -336,6 +336,8 @@ pub enum UiAction {
     SeekRelative(f64),
     ToggleFullscreen,
     SelectQuality(QualityMode),
+    SetDefaultVideoQuality(QualityMode),
+    SetDefaultShortsQuality(QualityMode),
     SelectAudioLang(Option<String>),
     SaveAudioPreference,
     UndoSponsorSkip,
@@ -530,7 +532,8 @@ impl UiAction {
                 | Self::ToggleInterpolation
                 | Self::SelectBufferProfile(_)
                 | Self::SelectPowerMode(_)
-                | Self::SelectQuality(_)
+                | Self::SetDefaultVideoQuality(_)
+                | Self::SetDefaultShortsQuality(_)
                 | Self::SaveAudioPreference
                 | Self::SelectCaption(_)
                 | Self::SelectCaptionTranslated { .. }

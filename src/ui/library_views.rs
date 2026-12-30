@@ -11,6 +11,7 @@ use crate::storage::{
     CollectionKind, CollectionSummary, GlobalConfig, HistoryEntry, LocalSubscription,
     ProfileSummary, SearchHistoryItem, StorageStats, SubFeedItem,
 };
+use crate::streams::quality::QualityMode;
 use crate::thumbs::ThumbCache;
 
 use super::components::CardViewCtx;
@@ -29,6 +30,8 @@ pub struct LibraryPageProps<'a> {
     pub history_retention_days: Option<u32>,
     pub search_history_limit: usize,
     pub background_playback: bool,
+    pub default_video_quality: QualityMode,
+    pub default_shorts_quality: QualityMode,
     pub ryd_enabled: bool,
     pub dearrow_enabled: bool,
     pub persist_queue: bool,
@@ -2866,6 +2869,15 @@ fn paint_settings_category_glyph(p: &egui::Painter, index: usize, c: Pos2, sz: f
             p.circle_filled(pt(8.4, 6.2), (0.9 * s).max(0.8), col);
         }
         2 => {
+            let r = Rect::from_min_max(pt(2.5, 4.0), pt(15.5, 14.0));
+            p.rect_stroke(r, CornerRadius::same(2), st, egui::StrokeKind::Inside);
+            p.add(egui::Shape::convex_polygon(
+                vec![pt(7.5, 6.4), pt(12.0, 9.0), pt(7.5, 11.6)],
+                col,
+                Stroke::NONE,
+            ));
+        }
+        3 => {
             let cone = vec![pt(3.0, 9.0), pt(7.0, 9.0), pt(12.0, 5.0), pt(12.0, 13.0)];
             p.add(egui::Shape::convex_polygon(cone, col, Stroke::NONE));
             p.add(egui::Shape::closed_line(
@@ -2877,7 +2889,7 @@ fn paint_settings_category_glyph(p: &egui::Painter, index: usize, c: Pos2, sz: f
                 st,
             ));
         }
-        3 => {
+        4 => {
             p.line_segment([pt(9.0, 3.0), pt(9.0, 4.8)], st);
             p.add(egui::Shape::closed_line(
                 vec![
@@ -2893,14 +2905,14 @@ fn paint_settings_category_glyph(p: &egui::Painter, index: usize, c: Pos2, sz: f
             p.line_segment([pt(5.0, 13.5), pt(13.0, 13.5)], st);
             p.circle_filled(pt(9.0, 15.8), (1.1 * s).max(0.9), col);
         }
-        4 => {
+        5 => {
             p.line_segment([pt(7.0, 3.0), pt(7.0, 6.5)], st);
             p.line_segment([pt(11.0, 3.0), pt(11.0, 6.5)], st);
             let r = Rect::from_min_max(pt(5.5, 6.5), pt(12.5, 11.0));
             p.rect_stroke(r, CornerRadius::same(2), st, egui::StrokeKind::Inside);
             p.line_segment([pt(9.0, 11.0), pt(9.0, 15.0)], st);
         }
-        5 => {
+        6 => {
             let r = Rect::from_min_max(pt(2.5, 6.0), pt(15.5, 12.5));
             p.rect_stroke(r, CornerRadius::same(2), st, egui::StrokeKind::Inside);
             for x in [5.5, 9.0, 12.5] {
@@ -2908,7 +2920,7 @@ fn paint_settings_category_glyph(p: &egui::Painter, index: usize, c: Pos2, sz: f
             }
             p.line_segment([pt(6.5, 10.8), pt(11.5, 10.8)], st);
         }
-        6 => {
+        7 => {
             p.circle_stroke(pt(9.0, 9.0), 6.8 * s, st);
             p.circle_filled(pt(9.0, 6.6), (1.1 * s).max(0.9), col);
             p.line_segment([pt(9.0, 9.2), pt(9.0, 12.8)], st);
@@ -4526,7 +4538,7 @@ fn appearance(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction
     }
 }
 
-const SETTINGS: [(&str, &str); 7] = [
+const SETTINGS: [(&str, &str); 8] = [
     (
         "Appearance",
         "theme dark light black system reduce motion animations reset",
@@ -4534,6 +4546,10 @@ const SETTINGS: [(&str, &str); 7] = [
     (
         "Window",
         "media controls smtc taskbar tray icon close behavior always on top pip picture wheel volume",
+    ),
+    (
+        "Playback",
+        "quality video shorts resolution default auto best data battery saver hd qhd 4k 8k 144p 240p 360p 480p 720p 1080p 1440p 2160p 4320p",
     ),
     (
         "Audio and power",
@@ -4730,10 +4746,11 @@ fn settings_scroll_content(
                 match section {
                     0 => appearance(ui, props, acts),
                     1 => window_options(ui, props, acts),
-                    2 => power_options(ui, props, acts),
-                    3 => notifications(ui, props, acts),
-                    4 => integrations(ui, props, acts),
-                    5 => shortcuts(ui, props, acts),
+                    2 => playback_options(ui, props, acts),
+                    3 => power_options(ui, props, acts),
+                    4 => notifications(ui, props, acts),
+                    5 => integrations(ui, props, acts),
+                    6 => shortcuts(ui, props, acts),
                     _ => about(ui, props, acts),
                 }
             });
@@ -4853,6 +4870,167 @@ fn window_options(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAc
         ) {
             acts.push(UiAction::SetScrollWheelVolume(!d.scroll_wheel_volume));
         }
+    });
+}
+
+const DEFAULT_QUALITY_OPTIONS: [(QualityMode, &str); 13] = [
+    (QualityMode::Auto, "Auto"),
+    (QualityMode::BestAvailable, "Best available"),
+    (QualityMode::DataSaver, "Data Saver"),
+    (QualityMode::BatterySaver, "Battery Saver"),
+    (
+        QualityMode::Manual {
+            height: 4320,
+            fps: None,
+        },
+        "4320p (8K)",
+    ),
+    (
+        QualityMode::Manual {
+            height: 2160,
+            fps: None,
+        },
+        "2160p (4K)",
+    ),
+    (
+        QualityMode::Manual {
+            height: 1440,
+            fps: None,
+        },
+        "1440p (QHD)",
+    ),
+    (
+        QualityMode::Manual {
+            height: 1080,
+            fps: None,
+        },
+        "1080p (Full HD)",
+    ),
+    (
+        QualityMode::Manual {
+            height: 720,
+            fps: None,
+        },
+        "720p (HD)",
+    ),
+    (
+        QualityMode::Manual {
+            height: 480,
+            fps: None,
+        },
+        "480p",
+    ),
+    (
+        QualityMode::Manual {
+            height: 360,
+            fps: None,
+        },
+        "360p",
+    ),
+    (
+        QualityMode::Manual {
+            height: 240,
+            fps: None,
+        },
+        "240p",
+    ),
+    (
+        QualityMode::Manual {
+            height: 144,
+            fps: None,
+        },
+        "144p",
+    ),
+];
+
+fn default_quality_select_items(current: QualityMode) -> Vec<SettingsSelectItem> {
+    let mut items: Vec<SettingsSelectItem> = DEFAULT_QUALITY_OPTIONS
+        .iter()
+        .map(|&(mode, label)| SettingsSelectItem {
+            label: label.to_owned(),
+            selected: mode == current,
+            enabled: true,
+        })
+        .collect();
+    if !items.iter().any(|i| i.selected) {
+        // Keep legacy saved modes (e.g. fps-pinned manual or HLS) visible without rewriting them.
+        items.insert(
+            0,
+            SettingsSelectItem {
+                label: current.label(),
+                selected: true,
+                enabled: false,
+            },
+        );
+    }
+    items
+}
+
+fn default_quality_at(current: QualityMode, idx: usize) -> Option<QualityMode> {
+    let has_legacy = !DEFAULT_QUALITY_OPTIONS.iter().any(|&(m, _)| m == current);
+    idx.checked_sub(usize::from(has_legacy))
+        .and_then(|i| DEFAULT_QUALITY_OPTIONS.get(i))
+        .map(|&(m, _)| m)
+}
+
+fn playback_options(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
+    let pal = settings_palette(ui);
+    settings_panel_header(
+        ui,
+        "Playback",
+        "Choose the default video quality for each playback type.",
+        &pal,
+    );
+
+    settings_group(ui, "Default video quality", &pal, |ui| {
+        let video_items = default_quality_select_items(props.default_video_quality);
+        if let Some(idx) = settings_select_row(
+            ui,
+            "Normal videos",
+            Some("Preferred quality when opening a regular video."),
+            &video_items,
+            true,
+            true,
+            &pal,
+        ) && let Some(mode) = default_quality_at(props.default_video_quality, idx)
+        {
+            acts.push(UiAction::SetDefaultVideoQuality(mode));
+        }
+        let shorts_items = default_quality_select_items(props.default_shorts_quality);
+        if let Some(idx) = settings_select_row(
+            ui,
+            "Shorts",
+            Some("Preferred quality when opening or swiping to a Short."),
+            &shorts_items,
+            true,
+            false,
+            &pal,
+        ) && let Some(mode) = default_quality_at(props.default_shorts_quality, idx)
+        {
+            acts.push(UiAction::SetDefaultShortsQuality(mode));
+        }
+    });
+
+    ui.horizontal_top(|ui| {
+        let (icon_rect, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
+        if ui.is_rect_visible(icon_rect) {
+            let p = ui.painter();
+            let c = icon_rect.center();
+            p.circle_stroke(c, 6.2, Stroke::new(1.3, pal.muted));
+            p.circle_filled(Pos2::new(c.x, c.y - 2.4), 0.85, pal.muted);
+            p.line_segment(
+                [Pos2::new(c.x, c.y - 0.2), Pos2::new(c.x, c.y + 3.2)],
+                Stroke::new(1.3, pal.muted),
+            );
+        }
+        ui.label(
+            RichText::new(
+                "If the preferred resolution is unavailable, playback uses the best \
+                 available resolution within that preference whenever possible.",
+            )
+            .size(12.0)
+            .color(pal.muted),
+        );
     });
 }
 
@@ -5354,8 +5532,9 @@ fn about(ui: &mut Ui, props: &LibraryPageProps<'_>, acts: &mut Vec<UiAction>) {
 #[test]
 fn settings_search_matches_category_and_option_together() {
     assert!(settings_match(0, "appearance motion"));
-    assert!(settings_match(4, "discord"));
-    assert!(!settings_match(2, "audio discord"));
+    assert!(settings_match(2, "playback shorts 4k"));
+    assert!(settings_match(5, "discord"));
+    assert!(!settings_match(3, "audio discord"));
     assert!((0..SETTINGS.len()).all(|i| settings_match(i, "")));
 }
 
@@ -5403,6 +5582,8 @@ mod settings_tests {
             history_retention_days: None,
             search_history_limit: 50,
             background_playback: true,
+            default_video_quality: QualityMode::Auto,
+            default_shorts_quality: QualityMode::Auto,
             ryd_enabled: false,
             dearrow_enabled: false,
             persist_queue: true,
@@ -5701,6 +5882,7 @@ mod settings_tests {
             [
                 "Appearance",
                 "Window",
+                "Playback",
                 "Audio and power",
                 "Notifications",
                 "Integrations",
@@ -5708,16 +5890,19 @@ mod settings_tests {
                 "About and updates"
             ]
         );
-        assert_eq!(settings_visible_indices(""), (0..7).collect::<Vec<_>>());
-        assert_eq!(settings_visible_indices("audio only"), vec![2]);
-        assert_eq!(settings_visible_indices("discord"), vec![4]);
+        assert_eq!(settings_visible_indices(""), (0..8).collect::<Vec<_>>());
+        assert_eq!(settings_visible_indices("playback quality"), vec![2]);
+        assert_eq!(settings_visible_indices("shorts 4k"), vec![2]);
+        assert_eq!(settings_visible_indices("audio only"), vec![3]);
+        assert_eq!(settings_visible_indices("discord"), vec![5]);
         assert!(settings_visible_indices("zzznomatch").is_empty());
-        assert_eq!(settings_resolve_section(2, "audio"), Some(2));
-        assert_eq!(settings_resolve_section(0, "discord"), Some(4));
+        assert_eq!(settings_resolve_section(3, "audio"), Some(3));
+        assert_eq!(settings_resolve_section(0, "shorts"), Some(2));
+        assert_eq!(settings_resolve_section(0, "discord"), Some(5));
         assert_eq!(settings_resolve_section(0, "tray"), Some(1));
         assert_eq!(settings_resolve_section(0, "zzznomatch"), None);
         assert!(settings_match(0, "appearance motion"));
-        assert!(!settings_match(2, "audio discord"));
+        assert!(!settings_match(3, "audio discord"));
     }
 
     #[test]
@@ -5788,6 +5973,7 @@ mod settings_tests {
         let markers = [
             "Follow system",
             "Windows OS media controls (SMTC)",
+            "Default video quality",
             "Preferred audio output device",
             "New subscription uploads",
             "Single-instance mode",
@@ -5997,7 +6183,7 @@ mod settings_tests {
         ];
         let props = settings_props(&cfg, &stats, &portable, &devices, "auto", full_caps());
         let mut form = LibraryFormState::default();
-        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 2usize));
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 3usize));
         let mut acts = Vec::new();
 
         let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
@@ -6115,7 +6301,7 @@ mod settings_tests {
         let stats = StorageStats::default();
         let portable = PortableStatus::Standard;
         let mut form = LibraryFormState::default();
-        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 3usize));
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 4usize));
 
         // Master off by default: dependent rows are disabled and dispatch nothing.
         let cfg = GlobalConfig::default();
@@ -6182,7 +6368,7 @@ mod settings_tests {
         let portable = PortableStatus::Standard;
         let mut props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
         let mut form = LibraryFormState::default();
-        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 4usize));
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 5usize));
         let mut acts = Vec::new();
 
         // OS startup off: the minimized-on-autostart preference stays disabled.
@@ -6306,7 +6492,7 @@ mod settings_tests {
         props.shortcuts = &rows;
         props.shortcut_conflicts = &conflicts;
         let mut form = LibraryFormState::default();
-        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 5usize));
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 6usize));
         let mut acts = Vec::new();
 
         let out = run_frame_sized(
@@ -6463,7 +6649,7 @@ mod settings_tests {
         let portable = PortableStatus::Standard;
         let mut props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
         let mut form = LibraryFormState::default();
-        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 6usize));
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 7usize));
         let mut acts = Vec::new();
 
         let info = crate::platform::version::BuildInfo::current();
@@ -6607,7 +6793,7 @@ mod settings_tests {
             let mut props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
             props.shortcuts = &rows;
             let mut form = LibraryFormState::default();
-            ctx.data_mut(|d| d.insert_temp(settings_section_id(), 5usize));
+            ctx.data_mut(|d| d.insert_temp(settings_section_id(), 6usize));
             let mut acts = Vec::new();
             let mut time = 10.0;
             let hover_x = (screen_w * 0.55).min(700.0);
@@ -6722,7 +6908,7 @@ mod settings_tests {
         let mut props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
         props.shortcuts = &rows;
         let mut form = LibraryFormState::default();
-        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 5usize));
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 6usize));
         let mut acts = Vec::new();
         let out = run_frame_sized(
             &ctx,
@@ -6796,6 +6982,103 @@ mod settings_tests {
             "non-matching categories must be filtered from nav"
         );
     }
+
+    #[test]
+    fn settings_playback_quality_dropdowns_are_independent_and_complete() {
+        assert_eq!(DEFAULT_QUALITY_OPTIONS.len(), 13);
+        let legacy = QualityMode::Manual {
+            height: 1080,
+            fps: Some(60),
+        };
+        let legacy_items = default_quality_select_items(legacy);
+        assert_eq!(legacy_items.len(), 14);
+        assert_eq!(legacy_items[0].label, "1080p60");
+        assert!(legacy_items[0].selected && !legacy_items[0].enabled);
+        assert_eq!(default_quality_at(legacy, 0), None);
+        assert_eq!(default_quality_at(legacy, 1), Some(QualityMode::Auto));
+
+        let ctx = setup_ctx();
+        let (_rt, mut thumbs) = make_thumbs();
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let mut props = settings_props(&cfg, &stats, &portable, &[], "auto", full_caps());
+        props.default_video_quality = QualityMode::Manual {
+            height: 2160,
+            fps: None,
+        };
+        props.default_shorts_quality = QualityMode::Manual {
+            height: 720,
+            fps: None,
+        };
+        let mut form = LibraryFormState::default();
+        ctx.data_mut(|d| d.insert_temp(settings_section_id(), 2usize));
+        let mut acts = Vec::new();
+
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let texts = collect_texts(&out);
+        assert!(texts.iter().any(|t| t == "Default video quality"));
+        assert!(texts.iter().any(|t| t.contains("preferred resolution is unavailable")));
+
+        let normal_anchor =
+            find_label_prefix_center(&out, "Normal videos:").expect("Normal videos dropdown");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, normal_anchor);
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        for expected in [
+            "Auto",
+            "Best available",
+            "Data Saver",
+            "Battery Saver",
+            "4320p (8K)",
+            "2160p (4K)",
+            "1440p (QHD)",
+            "1080p (Full HD)",
+            "720p (HD)",
+            "480p",
+            "360p",
+            "240p",
+            "144p",
+        ] {
+            assert!(
+                find_label_center(&out, expected).is_some(),
+                "missing quality option {expected}"
+            );
+        }
+        let target_1440 = find_label_center(&out, "1440p (QHD)").expect("1440p item");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, target_1440);
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            UiAction::SetDefaultVideoQuality(QualityMode::Manual {
+                height: 1440,
+                fps: None,
+            })
+        )));
+        assert!(
+            !acts
+                .iter()
+                .any(|a| matches!(a, UiAction::SetDefaultShortsQuality(_)))
+        );
+
+        acts.clear();
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let shorts_anchor = find_label_prefix_center(&out, "Shorts:").expect("Shorts dropdown");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, shorts_anchor);
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let target_480 = find_label_center(&out, "480p").expect("480p item");
+        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, target_480);
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            UiAction::SetDefaultShortsQuality(QualityMode::Manual {
+                height: 480,
+                fps: None,
+            })
+        )));
+        assert!(
+            !acts
+                .iter()
+                .any(|a| matches!(a, UiAction::SetDefaultVideoQuality(_)))
+        );
+    }
 }
 
 #[cfg(test)]
@@ -6832,6 +7115,8 @@ mod playlist_tests {
             history_retention_days: None,
             search_history_limit: 50,
             background_playback: true,
+            default_video_quality: QualityMode::Auto,
+            default_shorts_quality: QualityMode::Auto,
             ryd_enabled: false,
             dearrow_enabled: false,
             persist_queue: true,

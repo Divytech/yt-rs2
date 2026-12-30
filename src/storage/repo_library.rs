@@ -150,7 +150,7 @@ pub fn load_profile_settings(
                     persist_queue, autoplay_policy, sub_font_scale, sub_bottom_margin,
                     sub_bg_alpha, ryd_enabled, dearrow_enabled, sb_categories,
                     sb_excluded_channels, hide_shorts, hide_watched, hide_upcoming,
-                    blocked_channels, blocked_keywords
+                    blocked_channels, blocked_keywords, shorts_quality_mode
              FROM profiles WHERE id = ?1",
             params![profile_id],
             |r| {
@@ -166,11 +166,13 @@ pub fn load_profile_settings(
                 let sb_excl_json: String = r.get(33)?;
                 let blk_ch_json: String = r.get(37)?;
                 let blk_kw_json: String = r.get(38)?;
+                let sqm: String = r.get(39)?;
                 Ok(ProfileSettings {
                     volume: r.get(0)?,
                     muted: r.get::<_, i64>(1)? != 0,
                     speed: r.get(2)?,
                     quality_mode: QualityModeSetting::from_db_str(&qm),
+                    shorts_quality_mode: QualityModeSetting::from_db_str(&sqm),
                     max_auto_height: max_h.and_then(|v| u64::try_from(v).ok()),
                     preferred_codec: r.get(5)?,
                     hwdec_enabled: r.get::<_, i64>(6)? != 0,
@@ -263,7 +265,8 @@ pub fn save_profile_settings(
             hide_watched = ?38,
             hide_upcoming = ?39,
             blocked_channels = ?40,
-            blocked_keywords = ?41
+            blocked_keywords = ?41,
+            shorts_quality_mode = ?42
          WHERE id = ?27",
         params![
             now_unix(),
@@ -307,6 +310,7 @@ pub fn save_profile_settings(
             i64::from(s.hide_upcoming),
             blk_ch,
             blk_kw,
+            s.shorts_quality_mode.as_db_str(),
         ],
     )
     .map_err(|e| map_err("save_profile_settings", e))?;

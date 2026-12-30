@@ -1479,6 +1479,25 @@ impl YtApp {
         );
     }
 
+    pub(super) fn is_current_route_short(&self) -> bool {
+        matches!(
+            self.current_route(),
+            Route::Shorts(_)
+                | Route::ShortsFeed
+                | Route::WatchLink(VideoLink { is_short: true, .. })
+        )
+    }
+
+    pub(super) fn default_quality_for_current_route(&self) -> QualityMode {
+        if diagnostics::quality_env_set() {
+            diagnostics::initial_quality_env()
+        } else if self.is_current_route_short() {
+            self.lib.shorts_quality_pref.into()
+        } else {
+            self.lib.normal_quality_pref.into()
+        }
+    }
+
     pub(super) fn load_stream_quality(
         &mut self,
         mode: QualityMode,
@@ -2764,7 +2783,9 @@ impl YtApp {
                                         self.watch.as_ref().is_some_and(|w| !w.streams.is_live)
                                     })
                                     .map(|seconds| seconds as f64);
-                                self.load_stream_quality(self.quality, start, false, false);
+                                let default_q = self.default_quality_for_current_route();
+                                self.quality_user_pinned = default_q != QualityMode::Auto;
+                                self.load_stream_quality(default_q, start, false, false);
                                 self.request_watch_metadata_sync(&vid_id, &chan_id);
                                 if has_caps
                                     && (self.lib.captions_enabled_pref

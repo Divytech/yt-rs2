@@ -2889,6 +2889,8 @@ mod tests {
             history_retention_days: None,
             search_history_limit: 100,
             background_playback: true,
+            default_video_quality: crate::streams::quality::QualityMode::Auto,
+            default_shorts_quality: crate::streams::quality::QualityMode::Auto,
             ryd_enabled: false,
             dearrow_enabled: false,
             persist_queue: true,

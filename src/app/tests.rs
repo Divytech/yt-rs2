@@ -3799,19 +3799,19 @@ fn stale_4k_preference_falls_back_on_lower_max_video_and_restores_on_4k_video() 
         app.drain_messages(ctx);
     };
 
-    // Video A supports 2160p60: the manual 4K preference applies exactly.
+    // Video A supports 2160p60: the saved 4K default applies exactly.
+    app.apply_actions(
+        vec![UiAction::SetDefaultVideoQuality(QualityMode::Manual {
+            height: 2160,
+            fps: Some(60),
+        })],
+        &ctx,
+    );
     open(
         &mut app,
         &ctx,
         "AAAAAAAAAAA",
         vec![vfmt(701, "av01", 2160, 60), vfmt(299, "avc1", 1080, 60)],
-    );
-    app.apply_actions(
-        vec![UiAction::SelectQuality(QualityMode::Manual {
-            height: 2160,
-            fps: Some(60),
-        })],
-        &ctx,
     );
     assert_eq!(
         app.quality,
@@ -3978,6 +3978,7 @@ fn shorts_vertical_quality_fallback_survives_transitions_and_recovery() {
         height: 2160,
         fps: None,
     };
+    app.lib.shorts_quality_pref = pref.into();
     app.quality = pref;
     app.effective_quality = pref;
 
@@ -4252,6 +4253,13 @@ fn queue_transition_applies_quality_fallback_for_next_video() {
     };
 
     // Queue: a 4K-capable current video followed by a 1080p-max successor.
+    app.apply_actions(
+        vec![UiAction::SetDefaultVideoQuality(QualityMode::Manual {
+            height: 2160,
+            fps: Some(60),
+        })],
+        &ctx,
+    );
     app.start_collection_queue(vec![entry("AAAAAAAAAAA"), entry("BBBBBBBBBBB")], &ctx);
     assert_eq!(app.current_route().watch_id(), Some("AAAAAAAAAAA"));
     let mut load_a = mock_watch("AAAAAAAAAAA", "4K Source");
@@ -4264,13 +4272,6 @@ fn queue_transition_applies_quality_fallback_for_next_video() {
         res: Ok(Box::new(load_a)),
     });
     app.drain_messages(&ctx);
-    app.apply_actions(
-        vec![UiAction::SelectQuality(QualityMode::Manual {
-            height: 2160,
-            fps: Some(60),
-        })],
-        &ctx,
-    );
     assert_eq!(
         app.effective_quality,
         QualityMode::Manual {
@@ -4311,6 +4312,239 @@ fn queue_transition_applies_quality_fallback_for_next_video() {
     );
     assert!(app.error.is_none());
     assert!(app.status_note.is_some());
+}
+
+#[test]
+fn independent_playback_quality_defaults_overrides_and_profile_isolation() {
+    let ctx = egui::Context::default();
+    let dir = TestStorageDir::new("independent_quality_defaults");
+    let mut app = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app);
+
+    let vfmt = |itag: u64, w: u64, h: u64, tier: u64| MediaFormat {
+        itag,
+        is_video: true,
+        codec: "avc1".into(),
+        width: w,
+        height: h,
+        quality_tier: tier,
+        fps: 30,
+        bitrate: 3_000_000,
+        content_length: Some(10_000_000),
+        dynamic_range: DynamicRange::Sdr,
+        bit_depth: 8,
+        audio_lang: None,
+        audio_label: None,
+        is_default_audio: false,
+        url: format!("https://example.invalid/{itag}"),
+    };
+    let deliver_watch = |app: &mut YtApp, ctx: &egui::Context, route: Route, id: &str, v: Vec<_>| {
+        app.navigate(route, ctx);
+        let mut load = mock_watch(id, id);
+        load.streams.videos = v;
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: id.into(),
+            sub_seq: 0,
+            res: Ok(Box::new(load)),
+        });
+        app.drain_messages(ctx);
+    };
+
+    // Set independent defaults: 2160p for normal videos, 720p for Shorts.
+    let q2160 = QualityMode::Manual {
+        height: 2160,
+        fps: None,
+    };
+    let q1080 = QualityMode::Manual {
+        height: 1080,
+        fps: None,
+    };
+    let q720 = QualityMode::Manual {
+        height: 720,
+        fps: None,
+    };
+    let q480 = QualityMode::Manual {
+        height: 480,
+        fps: None,
+    };
+    assert!(UiAction::SetDefaultVideoQuality(q2160).changes_persisted_setting());
+    assert!(UiAction::SetDefaultShortsQuality(q720).changes_persisted_setting());
+    assert!(!UiAction::SelectQuality(q480).changes_persisted_setting());
+
+    app.apply_actions(
+        vec![
+            UiAction::SetDefaultVideoQuality(q2160),
+            UiAction::SetDefaultShortsQuality(q720),
+        ],
+        &ctx,
+    );
+    assert_eq!(app.lib.normal_quality_pref, q2160.into());
+    assert_eq!(app.lib.shorts_quality_pref, q720.into());
+
+    let normal_ladder = vec![
+        vfmt(313, 3840, 2160, 2160),
+        vfmt(137, 1920, 1080, 1080),
+        vfmt(136, 1280, 720, 720),
+        vfmt(135, 854, 480, 480),
+    ];
+    let shorts_ladder = vec![
+        vfmt(399, 1080, 1920, 1080),
+        vfmt(398, 720, 1280, 720),
+        vfmt(397, 480, 854, 480),
+    ];
+
+    // Normal video loads at 2160p; changing defaults in Settings does not restart it.
+    deliver_watch(
+        &mut app,
+        &ctx,
+        Route::Watch("AAAAAAAAAAA".into()),
+        "AAAAAAAAAAA",
+        normal_ladder.clone(),
+    );
+    assert_eq!(app.quality, q2160);
+    assert_eq!(app.effective_quality, q2160);
+    app.playback.phase = PlaybackPhase::Playing;
+    app.apply_actions(vec![UiAction::SetDefaultVideoQuality(q1080)], &ctx);
+    assert_eq!(app.quality, q2160);
+    assert_eq!(app.effective_quality, q2160);
+    assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+    assert_eq!(app.lib.shorts_quality_pref, q720.into());
+
+    // Manual override applies to the current video only (and survives same-video recovery).
+    app.apply_actions(vec![UiAction::SelectQuality(q480)], &ctx);
+    assert_eq!(app.quality, q480);
+    assert_eq!(app.effective_quality, q480);
+    assert_eq!(app.lib.normal_quality_pref, q1080.into());
+    app.playback.recovery_in_flight = true;
+    let mut rec = mock_watch("AAAAAAAAAAA", "AAAAAAAAAAA").streams;
+    rec.videos = normal_ladder.clone();
+    app.backend.send_test(BgMessage::RecoveredStreams {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "AAAAAAAAAAA".into(),
+        res: Ok(Box::new(rec)),
+    });
+    app.drain_messages(&ctx);
+    assert_eq!(app.quality, q480);
+    assert_eq!(app.effective_quality, q480);
+
+    // Next normal video reverts to the saved normal default (1080p).
+    deliver_watch(
+        &mut app,
+        &ctx,
+        Route::Watch("BBBBBBBBBBB".into()),
+        "BBBBBBBBBBB",
+        normal_ladder.clone(),
+    );
+    assert_eq!(app.quality, q1080);
+    assert_eq!(app.effective_quality, q1080);
+
+    // Short uses the independent Shorts default (720p).
+    deliver_watch(
+        &mut app,
+        &ctx,
+        Route::Shorts("CCCCCCCCCCC".into()),
+        "CCCCCCCCCCC",
+        shorts_ladder.clone(),
+    );
+    assert_eq!(app.quality, q720);
+    assert_eq!(app.effective_quality, q720);
+
+    // Manual override on a Short applies only to that Short; next Short uses 720p again.
+    app.apply_actions(vec![UiAction::SelectQuality(q1080)], &ctx);
+    assert_eq!(app.effective_quality, q1080);
+    assert_eq!(app.lib.shorts_quality_pref, q720.into());
+    deliver_watch(
+        &mut app,
+        &ctx,
+        Route::Shorts("DDDDDDDDDDD".into()),
+        "DDDDDDDDDDD",
+        shorts_ladder.clone(),
+    );
+    assert_eq!(app.quality, q720);
+    assert_eq!(app.effective_quality, q720);
+
+    // Unavailable Short preference falls back cleanly without overwriting saved pref.
+    app.apply_actions(vec![UiAction::SetDefaultShortsQuality(q2160)], &ctx);
+    deliver_watch(
+        &mut app,
+        &ctx,
+        Route::Shorts("EEEEEEEEEEE".into()),
+        "EEEEEEEEEEE",
+        shorts_ladder,
+    );
+    assert_eq!(app.lib.shorts_quality_pref, q2160.into());
+    assert_eq!(app.quality, q2160);
+    assert_eq!(app.effective_quality, q1080);
+    assert!(app.status_note.is_some());
+
+    // Direct /shorts/ WatchLink also picks the Shorts default.
+    app.apply_actions(
+        vec![
+            UiAction::SetDefaultVideoQuality(q1080),
+            UiAction::SetDefaultShortsQuality(q720),
+        ],
+        &ctx,
+    );
+    app.navigate(
+        Route::WatchLink(VideoLink {
+            id: "FFFFFFFFFFF".into(),
+            start: None,
+            playlist: None,
+            is_short: true,
+        }),
+        &ctx,
+    );
+    assert!(app.is_current_route_short());
+    assert_eq!(app.default_quality_for_current_route(), q720);
+
+    // Persist profile 1, create profile 2 with different defaults, verify isolation on reload.
+    app.flush_and_shutdown_storage();
+
+    let mut app2 = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app2);
+    assert_eq!(app2.lib.normal_quality_pref, q1080.into());
+    assert_eq!(app2.lib.shorts_quality_pref, q720.into());
+
+    app2.apply_actions(vec![UiAction::CreateProfile("Work".into())], &ctx);
+    let mut work_id = None;
+    for _ in 0..80 {
+        app2.drain_storage_for_test();
+        if let Some(p) = app2.lib.profiles.iter().find(|p| p.name == "Work") {
+            work_id = Some(p.id);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let work_id = work_id.expect("Work profile created");
+    app2.apply_actions(vec![UiAction::SwitchProfile(work_id)], &ctx);
+    wait_snapshot_ready(&mut app2);
+    assert_eq!(app2.lib.active_profile_id, work_id);
+    app2.apply_actions(
+        vec![
+            UiAction::SetDefaultVideoQuality(QualityMode::DataSaver),
+            UiAction::SetDefaultShortsQuality(QualityMode::BatterySaver),
+        ],
+        &ctx,
+    );
+    app2.flush_and_shutdown_storage();
+
+    let mut app3 = YtApp::new_headless_with_storage(&dir.0);
+    wait_snapshot_ready(&mut app3);
+    assert_eq!(app3.lib.active_profile_id, work_id);
+    assert_eq!(app3.lib.normal_quality_pref, QualityMode::DataSaver.into());
+    assert_eq!(
+        app3.lib.shorts_quality_pref,
+        QualityMode::BatterySaver.into()
+    );
+    app3.apply_actions(vec![UiAction::SwitchProfile(1)], &ctx);
+    wait_snapshot_ready(&mut app3);
+    assert_eq!(app3.lib.active_profile_id, 1);
+    assert_eq!(app3.lib.normal_quality_pref, q1080.into());
+    assert_eq!(app3.lib.shorts_quality_pref, q720.into());
+    app3.flush_and_shutdown_storage();
 }
 
 #[test]

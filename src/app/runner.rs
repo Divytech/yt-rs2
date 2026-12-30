@@ -1357,6 +1357,8 @@ impl YtApp {
                                 history_retention_days: self.lib.history_retention_days,
                                 search_history_limit: self.lib.search_history_limit,
                                 background_playback: self.lib.background_playback,
+                                default_video_quality: self.lib.normal_quality_pref.into(),
+                                default_shorts_quality: self.lib.shorts_quality_pref.into(),
                                 ryd_enabled: self.lib.ryd_enabled,
                                 dearrow_enabled: self.lib.dearrow_enabled,
                                 persist_queue: self.lib.persist_queue,

@@ -836,6 +836,12 @@ impl YtApp {
                     let keep_pos = (self.status.time_pos > 1.0).then_some(self.status.time_pos);
                     self.load_stream_quality(q, keep_pos, true, false);
                 }
+                UiAction::SetDefaultVideoQuality(q) => {
+                    self.lib.normal_quality_pref = q.into();
+                }
+                UiAction::SetDefaultShortsQuality(q) => {
+                    self.lib.shorts_quality_pref = q.into();
+                }
                 UiAction::SaveAudioPreference => {
                     self.lib.audio_lang_pref = self.audio_lang.clone();
                 }

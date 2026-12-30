@@ -117,7 +117,8 @@ pub(super) struct LibraryState {
     // Session overrides must survive an async snapshot without being saved back.
     pub(super) launch_private: Option<bool>,
     saved_decode: Option<(bool, bool)>,
-    saved_quality: Option<crate::storage::models::QualityModeSetting>,
+    pub normal_quality_pref: crate::storage::models::QualityModeSetting,
+    pub shorts_quality_pref: crate::storage::models::QualityModeSetting,
     pub private_mode: bool,
     pub bg_paused_by_minimize: bool,
 
@@ -222,7 +223,8 @@ impl LibraryState {
             search_history_limit: def.search_history_limit,
             launch_private: None,
             saved_decode: None,
-            saved_quality: None,
+            normal_quality_pref: def.quality_mode,
+            shorts_quality_pref: def.shorts_quality_mode,
             private_mode: def.private_mode,
             bg_paused_by_minimize: false,
             hide_shorts: def.hide_shorts,
@@ -403,10 +405,8 @@ impl YtApp {
             volume: self.volume,
             muted: self.lib.muted_pref,
             speed: self.speed,
-            quality_mode: self
-                .lib
-                .saved_quality
-                .unwrap_or_else(|| self.quality.into()),
+            quality_mode: self.lib.normal_quality_pref,
+            shorts_quality_mode: self.lib.shorts_quality_pref,
             max_auto_height: self.lib.max_auto_height_pref.or(self.abr_max_height),
             preferred_codec: self.lib.preferred_codec_pref.clone(),
             hwdec_enabled,
@@ -450,13 +450,14 @@ impl YtApp {
         let s = raw.clone().sanitized();
         self.volume = s.volume;
         self.speed = s.speed;
-        self.lib.saved_quality = crate::diagnostics::quality_env_set().then_some(s.quality_mode);
-        if self.lib.saved_quality.is_none() {
-            self.quality = s.quality_mode.into();
+        self.lib.normal_quality_pref = s.quality_mode;
+        self.lib.shorts_quality_pref = s.shorts_quality_mode;
+        if self.watch.is_none() {
+            self.quality = self.default_quality_for_current_route();
             // FP4.2: keep the displayed selection in sync with the loaded preference.
             self.effective_quality = self.quality;
+            self.quality_user_pinned = self.quality != crate::streams::quality::QualityMode::Auto;
         }
-        self.quality_user_pinned = self.quality != crate::streams::quality::QualityMode::Auto;
         self.lib.saved_decode = self.safe_mode.then_some((s.hwdec_enabled, s.interpolation));
         self.hwdec_on = !self.safe_mode && s.hwdec_enabled;
         self.audio_lang = s.audio_lang.clone();

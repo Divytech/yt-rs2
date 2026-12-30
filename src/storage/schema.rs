@@ -5,7 +5,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::error::AppError;
 
-pub const LIBRARY_SCHEMA_VERSION: i32 = 2;
+pub const LIBRARY_SCHEMA_VERSION: i32 = 3;
 pub const CACHE_SCHEMA_VERSION: i32 = 1;
 
 const LIBRARY_V1_SQL: &str = r#"
@@ -174,7 +174,16 @@ CREATE TABLE IF NOT EXISTS playback_queue (
 );
 "#;
 
-pub const LIBRARY_MIGRATION_STEPS: &[(i32, &str)] = &[(1, LIBRARY_V1_SQL), (2, LIBRARY_V2_SQL)];
+const LIBRARY_V3_SQL: &str = r#"
+ALTER TABLE profiles ADD COLUMN shorts_quality_mode TEXT NOT NULL DEFAULT 'auto';
+UPDATE profiles SET shorts_quality_mode = quality_mode;
+"#;
+
+pub const LIBRARY_MIGRATION_STEPS: &[(i32, &str)] = &[
+    (1, LIBRARY_V1_SQL),
+    (2, LIBRARY_V2_SQL),
+    (3, LIBRARY_V3_SQL),
+];
 
 const CACHE_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS thumb_cache_index (
@@ -523,6 +532,60 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM playback_queue", [], |r| r.get(0))
             .unwrap();
         assert_eq!(queue_count, 1);
+        drop(migrated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_v2_quality_mode_into_independent_shorts_quality_mode() {
+        let dir = temp_dir("migrate-v2-v3");
+        let db_path = dir.join("library.db");
+        let mut conn = open_checked(&db_path, 4000, true).unwrap();
+        migrate_library_to(
+            &mut conn,
+            2,
+            None,
+            &[(1, LIBRARY_V1_SQL), (2, LIBRARY_V2_SQL)],
+        )
+        .unwrap();
+        ensure_default_profile(&conn).unwrap();
+        conn.execute(
+            "UPDATE profiles SET quality_mode = 'manual:1080p60' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let migrated = open_library_db(&db_path, Some(&dir.join("backups"))).unwrap();
+        let ver: i32 = migrated
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, LIBRARY_SCHEMA_VERSION);
+        let loaded = crate::storage::repo_library::load_profile_settings(&migrated, 1).unwrap();
+        assert_eq!(
+            loaded.quality_mode,
+            crate::storage::models::QualityModeSetting::Manual {
+                height: 1080,
+                fps: Some(60),
+            }
+        );
+        assert_eq!(loaded.shorts_quality_mode, loaded.quality_mode);
+
+        let mut updated = loaded.clone();
+        updated.shorts_quality_mode = crate::storage::models::QualityModeSetting::Manual {
+            height: 720,
+            fps: None,
+        };
+        crate::storage::repo_library::save_profile_settings(&migrated, 1, &updated).unwrap();
+        let reloaded = crate::storage::repo_library::load_profile_settings(&migrated, 1).unwrap();
+        assert_eq!(reloaded.quality_mode, loaded.quality_mode);
+        assert_eq!(
+            reloaded.shorts_quality_mode,
+            crate::storage::models::QualityModeSetting::Manual {
+                height: 720,
+                fps: None,
+            }
+        );
         drop(migrated);
         let _ = std::fs::remove_dir_all(&dir);
     }
