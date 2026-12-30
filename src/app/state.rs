@@ -1022,7 +1022,18 @@ impl YtApp {
                 } else {
                     self.shorts.feed_sourced = false;
                 }
-                if self.playback.phase != PlaybackPhase::Error
+                // D1 offline playback fix: a parked local download plan for
+                // this video takes precedence — the Watch page presents the
+                // downloaded copy entirely from local files (no online
+                // stream resolution), even when the same video is already
+                // loaded (online-to-offline transition).
+                let offline_play = self
+                    .downloads
+                    .pending_local_play
+                    .as_ref()
+                    .is_some_and(|p| p.video_id == video_id);
+                if !offline_play
+                    && self.playback.phase != PlaybackPhase::Error
                     && self
                         .watch
                         .as_ref()
@@ -1049,6 +1060,21 @@ impl YtApp {
                 self.comments_gen = self.comments_gen.wrapping_add(1);
                 self.captions_gen = self.captions_gen.wrapping_add(1);
                 self.backend.abort_watch_group();
+                // D1 offline playback fix: a fresh watch of a different
+                // video supersedes any parked offline plan and the current
+                // offline-playback ownership (the online load below takes
+                // over; the uri claim in `expected_uri` changes with it).
+                if self
+                    .downloads
+                    .pending_local_play
+                    .as_ref()
+                    .is_some_and(|p| p.video_id != video_id)
+                {
+                    self.downloads.pending_local_play = None;
+                }
+                if !offline_play {
+                    self.downloads.active_local_play = None;
+                }
                 self.loading_watch = true;
                 self.loading_related = false;
                 self.related_consumed.clear();
@@ -1102,13 +1128,22 @@ impl YtApp {
                 self.neutral_video_load = false;
                 self.playback.begin_resolving();
                 self.status.phase = self.playback.phase;
-                self.backend.fetch_watch(
-                    self.watch_gen,
-                    video_id.clone(),
-                    self.browsing_cache_meta(),
-                    ctx,
-                );
-                self.request_watch_metadata_sync(&video_id, "");
+                if offline_play {
+                    // D1 offline playback fix: play entirely from local
+                    // files — no online stream resolution. The runner
+                    // hands the parked plan to the player right after the
+                    // lazy `ensure_mpv` (local resume data still syncs
+                    // from the local database).
+                    self.request_watch_metadata_sync(&video_id, "");
+                } else {
+                    self.backend.fetch_watch(
+                        self.watch_gen,
+                        video_id.clone(),
+                        self.browsing_cache_meta(),
+                        ctx,
+                    );
+                    self.request_watch_metadata_sync(&video_id, "");
+                }
             }
             Route::Queue => {}
             Route::Library(sec) => {
@@ -1972,6 +2007,16 @@ impl YtApp {
     }
 
     pub(super) fn try_schedule_recovery(&mut self, reason: String) {
+        // D1 offline playback fix: a local-file playback failure is never
+        // recovered by re-resolving online streams — the offline session
+        // has no online source, so report it honestly instead of arming
+        // the online recovery pipeline.
+        if self.offline_playback_active() {
+            self.playback.mark_error();
+            self.status.phase = self.playback.phase;
+            self.record_error(AppError::Playback(reason));
+            return;
+        }
         let now = Instant::now();
         if self
             .last_recovery_at
@@ -2028,6 +2073,15 @@ impl YtApp {
     /// honest exhaustion error names the live-stream condition. The runner's existing
     /// recovery pipeline resolves fresh stream information and reloads the same stream.
     pub(super) fn try_schedule_live_recovery(&mut self, reason: String) {
+        // D1 offline playback fix: offline downloads are never live and
+        // never re-resolve online (guard shared with
+        // `try_schedule_recovery`).
+        if self.offline_playback_active() {
+            self.playback.mark_error();
+            self.status.phase = self.playback.phase;
+            self.record_error(AppError::Playback(reason));
+            return;
+        }
         // Duplicate EOF signals for the same interruption (EofReached + EndFile for one
         // latch, or a second EOF while the reload is already pending) must not burn the
         // bounded budget: one live recovery cycle per interruption.

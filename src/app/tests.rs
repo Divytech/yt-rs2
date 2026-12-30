@@ -16657,3 +16657,538 @@ mod browsing_identity_tests {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// D1: downloaded media offline playback lifecycle
+// ---------------------------------------------------------------------------
+
+/// Temporary directory guard for offline-playback fixtures (synthetic local
+/// media files standing in for authorized downloads).
+struct TempMediaDir(std::path::PathBuf);
+
+impl TempMediaDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "yt-rs-d1-{tag}-{}-{}",
+            std::process::id(),
+            std::time::Instant::now().elapsed().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn track(&self, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let p = self.0.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+}
+
+impl Drop for TempMediaDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A completed managed download record backed by real synthetic media files
+/// (`<title>.<video-id>.video.webm` + `…audio.webm`, or a single
+/// `…audio.opus` for audio-only requests).
+fn completed_download_record(
+    id: u64,
+    video_id: &str,
+    title: &str,
+    media: &TempMediaDir,
+    audio_only: bool,
+) -> crate::storage::models::DownloadRecord {
+    let paths: Vec<String> = if audio_only {
+        vec![
+            media
+                .track(&format!("{title}.{video_id}.audio.opus"), &[0u8; 512])
+                .to_string_lossy()
+                .to_string(),
+        ]
+    } else {
+        vec![
+            media
+                .track(&format!("{title}.{video_id}.video.webm"), &[0u8; 2048])
+                .to_string_lossy()
+                .to_string(),
+            media
+                .track(&format!("{title}.{video_id}.audio.webm"), &[0u8; 256])
+                .to_string_lossy()
+                .to_string(),
+        ]
+    };
+    crate::storage::models::DownloadRecord {
+        download_id: id,
+        profile_id: 1,
+        video_id: video_id.to_owned(),
+        title: title.to_owned(),
+        channel_name: "Fixture Channel".to_owned(),
+        thumb_url: "https://example.invalid/thumb.jpg".to_owned(),
+        kind: if audio_only { "audio" } else { "video" }.to_owned(),
+        status: "completed".to_owned(),
+        destination_kind: "managed".to_owned(),
+        tier: if audio_only { 0 } else { 1080 },
+        fps: None,
+        audio_lang: None,
+        quality_label: if audio_only { "Audio" } else { "1080p" }.to_owned(),
+        video_itag: Some(247),
+        audio_itag: Some(251),
+        total_bytes: Some(2304),
+        downloaded_bytes: 2304,
+        external_dir: None,
+        external_file_name: None,
+        error_kind: None,
+        error_detail: None,
+        retryable: false,
+        merge_note: None,
+        local_paths_json: Some(serde_json::to_string(&paths).unwrap()),
+        created_at: 1_700_000_000,
+        updated_at: 1_700_000_000,
+    }
+}
+
+/// Simulate the runner's deferred offline load (the headless app never
+/// creates a player): present the watch state exactly as
+/// `start_offline_playback` does when the player exists.
+fn deferred_offline_load(app: &mut YtApp) {
+    if let Some(plan) = app.downloads.pending_local_play.take() {
+        app.start_offline_playback(plan);
+    }
+}
+
+#[test]
+fn download_play_routes_through_watch_page_without_online_resolution() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let media = TempMediaDir::new("watchroute");
+    let record = completed_download_record(7, "d1Vid000001", "Offline Fixture", &media, false);
+    app.downloads
+        .manager
+        .as_ref()
+        .unwrap()
+        .load_records(1, vec![record]);
+
+    // DownloadPlay routes to the Watch page and parks the local plan; the
+    // route activation must not trigger the online watch fetch (the plan is
+    // consumed by the runner's deferred loader once the player exists).
+    app.apply_actions(vec![UiAction::DownloadPlay(7)], &ctx);
+    assert!(matches!(app.current_route(), Route::Watch(v) if v == "d1Vid000001"));
+    assert!(
+        app.loading_watch,
+        "watch is loading until the local file loads"
+    );
+    assert!(app.watch.is_none(), "no online watch state may be built");
+    assert!(
+        app.downloads.pending_local_play.is_some(),
+        "the local plan stays parked for the deferred load"
+    );
+    assert_eq!(
+        app.playback.phase,
+        PlaybackPhase::Resolving,
+        "offline route keeps the resolving presentation until the load"
+    );
+
+    // The deferred load presents the offline watch state: title, channel,
+    // caches, ownership and honest local-file summary — all through the
+    // fields the existing Watch page / mini-player read.
+    deferred_offline_load(&mut app);
+    let w = app.watch.as_ref().expect("offline watch presented");
+    assert_eq!(w.streams.video_id, "d1Vid000001");
+    assert_eq!(w.details.title, "Offline Fixture");
+    assert_eq!(w.details.channel, "Fixture Channel");
+    assert!(w.streams.videos.is_empty() && w.streams.audios.is_empty());
+    assert!(!app.loading_watch);
+    assert!(app.cached_variants.is_empty() && app.cached_audio_tracks.is_empty());
+    let owner = app
+        .downloads
+        .active_local_play
+        .as_ref()
+        .expect("playback ownership claimed");
+    assert_eq!(owner.profile_id, 1);
+    assert_eq!(owner.download_id, 7);
+    assert!(owner.uri.contains(".video.webm"), "uri = {}", owner.uri);
+    assert_eq!(app.stream_summary, "Downloaded (local)");
+    assert!(!app.playback.live_stream);
+}
+
+#[test]
+fn download_play_supports_audio_only_and_separate_track_plans() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let media = TempMediaDir::new("audioonly");
+    let record = completed_download_record(3, "d1Aud000001", "Audio Fixture", &media, true);
+    app.downloads
+        .manager
+        .as_ref()
+        .unwrap()
+        .load_records(1, vec![record]);
+    app.apply_actions(vec![UiAction::DownloadPlay(3)], &ctx);
+    deferred_offline_load(&mut app);
+    let w = app.watch.as_ref().expect("audio-only watch presented");
+    assert_eq!(w.details.title, "Audio Fixture");
+    assert_eq!(app.stream_summary, "Downloaded (audio only)");
+    let owner = app.downloads.active_local_play.as_ref().unwrap();
+    assert!(owner.uri.contains(".audio.opus"), "uri = {}", owner.uri);
+
+    // Managed video plans keep the separate audio track next to the video
+    // file (merged external exports have none).
+    let media2 = TempMediaDir::new("merged");
+    let record2 = completed_download_record(4, "d1Vid000002", "Merged Fixture", &media2, false);
+    let mut paths_json: Vec<String> =
+        serde_json::from_str(&record2.local_paths_json.clone().unwrap()).unwrap();
+    // A merged export: one container with embedded audio.
+    paths_json.truncate(1);
+    let merged_record = crate::storage::models::DownloadRecord {
+        local_paths_json: Some(serde_json::to_string(&paths_json).unwrap()),
+        ..record2
+    };
+    app.downloads
+        .manager
+        .as_ref()
+        .unwrap()
+        .load_records(1, vec![merged_record]);
+    let plan = app
+        .downloads
+        .manager
+        .as_ref()
+        .unwrap()
+        .local_playback_plan(4)
+        .expect("merged plan");
+    assert!(!plan.audio_only);
+    assert!(plan.video_path.is_some());
+    assert!(plan.audio_path.is_none());
+}
+
+#[test]
+fn delete_of_active_download_stops_playback_and_clears_state() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let media = TempMediaDir::new("delactive");
+    let record = completed_download_record(9, "d1Del000001", "Delete Me", &media, false);
+    let video_file = media.0.join("Delete Me.d1Del000001.video.webm");
+    let audio_file = media.0.join("Delete Me.d1Del000001.audio.webm");
+    app.downloads
+        .manager
+        .as_ref()
+        .unwrap()
+        .load_records(1, vec![record]);
+    app.apply_actions(vec![UiAction::DownloadPlay(9)], &ctx);
+    deferred_offline_load(&mut app);
+    // Simulate the loaded player (exactly what `mpv.load` +
+    // `begin_load` record for the local file).
+    let owner_uri = app
+        .downloads
+        .active_local_play
+        .as_ref()
+        .unwrap()
+        .uri
+        .clone();
+    app.playback.begin_load(
+        owner_uri.clone(),
+        5,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.phase = app.playback.phase;
+    assert!(app.download_owns_active_playback(9));
+
+    // Deleting the playing download stops playback, releases the watch
+    // state it presented, and removes the record + files.
+    app.apply_actions(
+        vec![UiAction::DownloadDelete {
+            download_id: 9,
+            remove_files: true,
+        }],
+        &ctx,
+    );
+    assert!(!app.download_owns_active_playback(9));
+    assert!(app.downloads.active_local_play.is_none());
+    assert!(app.downloads.pending_local_play.is_none());
+    assert!(app.watch.is_none(), "the stopped offline watch is gone");
+    assert_eq!(app.playback.phase, PlaybackPhase::Idle);
+    assert!(app.playback.expected_uri.is_none());
+    assert!(!app.loading_watch);
+    assert!(
+        !video_file.exists() && !audio_file.exists(),
+        "files must be deletable after the player released them"
+    );
+    assert!(
+        app.downloads
+            .manager
+            .as_ref()
+            .unwrap()
+            .local_playback_plan(9)
+            .is_none(),
+        "the record is gone"
+    );
+    assert!(
+        !matches!(app.current_route(), Route::Watch(_)),
+        "the Watch page of the deleted download is left"
+    );
+}
+
+#[test]
+fn delete_of_unrelated_download_preserves_offline_playback() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let media = TempMediaDir::new("delother");
+    let playing = completed_download_record(1, "d1Keep000001", "Keep Playing", &media, false);
+    let other = completed_download_record(2, "d1Other00001", "Unrelated", &media, false);
+    let other_video = media.0.join("Unrelated.d1Other00001.video.webm");
+    app.downloads
+        .manager
+        .as_ref()
+        .unwrap()
+        .load_records(1, vec![playing, other]);
+    app.apply_actions(vec![UiAction::DownloadPlay(1)], &ctx);
+    deferred_offline_load(&mut app);
+    let owner_uri = app
+        .downloads
+        .active_local_play
+        .as_ref()
+        .unwrap()
+        .uri
+        .clone();
+    app.playback.begin_load(
+        owner_uri,
+        3,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+
+    // Deleting another download leaves the playing one untouched.
+    app.apply_actions(
+        vec![UiAction::DownloadDelete {
+            download_id: 2,
+            remove_files: true,
+        }],
+        &ctx,
+    );
+    assert!(app.watch.is_some(), "offline watch keeps presenting");
+    assert!(app.download_owns_active_playback(1));
+    assert!(app.playback.expected_uri.is_some());
+    assert!(!other_video.exists(), "unrelated files removed");
+    assert!(
+        media
+            .0
+            .join("Keep Playing.d1Keep000001.video.webm")
+            .exists(),
+        "the playing download's files stay"
+    );
+}
+
+#[test]
+fn online_watch_supersedes_offline_playback_ownership() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let media = TempMediaDir::new("supersede");
+    let record = completed_download_record(11, "d1Old000001", "Offline First", &media, false);
+    app.downloads
+        .manager
+        .as_ref()
+        .unwrap()
+        .load_records(1, vec![record]);
+    app.apply_actions(vec![UiAction::DownloadPlay(11)], &ctx);
+    deferred_offline_load(&mut app);
+    let owner_uri = app
+        .downloads
+        .active_local_play
+        .as_ref()
+        .unwrap()
+        .uri
+        .clone();
+    app.playback.begin_load(
+        owner_uri,
+        4,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+
+    // Opening a different video online takes over: the claim is dropped
+    // and the fresh watch resolves online as usual.
+    app.navigate(Route::Watch("d1NewVid0001".to_owned()), &ctx);
+    assert!(
+        app.downloads.active_local_play.is_none(),
+        "an online watch supersedes the offline ownership claim"
+    );
+    assert!(app.watch.is_none() && app.loading_watch);
+    app.backend.send_test(BgMessage::Watch {
+        epoch: app.account_epoch,
+        gen_id: app.watch_gen,
+        video_id: "d1NewVid0001".to_owned(),
+        sub_seq: 0,
+        res: Ok(Box::new(WatchLoad {
+            streams: PlayerStreams {
+                video_id: "d1NewVid0001".to_owned(),
+                title: "Online Second".to_owned(),
+                author: "Net Channel".to_owned(),
+                is_live: false,
+                is_active_live: false,
+                videos: vec![MediaFormat {
+                    itag: 247,
+                    is_video: true,
+                    codec: "vp9".to_owned(),
+                    width: 1920,
+                    height: 1080,
+                    quality_tier: 1080,
+                    fps: 30,
+                    bitrate: 2_000_000,
+                    content_length: Some(2_000_000),
+                    dynamic_range: DynamicRange::Sdr,
+                    bit_depth: 8,
+                    audio_lang: None,
+                    audio_label: None,
+                    is_default_audio: false,
+                    url: "https://media.invalid/v".to_owned(),
+                }],
+                audios: vec![MediaFormat {
+                    itag: 251,
+                    is_video: false,
+                    codec: "opus".to_owned(),
+                    width: 0,
+                    height: 0,
+                    quality_tier: 0,
+                    fps: 0,
+                    bitrate: 128_000,
+                    content_length: Some(128_000),
+                    dynamic_range: DynamicRange::Sdr,
+                    bit_depth: 16,
+                    audio_lang: None,
+                    audio_label: None,
+                    is_default_audio: true,
+                    url: "https://media.invalid/a".to_owned(),
+                }],
+                hls_manifest_url: None,
+                captions: Vec::new(),
+                translation_languages: Vec::new(),
+                playback_ua: VISIONOS_UA.to_owned(),
+            },
+            details: WatchDetails {
+                title: "Online Second".to_owned(),
+                channel: "Net Channel".to_owned(),
+                ..Default::default()
+            },
+        })),
+    });
+    // One frame drains the background message (as `draw_app` does).
+    app.drain_messages(&ctx);
+    let w = app.watch.as_ref().expect("online watch applied");
+    assert_eq!(w.streams.video_id, "d1NewVid0001");
+    // Deleting the previously-playing download must not touch the new
+    // online playback (the claim is already gone).
+    assert!(!app.download_owns_active_playback(11));
+}
+
+#[test]
+fn offline_playback_failures_never_schedule_online_recovery() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let media = TempMediaDir::new("norecover");
+    let record = completed_download_record(21, "d1Rec000001", "No Recovery", &media, false);
+    app.downloads
+        .manager
+        .as_ref()
+        .unwrap()
+        .load_records(1, vec![record]);
+    app.apply_actions(vec![UiAction::DownloadPlay(21)], &ctx);
+    deferred_offline_load(&mut app);
+    let owner_uri = app
+        .downloads
+        .active_local_play
+        .as_ref()
+        .unwrap()
+        .uri
+        .clone();
+    app.playback.begin_load(
+        owner_uri,
+        9,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    assert!(app.offline_playback_active());
+
+    // A local-file failure reports honestly instead of arming the online
+    // recovery pipeline (no re-resolve of an offline session).
+    app.try_schedule_recovery("local file read failed".to_owned());
+    assert_eq!(app.playback.phase, PlaybackPhase::Error);
+    assert!(app.playback.recovery_due.is_none());
+    assert!(!app.playback.recovering);
+    assert!(app.error.is_some());
+}
+
+#[test]
+fn offline_watch_renders_through_existing_surfaces() {
+    // The offline watch must present through the same surfaces an online
+    // one uses: the Watch page renders it, and after navigating away the
+    // mini-player gate (`watch.is_some()`) keeps holding instead of
+    // dropping to an invisible audio-only playback.
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = YtApp::new_headless();
+    let media = TempMediaDir::new("drawsmoke");
+    let record = completed_download_record(31, "d1Draw00001", "Draw Smoke", &media, false);
+    app.downloads
+        .manager
+        .as_ref()
+        .unwrap()
+        .load_records(1, vec![record]);
+    app.apply_actions(vec![UiAction::DownloadPlay(31)], &ctx);
+    deferred_offline_load(&mut app);
+    // Simulate the loaded player (what `mpv.load` + `begin_load` record).
+    let owner_uri = app
+        .downloads
+        .active_local_play
+        .as_ref()
+        .unwrap()
+        .uri
+        .clone();
+    app.playback.begin_load(
+        owner_uri,
+        11,
+        PendingRestore {
+            seek_pos: None,
+            paused: false,
+        },
+        false,
+        false,
+    );
+    app.status.phase = app.playback.phase;
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240.0, 900.0))),
+        ..Default::default()
+    };
+    // Watch page frame.
+    let mut out = ctx.run_ui(raw.clone(), |ui| app.draw_app(ui, None));
+    out.textures_delta.clear();
+    assert!(matches!(app.current_route(), Route::Watch(_)));
+    assert!(app.watch.is_some());
+    // Navigating back to the Downloads page keeps the watch presented (the
+    // mini-player condition `route.watch_id().is_none() && watch.is_some()`).
+    app.navigate(Route::Library(crate::ui::LibrarySection::Downloads), &ctx);
+    let mut out = ctx.run_ui(raw, |ui| app.draw_app(ui, None));
+    out.textures_delta.clear();
+    assert!(app.current_route().watch_id().is_none());
+    assert!(
+        app.watch.is_some(),
+        "the mini-player presentation gate must hold for offline playback"
+    );
+    assert!(app.download_owns_active_playback(31));
+}

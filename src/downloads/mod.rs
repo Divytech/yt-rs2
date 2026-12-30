@@ -48,7 +48,7 @@ pub use merge::resolve_trusted_ffmpeg_path;
 pub use model::{
     DestinationKind, DownloadDestination, DownloadEvent, DownloadFailureKind, DownloadId,
     DownloadItemView, DownloadKind, DownloadQualityChoice, DownloadQualityOption, DownloadRequest,
-    DownloadStatus, LocalPlaybackPlan, download_options,
+    DownloadStatus, LocalPlayOwner, LocalPlaybackPlan, download_options,
 };
 
 use crate::api::InnerTubeSession;
@@ -497,8 +497,13 @@ impl DownloadManager {
             }
         });
         Some(LocalPlaybackPlan {
+            profile_id: entry.profile_id,
+            download_id: entry.id,
             video_id: entry.request.video_id.clone(),
             title: entry.request.title.clone(),
+            channel_name: entry.request.channel_name.clone(),
+            thumb_url: entry.request.thumb_url.clone(),
+            audio_only: video_only,
             video_path,
             audio_path,
         })
@@ -786,6 +791,9 @@ pub struct DownloadsSession {
     /// Offline playback requested before `MpvPlayer` existed; the runner
     /// loads it as soon as the player is ready.
     pub pending_local_play: Option<LocalPlaybackPlan>,
+    /// The download that owns the active offline playback (see
+    /// `LocalPlayOwner`). `None` while nothing plays from local files.
+    pub active_local_play: Option<LocalPlayOwner>,
     /// Most recent `DownloadEvent::OptionsReady` result delivered by the
     /// manager (`(tag, video_id, result)`).
     pub last_options: Option<(u64, String, Result<Vec<DownloadQualityOption>, String>)>,

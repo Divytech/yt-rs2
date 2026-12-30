@@ -1300,3 +1300,79 @@ fn large_track_uses_parallel_2mib_chunks_and_exact_bytes() {
     worker.shutdown_and_flush();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn local_playback_plan_carries_ownership_and_media_shape() {
+    // Managed video download: ownership fields + separate track pair.
+    let h = Harness::new("planmeta", Mode::Proper);
+    let id = h
+        .manager
+        .enqueue(
+            PROFILE,
+            DownloadRequest {
+                video_id: "FIXTUREVID1".to_owned(),
+                title: "Fixture Video".to_owned(),
+                channel_name: "Fixture Channel".to_owned(),
+                thumb_url: "https://example.invalid/thumb.jpg".to_owned(),
+                quality: quality(),
+                destination: DownloadDestination::Managed,
+            },
+        )
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || {
+        matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+    }));
+    let plan = h.manager.local_playback_plan(id).expect("plan");
+    assert_eq!(plan.profile_id, PROFILE);
+    assert_eq!(plan.download_id, id);
+    assert_eq!(plan.video_id, "FIXTUREVID1");
+    assert_eq!(plan.title, "Fixture Video");
+    assert_eq!(plan.channel_name, "Fixture Channel");
+    assert_eq!(plan.thumb_url, "https://example.invalid/thumb.jpg");
+    assert!(!plan.audio_only);
+    assert!(plan.video_path.as_ref().unwrap().is_file());
+    assert!(plan.audio_path.as_ref().unwrap().is_file());
+    assert!(
+        plan.video_path
+            .unwrap()
+            .to_string_lossy()
+            .contains(".video.")
+    );
+    assert!(
+        plan.audio_path
+            .unwrap()
+            .to_string_lossy()
+            .contains(".audio.")
+    );
+    h.teardown();
+
+    // Audio-only download: a single playable file flagged audio-only.
+    let h = Harness::new("planaudio", Mode::Proper);
+    let id = h
+        .manager
+        .enqueue(
+            PROFILE,
+            request(
+                "FIXTUREVID2",
+                "Audio Fixture",
+                DownloadQualityChoice::AudioOnly { lang: None },
+            ),
+        )
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || {
+        matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+    }));
+    let plan = h.manager.local_playback_plan(id).expect("audio plan");
+    assert!(plan.audio_only);
+    let single = plan
+        .audio_path
+        .as_ref()
+        .or(plan.video_path.as_ref())
+        .expect("single audio file");
+    assert!(single.is_file());
+    assert!(
+        plan.video_path.is_none() || plan.video_path == plan.audio_path,
+        "audio-only plans expose exactly one distinct playable file"
+    );
+    h.teardown();
+}

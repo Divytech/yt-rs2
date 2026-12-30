@@ -105,12 +105,27 @@ Each option's `choice` is what `DownloadEnqueue` expects. The engine re-resolves
 - **Pacing**: while local playback is active (`set_playback_active`, maintained each frame by `app::downloads` from the mpv phase), the aggregate download rate is capped at ~4 MiB/s so a download never starves the player.
 - Progress checkpoints persist every ~5 s (debounced); the partial file on disk is the authoritative truth on resume.
 
-## 5. Offline playback contract (existing libmpv, unchanged)
+## 5. Offline playback contract (existing libmpv + Watch page, D1 fixed)
 
-`DownloadManager::local_playback_plan(id) -> Option<LocalPlaybackPlan>` is available only for `Completed` items:
+`DownloadManager::local_playback_plan(id) -> Option<LocalPlaybackPlan>` is available only for `Completed` items. The plan carries the owning `profile_id`, the `download_id`, `video_id`, `title`, `channel_name`, `thumb_url`, an `audio_only` flag, and the finalized `video_path` / `audio_path` local files:
 
-- Managed (default) destination keeps the video and audio track as separate files (mpv plays the pair through the same `audio-files` mechanism streaming uses) — no FFmpeg needed.
-- `DownloadPlay(id)` hands the paths to `mpv.load(...)` through `app::downloads::start_offline_playback`. If the player is not initialized yet, the plan parks in `YtApp.downloads.pending_local_play` and the runner loads it right after lazy `ensure_mpv` (the runner's init condition was extended for exactly this case — no other playback behavior changed).
+- **Managed (default)** destination keeps the video and audio track as separate files (mpv plays the pair through the same `audio-files` mechanism streaming uses) — no FFmpeg needed.
+- **Merged external files** carry their audio inside the container; only the single file is handed to the player.
+- **Separate-track external exports** (FFmpeg unavailable/failed) play like managed ones — video file + external audio track.
+- **Audio-only downloads** play through `mpv.load_audio_only` (video decoding disabled), presented by the same Watch page with the ordinary controls.
+
+`DownloadPlay(id)` routes through the existing Watch page (`Route::Watch(video_id)`); the route activation consumes the parked plan **without any online stream resolution** — the runner hands the local files to `mpv.load`/`mpv.load_audio_only` right after the lazy `ensure_mpv` (if the player is not initialized yet, the plan parks in `YtApp.downloads.pending_local_play` and loads on the first ready frame). The offline watch presents through the same state an online one uses:
+
+- `YtApp.watch` is a `WatchLoad` built from the plan (title, channel, empty stream/caption lists), so the **Watch page, mini-player, PiP, fullscreen, seeking and volume all work through the existing implementations** (the mini-player gate is `watch.is_some()`; the presentation modes resolve exactly like an online watch).
+- `stream_summary` honestly reads `Downloaded (local)` / `Downloaded (audio only)`; quality menus stay empty (local files have one quality), and a quality-preset click during offline playback only notes the failure — playback continues.
+- Watch progress/resume is recorded locally like any watch; nothing is reported to the upstream Google watch history for a purely local playback.
+- Local-file failures are never recovered by re-resolving online streams — they surface as honest playback errors.
+
+**Active-download playback ownership (D1).** The active offline playback is claimed by `(profile_id, download_id)` plus the exact local uri loaded in the player (`PlaybackState::expected_uri` must match). The claim is dropped automatically whenever any other load (online watch, another download) or a stop happens. Consequences:
+
+- `DownloadDelete { remove_files }` of the download that owns the active playback **stops playback first and releases the file handles** (so file deletion cannot fail on open handles and audio cannot keep running), tears down the watch state it presented, and leaves its Watch page.
+- Deleting an unrelated download (including same-id items of another profile) never touches the playing one.
+- Offline-to-online and online-to-offline transitions reuse the ordinary watch-switch path: opening another video online resets the claim and resolves online; a parked offline plan for the same video takes precedence over the same-video seek shortcut.
 
 ## 6. Storage and deletion behaviour
 
@@ -160,7 +175,8 @@ The backend is exercised by Linux CI tests only so far; these cases verify the W
 
 ## 10. Reference notes for integrators
 
-- Module map: `src/downloads/mod.rs` (manager facade + `EngineDeps`), `engine.rs` (transfer loop, pacer, progress, resolve), `model.rs` (types + option listing), `paths.rs` (sanitization/validation), `merge.rs` (FFmpeg), `persist.rs` (record bridge), `tests.rs`/`fixtures.rs` (loopback HTTP fixtures — no real network).
+- Module map: `src/downloads/mod.rs` (manager facade + `EngineDeps`), `engine.rs` (transfer loop, pacer, progress, resolve), `model.rs` (types + option listing + `LocalPlaybackPlan`/`LocalPlayOwner`), `paths.rs` (sanitization/validation), `merge.rs` (FFmpeg), `persist.rs` (record bridge), `tests.rs`/`fixtures.rs` (loopback HTTP fixtures — no real network).
 - Storage: `StorageCmd::{SaveDownloadRecord, QueryDownloads, DeleteDownloadRecord}` and `StorageEvent::DownloadsLoaded` (see `storage/worker.rs`); `downloads` table in `storage/schema.rs` v4; record shape in `storage/models.rs::DownloadRecord`.
-- App wiring: `app/downloads.rs` (action routing, events, offline playback), `app/state.rs` (`downloads: DownloadsSession`), `runner.rs` (per-frame drain + deferred offline play), `library.rs` (storage hook, profile switch query, private flag, shutdown flush).
-- Automated coverage (36 tests in `src/downloads/`): successful transfer with byte-exact files, pause/resume from the paused prefix, lying `Content-Range` discard-and-restart, no-Range restart-from-zero, always-416 honest failure, truncated-body retry, cancel+retry, retry-after-source-loss resuming the kept partial, restart recovery, profile isolation (records + files + DB), private-session rejection, duplicate/invalid input rejection, quality-unavailable failure, external export with and without FFmpeg, read-only destination failure, delete (record + files), concurrency limit of two, playback plan gating, events, live-source refusal, async options listing, id-allocator advance across restarts.
+- App wiring: `app/downloads.rs` (action routing, events, offline playback lifecycle: Watch-page presentation, ownership claim/stop-before-delete, local-file guards), `app/state.rs` (`activate_route` offline branch — no online fetch for a parked plan; recovery guards), `app/runner.rs` (per-frame drain + deferred offline play), `app/library.rs` (storage hook, profile switch query, private flag, shutdown flush).
+- Automated coverage (37 tests in `src/downloads/`: the original 36 plus `local_playback_plan_carries_ownership_and_media_shape`): successful transfer with byte-exact files, pause/resume from the paused prefix, lying `Content-Range` discard-and-restart, no-Range restart-from-zero, always-416 honest failure, truncated-body retry, cancel+retry, retry-after-source-loss resuming the kept partial, restart recovery, profile isolation (records + files + DB), private-session rejection, duplicate/invalid input rejection, quality-unavailable failure, external export with and without FFmpeg, read-only destination failure, delete (record + files), concurrency limit of two, playback plan gating, events, live-source refusal, async options listing, id-allocator advance across restarts.
+- D1 offline-playback lifecycle tests (`src/app/tests.rs`, synthetic local media + headless app): `download_play_routes_through_watch_page_without_online_resolution`, `download_play_supports_audio_only_and_separate_track_plans`, `delete_of_active_download_stops_playback_and_clears_state`, `delete_of_unrelated_download_preserves_offline_playback`, `online_watch_supersedes_offline_playback_ownership`, `offline_playback_failures_never_schedule_online_recovery`, `offline_watch_renders_through_existing_surfaces`.

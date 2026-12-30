@@ -2929,3 +2929,42 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - **Manual Windows verification (2026-12-30):** **PASS (tested by user).**
 
 **VERDICT: PASS (Option A + parallel Range + slow-drip failover + batched sync; 770/770 tests, live 7.6–16.9 MB/s trace, and user manual verification PASS)**
+
+## D1 — Downloaded media offline playback lifecycle fix (2026-12-31, Linux backend phase)
+
+- **Baseline `main`:** `a2620c06057acc64435b9c419dac56663698bc09` (fresh clone; working tree clean at start).
+- **Reported bugs (all reproduced in code analysis, root-caused, fixed):**
+  1. *Playing downloaded media produces audio but no visible player* — `DownloadPlay` called `mpv.load` + `playback.begin_load` only. `YtApp.watch` stayed `None`, so `presentation_mode` resolved to `MiniPlayer` (not `MiniVideo`), `renders_video()` was `false`, and the mpv GL render loop never ran — audio decoded, nothing displayed.
+  2. *Neither Watch page nor mini-player displays the video* — the route never changed (user stayed on the Downloads page) and the mini-player gate (`route.watch_id().is_none() && watch.is_some()`) needs `watch.is_some()`, which was never set.
+  3. *Deleting the playing download leaves audio running until application termination* — `DownloadDelete` only dropped the record/files; nothing stopped the mpv playback that held those files open.
+- **Fix (player engine untouched; scope: app wiring + downloads plan model):**
+  - `DownloadPlay` now routes through `Route::Watch(video_id)`; `activate_route`'s Watch arm takes a parked local plan **before** the same-video seek shortcut and skips `backend.fetch_watch` entirely (no online stream resolution). The runner's existing deferred loader hands the plan to the player right after lazy `ensure_mpv`.
+  - `start_offline_playback` presents a full offline `WatchLoad` (title/channel from the plan, empty stream/caption lists, `Downloaded (local)`/`Downloaded (audio only)` summary, live flags cleared, upstream watch-history report suppressed for purely local plays) before `mpv.load` — so the existing Watch page, mini-player, PiP, fullscreen, seeking and volume operate on it exactly like an online watch.
+  - Managed separate tracks load through `mpv.load(video, audio)` (unchanged `audio-files` mechanism); merged external files load the single container; audio-only downloads load through `mpv.load_audio_only` (previously refused as "no playable files", or played the audio file through the video path). Volume/speed/loop/loudness are synced before the load exactly like `load_stream_quality` does online.
+  - **Ownership by (profile, download id, exact local uri)** (`LocalPlayOwner` + `DownloadsSession.active_local_play`): claimed at presentation, validated against `PlaybackState::expected_uri`, and dropped automatically by the per-frame drain whenever any other load or a stop happens. `DownloadDelete` of the owning download **stops playback and releases file handles first** (flushes watch progress, `mpv.stop`, `mark_stop`, clears the presented watch, leaves its Watch page) before the engine deletes files; unrelated deletions (including same-id items of another profile) never touch the playing one; a parked-but-not-yet-loaded plan of a deleted download is voided too.
+  - **Transitions:** a different online watch supersedes the claim and resolves online as usual (offline→online); a parked plan for the same video takes precedence over the same-video shortcut (online→offline); local-file playback failures never arm the online recovery pipeline (`try_schedule_recovery` / `try_schedule_live_recovery` report honest errors instead), and EOF of a local file is a completion (`live_stream` cleared).
+- **Files modified (5) + docs:** `src/downloads/model.rs` (`LocalPlaybackPlan` + `profile_id`/`download_id`/`channel_name`/`thumb_url`/`audio_only`; new `LocalPlayOwner`), `src/downloads/mod.rs` (plan fields, `active_local_play` session slot, re-export), `src/app/downloads.rs` (rewritten offline playback lifecycle: Watch-page presentation, ownership claim/stop-before-delete, per-frame ownership hygiene, local-file recovery guard), `src/app/state.rs` (`activate_route` offline branch + plan/claim supersession; recovery guards), `src/app/actions.rs` (ctx passed to `handle_download_action` for Watch navigation). Tests: `src/app/tests.rs` (+7 lifecycle tests), `src/downloads/tests.rs` (+1 plan-shape test). Docs: `docs/DOWNLOAD_MANAGER_BACKEND_HANDOFF.md` (§5 offline playback contract + §10 coverage), PROGRESS.md, HANDOFF.md, KNOWN_ISSUES.md.
+- **Linux gates (fresh sandbox; `CARGO_BUILD_JOBS=2`, `CARGO_INCREMENTAL=0`, profile debug-info off, release LTO off/codegen-units 16 — environment-only overrides):**
+  - `cargo fmt --check`: pass.
+  - `cargo check --locked --all-targets`: pass with the **5 pre-existing baseline warnings only** (`ui/mod.rs` unused import + 4 `win_shell.rs` dead-code items; zero new warnings).
+  - `cargo clippy --locked --all-targets -- -D warnings`: fails **only** on the pre-existing baseline (5 bin / 2 test duplicates, all `platform/win_shell.rs` Linux dead-code + the `ui/mod.rs` import — **proven identical on a pristine stash of the same clone before claiming completion**). Zero newly introduced clippy diagnostics.
+  - `cargo test --locked`: **`777 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (769 pre-existing on this baseline + 8 new; no existing test changed or weakened).
+  - `cargo build --release --locked`: pass (sandbox memory fallback: env-only `CARGO_PROFILE_RELEASE_LTO=off`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`; production profile untouched); `target/release/yt-rs --version` exit `0`.
+- **New automated coverage (synthetic authorized local media fixtures; no real network):** route-through-Watch without online resolution; audio-only + separate-track plan shapes; delete-of-active stops playback + clears state + files removable; delete-of-unrelated preserves playback; online watch supersedes the ownership claim; local-file failures never schedule online recovery; offline watch renders through the existing Watch page and keeps the mini-player presentation gate after navigating away; plan carries ownership + channel/thumb metadata.
+- **Windows runtime verification: PENDING** (manual checklist in HANDOFF.md — real libmpv/GL rendering of local files, mini-player/PiP/fullscreen/seek/volume UX, file-handle release on Windows locks, merged external exports).
+- **Out of scope (untouched, per task):** download networking, stream resolution, transfer recovery, quality selection, FFmpeg merging, authorization, animations, playback engine/ABR.
+
+**VERDICT: PASS (offline playback lifecycle fixed + 8 new regression tests on Linux; clippy pre-existing-baseline-only failure documented and diff-proven; Windows runtime verification pending)**
+
+- **Windows build & automated verification (2026-12-30, uncommitted on top of `a2620c0` — not pushed):**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo check --locked --all-targets`: pass (`0` errors, `20.27s`).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `23.94s`).
+  - `cargo test --locked -- --test-threads=1`: **`778 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`78.32s`; `google-session.yt-rs` intact).
+  - `cargo build --release --locked`: pass (`6m 45s`, full `fat` LTO).
+  - Staged [dist/windows-offline-playback-d1/](dist/windows-offline-playback-d1/): `yt-rs.exe` (`20,675,584` B, SHA-256 `24EDA2C22E33AD11CA516AE8F73C0F776F15F62A42BDD201F4D1DDE4AA29E6A3`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+  - Isolated `--portable-dir --private` smokes (`YT_TRACE=1`, `YT_BENCH=close:3`): `home` (`STDERR=0`, `FirstUI=16ms`), `library:downloads` (`STDERR=0`, `FirstUI=6ms`).
+  - **Manual Windows verification (2026-12-30):** **PASS (tested by user).**
+
+**VERDICT: PASS (D1 Windows fmt/check/clippy/778 tests/release build/smokes and user manual verification PASS)**

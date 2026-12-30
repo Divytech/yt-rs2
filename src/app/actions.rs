@@ -1094,9 +1094,10 @@ impl YtApp {
                 }
                 other => {
                     // Download manager backend: the contract actions are
-                    // consumed here first (the future Downloads page emits
-                    // them).
-                    if self.handle_download_action(&other) {
+                    // consumed here first (the Downloads page emits them;
+                    // `DownloadPlay`/`DownloadDelete` also need the context
+                    // for Watch-page navigation).
+                    if self.handle_download_action(&other, ctx) {
                         continue;
                     }
                     if let Some(unhandled) = self.handle_desktop_action(other, ctx) {

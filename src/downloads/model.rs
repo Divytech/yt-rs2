@@ -328,12 +328,39 @@ pub enum DownloadEvent {
 /// A ready-to-play local media plan for offline playback.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalPlaybackPlan {
+    /// Owning profile (downloads are isolated per profile; the claim this
+    /// plan creates belongs to it).
+    pub profile_id: i64,
+    /// The download this plan plays.
+    pub download_id: DownloadId,
     pub video_id: String,
     pub title: String,
+    /// Channel name / thumbnail URL from the download record (drive the
+    /// Watch page / mini-player presentation).
+    pub channel_name: String,
+    pub thumb_url: String,
+    /// True when the request was audio-only: the single file plays through
+    /// the audio-only player path with video decoding disabled.
+    pub audio_only: bool,
     /// Video track path (absent for audio-only downloads).
     pub video_path: Option<PathBuf>,
     /// Separate audio track path (managed downloads keep tracks separate).
     pub audio_path: Option<PathBuf>,
+}
+
+/// The active offline playback session started by `DownloadPlay`: which
+/// profile's download owns the current playback, and the exact local uri
+/// handed to the player (`PlaybackState::expected_uri` while that file is
+/// loaded). Used to stop playback and release file handles before that
+/// download's files are deleted, and to keep unrelated deletions from
+/// touching the playing one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalPlayOwner {
+    pub profile_id: i64,
+    pub download_id: DownloadId,
+    pub video_id: String,
+    /// The exact uri passed to `mpv` (the local file the player holds).
+    pub uri: String,
 }
 
 /// Build the selectable download options from resolved stream metadata.
