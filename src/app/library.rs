@@ -2147,7 +2147,7 @@ impl YtApp {
                     });
                 }
             }
-            LibrarySection::Desktop => {}
+            LibrarySection::Downloads | LibrarySection::Desktop => {}
         }
     }
 
@@ -2167,6 +2167,7 @@ impl YtApp {
                 let mut exited_search = false;
                 if self.lib.private_mode {
                     self.lib.private_route = true;
+                    crate::ui::clear_download_dialogs(ctx);
                     self.backend.cancel_sponsor_segments();
                     // Signed-out Home Feed Part B2: private sessions must not
                     // keep personalized guest recommendations visible — remove

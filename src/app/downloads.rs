@@ -57,9 +57,12 @@ impl super::state::YtApp {
 
     fn apply_download_event(&mut self, event: DownloadEvent) {
         match event {
-            DownloadEvent::OptionsReady { .. } => {
-                // The future Downloads page consumes option listings directly
-                // from the manager; no state change here yet.
+            DownloadEvent::OptionsReady {
+                tag,
+                video_id,
+                result,
+            } => {
+                self.downloads.last_options = Some((tag, video_id, result));
             }
             DownloadEvent::Completed { paths, .. } => {
                 let files = paths

@@ -2878,6 +2878,7 @@ mod tests {
         static WATCHED: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
         LibraryPageProps {
             section: LibrarySection::Storage,
+            downloads: None,
             active_profile_id: active_id,
             profiles,
             private_mode: false,

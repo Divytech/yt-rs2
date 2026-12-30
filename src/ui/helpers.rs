@@ -19,6 +19,7 @@ pub enum LibrarySection {
     Playlists,
     WatchLater,
     Favorites,
+    Downloads,
     Storage,
     Desktop,
 }
@@ -34,12 +35,13 @@ impl LibrarySection {
     }
 
     #[allow(dead_code)]
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::History,
         Self::Subscriptions,
         Self::Playlists,
         Self::WatchLater,
         Self::Favorites,
+        Self::Downloads,
         Self::Storage,
         Self::Desktop,
     ];
@@ -51,6 +53,7 @@ impl LibrarySection {
             Self::Playlists => tr!(library_playlists),
             Self::WatchLater => tr!(library_watch_later_2),
             Self::Favorites => tr!(library_favorites_2),
+            Self::Downloads => "Downloads",
             Self::Storage => tr!(library_storage_data),
             Self::Desktop => "Settings",
         }

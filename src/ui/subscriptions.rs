@@ -2555,6 +2555,7 @@ mod tests {
         static AUDIO: &[AudioDeviceEntry] = &[];
         LibraryPageProps {
             section: LibrarySection::Subscriptions,
+            downloads: None,
             active_profile_id: 1,
             profiles: &[],
             private_mode,

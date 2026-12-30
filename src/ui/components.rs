@@ -19,6 +19,10 @@ pub struct CardViewCtx<'a> {
     pub signed_in: bool,
     pub remote_playlist_id: Option<&'a str>,
     pub account_playlists: Option<&'a super::account_library::AccountPlaylistMenuCtx<'a>>,
+    pub download_private: bool,
+    /// Explicit backend download authorization flag (`None` until backend
+    /// provides a per-video authorization contract).
+    pub download_authorized: Option<bool>,
 }
 
 impl Default for CardViewCtx<'_> {
@@ -31,6 +35,8 @@ impl Default for CardViewCtx<'_> {
             signed_in: false,
             remote_playlist_id: None,
             account_playlists: None,
+            download_private: false,
+            download_authorized: None,
         }
     }
 }
@@ -287,6 +293,33 @@ fn paint_card_menu_items(
             watched: !is_watched,
         });
         close = true;
+    }
+    if crate::api::is_video_id(&card.id) && !card.is_live && !card.is_upcoming {
+        let dl_authorized =
+            super::downloads::is_download_source_authorized(ctx.download_authorized);
+        let dl_enabled = dl_authorized && !ctx.download_private;
+        let dl_hint = if ctx.download_private {
+            "Downloads are disabled during private sessions."
+        } else {
+            super::downloads::DOWNLOAD_AUTH_BLOCKER_NOTE
+        };
+        let resp = ui
+            .add_enabled(dl_enabled, egui::Button::new("Download"))
+            .on_disabled_hover_text(dl_hint);
+        if resp.clicked() {
+            super::downloads::open_download_dialog(
+                ui.ctx(),
+                super::downloads::DownloadDialogInit {
+                    video_id: card.id.clone(),
+                    title: card.title.clone(),
+                    channel_name: card.channel.clone(),
+                    thumb_url: card.thumbnail_url.clone(),
+                    initial_options: Vec::new(),
+                    source_authorized: ctx.download_authorized,
+                },
+            );
+            close = true;
+        }
     }
     ui.separator();
     if ui.button(tr!(phase6_copy_link)).clicked() {

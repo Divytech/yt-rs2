@@ -22,6 +22,7 @@ pub fn parse_initial_route(args: &[String]) -> Route {
                 "playlists" => Some(LibrarySection::Playlists),
                 "watchlater" => Some(LibrarySection::WatchLater),
                 "favorites" => Some(LibrarySection::Favorites),
+                "downloads" => Some(LibrarySection::Downloads),
                 "storage" => Some(LibrarySection::Storage),
                 "desktop" => Some(LibrarySection::Desktop),
                 _ => None,

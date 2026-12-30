@@ -44,10 +44,11 @@ use std::time::Instant;
 
 use eframe::egui;
 
+pub use merge::resolve_trusted_ffmpeg_path;
 pub use model::{
-    DownloadDestination, DownloadEvent, DownloadFailureKind, DownloadId, DownloadItemView,
-    DownloadKind, DownloadQualityChoice, DownloadRequest, DownloadStatus, LocalPlaybackPlan,
-    download_options,
+    DestinationKind, DownloadDestination, DownloadEvent, DownloadFailureKind, DownloadId,
+    DownloadItemView, DownloadKind, DownloadQualityChoice, DownloadQualityOption, DownloadRequest,
+    DownloadStatus, LocalPlaybackPlan, download_options,
 };
 
 use crate::api::InnerTubeSession;
@@ -785,4 +786,7 @@ pub struct DownloadsSession {
     /// Offline playback requested before `MpvPlayer` existed; the runner
     /// loads it as soon as the player is ready.
     pub pending_local_play: Option<LocalPlaybackPlan>,
+    /// Most recent `DownloadEvent::OptionsReady` result delivered by the
+    /// manager (`(tag, video_id, result)`).
+    pub last_options: Option<(u64, String, Result<Vec<DownloadQualityOption>, String>)>,
 }

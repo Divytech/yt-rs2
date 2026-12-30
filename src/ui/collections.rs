@@ -2811,6 +2811,7 @@ mod tests {
     ) -> LibraryPageProps<'a> {
         LibraryPageProps {
             section,
+            downloads: None,
             active_profile_id: 1,
             profiles: &[],
             private_mode: false,

@@ -438,15 +438,6 @@ pub(super) fn draw_sidebar_contents(
                         action: Some(UiAction::OpenAccountLikedVideos),
                         font_size: ITEM_FONT_SIZE,
                     },
-                    NavEntry {
-                        icon: SidebarIcon::Downloads,
-                        label: "Downloads",
-                        accessible_label: "Downloads · Google account · Upcoming",
-                        badge: Some("Upcoming"),
-                        selected: false,
-                        action: None,
-                        font_size: ITEM_FONT_SIZE,
-                    },
                 ];
                 picked_destination |= draw_entries(ui, &account_items, item_w, expand_t, pal, acts);
             }
@@ -496,6 +487,15 @@ pub(super) fn draw_sidebar_contents(
                     badge: None,
                     selected: p.active_library == Some(LibrarySection::Favorites),
                     action: Some(UiAction::OpenLibrary(LibrarySection::Favorites)),
+                    font_size: ITEM_FONT_SIZE,
+                },
+                NavEntry {
+                    icon: SidebarIcon::Downloads,
+                    label: "Downloads",
+                    accessible_label: "Downloads · On this device",
+                    badge: None,
+                    selected: p.active_library == Some(LibrarySection::Downloads),
+                    action: Some(UiAction::OpenLibrary(LibrarySection::Downloads)),
                     font_size: ITEM_FONT_SIZE,
                 },
                 NavEntry {
@@ -1155,7 +1155,6 @@ mod tests {
             "Local history",
             "Local subscriptions",
             "Local watch later",
-            "Downloads",
             "Liked videos",
         ] {
             assert!(
@@ -1163,6 +1162,13 @@ mod tests {
                 "guest sidebar must hide: {forbidden}"
             );
         }
+        let (guest_dl_pos, _, guest_dl_disabled) =
+            node_by_label(&out, "Downloads · On this device").expect("guest Downloads missing");
+        assert!(!guest_dl_disabled, "guest Downloads must be enabled");
+        let mut guest_t = 0.0;
+        let _ = click_point(&ctx, screen, guest_dl_pos, &mut guest_t, &props, &mut acts);
+        assert_eq!(acts, vec![UiAction::OpenLibrary(LibrarySection::Downloads)]);
+        acts.clear();
         // Explore starts collapsed in guest mode.
         assert!(node_by_label(&out, "Music").is_none());
 
@@ -1225,7 +1231,6 @@ mod tests {
         let (out, _) = run_nav(&ctx, screen, t, Vec::new(), &props, &mut acts);
 
         assert!(has_text(&out, "Your account"));
-        assert!(has_text(&out, "Upcoming"));
         for label in [
             "Home",
             "Shorts",
@@ -1234,7 +1239,6 @@ mod tests {
             "Playlists · Google account",
             "Watch later · Google account",
             "Liked videos · Google account",
-            "Downloads · Google account · Upcoming",
             "On this device",
             "Explore",
             "Storage & privacy",
@@ -1289,13 +1293,6 @@ mod tests {
         let (_, home_rect, _) = node_by_label(&out_lk, "Home").unwrap();
         assert!(!has_red_stroke_in_rect(&out_lk, home_rect));
 
-        // Upcoming Downloads entry remains disabled and emits zero actions.
-        let (dl_pos, _, dl_disabled) =
-            node_by_label(&out, "Downloads · Google account · Upcoming").unwrap();
-        assert!(dl_disabled, "Downloads must remain disabled");
-        let _ = click_point(&ctx, screen, dl_pos, &mut t, &props, &mut acts);
-        assert!(acts.is_empty(), "Downloads must not emit actions: {acts:?}");
-
         // Account History emits SelectTab(BrowseTab::History), NOT local LibrarySection::History.
         let (acc_hist_pos, _, _) = node_by_label(&out, "History · Google account").unwrap();
         let _ = click_point(&ctx, screen, acc_hist_pos, &mut t, &props, &mut acts);
@@ -1310,6 +1307,14 @@ mod tests {
             .expect("local history missing");
         let _ = click_point(&ctx, screen, loc_hist_pos, &mut t, &props, &mut acts);
         assert_eq!(acts, vec![UiAction::OpenLibrary(LibrarySection::History)]);
+        acts.clear();
+
+        let (loc_dl_pos, _, loc_dl_disabled) =
+            node_by_label(&out_expanded, "Downloads · On this device")
+                .expect("device Downloads missing");
+        assert!(!loc_dl_disabled, "device Downloads must be enabled");
+        let _ = click_point(&ctx, screen, loc_dl_pos, &mut t, &props, &mut acts);
+        assert_eq!(acts, vec![UiAction::OpenLibrary(LibrarySection::Downloads)]);
         acts.clear();
 
         let (loc_pl_pos, _, _) =
@@ -1422,14 +1427,6 @@ mod tests {
             "drawer must not resize watch content"
         );
         assert!(has_text(&out, "Your account"));
-        assert!(node_by_label(&out, "Downloads · Google account · Upcoming").is_some());
-
-        // Clicking disabled Downloads keeps drawer open and emits nothing.
-        let (dl_pos, _, _) = node_by_label(&out, "Downloads · Google account · Upcoming").unwrap();
-        let _ = click_point(&ctx, screen, dl_pos, &mut t, &props, &mut acts);
-        assert!(acts.is_empty());
-        assert!(ctx.data(|d| d.get_temp::<bool>(drawer_id).unwrap_or(false)));
-
         // Clicking enabled Watch later emits account WatchLater and closes drawer.
         let (wl_pos, _, _) = node_by_label(&out, "Watch later · Google account").unwrap();
         let _ = click_point(&ctx, screen, wl_pos, &mut t, &props, &mut acts);

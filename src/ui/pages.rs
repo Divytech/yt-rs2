@@ -103,6 +103,10 @@ pub struct WatchPageProps<'a> {
     /// (shared with Channel / Shorts; `None` = Unknown — never fabricated).
     pub account_subscribed: Option<bool>,
     pub account_playlists: Option<&'a super::account_library::AccountPlaylistMenuCtx<'a>>,
+    pub download_private: bool,
+    /// Explicit backend download authorization flag (`None` until backend
+    /// provides a per-video authorization contract).
+    pub download_authorized: Option<bool>,
     pub offline_notice: Option<&'a str>,
     pub queue_pos: Option<usize>,
     pub queue_len: usize,
@@ -4509,24 +4513,44 @@ pub(super) fn watch_pop_divider(ui: &mut Ui) {
 }
 
 pub(super) fn watch_pop_item(ui: &mut Ui, label: &str, checked: bool) -> bool {
+    watch_pop_item_enabled(ui, label, checked, true, None)
+}
+
+pub(super) fn watch_pop_item_enabled(
+    ui: &mut Ui,
+    label: &str,
+    checked: bool,
+    enabled: bool,
+    disabled_hint: Option<&str>,
+) -> bool {
     let w = (ui.available_width() - 4.0).max(150.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
-    if resp.hovered() {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), sense);
+    if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if resp.hovered() || resp.has_focus() {
+    if enabled && (resp.hovered() || resp.has_focus()) {
         ui.painter().rect_filled(
             rect,
             egui::CornerRadius::same(6),
             ui.visuals().widgets.hovered.bg_fill,
         );
     }
+    let text_color = if enabled {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
     ui.painter().text(
         egui::pos2(rect.left() + 10.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(12.5),
-        ui.visuals().text_color(),
+        text_color,
     );
     if checked {
         ui.painter().text(
@@ -4537,8 +4561,12 @@ pub(super) fn watch_pop_item(ui: &mut Ui, label: &str, checked: bool) -> bool {
             ui.visuals().hyperlink_color,
         );
     }
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, checked, label));
-    resp.clicked()
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, checked, label));
+    if !enabled && let Some(hint) = disabled_hint {
+        let _ = resp.on_hover_text(hint);
+        return false;
+    }
+    enabled && resp.clicked()
 }
 
 /// FP4.6C: non-interactive status row for the account popup menus — states the
@@ -5657,6 +5685,47 @@ pub fn watch_page(
                                         });
                                         *close = true;
                                     }
+                                    if !w.streams.is_live && !w.streams.is_active_live {
+                                        let dl_authorized =
+                                            super::downloads::is_download_source_authorized(
+                                                props.download_authorized,
+                                            );
+                                        let dl_enabled = dl_authorized && !props.download_private;
+                                        let dl_hint = if props.download_private {
+                                            "Downloads are disabled during private sessions."
+                                        } else {
+                                            super::downloads::DOWNLOAD_AUTH_BLOCKER_NOTE
+                                        };
+                                        if watch_pop_item_enabled(
+                                            ui,
+                                            "Download",
+                                            false,
+                                            dl_enabled,
+                                            Some(dl_hint),
+                                        ) {
+                                            super::downloads::open_download_dialog(
+                                                ui.ctx(),
+                                                super::downloads::DownloadDialogInit {
+                                                    video_id: w.streams.video_id.clone(),
+                                                    title: d.title.clone(),
+                                                    channel_name: d.channel.clone(),
+                                                    thumb_url: watch_thumb_candidates(
+                                                        &w.streams.video_id,
+                                                        "",
+                                                    )
+                                                    .into_iter()
+                                                    .next()
+                                                    .unwrap_or_default(),
+                                                    initial_options:
+                                                        crate::downloads::download_options(
+                                                            &w.streams,
+                                                        ),
+                                                    source_authorized: props.download_authorized,
+                                                },
+                                            );
+                                            *close = true;
+                                        }
+                                    }
                                     if !d.channel_id.is_empty()
                                         && watch_pop_item(
                                             ui,
@@ -6575,6 +6644,8 @@ mod watch_action_icon_tests {
                 account_liked: None,
                 account_subscribed: None,
                 account_playlists: None,
+                download_private: false,
+                download_authorized: None,
                 offline_notice: None,
                 queue_pos: None,
                 queue_len: 0,
@@ -6974,6 +7045,8 @@ mod watch_action_icon_tests {
                 account_liked: None,
                 account_subscribed: None,
                 account_playlists: None,
+                download_private: false,
+                download_authorized: None,
                 offline_notice: None,
                 queue_pos: None,
                 queue_len: 0,

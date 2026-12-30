@@ -248,6 +248,10 @@ impl YtApp {
             crate::ui::clear_account_playlist_dialogs(&ctx);
             Vec::new()
         };
+        let download_private = self.lib.private_mode || self.lib.private_route;
+        if download_private {
+            crate::ui::clear_download_dialogs(&ctx);
+        }
         let account_pl_ctx = account_browsing.then_some(crate::ui::AccountPlaylistMenuCtx {
             items: &account_pl_candidates,
             in_flight: self.account_playlists.in_flight,
@@ -620,6 +624,8 @@ impl YtApp {
                 .filter(|cid| crate::api::is_channel_id(cid))
                 .and_then(|cid| self.account_subs.shown(cid)),
             account_playlists: account_pl_ctx.as_ref(),
+            download_private,
+            download_authorized: None,
             offline_notice: self.lib.offline_notice.as_deref(),
             queue_pos: self.lib.queue_idx,
             queue_len: self.lib.queue.len(),
@@ -740,6 +746,8 @@ impl YtApp {
                     _ => None,
                 },
                 account_playlists: account_pl_ctx.as_ref(),
+                download_private,
+                download_authorized: None,
             };
             let on_shorts = matches!(route, Route::Shorts(_) | Route::ShortsFeed);
             // Signed-out Home Feed Part B2: the personalized guest feed pages
@@ -1344,8 +1352,27 @@ impl YtApp {
                                 } else {
                                     (Vec::new(), Vec::new())
                                 };
+                            let active_downloads: Vec<crate::downloads::DownloadItemView> =
+                                if *sec == LibrarySection::Downloads {
+                                    self.downloads
+                                        .manager
+                                        .as_ref()
+                                        .map(|m| m.items(self.lib.active_profile_id))
+                                        .unwrap_or_default()
+                                } else {
+                                    Vec::new()
+                                };
+                            let dl_props = (*sec == LibrarySection::Downloads).then_some(
+                                crate::ui::DownloadsPageProps {
+                                    active_profile_id: self.lib.active_profile_id,
+                                    private_mode: self.lib.private_mode,
+                                    items: &active_downloads,
+                                    private_session: download_private,
+                                },
+                            );
                             let lib_props = LibraryPageProps {
                                 section: *sec,
+                                downloads: dl_props,
                                 ready: self.lib.snapshot_ready,
                                 storage_failed: self.error.is_some(),
                                 active_profile_id: self.lib.active_profile_id,
@@ -1533,6 +1560,15 @@ impl YtApp {
                 });
             }
         }
+        crate::ui::draw_download_dialog(
+            &ctx,
+            download_private,
+            self.downloads.options_request,
+            self.downloads.last_options.as_ref(),
+            &mut self.thumbs,
+            &mut acts,
+        );
+        crate::ui::draw_download_notice_toast(&ctx, self.downloads.last_notice.as_ref());
         self.draw_close_dialog(&ctx, &mut acts);
         self.apply_actions(acts, &ctx);
     }

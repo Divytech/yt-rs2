@@ -78,6 +78,7 @@ pub struct LibraryPageProps<'a> {
     pub portable_status: &'a crate::platform::PortableStatus,
     pub update_status: Option<&'a str>,
     pub checking_updates: bool,
+    pub downloads: Option<super::downloads::DownloadsPageProps<'a>>,
 }
 
 pub fn library_page(
@@ -103,6 +104,7 @@ pub fn library_page(
             | LibrarySection::Subscriptions
             | LibrarySection::WatchLater
             | LibrarySection::Favorites
+            | LibrarySection::Downloads
             | LibrarySection::Storage
             | LibrarySection::Desktop
     ) {
@@ -134,6 +136,11 @@ pub fn library_page(
         LibrarySection::Playlists => draw_playlists_section(ui, props, form, thumbs, acts),
         LibrarySection::WatchLater | LibrarySection::Favorites => {
             super::collections::draw_local_collection_section(ui, props, form, thumbs, acts);
+        }
+        LibrarySection::Downloads => {
+            if let Some(dl_props) = props.downloads.as_ref() {
+                super::downloads::draw_downloads_page(ui, dl_props, thumbs, acts);
+            }
         }
         LibrarySection::Storage => super::storage::draw_storage_section(ui, props, form, acts),
         LibrarySection::Desktop => draw_desktop_section(ui, props, &mut form.settings_search, acts),
@@ -5571,6 +5578,7 @@ mod settings_tests {
         static WATCHED: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
         LibraryPageProps {
             section: LibrarySection::Desktop,
+            downloads: None,
             active_profile_id: 1,
             profiles: &[],
             private_mode: false,
@@ -5697,6 +5705,8 @@ mod settings_tests {
             signed_in: false,
             remote_playlist_id: None,
             account_playlists: None,
+            download_private: false,
+            download_authorized: None,
         };
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
@@ -5781,6 +5791,8 @@ mod settings_tests {
             signed_in: false,
             remote_playlist_id: None,
             account_playlists: None,
+            download_private: false,
+            download_authorized: None,
         };
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
@@ -7122,6 +7134,7 @@ mod playlist_tests {
     ) -> LibraryPageProps<'a> {
         LibraryPageProps {
             section: LibrarySection::Playlists,
+            downloads: None,
             active_profile_id: 1,
             profiles: &[],
             private_mode: false,
@@ -7252,6 +7265,8 @@ mod playlist_tests {
             signed_in: false,
             remote_playlist_id: None,
             account_playlists: None,
+            download_private: false,
+            download_authorized: None,
         };
 
         // Pre-open the playlist context menu to verify RGBA(8,8,8,240) rendering.
@@ -7398,6 +7413,8 @@ mod playlist_tests {
             signed_in: false,
             remote_playlist_id: None,
             account_playlists: None,
+            download_private: false,
+            download_authorized: None,
         };
         ctx.data_mut(|d| {
             d.insert_temp(

@@ -14,6 +14,7 @@ mod collections;
 mod account_library;
 mod controls;
 mod discovery;
+mod downloads;
 mod guest_welcome;
 mod helpers;
 mod history;
@@ -35,6 +36,9 @@ pub use account_library::{
 pub use components::CardViewCtx;
 pub use controls::RepliesView;
 pub use discovery::{QueuePageProps, browse_controls, queue_page, remote_page, search_filter};
+pub use downloads::{
+    DownloadsPageProps, clear_download_dialogs, draw_download_dialog, draw_download_notice_toast,
+};
 pub use helpers::{LibraryFormState, LibrarySection, UiAction, fmt_time};
 pub use home::{
     HomeFeedProps, draw_category_feed_page as category_feed_page,
@@ -1701,6 +1705,8 @@ mod tests {
             signed_in: false,
             remote_playlist_id: None,
             account_playlists: None,
+            download_private: false,
+            download_authorized: None,
         };
 
         for (fullscreen, paused) in [(false, true), (false, false), (true, true), (true, false)] {
@@ -1740,6 +1746,8 @@ mod tests {
                 account_liked: None,
                 account_subscribed: None,
                 account_playlists: None,
+                download_private: false,
+                download_authorized: None,
                 offline_notice: None,
                 queue_pos: None,
                 queue_len: 0,
