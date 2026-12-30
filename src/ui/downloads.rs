@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Id, Order, Pos2, Rect, RichText, Role, ScrollArea,
+    self, Align2, Color32, CornerRadius, FontId, Id, Order, Rect, RichText, Role, ScrollArea,
     Sense, Shadow, Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 
@@ -112,9 +112,12 @@ struct DeleteConfirmState {
     is_managed: bool,
 }
 
+type FolderPickResult = Result<Option<PathBuf>, String>;
+pub type DownloadOptionsEntry = (u64, String, Result<Vec<DownloadQualityOption>, String>);
+
 #[derive(Clone)]
 struct FolderPickerHandle {
-    rx: Arc<Mutex<Option<Receiver<Result<Option<PathBuf>, String>>>>>,
+    rx: Arc<Mutex<Option<Receiver<FolderPickResult>>>>,
 }
 
 impl FolderPickerHandle {
@@ -684,7 +687,7 @@ fn draw_filter_bar(ui: &mut Ui, compact: bool, state: &mut DownloadsPageState) {
                     ui.label(RichText::new("⌕").size(14.0).color(muted));
                     let edit = TextEdit::singleline(&mut state.query)
                         .hint_text("Search downloads")
-                        .frame(false)
+                        .frame(egui::Frame::NONE)
                         .desired_width(f32::INFINITY)
                         .id(Id::unique("downloads-search-input"));
                     ui.add(edit);
@@ -925,7 +928,7 @@ fn draw_download_row(
     state: &mut DownloadsPageState,
     acts: &mut Vec<UiAction>,
 ) {
-    let thumb_w = if compact {
+    let thumb_w: f32 = if compact {
         82.0
     } else if medium {
         102.0
@@ -1070,7 +1073,7 @@ fn draw_item_body(ui: &mut Ui, item: &DownloadItemView, compact: bool) {
 }
 
 fn draw_progress_bar(ui: &mut Ui, item: &DownloadItemView) {
-    let max_w = ui.available_width().min(460.0).max(80.0);
+    let max_w = ui.available_width().clamp(80.0, 460.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(max_w, 5.0), Sense::hover());
     let track = ui.visuals().faint_bg_color;
     let fill_color = if matches!(item.status, DownloadStatus::Paused) {
@@ -1526,7 +1529,7 @@ pub fn draw_download_dialog(
     ctx: &egui::Context,
     private_session: bool,
     options_request_tag: u64,
-    last_options: Option<&(u64, String, Result<Vec<DownloadQualityOption>, String>)>,
+    last_options: Option<&DownloadOptionsEntry>,
     thumbs: &mut ThumbCache,
     acts: &mut Vec<UiAction>,
 ) {
@@ -1911,7 +1914,10 @@ pub fn draw_download_dialog(
                 });
         });
 
-    if submit && authorized && let Some(opt) = selected_opt {
+    if submit
+        && authorized
+        && let Some(opt) = selected_opt
+    {
         match build_destination(&dlg) {
             Ok(destination) => {
                 acts.push(UiAction::DownloadEnqueue {
@@ -2050,6 +2056,7 @@ mod tests {
     use crate::downloads::{DownloadFailureKind, download_options};
     use crate::storage::global::Scheme;
     use crate::ui::design;
+    use eframe::egui::Pos2;
 
     fn test_thumbs() -> (tokio::runtime::Runtime, ThumbCache) {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -2140,7 +2147,7 @@ mod tests {
     ) -> egui::FullOutput {
         let mut out = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 860.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 1600.0))),
                 events,
                 ..Default::default()
             },
@@ -2435,8 +2442,25 @@ mod tests {
         assert!(acts.contains(&UiAction::DownloadPlay(2)));
         acts.clear();
 
-        // Cancel confirmation modal.
-        let (cancel_pos, _) = node_center(&out, "Cancel").expect("Cancel missing");
+        // Cancel confirmation modal (pick the topmost "Cancel" button, i.e. item 1).
+        let cancel_pos = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|u| {
+                u.nodes
+                    .iter()
+                    .filter(|(_, n)| n.label() == Some("Cancel"))
+                    .filter_map(|(_, n)| n.bounds())
+                    .min_by(|a, b| a.y0.total_cmp(&b.y0))
+                    .map(|b| {
+                        pos2(
+                            (b.x0 as f32 + b.x1 as f32) * 0.5,
+                            (b.y0 as f32 + b.y1 as f32) * 0.5,
+                        )
+                    })
+            })
+            .expect("Cancel missing");
         let _ = run_page(
             &ctx,
             &props,
@@ -2445,6 +2469,8 @@ mod tests {
             &mut acts,
         );
         assert!(acts.is_empty(), "cancel must require confirmation first");
+        // Settle one extra frame so the centered `egui::Area` reports final AccessKit bounds.
+        let _ = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
         let out_cm = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
         let (confirm_c_pos, _) =
             node_center(&out_cm, "Cancel download").expect("Cancel download confirm missing");
@@ -2455,16 +2481,55 @@ mod tests {
             click_events(confirm_c_pos),
             &mut acts,
         );
-        assert!(acts.contains(&UiAction::DownloadCancel(1)));
+        assert!(
+            acts.contains(&UiAction::DownloadCancel(1)),
+            "expected DownloadCancel(1), got {acts:?}"
+        );
         acts.clear();
 
         // Delete confirmation default: External keeps files by default (remove_files = false).
+        // Pick topmost "Remove" (Downloaded -> External Export, id = 2) and bottommost
+        // "Remove" in the next modal frame (centered Foreground confirm dialog).
         let out_d0 = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
-        let (rm_pos, _) = node_center(&out_d0, "Remove").expect("Remove missing");
+        let rm_pos = out_d0
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|u| {
+                u.nodes
+                    .iter()
+                    .filter(|(_, n)| n.label() == Some("Remove"))
+                    .filter_map(|(_, n)| n.bounds())
+                    .min_by(|a, b| a.y0.total_cmp(&b.y0))
+                    .map(|b| {
+                        pos2(
+                            (b.x0 as f32 + b.x1 as f32) * 0.5,
+                            (b.y0 as f32 + b.y1 as f32) * 0.5,
+                        )
+                    })
+            })
+            .expect("Remove missing");
         let _ = run_page(&ctx, &props, &mut thumbs, click_events(rm_pos), &mut acts);
+        let _ = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
         let out_dm = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
-        let (confirm_rm_pos, _) =
-            node_center_last(&out_dm, "Remove").expect("Confirm Remove missing");
+        let confirm_rm_pos = out_dm
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|u| {
+                u.nodes
+                    .iter()
+                    .filter(|(_, n)| n.label() == Some("Remove"))
+                    .filter_map(|(_, n)| n.bounds())
+                    .max_by(|a, b| a.y0.total_cmp(&b.y0))
+                    .map(|b| {
+                        pos2(
+                            (b.x0 as f32 + b.x1 as f32) * 0.5,
+                            (b.y0 as f32 + b.y1 as f32) * 0.5,
+                        )
+                    })
+            })
+            .expect("Confirm Remove missing");
         let _ = run_page(
             &ctx,
             &props,
@@ -2472,10 +2537,13 @@ mod tests {
             click_events(confirm_rm_pos),
             &mut acts,
         );
-        assert!(acts.contains(&UiAction::DownloadDelete {
-            download_id: 2,
-            remove_files: false,
-        }));
+        assert!(
+            acts.contains(&UiAction::DownloadDelete {
+                download_id: 2,
+                remove_files: false,
+            }),
+            "expected DownloadDelete(2, false), got {acts:?}"
+        );
     }
 
     #[test]
@@ -2531,7 +2599,7 @@ mod tests {
             },
         );
         let mut acts = Vec::new();
-        let _ = ctx.run_ui(
+        let mut out_priv = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 860.0))),
                 ..Default::default()
@@ -2540,6 +2608,7 @@ mod tests {
                 draw_download_dialog(&ctx, true, 0, None, &mut thumbs, &mut acts);
             },
         );
+        out_priv.textures_delta.clear();
         assert!(
             ctx.data(|d| d.get_temp::<DownloadDialogState>(dialog_state_id()))
                 .is_none(),
@@ -2590,9 +2659,19 @@ mod tests {
             },
         );
         let mut acts = Vec::new();
+        let mut out_s = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 1000.0))),
+                ..Default::default()
+            },
+            |_| {
+                draw_download_dialog(&ctx, false, 0, None, &mut thumbs, &mut acts);
+            },
+        );
+        out_s.textures_delta.clear();
         let mut out = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 860.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 1000.0))),
                 ..Default::default()
             },
             |_| {
@@ -2604,7 +2683,8 @@ mod tests {
         assert!(
             texts
                 .iter()
-                .any(|t| t.contains("does not yet verify download authorization"))
+                .any(|t| t.contains("does not yet verify download authorization")),
+            "missing auth blocker note in {texts:?}"
         );
         let (_, dl_disabled) = node_center(&out, "Download").expect("Download button missing");
         assert!(dl_disabled, "unauthorized dialog must disable Download");
@@ -2621,9 +2701,19 @@ mod tests {
                 source_authorized: Some(true),
             },
         );
+        let mut out_as = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 1000.0))),
+                ..Default::default()
+            },
+            |_| {
+                draw_download_dialog(&ctx, false, 0, None, &mut thumbs, &mut acts);
+            },
+        );
+        out_as.textures_delta.clear();
         let mut out_auth = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 860.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 1000.0))),
                 ..Default::default()
             },
             |_| {
@@ -2633,9 +2723,9 @@ mod tests {
         out_auth.textures_delta.clear();
         let (dl_pos, dl_disabled) = node_center(&out_auth, "Download").expect("Download missing");
         assert!(!dl_disabled, "authorized dialog must enable Download");
-        let _ = ctx.run_ui(
+        let mut out_click = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 860.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 1000.0))),
                 events: click_events(dl_pos),
                 ..Default::default()
             },
@@ -2643,6 +2733,7 @@ mod tests {
                 draw_download_dialog(&ctx, false, 0, None, &mut thumbs, &mut acts);
             },
         );
+        out_click.textures_delta.clear();
         assert!(
             matches!(
                 acts.as_slice(),
@@ -2672,7 +2763,7 @@ mod tests {
             },
         );
         let mut acts = Vec::new();
-        let _ = ctx.run_ui(
+        let mut out_q1 = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 860.0))),
                 ..Default::default()
@@ -2681,6 +2772,7 @@ mod tests {
                 draw_download_dialog(&ctx, false, 3, None, &mut thumbs, &mut acts);
             },
         );
+        out_q1.textures_delta.clear();
         assert_eq!(
             acts,
             vec![UiAction::DownloadQueryOptions {
@@ -2692,7 +2784,7 @@ mod tests {
         // Feed backend options response with unknown estimated_size.
         let opts = download_options(&sample_streams());
         let response = (4u64, "dQw4w9WgXcQ".to_owned(), Ok(opts));
-        let _ = ctx.run_ui(
+        let mut out_q2 = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 860.0))),
                 ..Default::default()
@@ -2701,6 +2793,7 @@ mod tests {
                 draw_download_dialog(&ctx, false, 4, Some(&response), &mut thumbs, &mut acts);
             },
         );
+        out_q2.textures_delta.clear();
         let dlg = ctx
             .data(|d| d.get_temp::<DownloadDialogState>(dialog_state_id()))
             .expect("dialog should remain open");

@@ -1225,7 +1225,9 @@ mod tests {
         design::install(&ctx, Scheme::Dark, true);
         let profiles = test_profiles();
         let props = base_props(&profiles, true);
-        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 760.0));
+        // Use a tall test viewport so all expanded `On this device` rows sit above
+        // the pinned footer (at 760 px the 14th row scrolls behind `Storage & privacy`).
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 960.0));
         let mut acts = Vec::new();
         let mut t = 0.0;
         let (out, _) = run_nav(&ctx, screen, t, Vec::new(), &props, &mut acts);

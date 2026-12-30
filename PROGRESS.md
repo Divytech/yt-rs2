@@ -2869,6 +2869,20 @@ feed — no player redesign, no sidebar changes, no frontend work.
   - Attempt 1: commit `1fae60d280eb5fed3b12971b90da3b77dce62566` (17 files), run `52748813161` / job `163260266751` (`Build, Lint & Test (Windows x64)`): **FAIL** at `Verify formatting` — 19 `rustfmt` diffs, all inside `src/ui/downloads.rs` (all 16 other files passed `fmt`).
   - Attempt 2: commit `c280b72b760cb7790730f0ec5c42c77559d50163` (`src/ui/downloads.rs`), run `52749255970` / job `163261766118` (`Build, Lint & Test (Windows x64)`): **FAIL** at `Verify formatting` — **1 remaining `rustfmt` diff** at `src/ui/downloads.rs:1911`: `if submit && authorized && let Some(opt) = selected_opt {` must be wrapped onto 4 lines (`if submit\n    && authorized\n    && let Some(opt) = selected_opt\n{`).
   - `cargo check`, `cargo clippy -D warnings`, `cargo test --locked`, `cargo build --release --locked`, and CLI smoke were **not reached** because formatting failed first.
-  - **Manual Windows verification checklist:** **PENDING** (not yet run).
+- **Local Windows fix & verification (2026-12-30, uncommitted on top of `689b487` — not pushed):**
+  - Fixed all Windows `fmt`/`check`/`clippy`/test failures across 4 files:
+    - `src/app/runner.rs` — imported `LibrarySection` from `crate::ui` (2 `E0433` errors).
+    - `src/ui/account_library.rs` — added `download_private: false, download_authorized: None` to 2 test `CardViewCtx` initializers (`E0063`).
+    - `src/ui/downloads.rs` — scoped `use eframe::egui::Pos2;` inside `mod tests`, changed `TextEdit::frame(false)` → `TextEdit::frame(egui::Frame::NONE)` (`E0308`), typed `let thumb_w: f32` (`E0689`), wrapped `if submit && authorized && let Some(opt) = selected_opt` (`rustfmt`), added `FolderPickResult`/`DownloadOptionsEntry` aliases (`clippy::type_complexity`) and `.clamp(80.0, 460.0)` (`clippy::manual_clamp`), and updated UI test setup (`run_page` viewport height `1600.0` so all 8 state rows render, settling frames for centered `egui::Area` modals, `textures_delta.clear()` in 2 dialog tests, and deterministic topmost/bottommost `y0` node selection for `"Cancel"` and `"Remove"` because AccessKit order is non-visual).
+    - `src/ui/sidebar.rs` — increased test viewport height in `signed_in_sidebar_routes_separation_and_disabled_downloads` from `760.0` to `960.0` so the 14th expanded row (`Downloads · On this device`) sits above the pinned `Storage & privacy` footer instead of scrolling behind it.
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo check --locked --all-targets`: pass (`0` errors, `4.94s`).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors, `5.41s`).
+  - `cargo test --locked -- --test-threads=1`: **`768 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`68.91s`, incl. `9/9` `ui::downloads::tests`; `google-session.yt-rs` remained intact afterward).
+  - `cargo build --release --locked`: pass (`3m 57s`, full `fat` LTO).
+  - Staged [dist/windows-downloads-frontend/](dist/windows-downloads-frontend/): `yt-rs.exe` (`20,584,448` B, SHA-256 `5DFCEAEEF58D9BBADB7BB11B16232DF13587FCAE22102E98CA9F664C22EB90C5`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+  - Isolated `--portable-dir <temp> --private` smokes (`YT_TRACE=1`, `YT_BENCH=close:3`): `home` exit `0` (`STDERR=0`, `FirstUI=5ms route=feed`, `StorageInit=33.454ms`); `library:downloads` exit `0` (`STDERR=0`, `FirstUI=3ms route=library`, `StorageInit=29.346ms`).
+  - **Manual Windows verification:** **PENDING** (not yet run; `download_authorized: None` safe gate remains intentionally active until the backend supplies explicit download authorization).
 
-**VERDICT: FAIL (2/2 CI attempts stopped at Verify formatting — single line wrap at `src/ui/downloads.rs:1911`; check/clippy/test/release not reached; backend download authorization contract also missing)**
+**VERDICT: PASS (local Windows fixes + fmt/check/clippy/768 tests/release build/smokes PASS; manual verification & backend authorization contract still pending)**

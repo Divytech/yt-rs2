@@ -1894,6 +1894,8 @@ mod tests {
             signed_in: true,
             remote_playlist_id: None,
             account_playlists: None,
+            download_private: false,
+            download_authorized: None,
         };
         let rt = tokio::runtime::Runtime::new().unwrap();
         let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
@@ -2360,6 +2362,8 @@ mod tests {
             signed_in: true,
             remote_playlist_id: None,
             account_playlists: Some(&ap),
+            download_private: false,
+            download_authorized: None,
         };
         let entries = [card];
         let props = AccountLikedPageProps {

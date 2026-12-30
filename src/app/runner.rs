@@ -7,11 +7,11 @@ use eframe::glow;
 use crate::api::VideoCard;
 use crate::diagnostics;
 use crate::ui::{
-    CardViewCtx, HomeFeedProps, LibraryPageProps, NavBarProps, QueuePageProps, SearchPageProps,
-    ShortsPageProps, UiAction, WatchPageProps, account_history_page, account_subscriptions_page,
-    account_watch_later_page, audio_mini_player_window, category_feed_page, feed_page,
-    fullscreen_watch_page, home_feed_page, library_page, mini_player_bar, mini_player_window,
-    nav_bar, search_page, shorts_page, watch_page,
+    CardViewCtx, HomeFeedProps, LibraryPageProps, LibrarySection, NavBarProps, QueuePageProps,
+    SearchPageProps, ShortsPageProps, UiAction, WatchPageProps, account_history_page,
+    account_subscriptions_page, account_watch_later_page, audio_mini_player_window,
+    category_feed_page, feed_page, fullscreen_watch_page, home_feed_page, library_page,
+    mini_player_bar, mini_player_window, nav_bar, search_page, shorts_page, watch_page,
 };
 
 use super::library::CardFilter;
