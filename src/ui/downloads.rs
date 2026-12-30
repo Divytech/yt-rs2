@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Id, Order, Pos2, Rect, RichText, Role,
-    ScrollArea, Sense, Shadow, Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, CornerRadius, FontId, Id, Order, Pos2, Rect, RichText, Role, ScrollArea,
+    Sense, Shadow, Stroke, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 
 use crate::downloads::{
@@ -499,8 +499,7 @@ pub fn draw_downloads_page(
     draw_cancel_confirm_dialog(ui.ctx(), &mut state, acts);
     draw_delete_confirm_dialog(ui.ctx(), &mut state, acts);
 
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(page_state_id(), state));
+    ui.ctx().data_mut(|d| d.insert_temp(page_state_id(), state));
 }
 
 fn draw_header(
@@ -514,9 +513,8 @@ fn draw_header(
 ) {
     let muted = ui.visuals().weak_text_color();
     let heading_size = if compact { 24.0 } else { 30.0 };
-    let summary_text = format!(
-        "{running_count} / {MAX_ACTIVE_SLOTS} downloading · {completed_count} completed"
-    );
+    let summary_text =
+        format!("{running_count} / {MAX_ACTIVE_SLOTS} downloading · {completed_count} completed");
 
     if compact {
         ui.label(
@@ -598,7 +596,12 @@ fn draw_private_banner(ui: &mut Ui) {
         .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Private session active").size(13.0).strong().color(warn));
+                ui.label(
+                    RichText::new("Private session active")
+                        .size(13.0)
+                        .strong()
+                        .color(warn),
+                );
                 ui.label(
                     RichText::new("New downloads are disabled during private sessions.")
                         .size(12.5)
@@ -626,7 +629,9 @@ fn draw_filter_bar(ui: &mut Ui, compact: bool, state: &mut DownloadsPageState) {
                 } else {
                     muted
                 };
-                let galley = ui.painter().layout_no_wrap(label.to_owned(), font, text_color);
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(label.to_owned(), font, text_color);
                 let desired = vec2(galley.size().x + pad_x * 2.0, 38.0);
                 let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
                 if resp.hovered() {
@@ -705,8 +710,10 @@ fn draw_filter_bar(ui: &mut Ui, compact: bool, state: &mut DownloadsPageState) {
         pos2(ui.max_rect().left(), line_y),
         pos2(ui.max_rect().right(), line_y),
     );
-    ui.painter()
-        .line_segment([line_rect.left_top(), line_rect.right_top()], Stroke::new(1.0, border));
+    ui.painter().line_segment(
+        [line_rect.left_top(), line_rect.right_top()],
+        Stroke::new(1.0, border),
+    );
 }
 
 fn draw_grouped_list(
@@ -793,7 +800,11 @@ fn draw_grouped_list(
                     .strong()
                     .color(ui.visuals().text_color()),
             );
-            ui.label(RichText::new(rows.len().to_string()).size(13.0).color(muted));
+            ui.label(
+                RichText::new(rows.len().to_string())
+                    .size(13.0)
+                    .color(muted),
+            );
         });
         ui.add_space(10.0);
 
@@ -818,7 +829,10 @@ fn draw_grouped_list(
                     if idx + 1 < rows.len() {
                         let y = ui.cursor().top();
                         ui.painter().line_segment(
-                            [pos2(ui.max_rect().left(), y), pos2(ui.max_rect().right(), y)],
+                            [
+                                pos2(ui.max_rect().left(), y),
+                                pos2(ui.max_rect().right(), y),
+                            ],
                             Stroke::new(1.0, border),
                         );
                     }
@@ -957,19 +971,18 @@ fn draw_download_row(
         .response;
 
     if row_resp.hovered() {
-        ui.painter().rect_filled(row_resp.rect, 0.0, row_hover_tint(ui));
+        ui.painter()
+            .rect_filled(row_resp.rect, 0.0, row_hover_tint(ui));
     }
 }
 
-fn draw_item_thumb(
-    ui: &mut Ui,
-    rect: Rect,
-    item: &DownloadItemView,
-    thumbs: &mut ThumbCache,
-) {
+fn draw_item_thumb(ui: &mut Ui, rect: Rect, item: &DownloadItemView, thumbs: &mut ThumbCache) {
     let radius = 8.0;
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(radius as u8), ui.visuals().faint_bg_color);
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(radius as u8),
+        ui.visuals().faint_bg_color,
+    );
     let has_thumb = !item.thumb_url.trim().is_empty();
     if has_thumb {
         thumbs.paint_cover(ui, rect, &item.thumb_url, radius);
@@ -1151,7 +1164,10 @@ fn draw_status_line(ui: &mut Ui, item: &DownloadItemView) {
             parts.push(format_bytes(item.downloaded_bytes));
         }
     } else if let Some(total) = item.total_bytes
-        && matches!(item.status, DownloadStatus::Queued | DownloadStatus::Resolving)
+        && matches!(
+            item.status,
+            DownloadStatus::Queued | DownloadStatus::Resolving
+        )
     {
         parts.push(format_bytes(total));
     }
@@ -1473,9 +1489,9 @@ fn draw_delete_confirm_dialog(
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let rm_btn =
                             egui::Button::new(RichText::new("Remove").color(Color32::WHITE))
-                            .fill(Color32::from_rgb(0xA6, 0x43, 0x4B))
-                            .corner_radius(CornerRadius::same(8))
-                            .min_size(vec2(0.0, 34.0));
+                                .fill(Color32::from_rgb(0xA6, 0x43, 0x4B))
+                                .corner_radius(CornerRadius::same(8))
+                                .min_size(vec2(0.0, 34.0));
                         if ui.add(rm_btn).clicked() {
                             confirm = true;
                         }
@@ -1876,10 +1892,11 @@ pub fn draw_download_dialog(
                         .corner_radius(CornerRadius::same(8))
                         .min_size(vec2(96.0, 36.0));
                         let resp = ui.add_enabled(can_enqueue, enqueue_btn);
-                        if !authorized {
-                            resp.clone()
-                                .on_disabled_hover_text(DOWNLOAD_AUTH_BLOCKER_NOTE);
-                        }
+                        let resp = if !authorized {
+                            resp.on_disabled_hover_text(DOWNLOAD_AUTH_BLOCKER_NOTE)
+                        } else {
+                            resp
+                        };
                         if resp.clicked() {
                             submit = true;
                         }
@@ -1894,25 +1911,23 @@ pub fn draw_download_dialog(
                 });
         });
 
-    if submit && authorized {
-        if let Some(opt) = selected_opt {
-            match build_destination(&dlg) {
-                Ok(destination) => {
-                    acts.push(UiAction::DownloadEnqueue {
-                        request: DownloadRequest {
-                            video_id: dlg.video_id.clone(),
-                            title: dlg.title.clone(),
-                            channel_name: dlg.channel_name.clone(),
-                            thumb_url: dlg.thumb_url.clone(),
-                            quality: opt.choice,
-                            destination,
-                        },
-                    });
-                    close = true;
-                }
-                Err(msg) => {
-                    dlg.validation_error = Some(msg);
-                }
+    if submit && authorized && let Some(opt) = selected_opt {
+        match build_destination(&dlg) {
+            Ok(destination) => {
+                acts.push(UiAction::DownloadEnqueue {
+                    request: DownloadRequest {
+                        video_id: dlg.video_id.clone(),
+                        title: dlg.title.clone(),
+                        channel_name: dlg.channel_name.clone(),
+                        thumb_url: dlg.thumb_url.clone(),
+                        quality: opt.choice,
+                        destination,
+                    },
+                });
+                close = true;
+            }
+            Err(msg) => {
+                dlg.validation_error = Some(msg);
             }
         }
     }
@@ -1956,6 +1971,7 @@ fn draw_destination_choice(
     } else {
         Color32::TRANSPARENT
     };
+    let mut picked = false;
     let resp = egui::Frame::NONE
         .fill(fill)
         .inner_margin(egui::Margin::same(11))
@@ -1963,9 +1979,7 @@ fn draw_destination_choice(
             ui.set_width(ui.available_width());
             let mut active = selected;
             ui.horizontal(|ui| {
-                if ui.radio_value(&mut active, true, "").clicked() {
-                    // Handled by row click below as well.
-                }
+                picked |= ui.radio_value(&mut active, true, "").clicked();
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new(title)
@@ -1986,7 +2000,7 @@ fn draw_destination_choice(
     if click.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if click.clicked() {
+    if picked || click.clicked() {
         on_select();
     }
 }
@@ -2266,7 +2280,13 @@ mod tests {
 
         // Filter to Issues.
         let (issues_pos, _) = node_center(&out_c, "Issues").expect("Issues tab missing");
-        let _ = run_page(&ctx, &props, &mut thumbs, click_events(issues_pos), &mut acts);
+        let _ = run_page(
+            &ctx,
+            &props,
+            &mut thumbs,
+            click_events(issues_pos),
+            &mut acts,
+        );
         let out_i = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
         let ti = collect_texts(&out_i);
         assert!(ti.iter().any(|t| t.contains("Failed Clip")));
@@ -2368,13 +2388,25 @@ mod tests {
 
         // Pause button.
         let (pause_pos, _) = node_center(&out, "Pause").expect("Pause missing");
-        let _ = run_page(&ctx, &props, &mut thumbs, click_events(pause_pos), &mut acts);
+        let _ = run_page(
+            &ctx,
+            &props,
+            &mut thumbs,
+            click_events(pause_pos),
+            &mut acts,
+        );
         assert!(acts.contains(&UiAction::DownloadPause(1)));
         acts.clear();
 
         // Resume button.
         let (resume_pos, _) = node_center(&out, "Resume").expect("Resume missing");
-        let _ = run_page(&ctx, &props, &mut thumbs, click_events(resume_pos), &mut acts);
+        let _ = run_page(
+            &ctx,
+            &props,
+            &mut thumbs,
+            click_events(resume_pos),
+            &mut acts,
+        );
         assert!(acts.contains(&UiAction::DownloadResume(3)));
         acts.clear();
 
@@ -2387,7 +2419,13 @@ mod tests {
 
         // Retry button.
         let (retry_pos, _) = node_center(&out, "Retry").expect("Retry missing");
-        let _ = run_page(&ctx, &props, &mut thumbs, click_events(retry_pos), &mut acts);
+        let _ = run_page(
+            &ctx,
+            &props,
+            &mut thumbs,
+            click_events(retry_pos),
+            &mut acts,
+        );
         assert!(acts.contains(&UiAction::DownloadRetry(4)));
         acts.clear();
 
@@ -2399,10 +2437,15 @@ mod tests {
 
         // Cancel confirmation modal.
         let (cancel_pos, _) = node_center(&out, "Cancel").expect("Cancel missing");
-        let out_c = run_page(&ctx, &props, &mut thumbs, click_events(cancel_pos), &mut acts);
+        let _ = run_page(
+            &ctx,
+            &props,
+            &mut thumbs,
+            click_events(cancel_pos),
+            &mut acts,
+        );
         assert!(acts.is_empty(), "cancel must require confirmation first");
         let out_cm = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
-        let _ = out_c;
         let (confirm_c_pos, _) =
             node_center(&out_cm, "Cancel download").expect("Cancel download confirm missing");
         let _ = run_page(
@@ -2453,8 +2496,7 @@ mod tests {
         let (rm_pos, _) = node_center(&out, "Remove").expect("Remove missing");
         let _ = run_page(&ctx, &props, &mut thumbs, click_events(rm_pos), &mut acts);
         let out_dm = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
-        let (confirm_pos, _) =
-            node_center_last(&out_dm, "Remove").expect("Confirm Remove missing");
+        let (confirm_pos, _) = node_center_last(&out_dm, "Remove").expect("Confirm Remove missing");
         let _ = run_page(
             &ctx,
             &props,
@@ -2516,7 +2558,10 @@ mod tests {
         let texts = collect_texts(&out);
         assert!(texts.iter().any(|t| t.contains("Private session active")));
         let (_, ri_disabled) = node_center(&out, "Resume interrupted").unwrap();
-        assert!(ri_disabled, "Resume interrupted must be disabled in private mode");
+        assert!(
+            ri_disabled,
+            "Resume interrupted must be disabled in private mode"
+        );
     }
 
     #[test]
