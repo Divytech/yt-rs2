@@ -29,6 +29,7 @@ pub use discovery::{FeedShelf, ShortsShelf};
 // Google account library (Playlists & Liked videos): the verified backend
 // contract pages (`FEplaylist_aggregation` / `VLLL`).
 pub use account_library::{AccountLikedPage, AccountPlaylistsPage, PlaylistEntry};
+pub(crate) use enrich::sanitize_playlist_title;
 pub use enrich::{
     AccountActionKind, AccountMutationOutcome, DeArrowInfo, PlaylistPrivacy, RydVotes,
     SPONSOR_CATEGORIES, parse_sb_categories,

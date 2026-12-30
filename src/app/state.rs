@@ -3159,12 +3159,17 @@ impl YtApp {
                             self.account_subs.settle_pending(&cid);
                         }
                         // Account playlist management: the settled result
-                        // re-arms the duplicate-request gate for this write.
+                        // re-arms the duplicate-request gate for this write
+                        // (the Liked-videos removal shares the same gate —
+                        // one account-library write is in flight at a time).
                         if matches!(
                             &action,
                             AccountActionKind::AddToPlaylist { .. }
                                 | AccountActionKind::CreateAccountPlaylist { .. }
                                 | AccountActionKind::RemoveFromAccountPlaylist { .. }
+                                | AccountActionKind::RenameAccountPlaylist { .. }
+                                | AccountActionKind::DeleteAccountPlaylist { .. }
+                                | AccountActionKind::RemoveLike
                         ) {
                             self.settle_account_playlist_mutation();
                         }
@@ -3181,6 +3186,13 @@ impl YtApp {
                                         if self.current_route().watch_id() == video_id.as_deref() {
                                             self.account_liked_state = None;
                                         }
+                                        // Liked-videos removal (Part 2): a
+                                        // confirmed unlike refreshes the
+                                        // account's Liked-videos list (the
+                                        // video no longer belongs there);
+                                        // the local Favorites collection is
+                                        // never touched by this flow.
+                                        self.refresh_account_liked_after_unlike(ctx);
                                         "Removed rating on your YouTube account.".to_owned()
                                     }
                                     (AccountActionKind::Dislike, _) => {
@@ -3206,6 +3218,16 @@ impl YtApp {
                                         // changed) and a currently-open detail page
                                         // of this playlist rebuilds immediately.
                                         self.mark_account_playlists_dirty(playlist_id, ctx);
+                                        // Playlist count synchronization (Part 2):
+                                        // a settled list converges to the mutated
+                                        // count (its advertised pre-mutation count
+                                        // ± 1) instead of staying stale until a
+                                        // manual refresh or reopen.
+                                        self.refresh_account_playlists_after_item_mutation(
+                                            playlist_id,
+                                            true,
+                                            ctx,
+                                        );
                                         "Added to your Google account playlist.".to_owned()
                                     }
                                     (
@@ -3258,7 +3280,93 @@ impl YtApp {
                                         // currently-open detail page of this
                                         // playlist rebuilds immediately).
                                         self.mark_account_playlists_dirty(playlist_id, ctx);
+                                        // Playlist count synchronization (Part 2):
+                                        // the settled list converges to the
+                                        // post-removal count.
+                                        self.refresh_account_playlists_after_item_mutation(
+                                            playlist_id,
+                                            false,
+                                            ctx,
+                                        );
                                         "Removed from your Google account playlist.".to_owned()
+                                    }
+                                    (
+                                        AccountActionKind::RenameAccountPlaylist {
+                                            playlist_id,
+                                            title,
+                                        },
+                                        _,
+                                    ) => {
+                                        // The rename is confirmed upstream
+                                        // (`STATUS_SUCCEEDED`): the affected
+                                        // metadata refreshes — the playlists
+                                        // list converges to the new title and the
+                                        // playlist's cached detail pages fetch
+                                        // fresh upstream data (the new title
+                                        // shows on reopen or on the open page).
+                                        self.mark_account_playlists_dirty(playlist_id, ctx);
+                                        self.refresh_account_playlists_after_rename(
+                                            playlist_id,
+                                            title,
+                                            ctx,
+                                        );
+                                        format!(
+                                            "Renamed playlist to \"{title}\" on your Google account."
+                                        )
+                                    }
+                                    (
+                                        AccountActionKind::DeleteAccountPlaylist { playlist_id },
+                                        crate::api::AccountMutationOutcome::PlaylistDeleted {
+                                            playlist_id: confirmed,
+                                        },
+                                    ) => {
+                                        // Upstream echoed the deletion of exactly
+                                        // this playlist — only now does it leave
+                                        // the account views: its cached detail
+                                        // pages are dropped (an open page navigates
+                                        // to the playlists list instead of
+                                        // refreshing a dead playlist) and the
+                                        // settled list converges to its
+                                        // disappearance.
+                                        self.invalidate_deleted_playlist_discovery(
+                                            playlist_id,
+                                            ctx,
+                                        );
+                                        self.refresh_account_playlists_after_delete(
+                                            playlist_id,
+                                            ctx,
+                                        );
+                                        format!(
+                                            "Deleted playlist {confirmed} from your Google account."
+                                        )
+                                    }
+                                    (
+                                        AccountActionKind::DeleteAccountPlaylist { .. },
+                                        crate::api::AccountMutationOutcome::Applied,
+                                    )
+                                    | (
+                                        AccountActionKind::DeleteAccountPlaylist { .. },
+                                        crate::api::AccountMutationOutcome::PlaylistCreated {
+                                            ..
+                                        },
+                                    )
+                                    | (
+                                        AccountActionKind::AddToPlaylist { .. },
+                                        crate::api::AccountMutationOutcome::PlaylistDeleted {
+                                            ..
+                                        },
+                                    )
+                                    | (
+                                        AccountActionKind::CreateAccountPlaylist { .. },
+                                        crate::api::AccountMutationOutcome::PlaylistDeleted {
+                                            ..
+                                        },
+                                    ) => {
+                                        // Unreachable pairings (a deletion only
+                                        // succeeds with the confirmed echo; an
+                                        // add or a creation never answers one) —
+                                        // handled honestly for exhaustiveness.
+                                        "Deleted a playlist from your Google account.".to_owned()
                                     }
                                 };
                                 self.status_note = Some(note);

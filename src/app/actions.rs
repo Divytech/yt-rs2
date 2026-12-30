@@ -1034,6 +1034,22 @@ impl YtApp {
                 } => {
                     self.remove_account_playlist_item(&playlist_id, &set_video_id, ctx);
                 }
+                // Account playlist management Part 2 (backend + application
+                // state; the dialogs and menus are the frontend phase): the
+                // rename, the explicit deletion action and the Liked-videos
+                // removal each route through their guarded app-state
+                // methods — guest / private sessions, system playlist
+                // families, invalid input and duplicate in-flight writes are
+                // dropped there before any request is made.
+                UiAction::AccountRenamePlaylist { playlist_id, title } => {
+                    self.rename_account_playlist(&playlist_id, &title, ctx);
+                }
+                UiAction::AccountDeletePlaylist { playlist_id } => {
+                    self.delete_account_playlist(&playlist_id, ctx);
+                }
+                UiAction::AccountRemoveFromLikedVideos { video_id } => {
+                    self.remove_from_account_liked(&video_id, ctx);
+                }
                 UiAction::RefreshAccountPlaylists => {
                     // A fresh build of the account playlists list (guest and
                     // private sessions latch their honest unavailable state —

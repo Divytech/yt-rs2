@@ -196,6 +196,36 @@ pub enum UiAction {
         playlist_id: String,
         set_video_id: String,
     },
+    /// Account playlist management (Part 2): rename a Google-account
+    /// playlist to a new title (`browse/edit_playlist`
+    /// `ACTION_SET_PLAYLIST_NAME`). The title is validated before any
+    /// request; the affected metadata refreshes after the confirmed
+    /// success. A forward contract until the frontend dialog phase — the
+    /// backend tests exercise it through the real `apply_actions` path.
+    #[allow(dead_code)]
+    AccountRenamePlaylist {
+        playlist_id: String,
+        title: String,
+    },
+    /// Account playlist management (Part 2): delete a Google-account
+    /// playlist (`playlist/delete`). This is the **explicit deletion
+    /// action** the frontend confirmation dialog emits — destructive,
+    /// never blindly retried; the playlist leaves the account views only
+    /// after upstream confirms the deletion. A forward contract until the
+    /// frontend dialog phase.
+    #[allow(dead_code)]
+    AccountDeletePlaylist {
+        playlist_id: String,
+    },
+    /// Account playlist management (Part 2): remove a video from the
+    /// signed-in account's Liked videos (the existing verified unlike
+    /// operation `like/removelike`; the local Favorites collection is a
+    /// separate local library and is never touched by this flow). A
+    /// forward contract until the frontend menu phase.
+    #[allow(dead_code)]
+    AccountRemoveFromLikedVideos {
+        video_id: String,
+    },
     ApplyChip(ChipOption),
     SearchChannel {
         channel_id: String,

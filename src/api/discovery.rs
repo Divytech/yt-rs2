@@ -231,6 +231,12 @@ pub struct BrowsePage {
     /// that ship the flag; `None` = unknown and upstream stays the authority
     /// on the mutation).
     pub editable: Option<bool>,
+    /// Playlist detail pages: the advertised item total from the playlist
+    /// header (`playlistHeaderRenderer.numVideosText`, e.g. "16 videos") —
+    /// authoritative upstream metadata, never derived from the loaded
+    /// (possibly partial) row list. `None` when the page's header does not
+    /// advertise a count; the loaded-row label remains the fallback display.
+    pub advertised_count: Option<usize>,
 }
 
 pub const MAX_BROWSE_ITEMS: usize = 2048;
@@ -1526,11 +1532,15 @@ fn parse_page_with_mode(
     // YouTube still appends a trailing continuation item to complete finite playlists. When the
     // header's advertised total is already covered by the parsed items, drop the token so Load
     // More is not offered; pages below the advertised total (100 -> 200 -> 300) keep paginating.
-    if allow_unavailable
-        && let Some(total) = playlist_header_video_count(playlist_header)
-        && page.videos.len() >= total
-    {
-        page.continuation = None;
+    // The same advertised total is surfaced on the page as the authoritative count (never
+    // calculated from the partially loaded rows).
+    if allow_unavailable {
+        page.advertised_count = playlist_header_video_count(playlist_header);
+        if let Some(total) = page.advertised_count
+            && page.videos.len() >= total
+        {
+            page.continuation = None;
+        }
     }
     if let Some(id) = channel_id
         && let Some(tabs) = tabs
@@ -1620,19 +1630,44 @@ fn parse_continuation_response(response: &Value, endpoint: &'static str) -> Opti
     None
 }
 
-/// Advertised item total from the playlist header (`numVideosText`, e.g. "16 videos"), used to
-/// suppress false continuations on complete finite playlists (WIN-FP2-001).
-fn playlist_header_video_count(playlist_header: &Value) -> Option<usize> {
-    let raw = text_of(&playlist_header["numVideosText"]);
-    let digits: String = raw
+/// Parses a leading plain count out of a genuine upstream count text
+/// ("16 videos", "1,234 videos") — the shared authority behind both the
+/// playlist header's advertised total and the aggregation rows' counts.
+/// Public for the account library's convergence refresh (same module
+/// family, same genuine count texts).
+pub(crate) fn parse_count_text_of(raw: &str) -> Option<usize> {
+    parse_count_text(raw)
+}
+
+fn parse_count_text(raw: &str) -> Option<usize> {
+    let trimmed = raw.trim();
+    let digits: String = trimmed
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == ',')
         .collect();
     let cleaned = digits.trim_matches(',');
-    (!cleaned.is_empty())
-        .then(|| cleaned.replace(',', "").parse::<usize>().ok())
-        .flatten()
+    if cleaned.is_empty() {
+        return None;
+    }
+    // Only a plain plural ("16 videos", "1,234 videos") is a parseable
+    // total; a formatted text ("1.2K videos") stays unknown — never a
+    // fabricated match for the convergence.
+    let rest = trimmed[digits.len()..].trim_start();
+    if !rest.is_empty() && !rest.to_ascii_lowercase().starts_with("video") {
+        return None;
+    }
+    cleaned
+        .replace(',', "")
+        .parse::<usize>()
+        .ok()
         .filter(|n| *n > 0)
+}
+
+/// Advertised item total from the playlist header (`numVideosText`, e.g. "16 videos"), used to
+/// suppress false continuations on complete finite playlists (WIN-FP2-001) and as the
+/// authoritative count surfaced for display.
+fn playlist_header_video_count(playlist_header: &Value) -> Option<usize> {
+    parse_count_text(&text_of(&playlist_header["numVideosText"]))
 }
 
 impl InnerTubeSession {
@@ -2239,6 +2274,9 @@ mod tests {
         assert_eq!(page.videos.len(), 3);
         assert_eq!(page.videos[0].id, "lockup00000");
         assert_eq!(page.continuation, None);
+        // The advertised upstream total is surfaced as the authoritative
+        // playlist count (never derived from the loaded rows).
+        assert_eq!(page.advertised_count, Some(3));
     }
 
     #[test]
@@ -2248,6 +2286,23 @@ mod tests {
             .collect();
         let page = parse_page_with_mode(&live_playlist_page(items, "1,769"), None, true, false);
         assert_eq!(page.videos.len(), 2);
+        assert_eq!(page.continuation.as_deref(), Some("live-trailing-token"));
+        // The comma-formatted advertised total parses into the authoritative
+        // count (the count badge shows 1,769 — not the 2 loaded rows).
+        assert_eq!(page.advertised_count, Some(1769));
+    }
+
+    #[test]
+    fn playlist_page_without_advertised_count_leaves_it_unknown() {
+        let items: Vec<Value> = (0..3)
+            .map(|i| live_lockup(&format!("lockup0000{i}")))
+            .collect();
+        let page = parse_page_with_mode(&live_playlist_page(items, "0"), None, true, false);
+        assert_eq!(page.videos.len(), 3);
+        // A zero/absent advertised total is `None` (the loaded-row label is
+        // the fallback display), and the WIN-FP2-001 suppression cannot fire
+        // without a parseable total — the genuine trailing token stays.
+        assert_eq!(page.advertised_count, None);
         assert_eq!(page.continuation.as_deref(), Some("live-trailing-token"));
     }
 

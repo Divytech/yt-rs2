@@ -1018,7 +1018,20 @@ fn remote_playlist_menu_id(playlist_id: &str) -> egui::Id {
     egui::Id::unique(("fp45d6-remote-pl-menu", playlist_id.to_owned()))
 }
 
-fn remote_playlist_video_count_label(loaded: usize, has_more: bool) -> String {
+/// The playlist detail header's count label. The advertised total from
+/// upstream (`playlistHeaderRenderer.numVideosText`, parsed onto
+/// `BrowsePage.advertised_count`) is the authority — it is never calculated
+/// from the (possibly partial) loaded rows; the loaded-row label remains
+/// only the fallback for pages whose header advertises no count.
+fn remote_playlist_video_count_label(
+    advertised: Option<usize>,
+    loaded: usize,
+    has_more: bool,
+) -> String {
+    if let Some(total) = advertised {
+        let noun = if total == 1 { "video" } else { "videos" };
+        return format!("{total} {noun}");
+    }
     if loaded == 0 {
         return String::new();
     }
@@ -1652,8 +1665,11 @@ fn draw_remote_playlist_meta_and_actions(
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" · ");
-    let count_txt =
-        remote_playlist_video_count_label(page.videos.len(), page.continuation.is_some());
+    let count_txt = remote_playlist_video_count_label(
+        page.advertised_count,
+        page.videos.len(),
+        page.continuation.is_some(),
+    );
     if !owner_privacy.is_empty() || !count_txt.is_empty() {
         ui.add_space(5.0);
         if !owner_privacy.is_empty() {
@@ -1814,7 +1830,11 @@ fn draw_remote_playlist_summary_panel(
                 .map(|v| v.thumbnail_url.as_str())
         })
         .unwrap_or("");
-    let badge = remote_playlist_video_count_label(page.videos.len(), page.continuation.is_some());
+    let badge = remote_playlist_video_count_label(
+        page.advertised_count,
+        page.videos.len(),
+        page.continuation.is_some(),
+    );
 
     egui::Frame::NONE
         .fill(pal.summary_bg)
@@ -2256,8 +2276,11 @@ fn draw_remote_playlist_videos_pane(
 ) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Videos").size(16.0).strong().color(pal.text));
-        let count_txt =
-            remote_playlist_video_count_label(page.videos.len(), page.continuation.is_some());
+        let count_txt = remote_playlist_video_count_label(
+            page.advertised_count,
+            page.videos.len(),
+            page.continuation.is_some(),
+        );
         if !count_txt.is_empty() {
             ui.add_space(6.0);
             ui.label(
@@ -8141,9 +8164,26 @@ mod fp45d5_tests {
         assert!((remote_playlist_summary_width(1240.0) - 300.0).abs() < 0.01);
         assert!((remote_playlist_summary_width(920.0) - 248.4).abs() < 0.01);
         assert!((remote_playlist_summary_width(600.0) - 238.0).abs() < 0.01);
-        assert_eq!(remote_playlist_video_count_label(0, false), "");
-        assert_eq!(remote_playlist_video_count_label(1, false), "1 video");
-        assert_eq!(remote_playlist_video_count_label(5, true), "5+ videos");
+        assert_eq!(remote_playlist_video_count_label(None, 0, false), "");
+        assert_eq!(remote_playlist_video_count_label(None, 1, false), "1 video");
+        assert_eq!(
+            remote_playlist_video_count_label(None, 5, true),
+            "5+ videos"
+        );
+        // The advertised upstream total is authoritative — never derived
+        // from the partially loaded rows.
+        assert_eq!(
+            remote_playlist_video_count_label(Some(251), 100, true),
+            "251 videos"
+        );
+        assert_eq!(
+            remote_playlist_video_count_label(Some(1), 1, false),
+            "1 video"
+        );
+        assert_eq!(
+            remote_playlist_video_count_label(Some(7), 7, false),
+            "7 videos"
+        );
         assert_eq!(
             super::super::design::shell_popup_bg(),
             Color32::from_rgba_unmultiplied(8, 8, 8, 240)

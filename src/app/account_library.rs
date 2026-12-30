@@ -118,6 +118,35 @@ pub(super) struct AccountPlaylistsState {
     pub(super) profile_epoch: u64,
 }
 
+/// The account playlists list refresh mode: a plain single read, or one
+/// of the bounded post-mutation convergence reads (each re-reads the list
+/// until genuine parsed upstream metadata reflects the confirmed mutation,
+/// max 5 attempts / 250 ms linear backoff / immediate error stop — the
+/// documented honest contract of the post-create refresh).
+#[derive(Clone, Debug)]
+enum AccountPlaylistsRefresh {
+    Plain,
+    /// The created playlist ID appears upstream (post-create).
+    AfterCreate {
+        playlist_id: String,
+    },
+    /// The deleted playlist ID is gone upstream (post-delete).
+    AfterDelete {
+        playlist_id: String,
+    },
+    /// The renamed playlist's title reflects the confirmed new name.
+    AfterRename {
+        playlist_id: String,
+        title: String,
+    },
+    /// The mutated playlist's advertised item count reflects the confirmed
+    /// add (+1) / remove (-1) of one entry occurrence.
+    UntilCount {
+        playlist_id: String,
+        count: usize,
+    },
+}
+
 /// The account Liked-videos session state carried on `YtApp`.
 #[derive(Default)]
 pub(super) struct AccountLikedState {
@@ -143,6 +172,10 @@ pub(super) struct AccountLikedState {
     pub(super) failed: bool,
     /// The pagination bound ended the session (honest terminal state).
     pub(super) capped: bool,
+    /// A confirmed account unlike made the list stale — the next
+    /// `Route::AccountLikedVideos` activation rebuilds it instead of
+    /// replaying the accumulated (now outdated) list.
+    pub(super) dirty: bool,
     /// Identity keys the content was built under (account / profile
     /// isolation).
     pub(super) account_epoch: u64,
@@ -179,9 +212,10 @@ impl YtApp {
     }
 
     /// `Route::AccountLikedVideos` activation (same replay contract as the
-    /// playlists session).
+    /// playlists session, plus the confirmed-unlike staleness flag).
     pub(super) fn open_account_liked(&mut self, ctx: &egui::Context) {
         if self.account_liked_identity_valid()
+            && !self.account_liked.dirty
             && (self.account_liked.loaded || self.account_liked.in_flight)
         {
             return;
@@ -192,7 +226,7 @@ impl YtApp {
     /// Starts a fresh account playlists build (initial activation, dead page
     /// retry, or an identity key change).
     pub(super) fn start_account_playlists(&mut self, ctx: &egui::Context) {
-        self.start_account_playlists_with(None, ctx);
+        self.start_account_playlists_refresh(AccountPlaylistsRefresh::Plain, ctx);
     }
 
     /// Starts the post-create account playlists refresh: the confirmed
@@ -203,12 +237,24 @@ impl YtApp {
         playlist_id: &str,
         ctx: &egui::Context,
     ) {
-        self.start_account_playlists_with(Some(playlist_id), ctx);
+        self.start_account_playlists_refresh(
+            AccountPlaylistsRefresh::AfterCreate {
+                playlist_id: playlist_id.to_owned(),
+            },
+            ctx,
+        );
     }
 
-    fn start_account_playlists_with(
+    /// Starts a fresh account playlists build. The reset bumps the session
+    /// generation (late answers from the previous build are rejected),
+    /// blanks the accumulated entries and marks the build in flight; the
+    /// settled page is always the authoritative upstream list (entries are
+    /// never spliced or merged locally). `mode` selects the bounded
+    /// post-mutation convergence for the read when the task asks for one
+    /// (see [`AccountPlaylistsRefresh`]).
+    fn start_account_playlists_refresh(
         &mut self,
-        created_playlist_id: Option<&str>,
+        mode: AccountPlaylistsRefresh,
         ctx: &egui::Context,
     ) {
         self.backend.abort_account_playlists();
@@ -234,15 +280,27 @@ impl YtApp {
         if self.guest_stub_transports {
             return;
         }
-        if let Some(playlist_id) = created_playlist_id {
-            self.backend.fetch_account_playlists_after_create(
-                self.account_playlists.gen_id,
-                playlist_id.to_owned(),
-                ctx,
-            );
-        } else {
-            self.backend
-                .fetch_account_playlists(self.account_playlists.gen_id, ctx);
+        let gen_id = self.account_playlists.gen_id;
+        match mode {
+            AccountPlaylistsRefresh::Plain => {
+                self.backend.fetch_account_playlists(gen_id, ctx);
+            }
+            AccountPlaylistsRefresh::AfterCreate { playlist_id } => {
+                self.backend
+                    .fetch_account_playlists_after_create(gen_id, playlist_id, ctx);
+            }
+            AccountPlaylistsRefresh::AfterDelete { playlist_id } => {
+                self.backend
+                    .fetch_account_playlists_after_delete(gen_id, playlist_id, ctx);
+            }
+            AccountPlaylistsRefresh::AfterRename { playlist_id, title } => {
+                self.backend
+                    .fetch_account_playlists_after_rename(gen_id, playlist_id, title, ctx);
+            }
+            AccountPlaylistsRefresh::UntilCount { playlist_id, count } => {
+                self.backend
+                    .fetch_account_playlists_for_count(gen_id, playlist_id, count, ctx);
+            }
         }
     }
 
@@ -746,5 +804,228 @@ impl YtApp {
         }
         self.mark_account_playlist_mutation(key);
         self.backend.perform_account_action(None, action, ctx);
+    }
+
+    /// Renames a Google-account playlist (`browse/edit_playlist`
+    /// `ACTION_SET_PLAYLIST_NAME` — the verified rename contract). The new
+    /// title is validated (trimmed, 1–150 characters) and refused locally
+    /// with no request; system families (`WL` / `LL` / `RD…` mixes) are
+    /// protected structurally; upstream stays the authority for everything
+    /// else (a non-owned playlist's rejection surfaces verbatim). After the
+    /// confirmed success the affected metadata refreshes (see
+    /// `AccountActionDone`): the playlists list converges to the new title
+    /// and the playlist's cached detail pages fetch fresh upstream data.
+    pub(super) fn rename_account_playlist(
+        &mut self,
+        playlist_id: &str,
+        title: &str,
+        ctx: &egui::Context,
+    ) {
+        // The mutation carries the validated (trimmed) title so the
+        // request and the post-confirmation convergence target agree.
+        let Some(title) = crate::api::sanitize_playlist_title(title).map(str::to_owned) else {
+            return;
+        };
+        // The same normalization the API layer applies: the browse `VL`
+        // prefix is stripped before the structural guards so a `VL…` target
+        // can never bypass the system-family protection, and the action
+        // carries the bare id every downstream consumer (invalidation,
+        // convergence) compares against.
+        let playlist_id = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+        let action = crate::api::AccountActionKind::RenameAccountPlaylist {
+            playlist_id: playlist_id.to_owned(),
+            title: title.clone(),
+        };
+        let key = action.mutation_key();
+        if !self.account_library_available()
+            || is_special_playlist_id(playlist_id)
+            || !crate::api::is_playlist_id(playlist_id)
+            || self.account_playlist_mutation_duplicate(&key)
+        {
+            return;
+        }
+        self.mark_account_playlist_mutation(key);
+        self.backend.perform_account_action(None, action, ctx);
+    }
+
+    /// Deletes a Google-account playlist (`playlist/delete` with the
+    /// verified `playlistId` body; success is only reported after upstream's
+    /// `handlePlaylistDeletionCommand` echo). Destructive and explicitly
+    /// user-armed: the app refuses system families (`WL` / `LL` / `RD…`)
+    /// locally with no request, never re-issues a delete that is still in
+    /// flight, and never blindly retries an ambiguous outcome — only an
+    /// explicit user action re-arms the write. The playlist leaves the
+    /// account views only after the confirmed success (see
+    /// `AccountActionDone`).
+    pub(super) fn delete_account_playlist(&mut self, playlist_id: &str, ctx: &egui::Context) {
+        // The same normalization the API layer applies: the browse `VL`
+        // prefix is stripped before the structural guards so a `VL…` target
+        // (e.g. `VLWL`) can never bypass the system-family protection, and
+        // the action carries the bare id every downstream consumer
+        // (invalidation, convergence) compares against.
+        let playlist_id = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+        let action = crate::api::AccountActionKind::DeleteAccountPlaylist {
+            playlist_id: playlist_id.to_owned(),
+        };
+        let key = action.mutation_key();
+        if !self.account_library_available()
+            || is_special_playlist_id(playlist_id)
+            || !crate::api::is_playlist_id(playlist_id)
+            || self.account_playlist_mutation_duplicate(&key)
+        {
+            return;
+        }
+        self.mark_account_playlist_mutation(key);
+        self.backend.perform_account_action(None, action, ctx);
+    }
+
+    /// Removes a video from the signed-in account's Liked videos by reusing
+    /// the existing verified unlike operation (`like/removelike` — the
+    /// same `AccountActionKind::RemoveLike` the watch page uses; the
+    /// account's Liked videos list is exactly YouTube's like set). The local
+    /// `Favorites` collection is a separate local library and is never
+    /// touched by this flow. After the confirmed success the Liked-videos
+    /// list refreshes (a fresh build when it holds content, staleness for
+    /// the next activation otherwise) and the video's account like status
+    /// synchronizes (see `AccountActionDone`).
+    pub(super) fn remove_from_account_liked(&mut self, video_id: &str, ctx: &egui::Context) {
+        if !self.account_library_available() || !crate::api::is_video_id(video_id) {
+            return;
+        }
+        // Duplicate-request prevention: the same video's liked-removal is
+        // never re-issued while still in flight (the backend's single
+        // account-mutation slot would otherwise replace it mid-flight).
+        let key = format!("liked-remove:{video_id}");
+        if self.account_playlist_mutation_duplicate(&key) {
+            return;
+        }
+        self.mark_account_playlist_mutation(key);
+        self.backend.perform_account_action(
+            Some(video_id.to_owned()),
+            crate::api::AccountActionKind::RemoveLike,
+            ctx,
+        );
+    }
+
+    /// The bounded post-mutation refresh of the account playlists list after
+    /// a confirmed playlist-item add/remove: the list is only refreshed when
+    /// it holds (or is fetching) content — a never-loaded list stays honest
+    /// (`dirty` makes the next activation build fresh). The convergence
+    /// target is the affected playlist's advertised count after the
+    /// mutation (its pre-mutation parsed count ± 1 — the genuine count
+    /// upstream publishes, never a locally calculated total); an
+    /// unparseable pre-count (a formatted or empty count text) falls back to
+    /// the plain single-read rebuild, which still replaces the session with
+    /// the authoritative upstream page.
+    pub(super) fn refresh_account_playlists_after_item_mutation(
+        &mut self,
+        playlist_id: &str,
+        added: bool,
+        ctx: &egui::Context,
+    ) {
+        if !(self.account_playlists.loaded || self.account_playlists.in_flight) {
+            self.account_playlists.dirty = true;
+            return;
+        }
+        let pre_count = self.account_playlists.entries.iter().find(|entry| {
+            matches!(
+                &entry.link.target,
+                crate::api::RemoteTarget::Playlist(id) if id == playlist_id
+            )
+        });
+        let mode = match pre_count.and_then(|entry| entry.advertised_count()) {
+            Some(count) => AccountPlaylistsRefresh::UntilCount {
+                playlist_id: playlist_id.to_owned(),
+                count: if added {
+                    count.saturating_add(1)
+                } else {
+                    count.saturating_sub(1)
+                },
+            },
+            None => AccountPlaylistsRefresh::Plain,
+        };
+        self.start_account_playlists_refresh(mode, ctx);
+    }
+
+    /// The bounded post-rename refresh of the account playlists list (same
+    /// has-content contract as the item-mutation refresh; the convergence
+    /// target is the confirmed new title).
+    pub(super) fn refresh_account_playlists_after_rename(
+        &mut self,
+        playlist_id: &str,
+        new_title: &str,
+        ctx: &egui::Context,
+    ) {
+        if !(self.account_playlists.loaded || self.account_playlists.in_flight) {
+            self.account_playlists.dirty = true;
+            return;
+        }
+        self.start_account_playlists_refresh(
+            AccountPlaylistsRefresh::AfterRename {
+                playlist_id: playlist_id.to_owned(),
+                title: new_title.to_owned(),
+            },
+            ctx,
+        );
+    }
+
+    /// The bounded post-delete refresh of the account playlists list (same
+    /// has-content contract; the convergence target is the deleted ID's
+    /// disappearance upstream).
+    pub(super) fn refresh_account_playlists_after_delete(
+        &mut self,
+        playlist_id: &str,
+        ctx: &egui::Context,
+    ) {
+        if !(self.account_playlists.loaded || self.account_playlists.in_flight) {
+            self.account_playlists.dirty = true;
+            return;
+        }
+        self.start_account_playlists_refresh(
+            AccountPlaylistsRefresh::AfterDelete {
+                playlist_id: playlist_id.to_owned(),
+            },
+            ctx,
+        );
+    }
+
+    /// Drops the deleted playlist's cached discovery content: saved route
+    /// snapshots for it are removed and an in-memory page still owned by it
+    /// is marked unloaded — but unlike the add/remove invalidation, the
+    /// dead playlist's page is never refreshed; a currently-open detail page
+    /// of the deleted playlist navigates to `Route::AccountPlaylists`
+    /// instead (its fresh build is already covered by the post-delete list
+    /// refresh, so the activation's in-flight guard never double-fetches).
+    pub(super) fn invalidate_deleted_playlist_discovery(
+        &mut self,
+        playlist_id: &str,
+        ctx: &egui::Context,
+    ) {
+        let is_playlist = |route: &Route| {
+            matches!(
+                route,
+                Route::Remote(crate::api::RemoteTarget::Playlist(id), _) if id == playlist_id
+            )
+        };
+        self.discovery.snapshots.retain(|s| !is_playlist(&s.route));
+        if self.discovery.owner.as_ref().is_some_and(is_playlist) {
+            self.discovery.loaded = false;
+        }
+        if is_playlist(self.current_route()) {
+            self.navigate(Route::AccountPlaylists, ctx);
+        }
+    }
+
+    /// The post-unlike refresh of the account Liked-videos list: a session
+    /// that holds (or is fetching) content rebuilds fresh immediately (the
+    /// unliked video no longer belongs); a never-loaded session stays honest
+    /// (`dirty` makes the next activation build fresh). The local
+    /// `Favorites` collection is untouched (separate local library).
+    pub(super) fn refresh_account_liked_after_unlike(&mut self, ctx: &egui::Context) {
+        if self.account_liked.loaded || self.account_liked.in_flight {
+            self.start_account_liked(ctx);
+        } else {
+            self.account_liked.dirty = true;
+        }
     }
 }

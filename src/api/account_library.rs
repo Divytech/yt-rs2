@@ -73,6 +73,18 @@ pub struct PlaylistEntry {
     pub is_mix: bool,
 }
 
+impl PlaylistEntry {
+    /// The entry's advertised item count parsed from its genuine upstream
+    /// count text ("12 videos" / "1,234 videos"), when that text carries a
+    /// plain number. This is the authoritative per-playlist total the
+    /// aggregation list publishes — the convergence refresh after a confirmed
+    /// add/remove waits for this value to reflect the mutation (never a
+    /// locally fabricated count).
+    pub fn advertised_count(&self) -> Option<usize> {
+        super::discovery::parse_count_text_of(&self.link.video_count)
+    }
+}
+
 /// One page of the account's playlists: the ordered playlist-family entries
 /// plus the genuine upstream continuation token for the next page (`None` =
 /// the list is exhausted). The token is upstream-provided only; it is never
@@ -588,6 +600,25 @@ mod tests {
             crate::api::RemoteTarget::Playlist("PLbbbbbbbbbbbbbbbbbbbb".into())
         );
         assert_eq!(page.continuation.as_deref(), Some("next-playlists-token"));
+    }
+
+    #[test]
+    fn playlist_entries_parse_their_advertised_counts_for_convergence() {
+        let page = parse_account_playlists_page(&playlists_page()).expect("page");
+        // The plain upstream count text ("12 videos") parses into the
+        // authoritative per-playlist total the post-mutation convergence
+        // waits for; formatted or empty texts stay unknown (no fabricated
+        // match).
+        assert_eq!(page.playlists[0].advertised_count(), Some(12));
+        let mut formatted = page.playlists[0].clone();
+        formatted.link.video_count = "1.2K videos".into();
+        assert_eq!(formatted.advertised_count(), None);
+        let mut empty = page.playlists[0].clone();
+        empty.link.video_count = String::new();
+        assert_eq!(empty.advertised_count(), None);
+        let mut comma = page.playlists[0].clone();
+        comma.link.video_count = "1,234 videos".into();
+        assert_eq!(comma.advertised_count(), Some(1234));
     }
 
     #[test]

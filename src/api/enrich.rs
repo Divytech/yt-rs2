@@ -100,6 +100,25 @@ pub enum AccountActionKind {
         playlist_id: String,
         set_video_id: String,
     },
+    /// Rename a Google-account playlist (`browse/edit_playlist`
+    /// `ACTION_SET_PLAYLIST_NAME` — the verified contract shared by the
+    /// maintained YouTube.js client's `PlaylistManager.setName` and the
+    /// reference implementation's `edit_playlist`). Only an authorized,
+    /// editable playlist may be renamed; upstream stays the authority and
+    /// the app refuses system families locally without a request.
+    RenameAccountPlaylist {
+        playlist_id: String,
+        title: String,
+    },
+    /// Delete a Google-account playlist (`playlist/delete` with
+    /// `{"playlistId": <id>}` — the verified contract of the maintained
+    /// YouTube.js client's `DeletePlaylistEndpoint` and the live-probed
+    /// kaset API discovery; the reference implementation requires the
+    /// response's `handlePlaylistDeletionCommand` echo). Destructive:
+    /// never blindly retried after an ambiguous outcome.
+    DeleteAccountPlaylist {
+        playlist_id: String,
+    },
 }
 
 impl AccountActionKind {
@@ -124,6 +143,12 @@ impl AccountActionKind {
                 playlist_id,
                 set_video_id,
             } => format!("remove:{playlist_id}:{set_video_id}"),
+            AccountActionKind::RenameAccountPlaylist { playlist_id, title } => {
+                format!("rename:{playlist_id}:{title}")
+            }
+            AccountActionKind::DeleteAccountPlaylist { playlist_id } => {
+                format!("delete:{playlist_id}")
+            }
         }
     }
 }
@@ -132,11 +157,14 @@ impl AccountActionKind {
 /// answered success (the `STATUS_SUCCEEDED` / error-free shapes the transport
 /// verifies); `PlaylistCreated` additionally carries the genuine playlist ID
 /// from the confirmed `playlist/create` response — success is never reported
-/// without it.
+/// without it; `PlaylistDeleted` carries the playlist ID upstream echoed in
+/// the confirmed `playlist/delete` response — a deletion is only reported
+/// after that confirmation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountMutationOutcome {
     Applied,
     PlaylistCreated { playlist_id: String },
+    PlaylistDeleted { playlist_id: String },
 }
 
 pub fn parse_sb_categories(raw: &str) -> Vec<String> {
@@ -491,6 +519,38 @@ impl InnerTubeSession {
                     }),
                 )
             }
+            AccountActionKind::RenameAccountPlaylist { playlist_id, title } => {
+                if !is_playlist_id(playlist_id) {
+                    return Err(AppError::Parse(
+                        "invalid playlist ID for playlist rename".into(),
+                    ));
+                }
+                let title = sanitize_playlist_title(title).ok_or_else(|| {
+                    AppError::Parse("a playlist title of 1 to 150 characters is required".into())
+                })?;
+                (
+                    "browse/edit_playlist",
+                    json!({
+                        "playlistId": playlist_id,
+                        "actions": [{
+                            "action": "ACTION_SET_PLAYLIST_NAME",
+                            "playlistName": title,
+                        }]
+                    }),
+                )
+            }
+            AccountActionKind::DeleteAccountPlaylist { playlist_id } => {
+                // The verified contract sends the browse prefix-less id
+                // (kaset strips `VL…` before the request; the reference and
+                // YouTube.js send the bare id in `playlistId`).
+                let playlist_id = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+                if !is_playlist_id(playlist_id) {
+                    return Err(AppError::Parse(
+                        "invalid playlist ID for playlist deletion".into(),
+                    ));
+                }
+                ("playlist/delete", json!({ "playlistId": playlist_id }))
+            }
         };
         let resp = self.post_web_account(endpoint, body).await?;
         if let Some(err) = resp.get("error") {
@@ -532,6 +592,40 @@ impl InnerTubeSession {
                 })?;
             return Ok(AccountMutationOutcome::PlaylistCreated {
                 playlist_id: playlist_id.to_owned(),
+            });
+        }
+        if matches!(kind, AccountActionKind::DeleteAccountPlaylist { .. }) {
+            // A deletion is only confirmed when upstream echoes the deleted
+            // playlist ID back (`command.commandExecutorCommand.commands[]
+            // .handlePlaylistDeletionCommand.playlistId` — the verified
+            // confirmation shape of the reference implementation, the same
+            // `commandExecutorCommand` family this codebase already parses
+            // for playlist pagination). An answer without the matching echo
+            // is an honest failure — never a locally claimed success — and
+            // the destructive write is never blindly retried.
+            let requested = match kind {
+                AccountActionKind::DeleteAccountPlaylist { playlist_id } => {
+                    playlist_id.strip_prefix("VL").unwrap_or(playlist_id)
+                }
+                _ => unreachable!("the guard above narrows the kind"),
+            };
+            let echoed = resp
+                .pointer("/command/commandExecutorCommand/commands")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .find_map(|command| {
+                    command
+                        .pointer("/handlePlaylistDeletionCommand/playlistId")
+                        .and_then(Value::as_str)
+                });
+            if echoed != Some(requested) {
+                return Err(AppError::Parse(
+                    "YouTube did not confirm the playlist deletion".into(),
+                ));
+            }
+            return Ok(AccountMutationOutcome::PlaylistDeleted {
+                playlist_id: requested.to_owned(),
             });
         }
         Ok(AccountMutationOutcome::Applied)
@@ -951,5 +1045,187 @@ mod tests {
             "{req}"
         );
         task.abort();
+    }
+
+    #[test]
+    fn playlist_rename_sends_verified_action_shape() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![
+            r#"{"status":"STATUS_SUCCEEDED"}"#,
+            r#"{"status":"STATUS_FAILED"}"#,
+        ]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::RenameAccountPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+                title: "  Renamed list  ".into(),
+            },
+        ));
+        assert_eq!(outcome, Ok(AccountMutationOutcome::Applied));
+        // The verified rename contract: `ACTION_SET_PLAYLIST_NAME` with the
+        // trimmed playlist name inside `browse/edit_playlist`.
+        let req = captured.lock().unwrap().join("");
+        assert!(req.contains("browse/edit_playlist"), "{req}");
+        assert!(
+            req.contains("\"action\":\"ACTION_SET_PLAYLIST_NAME\""),
+            "{req}"
+        );
+        assert!(req.contains("\"playlistName\":\"Renamed list\""), "{req}");
+        assert!(
+            req.contains("\"playlistId\":\"PLmock000000000000000\""),
+            "{req}"
+        );
+
+        // A non-succeeded status is an honest failure (never a success).
+        let failed = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::RenameAccountPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+                title: "Try again".into(),
+            },
+        ));
+        assert!(matches!(failed, Err(AppError::Unavailable(_))));
+        task.abort();
+
+        // Invalid titles / playlist ids are refused locally (no request).
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![
+            r#"{"status":"STATUS_SUCCEEDED"}"#,
+        ]));
+        let api = mock_api(base);
+        for bad_title in ["", "   ", "x".repeat(151).as_str()].map(str::to_owned) {
+            let outcome = rt.block_on(api.perform_account_action(
+                None,
+                &AccountActionKind::RenameAccountPlaylist {
+                    playlist_id: "PLmock000000000000000".into(),
+                    title: bad_title.clone(),
+                },
+            ));
+            assert!(matches!(outcome, Err(AppError::Parse(_))));
+        }
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::RenameAccountPlaylist {
+                playlist_id: "bad id!".into(),
+                title: "Fine title".into(),
+            },
+        ));
+        assert!(matches!(outcome, Err(AppError::Parse(_))));
+        assert!(
+            captured.lock().unwrap().is_empty(),
+            "no request may be sent for a refused rename"
+        );
+        task.abort();
+    }
+
+    #[test]
+    fn playlist_delete_sends_verified_body_and_requires_confirmed_echo() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // The verified confirmation shape: the response echoes the deleted
+        // playlist ID in `handlePlaylistDeletionCommand`.
+        let confirmed = r#"{"command":{"commandExecutorCommand":{"commands":[
+            {"handlePlaylistDeletionCommand":{"playlistId":"PLmock000000000000000"}}
+        ]}}}"#;
+        let (base, captured, task) =
+            rt.block_on(serve_capture_sequence(vec![confirmed, confirmed]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::DeleteAccountPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+            },
+        ));
+        assert_eq!(
+            outcome,
+            Ok(AccountMutationOutcome::PlaylistDeleted {
+                playlist_id: "PLmock000000000000000".into()
+            })
+        );
+        // The verified delete contract: `playlist/delete` with the bare
+        // `playlistId` (the browse `VL` prefix is stripped before the
+        // request — kaset's live-verified cleanPlaylistId).
+        let req = captured.lock().unwrap().join("");
+        assert!(req.contains("playlist/delete"), "{req}");
+        assert!(
+            req.contains("\"playlistId\":\"PLmock000000000000000\""),
+            "{req}"
+        );
+        assert!(!req.contains("sourcePlaylistId"), "{req}");
+
+        // A `VL…` browse-prefixed target deletes the same bare playlist.
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::DeleteAccountPlaylist {
+                playlist_id: "VLPLmock000000000000000".into(),
+            },
+        ));
+        assert_eq!(
+            outcome,
+            Ok(AccountMutationOutcome::PlaylistDeleted {
+                playlist_id: "PLmock000000000000000".into()
+            })
+        );
+        task.abort();
+
+        // An answer without the matching echo is an honest failure — a
+        // deletion is never claimed without upstream confirmation (and the
+        // destructive write is never blindly retried).
+        let (base, _captured, task) = rt.block_on(serve_capture_sequence(vec![
+            r#"{"status":"STATUS_SUCCEEDED"}"#,
+        ]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::DeleteAccountPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+            },
+        ));
+        assert!(matches!(outcome, Err(AppError::Parse(_))));
+        task.abort();
+
+        // An echo of a different playlist is not this deletion's
+        // confirmation.
+        let (base, _captured, task) = rt.block_on(serve_capture_sequence(vec![
+            r#"{"command":{"commandExecutorCommand":{"commands":[
+                {"handlePlaylistDeletionCommand":{"playlistId":"PLother000000000000000"}}
+            ]}}}"#,
+        ]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::DeleteAccountPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+            },
+        ));
+        assert!(matches!(outcome, Err(AppError::Parse(_))));
+        task.abort();
+
+        // Invalid playlist ids are refused locally (no request).
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![confirmed]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(
+            None,
+            &AccountActionKind::DeleteAccountPlaylist {
+                playlist_id: "bad id!".into(),
+            },
+        ));
+        assert!(matches!(outcome, Err(AppError::Parse(_))));
+        assert!(
+            captured.lock().unwrap().is_empty(),
+            "no request may be sent for a refused delete"
+        );
+        task.abort();
+
+        // Signed-out sessions never reach the network.
+        let anon = InnerTubeSession::new(None);
+        assert!(matches!(
+            rt.block_on(anon.perform_account_action(
+                None,
+                &AccountActionKind::DeleteAccountPlaylist {
+                    playlist_id: "PLmock000000000000000".into(),
+                }
+            )),
+            Err(AppError::Auth(_))
+        ));
     }
 }

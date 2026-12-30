@@ -304,6 +304,58 @@ pub enum BgMessage {
     Error(AppError),
 }
 
+/// The bounded-convergence condition of an account playlists list refresh:
+/// YouTube's `FEplaylist_aggregation` read lags behind a confirmed write
+/// (the documented read-after-write lag the post-create refresh already
+/// handles), so the refresh re-reads the list until this condition holds
+/// (max 5 attempts, 250 ms linear backoff, immediate error stop; the final
+/// upstream page is always returned as authoritative — nothing is spliced
+/// locally). Every condition reads only genuine parsed upstream metadata
+/// (the entry's presence, its parsed advertised count, or its title).
+#[derive(Clone, Debug)]
+enum PlaylistListConvergence {
+    /// A plain single read (no convergence condition).
+    Once,
+    /// The created playlist ID appears in the list (post-create refresh).
+    UntilPresent(String),
+    /// The deleted playlist ID is gone from the list (post-delete refresh).
+    UntilAbsent(String),
+    /// The renamed playlist's title matches the confirmed new name.
+    UntilTitle { playlist_id: String, title: String },
+    /// The mutated playlist's advertised item count reflects the confirmed
+    /// add (+1) / remove (-1) of one entry occurrence.
+    UntilCount { playlist_id: String, count: usize },
+}
+
+impl PlaylistListConvergence {
+    fn reached(&self, page: &crate::api::AccountPlaylistsPage) -> bool {
+        let entry_of = |id: &str| {
+            page.playlists.iter().find(|entry| {
+                matches!(
+                    &entry.link.target,
+                    crate::api::RemoteTarget::Playlist(target) if target == id
+                )
+            })
+        };
+        match self {
+            PlaylistListConvergence::Once => true,
+            PlaylistListConvergence::UntilPresent(id) => page.contains_playlist(id),
+            PlaylistListConvergence::UntilAbsent(id) => !page.contains_playlist(id),
+            PlaylistListConvergence::UntilTitle { playlist_id, title } => {
+                entry_of(playlist_id).is_some_and(|entry| entry.link.title == *title)
+            }
+            PlaylistListConvergence::UntilCount { playlist_id, count } => {
+                // A count convergence can only be verified when the playlist
+                // is still listed with a parseable plain count; anything
+                // else (gone or unparseable) settles immediately with the
+                // authoritative page rather than fabricating a match.
+                entry_of(playlist_id)
+                    .is_some_and(|entry| entry.advertised_count().is_some_and(|n| n == *count))
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct TaskSlots {
     list: Option<AbortHandle>,
@@ -1427,7 +1479,7 @@ impl Backend {
     /// request is ever in flight and abandoned generations are rejected
     /// app-side. The answer never touches the public/guest feed caches.
     pub fn fetch_account_playlists(&self, gen_id: u64, ctx: &egui::Context) {
-        self.spawn_account_playlists_fetch(gen_id, None, ctx);
+        self.spawn_account_playlists_fetch(gen_id, PlaylistListConvergence::Once, ctx);
     }
 
     /// Post-create refresh of the account playlists list. `playlist/create`
@@ -1443,13 +1495,79 @@ impl Backend {
         created_playlist_id: String,
         ctx: &egui::Context,
     ) {
-        self.spawn_account_playlists_fetch(gen_id, Some(created_playlist_id), ctx);
+        self.spawn_account_playlists_fetch(
+            gen_id,
+            PlaylistListConvergence::UntilPresent(created_playlist_id),
+            ctx,
+        );
+    }
+
+    /// Post-delete refresh of the account playlists list: the confirmed
+    /// `playlist/delete` (upstream echoed the deletion) lands before
+    /// `FEplaylist_aggregation` always drops the entry, so this bounded
+    /// refresh re-reads the list until the deleted ID is gone upstream.
+    /// The same honest contract as the post-create refresh (bounded
+    /// attempts, immediate error stop, final upstream page authoritative).
+    pub fn fetch_account_playlists_after_delete(
+        &self,
+        gen_id: u64,
+        deleted_playlist_id: String,
+        ctx: &egui::Context,
+    ) {
+        self.spawn_account_playlists_fetch(
+            gen_id,
+            PlaylistListConvergence::UntilAbsent(deleted_playlist_id),
+            ctx,
+        );
+    }
+
+    /// Post-rename refresh of the account playlists list: re-reads the list
+    /// until the renamed playlist's title reflects the confirmed new name
+    /// (YouTube read-after-write lag, the same honest bounded contract as
+    /// the post-create refresh).
+    pub fn fetch_account_playlists_after_rename(
+        &self,
+        gen_id: u64,
+        playlist_id: String,
+        expected_title: String,
+        ctx: &egui::Context,
+    ) {
+        self.spawn_account_playlists_fetch(
+            gen_id,
+            PlaylistListConvergence::UntilTitle {
+                playlist_id,
+                title: expected_title,
+            },
+            ctx,
+        );
+    }
+
+    /// Post-mutation refresh of the account playlists list after a confirmed
+    /// playlist-item add/remove: re-reads the list until the affected
+    /// playlist's advertised item count reflects the mutation (the count the
+    /// aggregation publishes — never a locally calculated total). The same
+    /// honest bounded contract as the post-create refresh.
+    pub fn fetch_account_playlists_for_count(
+        &self,
+        gen_id: u64,
+        playlist_id: String,
+        expected_count: usize,
+        ctx: &egui::Context,
+    ) {
+        self.spawn_account_playlists_fetch(
+            gen_id,
+            PlaylistListConvergence::UntilCount {
+                playlist_id,
+                count: expected_count,
+            },
+            ctx,
+        );
     }
 
     fn spawn_account_playlists_fetch(
         &self,
         gen_id: u64,
-        created_playlist_id: Option<String>,
+        convergence: PlaylistListConvergence,
         ctx: &egui::Context,
     ) {
         const MAX_ATTEMPTS: u32 = 5;
@@ -1459,25 +1577,17 @@ impl Backend {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let h = self.rt.spawn(async move {
-            let result = match created_playlist_id {
-                None => api.fetch_account_playlists().await,
-                Some(created_playlist_id) => {
-                    let mut attempt = 1;
-                    loop {
-                        match api.fetch_account_playlists().await {
-                            Ok(page) => {
-                                if page.contains_playlist(&created_playlist_id)
-                                    || attempt >= MAX_ATTEMPTS
-                                {
-                                    break Ok(page);
-                                }
-                            }
-                            Err(e) => break Err(e),
-                        }
-                        tokio::time::sleep(RETRY_BASE * attempt).await;
-                        attempt += 1;
-                    }
+            let mut attempt = 1;
+            let result = loop {
+                let page = match api.fetch_account_playlists().await {
+                    Ok(page) => page,
+                    Err(e) => break Err(e),
+                };
+                if convergence.reached(&page) || attempt >= MAX_ATTEMPTS {
+                    break Ok(page);
                 }
+                tokio::time::sleep(RETRY_BASE * attempt).await;
+                attempt += 1;
             };
             if api.epoch() == epoch {
                 let _ = tx.send(BgMessage::AccountPlaylistsPage {
