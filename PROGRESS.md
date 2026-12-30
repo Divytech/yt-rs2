@@ -2842,3 +2842,33 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - **Manual Windows runtime verification:** **PENDING** (handoff doc §9 checklist; Downloads UI not yet built).
 
 **VERDICT: PASS (Windows fmt/check/clippy/759 tests/release build/smoke PASS; 4 Windows fixes applied; manual §9 checklist & cross-profile ID collision follow-up open)**
+
+## Downloads frontend integration (2026-12-30, pushed — stopped at 2/2 CI cap)
+
+- **Scope:** Implemented the native **Downloads page**, **Download dialog**, confirmation modals, and sidebar/menu wiring matching `yt-rs-download-manager-reference.html` (Dark / AMOLED Black / Light themes via existing `ui.visuals()` tokens). Zero changes to `Cargo.toml`/`Cargo.lock`, networking, playback, ABR, feeds, scrolling, or animations.
+- **New file (1):**
+  - `src/ui/downloads.rs` — `DownloadsPageProps`, `DownloadDialogInit`, `DOWNLOAD_AUTH_BLOCKER_NOTE`, `is_download_source_authorized`, `open_download_dialog`, `clear_download_dialogs`, `draw_downloads_page`, `draw_download_dialog`, `draw_download_notice_toast`, honest `format_bytes`/`format_speed`/`format_eta` formatters, Windows native folder picker (detached thread + `mpsc::Receiver` + `configure_background_command` with `CREATE_NO_WINDOW`, no new deps), and 9 focused frontend regression tests covering all 8 states, filters/search/empty states, unknown size/progress honesty, action dispatch, deletion confirmation defaults (`Managed` checked / `External` unchecked), private-session restrictions, authorization gating, async options query + external validation, profile isolation, and formatters.
+- **Modified files (16):**
+  - `src/downloads/mod.rs` — re-exported `DestinationKind`, `DownloadQualityOption`, and `merge::resolve_trusted_ffmpeg_path`; added `last_options` field to `DownloadsSession`.
+  - `src/app/downloads.rs` — stored `DownloadEvent::OptionsReady` payload in `self.downloads.last_options`.
+  - `src/ui/helpers.rs` — added `LibrarySection::Downloads` (`label() -> "Downloads"`, `ALL: [Self; 8]`).
+  - `src/ui/mod.rs` — declared `mod downloads;` and re-exported `DownloadsPageProps`, `clear_download_dialogs`, `draw_download_dialog`, `draw_download_notice_toast`; updated test literals.
+  - `src/ui/sidebar.rs` — moved `Downloads` from `account_items` ("Upcoming", disabled) to `device_items` ("On this device", enabled for both guest and signed-in users, routing to `OpenLibrary(LibrarySection::Downloads)`); updated 3 sidebar tests.
+  - `src/ui/library_views.rs` — added `downloads: Option<DownloadsPageProps<'a>>` to `LibraryPageProps`, routed `LibrarySection::Downloads` to `draw_downloads_page`, updated test literals.
+  - `src/ui/history.rs`, `src/ui/collections.rs`, `src/ui/subscriptions.rs`, `src/ui/storage.rs` — added `downloads: None` (and `CardViewCtx` download fields where constructed explicitly).
+  - `src/ui/components.rs` — added `download_private` and `download_authorized: Option<bool>` to `CardViewCtx` (+ `Default`) and gated `Download` item in `paint_card_menu_items`.
+  - `src/ui/pages.rs` — added `download_private` and `download_authorized: Option<bool>` to `WatchPageProps`, added `watch_pop_item_enabled`, added gated `Download` item in `WatchMetaPop::More`, updated test literals.
+  - `src/app/actions.rs` — mapped `library:downloads` in `YT_ROUTE`.
+  - `src/app/identity.rs` — called `crate::ui::clear_download_dialogs(ctx)` on identity switch.
+  - `src/app/library.rs` — added `LibrarySection::Downloads` arm in `on_enter_library_section` and cleared download dialogs when entering private mode.
+  - `src/app/runner.rs` — cleared download dialogs when private, passed `download_private` and `download_authorized: None` to `WatchPageProps`/`CardViewCtx`, populated `DownloadsPageProps` via `manager.items(self.lib.active_profile_id)`, and rendered `draw_download_dialog` + `draw_download_notice_toast`.
+- **CRITICAL BLOCKER — Missing Explicit Download Authorization Contract:**
+  - Inspected `src/downloads/engine.rs` (`resolve_for_download`), `src/downloads/model.rs` (`download_options`), `src/api/models.rs` (`PlayerStreams`), and `docs/DOWNLOAD_MANAGER_BACKEND_HANDOFF.md`. There is **no** explicit per-video download authorization / license / entitlement flag in the backend (`!is_live && !is_active_live && formats non-empty` is not authorization).
+  - Production callers therefore pass `download_authorized: None`. Both the Watch/card `Download` menu items and the Download dialog confirm button remain **disabled** with `DOWNLOAD_AUTH_BLOCKER_NOTE` until the backend exposes an explicit authorization contract.
+- **Windows CI results (strict 2/2 failed-run cap reached — stopped):**
+  - Attempt 1: commit `1fae60d280eb5fed3b12971b90da3b77dce62566` (17 files), run `52748813161` / job `163260266751` (`Build, Lint & Test (Windows x64)`): **FAIL** at `Verify formatting` — 19 `rustfmt` diffs, all inside `src/ui/downloads.rs` (all 16 other files passed `fmt`).
+  - Attempt 2: commit `c280b72b760cb7790730f0ec5c42c77559d50163` (`src/ui/downloads.rs`), run `52749255970` / job `163261766118` (`Build, Lint & Test (Windows x64)`): **FAIL** at `Verify formatting` — **1 remaining `rustfmt` diff** at `src/ui/downloads.rs:1911`: `if submit && authorized && let Some(opt) = selected_opt {` must be wrapped onto 4 lines (`if submit\n    && authorized\n    && let Some(opt) = selected_opt\n{`).
+  - `cargo check`, `cargo clippy -D warnings`, `cargo test --locked`, `cargo build --release --locked`, and CLI smoke were **not reached** because formatting failed first.
+  - **Manual Windows verification checklist:** **PENDING** (not yet run).
+
+**VERDICT: FAIL (2/2 CI attempts stopped at Verify formatting — single line wrap at `src/ui/downloads.rs:1911`; check/clippy/test/release not reached; backend download authorization contract also missing)**
