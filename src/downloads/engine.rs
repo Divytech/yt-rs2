@@ -8,16 +8,18 @@
 //! `Content-Range`; a `200` is only accepted from offset 0), so incompatible
 //! or corrupted server responses never contaminate a partial file.
 
-use std::collections::HashMap;
-use std::io::Write;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
+use tokio::task::JoinSet;
 
 use crate::api::PlayerStreams;
+use crate::streams::chunked::alternate_cdn_host;
 use crate::streams::resolver::{
     fetch_watch_with_player_base, refresh_player_streams_from_base, url_expires_at,
     url_is_expiring_soon,
@@ -35,6 +37,20 @@ use super::{EngineDeps, Entry};
 pub(crate) const MAX_ACTIVE_TRANSFERS: usize = 2;
 /// Range chunk requested per HTTP GET (bounded memory, prompt cancel).
 pub(crate) const CHUNK_BYTES: u64 = 1024 * 1024;
+/// Larger Range chunk used in parallel mode for tracks > 8 MiB.
+pub(crate) const PARALLEL_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+/// Tracks strictly larger than this use `PARALLEL_CHUNK_BYTES` in parallel mode.
+const PARALLEL_LARGE_THRESHOLD: u64 = 8 * 1024 * 1024;
+/// Concurrent Range workers per active track once Range support is proven.
+pub(crate) const PARALLEL_WORKERS: usize = 4;
+/// Maximum chunks buffered out of order ahead of the contiguous `.part` prefix.
+const MAX_BUFFERED_CHUNKS: usize = PARALLEL_WORKERS * 2;
+/// Slow-drip detection window (matches `streams::chunked`).
+const SLOW_DRIP_WINDOW: Duration = Duration::from_secs(2);
+/// Minimum bytes expected within `SLOW_DRIP_WINDOW` before rotating socket/host.
+const SLOW_DRIP_MIN_BYTES: u64 = 64 * 1024;
+/// Minimum interval between `sync_all()` durability flushes while streaming.
+const SYNC_INTERVAL: Duration = Duration::from_secs(5);
 /// Hard cap on transient failures per transfer before giving up.
 const MAX_TRANSIENT_ATTEMPTS: u32 = 8;
 /// Hard cap on 429/Retry-After waits per transfer.
@@ -45,6 +61,8 @@ const MAX_RERESOLVES: u32 = 4;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(20);
 /// Per-read deadline while streaming a chunk body.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Shorter per-read deadline for parallel workers so dead sockets rotate fast.
+const WORKER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a resolved source URL must still live before use.
 const URL_EXPIRY_MARGIN_SECS: u64 = 90;
 /// Aggregate download ceiling (bytes per second) while local playback is
@@ -417,19 +435,21 @@ async fn fetch_chunk(
     url: &str,
     start: u64,
     end_inclusive: Option<u64>,
+    force_close: bool,
 ) -> Validated {
     let range = match end_inclusive {
         Some(e) => format!("bytes={start}-{e}"),
         None => format!("bytes={start}-"),
     };
-    let resp = match http
+    let mut req = http
         .get(url)
         .header("User-Agent", ua)
         .header("Range", range)
-        .timeout(HEADER_TIMEOUT)
-        .send()
-        .await
-    {
+        .timeout(HEADER_TIMEOUT);
+    if force_close {
+        req = req.header("Connection", "close");
+    }
+    let resp = match req.send().await {
         Ok(r) => r,
         Err(e) => {
             if e.status() == Some(reqwest::StatusCode::NOT_FOUND) {
@@ -490,8 +510,79 @@ async fn fetch_chunk(
     }
 }
 
+/// Shared active CDN URL across parallel workers so a single slow-drip or 403
+/// rotates every subsequent request onto the alternate `*.googlevideo.com` host.
+struct SharedUrl {
+    url: Mutex<String>,
+    swapped: AtomicBool,
+}
+
+impl SharedUrl {
+    fn new(url: String) -> Arc<Self> {
+        Arc::new(Self {
+            url: Mutex::new(url),
+            swapped: AtomicBool::new(false),
+        })
+    }
+
+    fn current(&self) -> String {
+        self.url.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn rotate_once(&self, failed_url: &str) -> String {
+        let mut guard = self.url.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard != failed_url {
+            return guard.clone();
+        }
+        if !self.swapped.load(Ordering::Acquire)
+            && let Some(alt) = alternate_cdn_host(&guard)
+        {
+            *guard = alt.clone();
+            self.swapped.store(true, Ordering::Release);
+            return alt;
+        }
+        guard.clone()
+    }
+}
+
+fn parallel_chunk_bytes(total: u64) -> u64 {
+    if total > PARALLEL_LARGE_THRESHOLD {
+        PARALLEL_CHUNK_BYTES
+    } else {
+        CHUNK_BYTES
+    }
+}
+
+fn sync_if_due(file: &mut std::fs::File, last_sync: &mut Instant, dirty: &mut bool) {
+    if *dirty && last_sync.elapsed() >= SYNC_INTERVAL {
+        let _ = file.flush();
+        let _ = file.sync_all();
+        *last_sync = Instant::now();
+        *dirty = false;
+    }
+}
+
+fn sync_now(file: &mut std::fs::File, last_sync: &mut Instant, dirty: &mut bool) {
+    if *dirty {
+        let _ = file.flush();
+        let _ = file.sync_all();
+        *last_sync = Instant::now();
+        *dirty = false;
+    }
+}
+
+fn current_epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// Transfer one track into `partial`. Appends only validated range data;
-/// reports honest progress through `progress`.
+/// probes chunk 0 (or the resume offset) sequentially to confirm Range
+/// support, then fans out to `PARALLEL_WORKERS` concurrent Range workers with
+/// bounded out-of-order reassembly, slow-drip detection, `Connection: close`
+/// socket rotation, and `alternate_cdn_host` failover.
 pub(crate) async fn transfer_track(
     deps: &EngineDeps,
     entry: &Arc<Entry>,
@@ -501,66 +592,167 @@ pub(crate) async fn transfer_track(
     tag: &'static str,
     other_total_hint: Option<u64>,
 ) -> TransferOutcome {
+    // Open (create) the partial file once and keep the handle open across
+    // chunks. Avoid `.append(true)` because on Windows `FILE_APPEND_DATA`
+    // without `FILE_WRITE_DATA` causes `set_len(0)` to fail with
+    // ERROR_ACCESS_DENIED.
+    let mut file = match std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(partial)
+    {
+        Ok(f) => f,
+        Err(e) => return io_failed(e, true),
+    };
+    let mut len = match file.metadata() {
+        Ok(m) => m.len(),
+        Err(e) => return io_failed(e, true),
+    };
+    // A partial longer than the known total can never be valid.
+    if let Some(total) = track.total_hint
+        && len > total
+    {
+        if let Err(e) = file.set_len(0) {
+            return io_failed(e, true);
+        }
+        let _ = file.sync_all();
+        len = 0;
+        progress_set_track(entry, tag, 0);
+        progress_note(
+            entry,
+            "discarded a partial file that exceeded the source size".to_owned(),
+        );
+    }
+    if let Err(e) = file.seek(SeekFrom::Start(len)) {
+        return io_failed(e, true);
+    }
+    progress_set_track(entry, tag, len);
+
     let mut restarts: u32 = 0;
     let mut transient: u32 = 0;
     let mut throttles: u32 = 0;
     let mut last_len: Option<u64> = None;
+    let mut force_close = false;
+    let mut slow_rotations: u32 = 0;
+    let mut swapped_host = false;
+    let mut last_sync = Instant::now();
+    let mut dirty = false;
+    let mut probe_confirmed_range = false;
+
     loop {
         if control_cancelled(entry) {
+            let _ = file.flush();
             return TransferOutcome::Cancelled;
         }
         if control_paused(entry) {
+            sync_now(&mut file, &mut last_sync, &mut dirty);
             return TransferOutcome::Paused;
         }
-        // Open (create) the partial file; its length is the truth.
-        // Avoid `.append(true)` because on Windows `FILE_APPEND_DATA` without
-        // `FILE_WRITE_DATA` causes `set_len(0)` to fail with ERROR_ACCESS_DENIED.
-        let mut file = match std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(partial)
-        {
-            Ok(f) => f,
-            Err(e) => return io_failed(e, true),
-        };
-        let mut len = match file.metadata() {
-            Ok(m) => m.len(),
-            Err(e) => return io_failed(e, true),
-        };
-        // A partial longer than the known total can never be valid.
-        if let Some(total) = track.total_hint
-            && len > total
-        {
-            if let Err(e) = file.set_len(0) {
-                return io_failed(e, true);
-            }
-            len = 0;
-            progress_set_track(entry, tag, 0);
-            progress_note(
-                entry,
-                "discarded a partial file that exceeded the source size".to_owned(),
-            );
-        }
-        if let Err(e) = std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(len)) {
-            return io_failed(e, true);
-        }
-        progress_set_track(entry, tag, len);
         if let Some(total) = track.total_hint
             && len >= total
         {
-            let _ = file.sync_all();
+            sync_now(&mut file, &mut last_sync, &mut dirty);
             return TransferOutcome::Completed;
         }
 
         // Refresh the transfer URL close to expiry.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        if url_is_expiring_soon(&track.url, now, URL_EXPIRY_MARGIN_SECS) {
+        if url_is_expiring_soon(&track.url, current_epoch_secs(), URL_EXPIRY_MARGIN_SECS) {
+            sync_now(&mut file, &mut last_sync, &mut dirty);
             return TransferOutcome::NeedsReResolve;
+        }
+
+        // Once the initial sequential Range probe confirms 206 support with a
+        // known total and more than one chunk remains, fan out in parallel.
+        if probe_confirmed_range
+            && let Some(total) = track.total_hint
+            && total.saturating_sub(len) > parallel_chunk_bytes(total)
+        {
+            let shared_url = SharedUrl::new(track.url.clone());
+            shared_url.swapped.store(swapped_host, Ordering::Release);
+            let ctx = ParallelCtx {
+                deps,
+                entry,
+                ua,
+                tag,
+                total,
+                chunk_size: parallel_chunk_bytes(total),
+                shared_url: Arc::clone(&shared_url),
+            };
+            let outcome = transfer_parallel(
+                &ctx,
+                &mut file,
+                &mut len,
+                &mut transient,
+                &mut throttles,
+                &mut last_sync,
+                &mut dirty,
+            )
+            .await;
+            track.url = shared_url.current();
+            swapped_host = shared_url.swapped.load(Ordering::Acquire);
+            match outcome {
+                ParallelOutcome::Completed => {
+                    sync_now(&mut file, &mut last_sync, &mut dirty);
+                    return TransferOutcome::Completed;
+                }
+                ParallelOutcome::Paused => {
+                    sync_now(&mut file, &mut last_sync, &mut dirty);
+                    return TransferOutcome::Paused;
+                }
+                ParallelOutcome::Cancelled => {
+                    let _ = file.flush();
+                    return TransferOutcome::Cancelled;
+                }
+                ParallelOutcome::NeedsReResolve => {
+                    sync_now(&mut file, &mut last_sync, &mut dirty);
+                    return TransferOutcome::NeedsReResolve;
+                }
+                ParallelOutcome::RangeBroken { written } => {
+                    if let Some(total) = track.total_hint
+                        && written >= total
+                    {
+                        sync_now(&mut file, &mut last_sync, &mut dirty);
+                        return TransferOutcome::Completed;
+                    }
+                    if restarts == 0 && written > 0 {
+                        restarts += 1;
+                        if let Err(e) = reset_partial_to_zero(&mut file, &mut len) {
+                            return io_failed(e, true);
+                        }
+                        last_sync = Instant::now();
+                        dirty = false;
+                        last_len = None;
+                        probe_confirmed_range = false;
+                        progress_set_track(entry, tag, 0);
+                        progress_note(
+                            entry,
+                            "the source returned an invalid Range response; restarted from zero"
+                                .to_owned(),
+                        );
+                        continue;
+                    }
+                    sync_now(&mut file, &mut last_sync, &mut dirty);
+                    return TransferOutcome::Failed {
+                        kind: DownloadFailureKind::SourceUnavailable,
+                        detail: "the source returned incompatible Range responses".to_owned(),
+                        retryable: true,
+                    };
+                }
+                ParallelOutcome::Failed {
+                    kind,
+                    detail,
+                    retryable,
+                } => {
+                    sync_now(&mut file, &mut last_sync, &mut dirty);
+                    return TransferOutcome::Failed {
+                        kind,
+                        detail,
+                        retryable,
+                    };
+                }
+            }
         }
 
         // A completed body that did not advance the file is counted as a
@@ -575,24 +767,69 @@ pub(crate) async fn transfer_track(
         let end_inclusive = track
             .total_hint
             .map(|total| (len + CHUNK_BYTES - 1).min(total.saturating_sub(1)));
-        match fetch_chunk(&deps.http, ua, &track.url, len, end_inclusive).await {
+        match fetch_chunk(&deps.http, ua, &track.url, len, end_inclusive, force_close).await {
             Validated::Partial { body, total } => {
                 if total != track.total_hint {
                     // The server's Content-Range total is authoritative.
                     track.total_hint = total;
                     progress_set_total(entry, combined_total(track.total_hint, other_total_hint));
                 }
-                match stream_body(deps, entry, body, &mut file, len, tag).await {
-                    BodyOutcome::Ended => continue,
+                let expected = body.content_length();
+                let check_slow = slow_rotations < 2;
+                match stream_body(
+                    deps,
+                    entry,
+                    body,
+                    &mut file,
+                    &mut len,
+                    tag,
+                    expected,
+                    check_slow,
+                    &mut last_sync,
+                    &mut dirty,
+                )
+                .await
+                {
+                    BodyOutcome::Ended => {
+                        let advanced = len > last_len.unwrap_or(0);
+                        probe_confirmed_range = total.is_some() && advanced;
+                        if advanced {
+                            force_close = false;
+                            slow_rotations = 0;
+                        }
+                        continue;
+                    }
+                    BodyOutcome::SlowDrip => {
+                        force_close = true;
+                        slow_rotations = slow_rotations.saturating_add(1);
+                        if !swapped_host && let Some(alt) = alternate_cdn_host(&track.url) {
+                            track.url = alt;
+                            swapped_host = true;
+                            slow_rotations = 1;
+                        }
+                        // Allow retry from the updated offset without burning
+                        // transient budget if bytes already advanced.
+                        if last_len.is_some_and(|prev| len > prev) {
+                            last_len = None;
+                        }
+                        continue;
+                    }
                     BodyOutcome::WriteFailed(kind, detail) => {
+                        sync_now(&mut file, &mut last_sync, &mut dirty);
                         return TransferOutcome::Failed {
                             kind,
                             detail,
                             retryable: true,
                         };
                     }
-                    BodyOutcome::Cancelled => return TransferOutcome::Cancelled,
-                    BodyOutcome::Paused => return TransferOutcome::Paused,
+                    BodyOutcome::Cancelled => {
+                        let _ = file.flush();
+                        return TransferOutcome::Cancelled;
+                    }
+                    BodyOutcome::Paused => {
+                        sync_now(&mut file, &mut last_sync, &mut dirty);
+                        return TransferOutcome::Paused;
+                    }
                 }
             }
             Validated::Full { body, total } => {
@@ -600,9 +837,13 @@ pub(crate) async fn transfer_track(
                     // Cannot append a full-body response to a partial.
                     if restarts == 0 {
                         restarts += 1;
-                        if let Err(e) = file.set_len(0) {
+                        if let Err(e) = reset_partial_to_zero(&mut file, &mut len) {
                             return io_failed(e, true);
                         }
+                        last_sync = Instant::now();
+                        dirty = false;
+                        last_len = None;
+                        probe_confirmed_range = false;
                         progress_set_track(entry, tag, 0);
                         progress_note(
                             entry,
@@ -611,6 +852,7 @@ pub(crate) async fn transfer_track(
                         );
                         continue;
                     }
+                    sync_now(&mut file, &mut last_sync, &mut dirty);
                     return TransferOutcome::Failed {
                         kind: DownloadFailureKind::SourceUnavailable,
                         detail: "the source stopped honouring Range requests".to_owned(),
@@ -619,31 +861,77 @@ pub(crate) async fn transfer_track(
                 }
                 track.total_hint = total;
                 progress_set_total(entry, combined_total(track.total_hint, other_total_hint));
-                match stream_body(deps, entry, body, &mut file, len, tag).await {
-                    BodyOutcome::Ended => continue,
+                let check_slow = slow_rotations < 2;
+                match stream_body(
+                    deps,
+                    entry,
+                    body,
+                    &mut file,
+                    &mut len,
+                    tag,
+                    total,
+                    check_slow,
+                    &mut last_sync,
+                    &mut dirty,
+                )
+                .await
+                {
+                    BodyOutcome::Ended => {
+                        if let Some(t) = track.total_hint
+                            && len >= t
+                        {
+                            sync_now(&mut file, &mut last_sync, &mut dirty);
+                            return TransferOutcome::Completed;
+                        }
+                        continue;
+                    }
+                    BodyOutcome::SlowDrip => {
+                        force_close = true;
+                        slow_rotations = slow_rotations.saturating_add(1);
+                        if !swapped_host && let Some(alt) = alternate_cdn_host(&track.url) {
+                            track.url = alt;
+                            swapped_host = true;
+                            slow_rotations = 1;
+                        }
+                        if last_len.is_some_and(|prev| len > prev) {
+                            last_len = None;
+                        }
+                        continue;
+                    }
                     BodyOutcome::WriteFailed(kind, detail) => {
+                        sync_now(&mut file, &mut last_sync, &mut dirty);
                         return TransferOutcome::Failed {
                             kind,
                             detail,
                             retryable: true,
                         };
                     }
-                    BodyOutcome::Cancelled => return TransferOutcome::Cancelled,
-                    BodyOutcome::Paused => return TransferOutcome::Paused,
+                    BodyOutcome::Cancelled => {
+                        let _ = file.flush();
+                        return TransferOutcome::Cancelled;
+                    }
+                    BodyOutcome::Paused => {
+                        sync_now(&mut file, &mut last_sync, &mut dirty);
+                        return TransferOutcome::Paused;
+                    }
                 }
             }
             Validated::RangeBroken => {
                 if let Some(total) = track.total_hint
                     && len >= total
                 {
-                    let _ = file.sync_all();
+                    sync_now(&mut file, &mut last_sync, &mut dirty);
                     return TransferOutcome::Completed;
                 }
                 if restarts == 0 && len > 0 {
                     restarts += 1;
-                    if let Err(e) = file.set_len(0) {
+                    if let Err(e) = reset_partial_to_zero(&mut file, &mut len) {
                         return io_failed(e, true);
                     }
+                    last_sync = Instant::now();
+                    dirty = false;
+                    last_len = None;
+                    probe_confirmed_range = false;
                     progress_set_track(entry, tag, 0);
                     progress_note(
                         entry,
@@ -652,15 +940,27 @@ pub(crate) async fn transfer_track(
                     );
                     continue;
                 }
+                sync_now(&mut file, &mut last_sync, &mut dirty);
                 return TransferOutcome::Failed {
                     kind: DownloadFailureKind::SourceUnavailable,
                     detail: "the source returned incompatible Range responses".to_owned(),
                     retryable: true,
                 };
             }
-            Validated::Forbidden => return TransferOutcome::NeedsReResolve,
+            Validated::Forbidden => {
+                if !swapped_host && let Some(alt) = alternate_cdn_host(&track.url) {
+                    track.url = alt;
+                    swapped_host = true;
+                    force_close = true;
+                    last_len = None;
+                    continue;
+                }
+                sync_now(&mut file, &mut last_sync, &mut dirty);
+                return TransferOutcome::NeedsReResolve;
+            }
             Validated::Throttled(wait) => {
                 if throttles >= MAX_THROTTLE_WAITS {
+                    sync_now(&mut file, &mut last_sync, &mut dirty);
                     return TransferOutcome::Failed {
                         kind: DownloadFailureKind::Network,
                         detail: "the source kept throttling the download".to_owned(),
@@ -668,12 +968,15 @@ pub(crate) async fn transfer_track(
                     };
                 }
                 throttles += 1;
+                force_close = true;
                 if !sleep_cancellable(entry, wait).await {
+                    let _ = file.flush();
                     return TransferOutcome::Cancelled;
                 }
             }
             Validated::Transient => {
                 if transient >= MAX_TRANSIENT_ATTEMPTS {
+                    sync_now(&mut file, &mut last_sync, &mut dirty);
                     return TransferOutcome::Failed {
                         kind: DownloadFailureKind::Network,
                         detail: "repeated network interruptions".to_owned(),
@@ -681,14 +984,403 @@ pub(crate) async fn transfer_track(
                     };
                 }
                 transient += 1;
+                force_close = true;
+                if !swapped_host && let Some(alt) = alternate_cdn_host(&track.url) {
+                    track.url = alt;
+                    swapped_host = true;
+                }
                 let backoff =
                     Duration::from_millis(400 * u64::from(transient)).min(Duration::from_secs(8));
                 if !sleep_cancellable(entry, backoff).await {
+                    let _ = file.flush();
                     return TransferOutcome::Cancelled;
                 }
             }
             Validated::Fatal(detail) => {
+                sync_now(&mut file, &mut last_sync, &mut dirty);
                 return TransferOutcome::Failed {
+                    kind: DownloadFailureKind::SourceUnavailable,
+                    detail,
+                    retryable: false,
+                };
+            }
+        }
+    }
+}
+
+fn reset_partial_to_zero(file: &mut std::fs::File, len: &mut u64) -> std::io::Result<()> {
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.sync_all()?;
+    *len = 0;
+    Ok(())
+}
+
+struct ParallelCtx<'a> {
+    deps: &'a EngineDeps,
+    entry: &'a Arc<Entry>,
+    ua: &'a str,
+    tag: &'static str,
+    total: u64,
+    chunk_size: u64,
+    shared_url: Arc<SharedUrl>,
+}
+
+enum ParallelOutcome {
+    Completed,
+    Paused,
+    Cancelled,
+    NeedsReResolve,
+    RangeBroken {
+        written: u64,
+    },
+    Failed {
+        kind: DownloadFailureKind,
+        detail: String,
+        retryable: bool,
+    },
+}
+
+enum WorkerChunkResult {
+    Data {
+        start: u64,
+        end: u64,
+        bytes: Vec<u8>,
+    },
+    RangeBroken,
+    Forbidden,
+    Throttled {
+        start: u64,
+        end: u64,
+        wait: Duration,
+    },
+    Transient {
+        start: u64,
+        end: u64,
+    },
+    Fatal(String),
+}
+
+async fn fetch_parallel_chunk(
+    http: reqwest::Client,
+    ua: String,
+    shared_url: Arc<SharedUrl>,
+    start: u64,
+    end: u64,
+    expected_total: u64,
+) -> WorkerChunkResult {
+    for attempt in 0..3u32 {
+        let active_url = shared_url.current();
+        let force_close = attempt > 0;
+        let check_slow = attempt < 2;
+        match fetch_chunk(&http, &ua, &active_url, start, Some(end), force_close).await {
+            Validated::Partial { body, total } => {
+                if let Some(t) = total
+                    && t != expected_total
+                {
+                    return WorkerChunkResult::RangeBroken;
+                }
+                let range_len = end - start + 1;
+                let cr_len = match body
+                    .headers()
+                    .get(reqwest::header::CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_content_range)
+                {
+                    Some((s, e, _)) if s == start && e >= s && e <= end => e - s + 1,
+                    Some(_) => return WorkerChunkResult::RangeBroken,
+                    None => range_len,
+                };
+                match read_chunk_into_vec(body, cr_len, check_slow).await {
+                    Ok(bytes) => {
+                        return WorkerChunkResult::Data { start, end, bytes };
+                    }
+                    Err(ChunkReadErr::SlowDrip) => {
+                        let _ = shared_url.rotate_once(&active_url);
+                        if attempt == 2 {
+                            return WorkerChunkResult::Transient { start, end };
+                        }
+                        continue;
+                    }
+                    Err(ChunkReadErr::Io) => {
+                        let _ = shared_url.rotate_once(&active_url);
+                        if attempt == 2 {
+                            return WorkerChunkResult::Transient { start, end };
+                        }
+                        tokio::time::sleep(Duration::from_millis(120 * u64::from(attempt + 1)))
+                            .await;
+                        continue;
+                    }
+                }
+            }
+            Validated::Full { .. } | Validated::RangeBroken => {
+                return WorkerChunkResult::RangeBroken;
+            }
+            Validated::Forbidden => {
+                let next = shared_url.rotate_once(&active_url);
+                if next != active_url && attempt < 2 {
+                    continue;
+                }
+                return WorkerChunkResult::Forbidden;
+            }
+            Validated::Throttled(wait) => {
+                return WorkerChunkResult::Throttled { start, end, wait };
+            }
+            Validated::Transient => {
+                let _ = shared_url.rotate_once(&active_url);
+                if attempt == 2 {
+                    return WorkerChunkResult::Transient { start, end };
+                }
+                tokio::time::sleep(Duration::from_millis(120 * u64::from(attempt + 1))).await;
+            }
+            Validated::Fatal(detail) => return WorkerChunkResult::Fatal(detail),
+        }
+    }
+    WorkerChunkResult::Transient { start, end }
+}
+
+enum ChunkReadErr {
+    SlowDrip,
+    Io,
+}
+
+async fn read_chunk_into_vec(
+    mut body: reqwest::Response,
+    expected_len: u64,
+    check_slow: bool,
+) -> Result<Vec<u8>, ChunkReadErr> {
+    let mut buf = Vec::with_capacity((expected_len as usize).min(256 * 1024));
+    let mut last_rate_check = Instant::now();
+    let mut bytes_at_check: u64 = 0;
+    loop {
+        let chunk = match tokio::time::timeout(WORKER_READ_TIMEOUT, body.chunk()).await {
+            Ok(Ok(Some(c))) => c,
+            Ok(Ok(None)) => break,
+            Ok(Err(_)) | Err(_) => return Err(ChunkReadErr::Io),
+        };
+        if chunk.is_empty() {
+            continue;
+        }
+        let next_len = (buf.len() as u64).saturating_add(chunk.len() as u64);
+        if next_len > expected_len {
+            return Err(ChunkReadErr::Io);
+        }
+        buf.extend_from_slice(&chunk);
+        if check_slow
+            && expected_len >= SLOW_DRIP_MIN_BYTES
+            && last_rate_check.elapsed() >= SLOW_DRIP_WINDOW
+        {
+            let delta = next_len.saturating_sub(bytes_at_check);
+            let remaining = expected_len.saturating_sub(next_len);
+            if remaining > 32 * 1024 && delta < SLOW_DRIP_MIN_BYTES {
+                return Err(ChunkReadErr::SlowDrip);
+            }
+            last_rate_check = Instant::now();
+            bytes_at_check = next_len;
+        }
+    }
+    if buf.len() as u64 != expected_len || buf.is_empty() {
+        return Err(ChunkReadErr::Io);
+    }
+    Ok(buf)
+}
+
+async fn transfer_parallel(
+    ctx: &ParallelCtx<'_>,
+    file: &mut std::fs::File,
+    len: &mut u64,
+    transient: &mut u32,
+    throttles: &mut u32,
+    last_sync: &mut Instant,
+    dirty: &mut bool,
+) -> ParallelOutcome {
+    let mut join_set: JoinSet<WorkerChunkResult> = JoinSet::new();
+    let mut reorder: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
+    let mut retry_queue: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut next_dispatch = *len;
+    let mut window_bytes: u64 = 0;
+    let mut window_start = Instant::now();
+    let mut wake_pending = false;
+
+    loop {
+        if control_cancelled(ctx.entry) {
+            join_set.abort_all();
+            return ParallelOutcome::Cancelled;
+        }
+        if control_paused(ctx.entry) {
+            join_set.abort_all();
+            return ParallelOutcome::Paused;
+        }
+        if *len >= ctx.total {
+            join_set.abort_all();
+            if wake_pending {
+                ctx.deps.persist_progress_checkpoint(ctx.entry);
+            }
+            return ParallelOutcome::Completed;
+        }
+
+        // Dispatch up to `PARALLEL_WORKERS` concurrent chunks, prioritizing
+        // retries over new offsets so the contiguous prefix never starves.
+        while join_set.len() < PARALLEL_WORKERS {
+            let range = if let Some((&s, &e)) = retry_queue.first_key_value() {
+                retry_queue.remove(&s);
+                Some((s, e))
+            } else if next_dispatch < ctx.total
+                && reorder.len() + join_set.len() < MAX_BUFFERED_CHUNKS
+            {
+                let s = next_dispatch;
+                let e = (s + ctx.chunk_size - 1).min(ctx.total - 1);
+                next_dispatch = e + 1;
+                Some((s, e))
+            } else {
+                None
+            };
+            let Some((start, end)) = range else { break };
+            if url_is_expiring_soon(
+                &ctx.shared_url.current(),
+                current_epoch_secs(),
+                URL_EXPIRY_MARGIN_SECS,
+            ) {
+                join_set.abort_all();
+                return ParallelOutcome::NeedsReResolve;
+            }
+            let http = ctx.deps.http.clone();
+            let ua = ctx.ua.to_owned();
+            let shared_url = Arc::clone(&ctx.shared_url);
+            let total = ctx.total;
+            join_set.spawn(async move {
+                fetch_parallel_chunk(http, ua, shared_url, start, end, total).await
+            });
+        }
+
+        if join_set.is_empty() {
+            return ParallelOutcome::Completed;
+        }
+
+        let notified = ctx.entry.control.queue_wait.notified();
+        tokio::pin!(notified);
+        if control_cancelled(ctx.entry) {
+            join_set.abort_all();
+            return ParallelOutcome::Cancelled;
+        }
+        if control_paused(ctx.entry) {
+            join_set.abort_all();
+            return ParallelOutcome::Paused;
+        }
+        let joined = tokio::select! {
+            biased;
+            () = &mut notified => {
+                continue;
+            }
+            res = join_set.join_next() => res,
+        };
+        let Some(res) = joined else { continue };
+        let Ok(worker_res) = res else {
+            join_set.abort_all();
+            return ParallelOutcome::Failed {
+                kind: DownloadFailureKind::Internal,
+                detail: "download worker terminated unexpectedly".to_owned(),
+                retryable: true,
+            };
+        };
+
+        match worker_res {
+            WorkerChunkResult::Data { start, end, bytes } => {
+                let got = bytes.len() as u64;
+                if start + got <= end {
+                    // Valid shorter 206 slice; re-queue the remaining tail.
+                    retry_queue.insert(start + got, end);
+                }
+                reorder.insert(start, bytes);
+                let mut advanced = false;
+                while let Some((&k, _)) = reorder.first_key_value() {
+                    if k != *len {
+                        break;
+                    }
+                    let buf = reorder.remove(&k).expect("checked first key");
+                    if let Err(e) = file.write_all(&buf) {
+                        join_set.abort_all();
+                        let (kind, detail) = paths::classify_io_error(&e);
+                        return ParallelOutcome::Failed {
+                            kind: kind_from_str(kind),
+                            detail,
+                            retryable: true,
+                        };
+                    }
+                    let n = buf.len() as u64;
+                    *len = len.saturating_add(n);
+                    *dirty = true;
+                    advanced = true;
+                    let wake = ctx.entry.progress.add_bytes(ctx.tag, n);
+                    progress_set_track(ctx.entry, ctx.tag, *len);
+                    if wake {
+                        ctx.deps.wake_ui();
+                        wake_pending = true;
+                    }
+                    window_bytes = window_bytes.saturating_add(n);
+                }
+                if advanced {
+                    *transient = 0;
+                    let prev_dirty = *dirty;
+                    sync_if_due(file, last_sync, dirty);
+                    if prev_dirty && !*dirty && wake_pending {
+                        ctx.deps.persist_progress_checkpoint(ctx.entry);
+                        wake_pending = false;
+                    }
+                    if window_bytes >= 256 * 1024 {
+                        ctx.deps.pacer.pace(window_bytes, window_start).await;
+                        window_bytes = 0;
+                        window_start = Instant::now();
+                    }
+                }
+            }
+            WorkerChunkResult::RangeBroken => {
+                join_set.abort_all();
+                return ParallelOutcome::RangeBroken { written: *len };
+            }
+            WorkerChunkResult::Forbidden => {
+                join_set.abort_all();
+                return ParallelOutcome::NeedsReResolve;
+            }
+            WorkerChunkResult::Throttled { start, end, wait } => {
+                if *throttles >= MAX_THROTTLE_WAITS {
+                    join_set.abort_all();
+                    return ParallelOutcome::Failed {
+                        kind: DownloadFailureKind::Network,
+                        detail: "the source kept throttling the download".to_owned(),
+                        retryable: true,
+                    };
+                }
+                *throttles += 1;
+                retry_queue.insert(start, end);
+                if !sleep_cancellable(ctx.entry, wait).await {
+                    join_set.abort_all();
+                    return ParallelOutcome::Cancelled;
+                }
+            }
+            WorkerChunkResult::Transient { start, end } => {
+                if *transient >= MAX_TRANSIENT_ATTEMPTS {
+                    join_set.abort_all();
+                    return ParallelOutcome::Failed {
+                        kind: DownloadFailureKind::Network,
+                        detail: "repeated network interruptions".to_owned(),
+                        retryable: true,
+                    };
+                }
+                *transient += 1;
+                retry_queue.insert(start, end);
+                if join_set.is_empty() {
+                    let backoff = Duration::from_millis(400 * u64::from(*transient))
+                        .min(Duration::from_secs(8));
+                    if !sleep_cancellable(ctx.entry, backoff).await {
+                        join_set.abort_all();
+                        return ParallelOutcome::Cancelled;
+                    }
+                }
+            }
+            WorkerChunkResult::Fatal(detail) => {
+                join_set.abort_all();
+                return ParallelOutcome::Failed {
                     kind: DownloadFailureKind::SourceUnavailable,
                     detail,
                     retryable: false,
@@ -712,34 +1404,41 @@ enum BodyOutcome {
     /// the file length and resumes from the next range — no byte is ever
     /// appended without validation.
     Ended,
+    /// Transfer rate dropped below `SLOW_DRIP_MIN_BYTES` in `SLOW_DRIP_WINDOW`;
+    /// caller should rotate socket/host and retry from `len`.
+    SlowDrip,
     /// A local write failed (disk full, permissions, ...).
     WriteFailed(DownloadFailureKind, String),
     Cancelled,
     Paused,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn stream_body(
     deps: &EngineDeps,
     entry: &Arc<Entry>,
     mut body: reqwest::Response,
     file: &mut std::fs::File,
-    start_len: u64,
+    len: &mut u64,
     tag: &'static str,
+    expected_len: Option<u64>,
+    check_slow: bool,
+    last_sync: &mut Instant,
+    dirty: &mut bool,
 ) -> BodyOutcome {
     let mut window_bytes: u64 = 0;
     let mut window_start = Instant::now();
-    let mut written = start_len;
+    let mut received: u64 = 0;
+    let mut last_rate_check = Instant::now();
+    let mut bytes_at_check: u64 = 0;
     let mut wake_pending = false;
     loop {
         let chunk = match tokio::time::timeout(READ_TIMEOUT, body.chunk()).await {
             Ok(Ok(Some(c))) => c,
             Ok(Ok(None)) | Ok(Err(_)) | Err(_) => {
-                // Clean EOF, transport break or read deadline: the bytes
-                // written so far are a valid prefix; the next Range request
-                // resumes from the actual file length.
-                let _ = file.flush();
-                let _ = file.sync_all();
-                if wake_pending {
+                let prev_dirty = *dirty;
+                sync_if_due(file, last_sync, dirty);
+                if prev_dirty && !*dirty && wake_pending {
                     deps.persist_progress_checkpoint(entry);
                 }
                 return BodyOutcome::Ended;
@@ -754,26 +1453,47 @@ async fn stream_body(
             return BodyOutcome::Cancelled;
         }
         if control_paused(entry) {
-            let _ = file.flush();
+            sync_now(file, last_sync, dirty);
             return BodyOutcome::Paused;
         }
         if let Err(e) = file.write_all(&chunk) {
             let (kind, detail) = paths::classify_io_error(&e);
             return BodyOutcome::WriteFailed(kind_from_str(kind), detail);
         }
-        written = written.saturating_add(chunk.len() as u64);
-        progress_set_track(entry, tag, written);
-        if entry.progress.add_bytes(tag, chunk.len() as u64) {
+        let n = chunk.len() as u64;
+        *len = len.saturating_add(n);
+        *dirty = true;
+        received = received.saturating_add(n);
+        let wake = entry.progress.add_bytes(tag, n);
+        progress_set_track(entry, tag, *len);
+        if wake {
             // Throttled UI wakeups (speed/ETA/bytes need a repaint ~2 Hz).
             deps.wake_ui();
             wake_pending = true;
         }
-        window_bytes = window_bytes.saturating_add(chunk.len() as u64);
+        window_bytes = window_bytes.saturating_add(n);
         // Pace the aggregate rate while playback is active.
         if window_bytes >= 256 * 1024 {
             deps.pacer.pace(window_bytes, window_start).await;
             window_bytes = 0;
             window_start = Instant::now();
+        }
+        if check_slow
+            && expected_len.is_none_or(|e| e >= SLOW_DRIP_MIN_BYTES)
+            && last_rate_check.elapsed() >= SLOW_DRIP_WINDOW
+        {
+            let delta = received.saturating_sub(bytes_at_check);
+            let remaining = expected_len.map(|e| e.saturating_sub(received));
+            if remaining.is_none_or(|r| r > 32 * 1024) && delta < SLOW_DRIP_MIN_BYTES {
+                let prev_dirty = *dirty;
+                sync_if_due(file, last_sync, dirty);
+                if prev_dirty && !*dirty && wake_pending {
+                    deps.persist_progress_checkpoint(entry);
+                }
+                return BodyOutcome::SlowDrip;
+            }
+            last_rate_check = Instant::now();
+            bytes_at_check = received;
         }
     }
 }

@@ -19,6 +19,7 @@ pub struct FixtureRequest {
     pub path: String,
     pub range_start: Option<u64>,
     pub range_end: Option<u64>,
+    pub connection_close: bool,
     #[allow(dead_code)]
     pub body: String,
 }
@@ -244,10 +245,13 @@ where
     let mut content_length = 0usize;
     let mut range_start: Option<u64> = None;
     let mut range_end: Option<u64> = None;
+    let mut connection_close = false;
     for line in head.lines() {
         let lower = line.to_ascii_lowercase();
         if let Some(v) = lower.strip_prefix("content-length:") {
             content_length = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = lower.strip_prefix("connection:") {
+            connection_close = v.to_ascii_lowercase().contains("close");
         } else if lower.strip_prefix("range:").is_some() {
             let spec = line[6..].trim();
             let spec = spec.strip_prefix("bytes=").unwrap_or(spec);
@@ -267,6 +271,7 @@ where
         path,
         range_start,
         range_end,
+        connection_close,
         body: String::from_utf8_lossy(&body).to_string(),
     };
     requests.lock().unwrap().push(req.clone());

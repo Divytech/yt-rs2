@@ -2886,3 +2886,46 @@ feed — no player redesign, no sidebar changes, no frontend work.
   - **Manual Windows verification:** **PENDING** (not yet run; `download_authorized: None` safe gate remains intentionally active until the backend supplies explicit download authorization).
 
 **VERDICT: PASS (local Windows fixes + fmt/check/clippy/768 tests/release build/smokes PASS; manual verification & backend authorization contract still pending)**
+
+## Downloads Option A — wire existing stream eligibility (2026-12-30, uncommitted on top of `2892f50` — not pushed)
+
+- **Prior state pushed:** `2892f50` (`689b487..2892f50`, `fix(downloads): resolve Windows build, clippy, and UI test issues`).
+- **Change (`src/app/runner.rs`):** User-approved **Option A** — replaced hardcoded `download_authorized: None` with existing backend stream eligibility:
+  - `WatchPageProps`: `self.watch.as_ref().map(|w| !w.streams.is_live && !w.streams.is_active_live && (!w.streams.videos.is_empty() || !w.streams.audios.is_empty()))`.
+  - `CardViewCtx`: `Some(true)` (live/upcoming cards already hide `Download` in `components.rs:297`; opening the dialog invokes `resolve_for_download`, which enforces live/DRM/format checks honestly).
+  - Private-session disabling, duplicate checks, profile isolation, and `is_download_source_authorized` unit-test gate (`None`/`Some(false)` stay disabled) are unchanged.
+  - **Honest caveat:** stream availability is not a YouTube license/ToS download authorization flag.
+- **Verification (Windows x64):**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo check --locked --all-targets`: pass (`0` errors, `7.10s`).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `8.83s`).
+  - `cargo test --locked -- --test-threads=1`: **`768 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`70.82s`).
+  - `cargo build --release --locked`: pass (`5m 31s`, full `fat` LTO).
+  - Staged [dist/windows-downloads-enabled/](dist/windows-downloads-enabled/): `yt-rs.exe` (`20,584,448` B, SHA-256 `EF4AC7B8F734819CCF532B204F51D083F207AC6E3FB00B0DDF9FC54C70900900`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA); `google-session.yt-rs` intact.
+  - Isolated `--portable-dir --private` smokes: `home` exit `0` (`STDERR=0`, `FirstUI=5ms`, `StorageInit=33.709ms`); `library:downloads` exit `0` (`STDERR=0`, `FirstUI=3ms`, `StorageInit=28.549ms`).
+  - Live GUI verification (isolated `--portable-dir`): right-clicking Home card 1 showed `Download` enabled (`dlA_01_card_menu.png`), clicking it opened `Download video`, fetched real backend quality/size (`1080p25 (av01) · 861 MB`), showed `Offline in yt-rs` / `Save as files`, and enabled `Download` (`dlA_02_dialog_open.png`).
+- **Manual Windows verification:** **PENDING** (real download transfer, FFmpeg merge, offline playback, cancel/pause/resume/delete, and sidebar clipping polish at `1240×760` remain untested interactively).
+
+**VERDICT: PASS (Option A wired + fmt/check/clippy/768 tests/release build/smokes/live dialog check PASS; manual end-to-end download verification PENDING)**
+
+## Downloads speed upgrade — parallel Range, slow-drip failover, batched sync (2026-12-30, uncommitted on top of `2892f50` — not pushed)
+
+- **Root cause:** `src/downloads/engine.rs` previously issued strictly 1 serial `1 MiB` HTTP GET at a time, closed + `file.sync_all()`'d + reopened `.part` on every `1 MiB` chunk, and had zero slow-drip socket rotation or `*.googlevideo.com` alternate-host failover (causing `< 100 KB/s` downloads on `100+ Mbps` connections).
+- **Changes (zero new deps, `src/streams/chunked.rs` untouched):**
+  - `src/downloads/engine.rs` — Kept `.part` `File` handle open across chunks (`.create(true).truncate(false).read(true).write(true)` + `SeekFrom::Start`, never `.append(true)`) and batched `sync_all()` to `SYNC_INTERVAL = 5 s` plus pause/complete/error/truncate boundaries. Added `SLOW_DRIP_WINDOW = 2 s` / `SLOW_DRIP_MIN_BYTES = 64 KiB` slow-drip detection with `Connection: close` socket rotation and shared `alternate_cdn_host` failover (`SharedUrl`). After the sequential Range probe chunk `0` (or resume offset) proves `206` support and delivers bytes, tracks with more than one chunk remaining fan out to `PARALLEL_WORKERS = 4` concurrent Range workers (`1 MiB` chunks for `<= 8 MiB`, `2 MiB` for `> 8 MiB`, bounded `MAX_BUFFERED_CHUNKS = 8` `BTreeMap` reorder buffer for strict contiguous `.part` prefix writes, short-`206` tail re-queue, overshoot `RangeBroken` rejection, and `WORKER_READ_TIMEOUT = 10 s`). Fixed progress accounting bug caught by `successful_download_completes_with_exact_bytes_and_record` by calling `progress.add_bytes` before `progress_set_track` (eliminated final-chunk double-counting).
+  - `src/downloads/fixtures.rs` — Added `connection_close: bool` header capture to `FixtureRequest`.
+  - `src/downloads/tests.rs` — Added `slow_drip_rotates_with_connection_close_and_completes` and `large_track_uses_parallel_2mib_chunks_and_exact_bytes`.
+- **Verification (Windows x64):**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo check --locked --all-targets`: pass (`0` errors, `8.64s`).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `10.82s`).
+  - `cargo test --locked -- --test-threads=1`: **`770 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`76.31s`; `google-session.yt-rs` intact).
+  - `cargo build --release --locked`: pass (`7m 14s`, full `fat` LTO).
+  - Staged [dist/windows-downloads-fast/](dist/windows-downloads-fast/): `yt-rs.exe` (`20,660,736` B, SHA-256 `985AA6B4BC3817F7CDCF5545ED6A855959C5935F21D5CA48EDE0BBDF97339122`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+  - Isolated `--portable-dir --private` smokes: `home` (`STDERR=0`, `FirstUI=6ms`), `library:downloads` (`STDERR=0`, `FirstUI=5ms`).
+  - **Live YouTube speed test (`1080p25 (av01)`, `817 MB`, isolated `--portable-dir`, `STDERR=0`):** `T=2s` `1,048,576 B` (1 MiB probe) → `T=4.1s` `19.9 MB` (**`16.9 MB/s` peak**, ~`135 Mbps`) → `T=14.4s` `101.7 MB` (`10.6 MB/s`) → `T=16.5s` `116.4 MB` (`9.0 MB/s`) → `T=20.7s` **`143,654,912 B` (`142.6 MB` in `18.7s` = `7.63 MB/s` / `~61 Mbps` sustained avg)**, matching UI readout (`dlfast_04_sustained.png`). First run also logged `2.1 MB/s` (`13.6 MB / 784 MB`) on `ukbXljDGdTI` (`dlfast_03_final.png`).
+- **Manual Windows verification (2026-12-30):** **PASS (tested by user).**
+
+**VERDICT: PASS (Option A + parallel Range + slow-drip failover + batched sync; 770/770 tests, live 7.6–16.9 MB/s trace, and user manual verification PASS)**

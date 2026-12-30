@@ -625,7 +625,13 @@ impl YtApp {
                 .and_then(|cid| self.account_subs.shown(cid)),
             account_playlists: account_pl_ctx.as_ref(),
             download_private,
-            download_authorized: None,
+            // Option A (user-approved): gate on the backend's existing stream eligibility
+            // (non-live with playable formats; not a YouTube license/ToS authorization flag).
+            download_authorized: self.watch.as_ref().map(|w| {
+                !w.streams.is_live
+                    && !w.streams.is_active_live
+                    && (!w.streams.videos.is_empty() || !w.streams.audios.is_empty())
+            }),
             offline_notice: self.lib.offline_notice.as_deref(),
             queue_pos: self.lib.queue_idx,
             queue_len: self.lib.queue.len(),
@@ -747,7 +753,9 @@ impl YtApp {
                 },
                 account_playlists: account_pl_ctx.as_ref(),
                 download_private,
-                download_authorized: None,
+                // Option A (user-approved): non-live/non-upcoming cards open the dialog,
+                // where `resolve_for_download` checks live/DRM/format eligibility honestly.
+                download_authorized: Some(true),
             };
             let on_shorts = matches!(route, Route::Shorts(_) | Route::ShortsFeed);
             // Signed-out Home Feed Part B2: the personalized guest feed pages

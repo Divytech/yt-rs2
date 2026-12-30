@@ -1125,3 +1125,178 @@ fn records_survive_worker_restart_and_id_allocator_advances() {
     rt2.shutdown_timeout(Duration::from_secs(5));
     h.teardown();
 }
+
+#[test]
+fn slow_drip_rotates_with_connection_close_and_completes() {
+    let root = temp_root("slowdrip");
+    let paths = StoragePaths::for_root(&root);
+    paths.ensure_dirs().unwrap();
+    let mut worker = StorageWorker::spawn(paths.clone(), PROFILE, None).unwrap();
+    let video = MediaBytes::of(VIDEO_LEN);
+    let audio = MediaBytes::of(AUDIO_LEN);
+    let video_data = Arc::clone(&video.data);
+    let audio_data = Arc::clone(&audio.data);
+    let server = fixtures::spawn(move |req: &FixtureRequest, base: &str| -> FixtureResponse {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            return FixtureResponse::Json(fixtures::player_body(base, VIDEO_LEN, AUDIO_LEN));
+        }
+        if req.path.ends_with("/media/audio") {
+            return MediaBytes {
+                data: Arc::clone(&audio_data),
+            }
+            .ranged(req);
+        }
+        if req.path.ends_with("/media/video") {
+            let media = MediaBytes {
+                data: Arc::clone(&video_data),
+            };
+            // First request without Connection: close drip-feeds ~13 KiB/s
+            // (< 64 KiB in 2 s); retry with Connection: close runs full speed.
+            if req.range_start == Some(0) && !req.connection_close {
+                return media.slow(req, 8 * 1024, Duration::from_millis(600));
+            }
+            return media.ranged(req);
+        }
+        FixtureResponse::Status(404)
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let api = InnerTubeSession::with_base_url(format!("http://{}", server.base), None);
+    let manager = DownloadManager::new(DownloadDeps {
+        rt: rt.handle().clone(),
+        http: crate::api::build_http_client(),
+        api: Arc::new(api),
+        ui_ctx: None,
+    });
+    manager.set_storage(Some(worker.cmd_tx()), &paths);
+    let started = Instant::now();
+    let id = manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(20), || {
+            matches!(status_of(&manager, id), Some(DownloadStatus::Completed))
+        }),
+        "slow-drip download should rotate and complete, status: {:?}",
+        status_of(&manager, id)
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "slow-drip rotation should recover fast, took {:?}",
+        started.elapsed()
+    );
+    let vf = managed_file(&root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *video.data);
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|r| r.path.ends_with("/media/video") && r.connection_close),
+        "expected a retry with Connection: close after slow-drip stall"
+    );
+    rt.shutdown_timeout(Duration::from_secs(5));
+    worker.shutdown_and_flush();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn large_track_uses_parallel_2mib_chunks_and_exact_bytes() {
+    const LARGE_VIDEO_LEN: usize = 10 * 1024 * 1024;
+    let root = temp_root("parallel");
+    let paths = StoragePaths::for_root(&root);
+    paths.ensure_dirs().unwrap();
+    let mut worker = StorageWorker::spawn(paths.clone(), PROFILE, None).unwrap();
+    let video = MediaBytes::of(LARGE_VIDEO_LEN);
+    let audio = MediaBytes::of(AUDIO_LEN);
+    let video_data = Arc::clone(&video.data);
+    let audio_data = Arc::clone(&audio.data);
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let in_flight2 = Arc::clone(&in_flight);
+    let max_in_flight2 = Arc::clone(&max_in_flight);
+    let server = fixtures::spawn(move |req: &FixtureRequest, base: &str| -> FixtureResponse {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            return FixtureResponse::Json(fixtures::player_body(base, LARGE_VIDEO_LEN, AUDIO_LEN));
+        }
+        if req.path.ends_with("/media/audio") {
+            return MediaBytes {
+                data: Arc::clone(&audio_data),
+            }
+            .ranged(req);
+        }
+        if req.path.ends_with("/media/video") {
+            let cur = in_flight2.fetch_add(1, Ordering::SeqCst) + 1;
+            max_in_flight2.fetch_max(cur, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(80));
+            let resp = MediaBytes {
+                data: Arc::clone(&video_data),
+            }
+            .ranged(req);
+            in_flight2.fetch_sub(1, Ordering::SeqCst);
+            return resp;
+        }
+        FixtureResponse::Status(404)
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let api = InnerTubeSession::with_base_url(format!("http://{}", server.base), None);
+    let manager = DownloadManager::new(DownloadDeps {
+        rt: rt.handle().clone(),
+        http: crate::api::build_http_client(),
+        api: Arc::new(api),
+        ui_ctx: None,
+    });
+    manager.set_storage(Some(worker.cmd_tx()), &paths);
+    let id = manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            matches!(status_of(&manager, id), Some(DownloadStatus::Completed))
+        }),
+        "parallel large download should complete, status: {:?}",
+        status_of(&manager, id)
+    );
+    let vf = managed_file(&root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *video.data);
+    let video_reqs: Vec<FixtureRequest> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.ends_with("/media/video"))
+        .collect();
+    assert_eq!(video_reqs[0].range_start, Some(0));
+    assert_eq!(
+        video_reqs[0].range_end,
+        Some(super::engine::CHUNK_BYTES - 1),
+        "initial probe should stay 1 MiB"
+    );
+    assert!(
+        video_reqs.iter().skip(1).any(|r| {
+            matches!(
+                (r.range_start, r.range_end),
+                (Some(s), Some(e)) if e - s + 1 == super::engine::PARALLEL_CHUNK_BYTES
+            )
+        }),
+        "expected 2 MiB parallel Range requests after probe, got: {video_reqs:?}"
+    );
+    assert!(
+        max_in_flight.load(Ordering::SeqCst) >= 2,
+        "expected overlapping parallel video Range requests, max_in_flight={}",
+        max_in_flight.load(Ordering::SeqCst)
+    );
+    rt.shutdown_timeout(Duration::from_secs(5));
+    worker.shutdown_and_flush();
+    let _ = std::fs::remove_dir_all(&root);
+}
