@@ -1581,9 +1581,7 @@ fn draw_remote_playlist_menu(
                                 ctx.open_url(egui::OpenUrl::new_tab(target.url()));
                                 close_now = true;
                             }
-                            if can_manage_account_pl
-                                && let Some(ap) = card_ctx.account_playlists
-                            {
+                            if can_manage_account_pl && let Some(ap) = card_ctx.account_playlists {
                                 draw_rp_menu_divider(ui, iw);
                                 if draw_rp_menu_item(
                                     ui,

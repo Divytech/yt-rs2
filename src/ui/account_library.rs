@@ -869,7 +869,10 @@ pub(super) fn draw_account_rename_playlist_dialog(
     let center_y = screen.center().y - (1.0 - enter_t) * 5.0;
     egui::Area::new(Id::unique("account-rename-playlist-card"))
         .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, center_y - screen.center().y))
+        .anchor(
+            Align2::CENTER_CENTER,
+            vec2(0.0, center_y - screen.center().y),
+        )
         .show(ctx, |ui| {
             ui.set_width(dlg_w);
             if enter_t < 1.0 {
