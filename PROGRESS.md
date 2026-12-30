@@ -2718,3 +2718,21 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - **Manual Windows verification (2026-12-30): PASS (tested by user).** Frontend dialogs for rename/delete/unlike remain the next phase.
 
 **VERDICT: PASS (Windows fmt/clippy/712 tests/release build/smoke and user manual verification PASS)**
+
+## Google account playlist management Part 2 — Frontend Integration (2026-12-30)
+
+- **Baseline `main`:** `1ce39621ab4c5667d02b9524df3a9afdd06bf94c` (`feat(account): playlist mgmt part 2 backend + count sync (PASS)`).
+- **Modified files (5):**
+  - `src/ui/helpers.rs` — removed `#[allow(dead_code)]` on `UiAction::AccountRenamePlaylist`, `UiAction::AccountDeletePlaylist`, and `UiAction::AccountRemoveFromLikedVideos`.
+  - `src/app/identity.rs` — called `crate::ui::clear_account_playlist_dialogs(ctx)` inside `browsing_identity_switch_reset` to invalidate open mutation dialogs immediately on identity switch.
+  - `src/ui/account_library.rs` — added `is_manageable_account_playlist_id` (strips `VL`, rejects `WL`/`LL`/`RD…`, validates playlist ID), `AccountRenameDialogState` (pre-filled, 1–150 char trimmed validation, duplicate-submission lock, `Rename`/`Cancel`, dispatches `AccountRenamePlaylist`), `AccountDeleteDialogState` (displays playlist title, honest Google-account permission note without claiming ownership, destructive `Delete` button + `Cancel`, Enter does not submit, dispatches `AccountDeletePlaylist` only after explicit click), epoch/identity/private invalidation, and 5 focused UI tests.
+  - `src/ui/discovery.rs` — added `RpGlyph::Edit` / `RpGlyph::Trash` and `draw_rp_menu_item_styled` (destructive rose tint); extended `draw_account_playlists_menu` (leaving Channel page menu unchanged) and `RemotePlaylistMenuKind::Summary` (only when `page.editable != Some(false)` and the playlist is in eligible `ap.items`) with `Rename playlist` and `Delete playlist` hidden for Mixes and system playlists; mounted rename/delete dialogs on `remote_playlist_page`.
+  - `src/ui/components.rs` — added `account_liked: bool` to `paint_card_menu_items` and rendered `Remove from Liked videos` (dispatches `AccountRemoveFromLikedVideos`, disabled while `mutation_in_flight`) solely on `source == "account-liked"` when `ctx.account_playlists.is_some()` (never affects local `Favorites`).
+- **Scope kept:** No backend rewrite, no playlist count fix changes, no custom playlist covers (deferred), no local playlist changes, no playback/Shorts/ABR/quality/animation/scrolling edits.
+- **Windows CI results (strict 2-failure cap respected — 1/2 used):**
+  - Attempt 1 (`421cdc04b337e48be418b20a3287e35d1ac4022a`, run `52680535796`): `Build, Lint & Test (Windows x64)` (`163033277806`) **FAIL** on `step 5: Verify formatting` (2 `rustfmt` diffs: `src/ui/account_library.rs:869`, `src/ui/discovery.rs:1581`).
+  - Attempt 2 (`43ae3f056f652a87ad017e71528c3d27e6528e29`, run `52680903009`): `Build, Lint & Test (Windows x64)` (`163034482500`) **PASS** — `cargo fmt --check`, `cargo check --all-targets --locked`, `cargo clippy -D warnings`, **`717 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 72.46s`** (712 prior + 5 new), release build, CLI smoke (`yt-rs 0.1.0 (alpha, commit 43ae3f056f65, release, x86_64-pc-windows-msvc)`), and unsigned artifact upload (`yt-rs-windows-x64-ci-unsigned.zip`, `8,189,557` B, SHA-256 `bd13ed71c9a8d259f5788f9807757aa23aea551ec82363f1b77fa466a0ee475e`, ID `18211188914`). `Dependency & License Policy Audit` (`163034482165`) **FAIL** on pre-existing `step 6: Run cargo-audit & cargo-deny` (untouched).
+- **Manual Windows verification:** **PENDING (not claimed).**
+- **Deferred:** Custom playlist covers (see `docs/ACCOUNT_PLAYLIST_MANAGEMENT_PART2_HANDOFF.md` §6).
+
+**VERDICT: PASS (frontend scope + Windows CI Build, Lint & Test PASS; manual Windows signed-in verification PENDING)**
