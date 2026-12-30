@@ -13761,24 +13761,29 @@ mod account_library_tests {
         }
 
         fn spawn_with(edit_response: &'static str, playlist_pages: Vec<String>) -> Self {
-            Self::spawn_full(edit_response, playlist_pages, true)
+            Self::spawn_full(edit_response, playlist_pages, true, None)
         }
 
-        /// `spawn_full` with an **unconfirming** delete answer (the
-        /// failure-path contract: a response without the
-        /// `handlePlaylistDeletionCommand` echo is never a deletion's
-        /// success).
-        fn spawn_with_delete_unconfirmed(edit_response: &'static str) -> Self {
-            Self::spawn_full(edit_response, Vec::new(), false)
+        /// Answers `playlist/delete` with the exact given body and
+        /// `FEplaylist_aggregation` reads with the given page sequence.
+        fn spawn_with_delete_body(delete_body: &'static str, playlist_pages: Vec<String>) -> Self {
+            Self::spawn_full(
+                r#"{"status":"STATUS_SUCCEEDED"}"#,
+                playlist_pages,
+                false,
+                Some(delete_body),
+            )
         }
 
         /// `delete_confirms`: `playlist/delete` answers echo the requested
         /// playlist ID (the verified confirmation shape) when true, and an
-        /// unconfirming `STATUS_SUCCEEDED` body when false.
+        /// unconfirming `STATUS_SUCCEEDED` body when false (unless an
+        /// explicit `delete_body` overrides the answer).
         fn spawn_full(
             edit_response: &'static str,
             playlist_pages: Vec<String>,
             delete_confirms: bool,
+            delete_body: Option<&'static str>,
         ) -> Self {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
@@ -13793,6 +13798,7 @@ mod account_library_tests {
                     let rec = std::sync::Arc::clone(&rec);
                     let pages = std::sync::Arc::clone(&pages);
                     let page_idx = std::sync::Arc::clone(&page_idx);
+                    let delete_body = delete_body;
                     std::thread::spawn(move || {
                         use std::io::{Read, Write};
                         let mut buf = vec![0u8; 65536];
@@ -13824,7 +13830,11 @@ mod account_library_tests {
                         } else if text.contains("edit_playlist") {
                             edit_response.to_owned()
                         } else if text.contains("playlist/delete") {
-                            if delete_confirms && let Some(id) = deleted_playlist_id_of(&text) {
+                            if let Some(delete_body) = delete_body {
+                                delete_body.to_owned()
+                            } else if delete_confirms
+                                && let Some(id) = deleted_playlist_id_of(&text)
+                            {
                                 // The verified confirmation shape: the
                                 // response echoes the deleted playlist ID.
                                 serde_json::json!({
@@ -15067,10 +15077,145 @@ mod account_library_tests {
     }
 
     #[test]
-    fn account_playlist_delete_unconfirmed_answer_is_an_honest_failure() {
+    fn account_playlist_delete_status_succeeded_answer_refreshes_and_removes_playlist() {
         let ctx = egui::Context::default();
-        let mock =
-            PlaylistMutationMock::spawn_with_delete_unconfirmed(r#"{"status":"STATUS_SUCCEEDED"}"#);
+        let absent = account_playlists_body(&[("PLkept0000000000000000", "Kept")]);
+        let mock = PlaylistMutationMock::spawn_with_delete_body(
+            r#"{"status":"STATUS_SUCCEEDED"}"#,
+            vec![absent],
+        );
+        let mut app = mock.app();
+
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLmock000000000000000", "Doomed")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        let gen_before = app.account_playlists.gen_id;
+        app.guest_stub_transports = false;
+
+        app.apply_actions(
+            vec![UiAction::AccountDeletePlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+            }],
+            &ctx,
+        );
+        assert!(wait_mutation_settle(&mut app, |app| {
+            app.account_playlists.gen_id != gen_before
+                && app.account_playlists.loaded
+                && !app.account_playlists.in_flight
+        }));
+        // The explicit `STATUS_SUCCEEDED` confirmation (the live WEB
+        // shape the echo-only parser misreported) settles as a deletion:
+        // the list refreshes automatically and the playlist is gone, with
+        // no incorrect error.
+        assert_eq!(account_playlist_ids(&app), vec!["PLkept0000000000000000"]);
+        assert_eq!(mock.mutation_requests().len(), 1);
+        assert_eq!(mock.playlist_list_requests(), 1);
+        assert!(app.error.is_none());
+        assert_eq!(
+            app.status_note.as_deref(),
+            Some("Deleted playlist PLmock000000000000000 from your Google account.")
+        );
+    }
+
+    #[test]
+    fn account_playlist_delete_ambiguous_answer_confirmed_by_readback_refreshes_list() {
+        let ctx = egui::Context::default();
+        let absent = account_playlists_body(&[("PLkept0000000000000000", "Kept")]);
+        let mock = PlaylistMutationMock::spawn_with_delete_body(r#"{}"#, vec![absent]);
+        let mut app = mock.app();
+
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLmock000000000000000", "Doomed")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        let gen_before = app.account_playlists.gen_id;
+        app.guest_stub_transports = false;
+
+        app.apply_actions(
+            vec![UiAction::AccountDeletePlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+            }],
+            &ctx,
+        );
+        assert!(wait_mutation_settle(&mut app, |app| {
+            app.account_playlists.gen_id != gen_before
+                && app.account_playlists.loaded
+                && !app.account_playlists.in_flight
+        }));
+        // The bare answer was ambiguous, so the API layer verified by
+        // read-back (one list read) and the handler refreshed again (one
+        // more): the deleted playlist disappears automatically.
+        assert_eq!(account_playlist_ids(&app), vec!["PLkept0000000000000000"]);
+        assert_eq!(mock.mutation_requests().len(), 1);
+        assert_eq!(mock.playlist_list_requests(), 2);
+        assert!(app.error.is_none());
+        assert_eq!(
+            app.status_note.as_deref(),
+            Some("Deleted playlist PLmock000000000000000 from your Google account.")
+        );
+    }
+
+    #[test]
+    fn account_playlist_delete_ambiguous_answer_reads_back_and_reports_unconfirmed() {
+        let ctx = egui::Context::default();
+        let present = account_playlists_body(&[("PLmock000000000000000", "Doomed")]);
+        let mock = PlaylistMutationMock::spawn_with_delete_body(r#"{}"#, vec![present]);
+        let mut app = mock.app();
+
+        open_playlists(&mut app, &ctx);
+        send_playlists_page(
+            &app,
+            vec![playlist_entry("PLmock000000000000000", "Doomed")],
+            None,
+        );
+        app.drain_messages(&ctx);
+        let gen_before = app.account_playlists.gen_id;
+        app.guest_stub_transports = false;
+
+        let delete = UiAction::AccountDeletePlaylist {
+            playlist_id: "PLmock000000000000000".into(),
+        };
+        app.apply_actions(vec![delete.clone()], &ctx);
+        // Duplicate prevention holds across the whole read-back too.
+        app.apply_actions(vec![delete], &ctx);
+        assert!(wait_mutation_settle(&mut app, |app| {
+            app.account_playlist_mutation_in_flight.is_none()
+                && app.account_playlists.gen_id != gen_before
+                && app.account_playlists.loaded
+                && !app.account_playlists.in_flight
+                && app.status_note.as_deref()
+                    == Some(
+                        "YouTube did not confirm deletion of playlist PLmock000000000000000; refreshed your playlists list.",
+                    )
+        }));
+        // The read-back still listed the playlist on every bounded round,
+        // so the outcome is honestly unconfirmed: the valid playlist stays
+        // listed, the settled list was refreshed authoritatively, and the
+        // destructive write was sent exactly once (never blindly retried).
+        assert_eq!(account_playlist_ids(&app), vec!["PLmock000000000000000"]);
+        assert_eq!(mock.mutation_requests().len(), 1);
+        assert_eq!(mock.playlist_list_requests(), 6);
+        assert!(app.error.is_none());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        app.drain_messages(&ctx);
+        assert_eq!(mock.mutation_requests().len(), 1);
+    }
+
+    #[test]
+    fn account_playlist_delete_genuine_failure_keeps_playlist_and_shows_error() {
+        let ctx = egui::Context::default();
+        let present = account_playlists_body(&[("PLmock000000000000000", "Doomed")]);
+        let mock = PlaylistMutationMock::spawn_with_delete_body(
+            r#"{"error":{"message":"You do not own this playlist"}}"#,
+            vec![present],
+        );
         let mut app = mock.app();
 
         open_playlists(&mut app, &ctx);
@@ -15092,18 +15237,14 @@ mod account_library_tests {
         assert!(wait_mutation_settle(&mut app, |app| {
             app.account_playlist_mutation_in_flight.is_none() && app.error.is_some()
         }));
-        // An answer without the `handlePlaylistDeletionCommand` echo is
-        // never a deletion's success: the honest error surfaces, the
-        // playlist stays in the settled list and nothing auto-retries.
+        // A genuine upstream rejection stays visible and the valid
+        // playlist is never removed from the interface.
         assert!(app.error.is_some());
         assert!(app.status_note.is_none());
         assert_eq!(account_playlist_ids(&app), vec!["PLmock000000000000000"]);
         assert_eq!(app.account_playlists.gen_id, gen_before);
         assert_eq!(mock.mutation_requests().len(), 1);
         assert_eq!(mock.playlist_list_requests(), 0);
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        app.drain_messages(&ctx);
-        assert_eq!(mock.mutation_requests().len(), 1);
     }
 
     #[test]
@@ -15390,6 +15531,25 @@ mod account_library_tests {
             app.account_playlists.gen_id, gen_after_reset,
             "a stale answer never refreshes the new session's list"
         );
+        assert!(!app.account_playlists.in_flight);
+
+        // The ambiguous-answer outcome is epoch-guarded the same way: a
+        // stale unconfirmed answer never refreshes the new session either.
+        app.backend.send_test(BgMessage::AccountActionDone {
+            epoch: old_epoch,
+            video_id: None,
+            action: crate::api::AccountActionKind::DeleteAccountPlaylist {
+                playlist_id: "PLmock000000000000000".into(),
+            },
+            res: Ok(
+                crate::api::AccountMutationOutcome::PlaylistDeleteUnconfirmed {
+                    playlist_id: "PLmock000000000000000".into(),
+                },
+            ),
+        });
+        app.drain_messages(&ctx);
+        assert!(app.status_note.is_none());
+        assert_eq!(app.account_playlists.gen_id, gen_after_reset);
         assert!(!app.account_playlists.in_flight);
     }
 

@@ -849,8 +849,10 @@ impl YtApp {
     }
 
     /// Deletes a Google-account playlist (`playlist/delete` with the
-    /// verified `playlistId` body; success is only reported after upstream's
-    /// `handlePlaylistDeletionCommand` echo). Destructive and explicitly
+    /// verified `playlistId` body; success is only reported after a
+    /// confirmed deletion echo/status or a bounded complete-list read-back,
+    /// and an ambiguous answer settles as an honest unconfirmed outcome).
+    /// Destructive and explicitly
     /// user-armed: the app refuses system families (`WL` / `LL` / `RD…`)
     /// locally with no request, never re-issues a delete that is still in
     /// flight, and never blindly retries an ambiguous outcome — only an
@@ -987,6 +989,22 @@ impl YtApp {
             },
             ctx,
         );
+    }
+
+    /// The refresh after an *unconfirmed* deletion answer: the bounded
+    /// read-back could not prove the disappearance, so the settled list is
+    /// re-read once (plain single read — the read-back already spent its
+    /// bounded rounds) and the playlist is never locally removed or its
+    /// detail pages invalidated. A never-loaded list only turns `dirty`.
+    pub(super) fn refresh_account_playlists_after_unconfirmed_delete(
+        &mut self,
+        ctx: &egui::Context,
+    ) {
+        if !(self.account_playlists.loaded || self.account_playlists.in_flight) {
+            self.account_playlists.dirty = true;
+            return;
+        }
+        self.start_account_playlists_refresh(AccountPlaylistsRefresh::Plain, ctx);
     }
 
     /// Drops the deleted playlist's cached discovery content: saved route

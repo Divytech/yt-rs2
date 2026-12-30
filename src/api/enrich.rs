@@ -157,14 +157,20 @@ impl AccountActionKind {
 /// answered success (the `STATUS_SUCCEEDED` / error-free shapes the transport
 /// verifies); `PlaylistCreated` additionally carries the genuine playlist ID
 /// from the confirmed `playlist/create` response — success is never reported
-/// without it; `PlaylistDeleted` carries the playlist ID upstream echoed in
-/// the confirmed `playlist/delete` response — a deletion is only reported
-/// after that confirmation.
+/// without it; `PlaylistDeleted` carries the playlist ID of a deletion
+/// confirmed by the `playlist/delete` response (its deletion echo or an
+/// explicit `STATUS_SUCCEEDED`) or by a bounded complete-list read-back —
+/// a deletion is only reported after that confirmation.
+/// `PlaylistDeleteUnconfirmed` reports an ambiguous `playlist/delete`
+/// answer whose bounded read-back could not confirm the disappearance; the
+/// caller refreshes the authoritative list and reports the uncertainty
+/// instead of claiming (or denying) the deletion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountMutationOutcome {
     Applied,
     PlaylistCreated { playlist_id: String },
     PlaylistDeleted { playlist_id: String },
+    PlaylistDeleteUnconfirmed { playlist_id: String },
 }
 
 pub fn parse_sb_categories(raw: &str) -> Vec<String> {
@@ -192,6 +198,36 @@ pub(crate) fn sanitize_playlist_title(raw: &str) -> Option<&str> {
         return None;
     }
     Some(title)
+}
+
+/// Collects every `handlePlaylistDeletionCommand.playlistId` echo in a
+/// `playlist/delete` response, wherever upstream nested it (the
+/// `command.commandExecutorCommand.commands[]` envelope, a top-level
+/// `actions[]` entry, or a bare command). Identity is matched structurally
+/// against the requested ID by the caller — never by title.
+fn playlist_deletion_echo_ids(value: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    match value {
+        Value::Object(map) => {
+            if let Some(id) = map
+                .get("handlePlaylistDeletionCommand")
+                .and_then(|cmd| cmd.get("playlistId"))
+                .and_then(Value::as_str)
+            {
+                ids.push(id.to_owned());
+            }
+            for child in map.values() {
+                ids.extend(playlist_deletion_echo_ids(child));
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                ids.extend(playlist_deletion_echo_ids(item));
+            }
+        }
+        _ => {}
+    }
+    ids
 }
 
 impl InnerTubeSession {
@@ -595,40 +631,117 @@ impl InnerTubeSession {
             });
         }
         if matches!(kind, AccountActionKind::DeleteAccountPlaylist { .. }) {
-            // A deletion is only confirmed when upstream echoes the deleted
-            // playlist ID back (`command.commandExecutorCommand.commands[]
-            // .handlePlaylistDeletionCommand.playlistId` — the verified
-            // confirmation shape of the reference implementation, the same
-            // `commandExecutorCommand` family this codebase already parses
-            // for playlist pagination). An answer without the matching echo
-            // is an honest failure — never a locally claimed success — and
-            // the destructive write is never blindly retried.
+            // Confirmed deletion shapes (all identity-checked):
+            // - the upstream `handlePlaylistDeletionCommand` echo of exactly
+            //   the requested ID, wherever it is nested (the Music
+            //   reference's `command.commandExecutorCommand.commands[]`
+            //   envelope or a top-level `actions[]` entry);
+            // - an explicit top-level `STATUS_SUCCEEDED` with no echo of a
+            //   different playlist (the same confirmation family
+            //   `browse/edit_playlist` uses).
+            // An explicit non-success status is a genuine failure. Any
+            // other error-free answer (a bare `{}` / `responseContext`-only
+            // body, or an echo of a different playlist) is ambiguous: the
+            // write is never re-sent, and a bounded complete-list read-back
+            // decides — absence is only proof once pagination reaches a
+            // terminal page without the ID. If the read-back cannot
+            // confirm, the honest outcome is `PlaylistDeleteUnconfirmed`.
             let requested = match kind {
                 AccountActionKind::DeleteAccountPlaylist { playlist_id } => {
                     playlist_id.strip_prefix("VL").unwrap_or(playlist_id)
                 }
                 _ => unreachable!("the guard above narrows the kind"),
             };
-            let echoed = resp
-                .pointer("/command/commandExecutorCommand/commands")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .find_map(|command| {
-                    command
-                        .pointer("/handlePlaylistDeletionCommand/playlistId")
-                        .and_then(Value::as_str)
-                });
-            if echoed != Some(requested) {
-                return Err(AppError::Parse(
-                    "YouTube did not confirm the playlist deletion".into(),
-                ));
+            if let Some(status) = resp["status"].as_str()
+                && status != "STATUS_SUCCEEDED"
+            {
+                return Err(AppError::Unavailable(format!(
+                    "YouTube playlist deletion failed ({status})"
+                )));
             }
-            return Ok(AccountMutationOutcome::PlaylistDeleted {
-                playlist_id: requested.to_owned(),
-            });
+            let echoes = playlist_deletion_echo_ids(&resp);
+            let echo_matches = echoes.iter().any(|id| id == requested);
+            let status_succeeded = resp["status"].as_str() == Some("STATUS_SUCCEEDED");
+            if echo_matches || (status_succeeded && echoes.is_empty()) {
+                return Ok(AccountMutationOutcome::PlaylistDeleted {
+                    playlist_id: requested.to_owned(),
+                });
+            }
+            return Ok(
+                if self.playlist_absent_from_complete_list(requested).await {
+                    AccountMutationOutcome::PlaylistDeleted {
+                        playlist_id: requested.to_owned(),
+                    }
+                } else {
+                    AccountMutationOutcome::PlaylistDeleteUnconfirmed {
+                        playlist_id: requested.to_owned(),
+                    }
+                },
+            );
         }
         Ok(AccountMutationOutcome::Applied)
+    }
+
+    /// Bounded authoritative read-back after an ambiguous `playlist/delete`
+    /// answer: re-reads the account playlists list (following genuine
+    /// continuation tokens to a terminal page) until the requested ID is
+    /// absent from the *complete* list. Absence from an incomplete first
+    /// page is never treated as proof — a fetch error, a repeated token or
+    /// the page bound all yield `false` (unconfirmed), as does the ID
+    /// still being listed after the last bounded round. The delete write
+    /// itself is never re-sent from here.
+    async fn playlist_absent_from_complete_list(&self, playlist_id: &str) -> bool {
+        const MAX_ROUNDS: u32 = 5;
+        const RETRY_BASE: Duration = Duration::from_millis(250);
+        let mut attempt = 1;
+        loop {
+            match self.playlist_presence_in_complete_list(playlist_id).await {
+                Some(false) => return true,
+                Some(true) => {
+                    if attempt >= MAX_ROUNDS {
+                        return false;
+                    }
+                }
+                // Incomplete read (error / token loop / page bound): one
+                // bounded retry round cannot complete a broken pagination,
+                // so report unconfirmed immediately rather than guessing.
+                None => return false,
+            }
+            tokio::time::sleep(RETRY_BASE * attempt).await;
+            attempt += 1;
+        }
+    }
+
+    /// One complete-list presence scan: `Some(true)` when the ID is listed
+    /// on any page, `Some(false)` only when a terminal page was reached
+    /// without it, `None` when pagination could not be completed.
+    async fn playlist_presence_in_complete_list(&self, playlist_id: &str) -> Option<bool> {
+        const MAX_PAGES: usize = 32;
+        let mut seen_tokens: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        let mut pages = 0usize;
+        loop {
+            pages += 1;
+            if pages > MAX_PAGES {
+                return None;
+            }
+            let page = match token.as_deref() {
+                None => self.fetch_account_playlists().await,
+                Some(t) => self.fetch_account_playlists_continuation(t).await,
+            };
+            let page = page.ok()?;
+            if page.contains_playlist(playlist_id) {
+                return Some(true);
+            }
+            let Some(next) = page.continuation else {
+                return Some(false);
+            };
+            if next.trim().is_empty() || seen_tokens.iter().any(|t| t == &next) {
+                return None;
+            }
+            seen_tokens.push(next.clone());
+            token = Some(next);
+        }
     }
 }
 
@@ -1167,38 +1280,160 @@ mod tests {
         );
         task.abort();
 
-        // An answer without the matching echo is an honest failure — a
-        // deletion is never claimed without upstream confirmation (and the
-        // destructive write is never blindly retried).
-        let (base, _captured, task) = rt.block_on(serve_capture_sequence(vec![
+        // Signed-in account-playlists read-back bodies for the ambiguous
+        // variants below: the requested playlist absent (terminal page),
+        // still present, and absent-but-paginated (incomplete proof).
+        let agg_absent = r#"{"responseContext":{"serviceTrackingParams":[{"service":"CSI","params":[{"key":"logged_in","value":"1"}]}]},"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"richGridRenderer":{"contents":[{"richItemRenderer":{"content":{"playlistRenderer":{"playlistId":"PLkept0000000000000000","title":{"simpleText":"Kept"},"thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg","width":360}]},"videoCountShortText":{"simpleText":"1 video"}}}}}]}}}}]}}}"#;
+        let agg_present = r#"{"responseContext":{"serviceTrackingParams":[{"service":"CSI","params":[{"key":"logged_in","value":"1"}]}]},"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"richGridRenderer":{"contents":[{"richItemRenderer":{"content":{"playlistRenderer":{"playlistId":"PLmock000000000000000","title":{"simpleText":"Doomed"},"thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg","width":360}]},"videoCountShortText":{"simpleText":"1 video"}}}}}]}}}}]}}}"#;
+        let agg_absent_continued = r#"{"responseContext":{"serviceTrackingParams":[{"service":"CSI","params":[{"key":"logged_in","value":"1"}]}]},"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"richGridRenderer":{"contents":[{"richItemRenderer":{"content":{"playlistRenderer":{"playlistId":"PLkept0000000000000000","title":{"simpleText":"Kept"},"thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg","width":360}]},"videoCountShortText":{"simpleText":"1 video"}}}}},{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"next-token","request":"CONTINUATION_REQUEST_TYPE_BROWSE"}}}}]}}}}]}}}"#;
+        let delete_req = || AccountActionKind::DeleteAccountPlaylist {
+            playlist_id: "PLmock000000000000000".into(),
+        };
+
+        // Verified variant: an explicit top-level `STATUS_SUCCEEDED` (no
+        // echo of another playlist) confirms the deletion directly — this
+        // is the shape the live WEB client answers that the echo-only
+        // parser used to misreport as a format error.
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![
             r#"{"status":"STATUS_SUCCEEDED"}"#,
         ]));
         let api = mock_api(base);
-        let outcome = rt.block_on(api.perform_account_action(
-            None,
-            &AccountActionKind::DeleteAccountPlaylist {
-                playlist_id: "PLmock000000000000000".into(),
-            },
-        ));
-        assert!(matches!(outcome, Err(AppError::Parse(_))));
+        let outcome = rt.block_on(api.perform_account_action(None, &delete_req()));
+        assert_eq!(
+            outcome,
+            Ok(AccountMutationOutcome::PlaylistDeleted {
+                playlist_id: "PLmock000000000000000".into()
+            })
+        );
+        assert_eq!(captured.lock().unwrap().len(), 1, "no read-back needed");
+        task.abort();
+
+        // Verified variant: the deletion echo nested under top-level
+        // `actions[]` instead of the command envelope.
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![
+            r#"{"actions":[{"handlePlaylistDeletionCommand":{"playlistId":"PLmock000000000000000"}}]}"#,
+        ]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(None, &delete_req()));
+        assert_eq!(
+            outcome,
+            Ok(AccountMutationOutcome::PlaylistDeleted {
+                playlist_id: "PLmock000000000000000".into()
+            })
+        );
+        assert_eq!(captured.lock().unwrap().len(), 1, "no read-back needed");
+        task.abort();
+
+        // Ambiguous variant: a bare error-free body. The destructive write
+        // is never re-sent; a bounded complete-list read-back that reaches
+        // a terminal page without the ID confirms the deletion.
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![r#"{}"#, agg_absent]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(None, &delete_req()));
+        assert_eq!(
+            outcome,
+            Ok(AccountMutationOutcome::PlaylistDeleted {
+                playlist_id: "PLmock000000000000000".into()
+            })
+        );
+        {
+            let reqs = captured.lock().unwrap().clone();
+            assert_eq!(reqs.len(), 2, "one delete + one read-back page");
+            assert!(reqs[0].contains("playlist/delete"), "{}", reqs[0]);
+            assert!(reqs[1].contains("FEplaylist_aggregation"), "{}", reqs[1]);
+        }
+        task.abort();
+
+        // Ambiguous variant whose read-back still lists the playlist on
+        // every bounded round: honestly unconfirmed, never a claimed
+        // deletion, and still exactly one delete request.
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![
+            r#"{"responseContext":{}}"#,
+            agg_present,
+            agg_present,
+            agg_present,
+            agg_present,
+            agg_present,
+        ]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(None, &delete_req()));
+        assert_eq!(
+            outcome,
+            Ok(AccountMutationOutcome::PlaylistDeleteUnconfirmed {
+                playlist_id: "PLmock000000000000000".into()
+            })
+        );
+        {
+            let reqs = captured.lock().unwrap().clone();
+            assert_eq!(
+                reqs.iter()
+                    .filter(|req| req.contains("playlist/delete"))
+                    .count(),
+                1,
+                "the delete write is never blindly re-sent"
+            );
+            assert_eq!(reqs.len(), 6, "one delete + five bounded read-backs");
+        }
         task.abort();
 
         // An echo of a different playlist is not this deletion's
-        // confirmation.
-        let (base, _captured, task) = rt.block_on(serve_capture_sequence(vec![
+        // confirmation by itself — the read-back decides (absent here).
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![
             r#"{"command":{"commandExecutorCommand":{"commands":[
                 {"handlePlaylistDeletionCommand":{"playlistId":"PLother000000000000000"}}
             ]}}}"#,
+            agg_absent,
         ]));
         let api = mock_api(base);
-        let outcome = rt.block_on(api.perform_account_action(
-            None,
-            &AccountActionKind::DeleteAccountPlaylist {
-                playlist_id: "PLmock000000000000000".into(),
-            },
-        ));
-        assert!(matches!(outcome, Err(AppError::Parse(_))));
+        let outcome = rt.block_on(api.perform_account_action(None, &delete_req()));
+        assert_eq!(
+            outcome,
+            Ok(AccountMutationOutcome::PlaylistDeleted {
+                playlist_id: "PLmock000000000000000".into()
+            })
+        );
+        assert_eq!(captured.lock().unwrap().len(), 2);
         task.abort();
+
+        // Absence from an incomplete paginated list is not proof: the
+        // first page lacks the ID but pagination cannot complete, so the
+        // outcome stays unconfirmed.
+        let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![
+            r#"{}"#,
+            agg_absent_continued,
+            r#"{"error":{"message":"continuation unavailable"}}"#,
+        ]));
+        let api = mock_api(base);
+        let outcome = rt.block_on(api.perform_account_action(None, &delete_req()));
+        assert_eq!(
+            outcome,
+            Ok(AccountMutationOutcome::PlaylistDeleteUnconfirmed {
+                playlist_id: "PLmock000000000000000".into()
+            })
+        );
+        assert_eq!(captured.lock().unwrap().len(), 3);
+        task.abort();
+
+        // Genuine failures stay visible and never trigger a read-back
+        // success claim (or a second delete request).
+        for (body, is_status_failure) in [
+            (r#"{"status":"STATUS_FAILED"}"#, true),
+            (
+                r#"{"error":{"message":"You do not own this playlist"}}"#,
+                false,
+            ),
+        ] {
+            let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![body]));
+            let api = mock_api(base);
+            let outcome = rt.block_on(api.perform_account_action(None, &delete_req()));
+            if is_status_failure {
+                assert!(matches!(outcome, Err(AppError::Unavailable(_))));
+            } else {
+                assert!(matches!(outcome, Err(AppError::Auth(_))));
+            }
+            assert_eq!(captured.lock().unwrap().len(), 1);
+            task.abort();
+        }
 
         // Invalid playlist ids are refused locally (no request).
         let (base, captured, task) = rt.block_on(serve_capture_sequence(vec![confirmed]));

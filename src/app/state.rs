@@ -3320,8 +3320,8 @@ impl YtApp {
                                             playlist_id: confirmed,
                                         },
                                     ) => {
-                                        // Upstream echoed the deletion of exactly
-                                        // this playlist — only now does it leave
+                                        // The deletion of exactly this playlist
+                                        // is confirmed — only now does it leave
                                         // the account views: its cached detail
                                         // pages are dropped (an open page navigates
                                         // to the playlists list instead of
@@ -3338,6 +3338,25 @@ impl YtApp {
                                         );
                                         format!(
                                             "Deleted playlist {confirmed} from your Google account."
+                                        )
+                                    }
+                                    (
+                                        AccountActionKind::DeleteAccountPlaylist { .. },
+                                        crate::api::AccountMutationOutcome::PlaylistDeleteUnconfirmed {
+                                            playlist_id: unconfirmed,
+                                        },
+                                    ) => {
+                                        // The delete answer was ambiguous and
+                                        // the bounded read-back could not
+                                        // confirm the disappearance: never
+                                        // claim (or locally remove) the
+                                        // deletion — refresh the authoritative
+                                        // list once and report the uncertainty.
+                                        self.refresh_account_playlists_after_unconfirmed_delete(
+                                            ctx,
+                                        );
+                                        format!(
+                                            "YouTube did not confirm deletion of playlist {unconfirmed}; refreshed your playlists list."
                                         )
                                     }
                                     (
@@ -3359,6 +3378,18 @@ impl YtApp {
                                     | (
                                         AccountActionKind::CreateAccountPlaylist { .. },
                                         crate::api::AccountMutationOutcome::PlaylistDeleted {
+                                            ..
+                                        },
+                                    )
+                                    | (
+                                        AccountActionKind::AddToPlaylist { .. },
+                                        crate::api::AccountMutationOutcome::PlaylistDeleteUnconfirmed {
+                                            ..
+                                        },
+                                    )
+                                    | (
+                                        AccountActionKind::CreateAccountPlaylist { .. },
+                                        crate::api::AccountMutationOutcome::PlaylistDeleteUnconfirmed {
                                             ..
                                         },
                                     ) => {
