@@ -17,6 +17,9 @@ pub struct StoragePaths {
     pub temp_dir: PathBuf,
     pub backups_dir: PathBuf,
     pub exports_dir: PathBuf,
+    /// Root of the managed offline media store; per-profile subdirectories
+    /// hold downloaded tracks (download manager backend).
+    pub downloads_dir: PathBuf,
     pub portable: bool,
     pub portable_status: platform::PortableStatus,
 }
@@ -33,6 +36,7 @@ impl StoragePaths {
             logs_dir: data_dir.join("logs"),
             temp_dir: data_dir.join("tmp"),
             backups_dir: data_dir.join("backups"),
+            downloads_dir: data_dir.join("downloads"),
             exports_dir: directories::UserDirs::new()
                 .filter(|_| !portable)
                 .and_then(|u| u.document_dir().map(|p| p.join("yt-rs")))
@@ -55,6 +59,7 @@ impl StoragePaths {
             logs_dir: data_dir.join("logs"),
             temp_dir: data_dir.join("tmp"),
             backups_dir: data_dir.join("backups"),
+            downloads_dir: data_dir.join("downloads"),
             exports_dir: root.join("exports"),
             data_dir,
             config_dir,
@@ -73,6 +78,7 @@ impl StoragePaths {
             &self.logs_dir,
             &self.temp_dir,
             &self.backups_dir,
+            &self.downloads_dir,
         ] {
             platform::create_private_dir(dir)
                 .map_err(|e| AppError::Storage(format!("create dir {}: {e}", dir.display())))?;
@@ -111,6 +117,7 @@ mod tests {
         );
         assert!(paths.backups_dir.starts_with(&paths.data_dir));
         assert!(paths.thumbs_dir.starts_with(&paths.cache_dir));
+        assert!(paths.downloads_dir.starts_with(&paths.data_dir));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

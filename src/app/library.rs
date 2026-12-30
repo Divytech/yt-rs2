@@ -327,6 +327,7 @@ fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
 
 impl YtApp {
     pub(super) fn attach_storage(&mut self, paths: StoragePaths, ctx: Option<egui::Context>) {
+        let downloads_paths = paths.clone();
         match StorageWorker::spawn(paths, self.global_cfg.active_profile_id, ctx) {
             Ok(worker) => {
                 let budget_bytes = self
@@ -345,6 +346,10 @@ impl YtApp {
                     std::sync::Arc::clone(&self.private_mode_flag),
                 );
                 worker.send(StorageCmd::ListBackups);
+                // Download manager backend: give the engine its storage hook
+                // + managed downloads root and adopt the profile's records
+                // (interrupted items auto-resume — restart recovery).
+                super::downloads::connect_storage(self, &worker, &downloads_paths);
                 self.storage = Some(worker);
                 self.backend.set_cache_preferences(
                     self.global_cfg.meta_cache_enabled,
@@ -372,6 +377,12 @@ impl YtApp {
         self.private_mode_flag
             .store(private || self.browsing_as_account(), Ordering::Relaxed);
         self.backend.set_private_mode(private);
+        // Download manager backend: persistent download creation is
+        // disabled during private sessions (running items keep finishing
+        // — their records belong to their own profiles).
+        if let Some(manager) = self.downloads.manager.as_ref() {
+            manager.set_private_session(private);
+        }
     }
 
     pub(super) fn sync_privacy_and_global(&mut self) {
@@ -759,6 +770,13 @@ impl YtApp {
         if let Some(st) = &self.storage {
             st.send(StorageCmd::SaveGlobalConfig(self.global_cfg.clone()));
             st.send(StorageCmd::LoadSnapshot {
+                epoch: self.lib.profile_epoch,
+                profile_id: target_profile_id,
+            });
+            // Download manager backend: adopt the new profile's download
+            // records (its interrupted items auto-resume; the previous
+            // profile's items keep running, attributed to it).
+            st.send(StorageCmd::QueryDownloads {
                 epoch: self.lib.profile_epoch,
                 profile_id: target_profile_id,
             });
@@ -1821,6 +1839,25 @@ impl YtApp {
                         self.lib.storage_notice = Some(msg);
                     }
                 }
+                StorageEvent::DownloadsLoaded {
+                    epoch,
+                    profile_id,
+                    records,
+                } => {
+                    // Download manager backend: adopt the profile's persisted
+                    // records (interrupted items auto-resume — restart
+                    // recovery).
+                    if epoch == self.lib.profile_epoch {
+                        match records {
+                            Ok(records) => {
+                                self.adopt_download_records(profile_id, records);
+                            }
+                            Err(e) => {
+                                self.record_error(e);
+                            }
+                        }
+                    }
+                }
                 StorageEvent::Error(e) => {
                     if self.lib.history_loading {
                         self.lib.history_loading = false;
@@ -2831,6 +2868,11 @@ impl YtApp {
         self.flush_playback_progress(true);
         self.flush_dirty_settings(true);
         self.flush_dirty_queue(true);
+        // Download manager backend: persist a final record snapshot before
+        // the worker flushes (persisted Running items auto-resume next start).
+        if let Some(manager) = self.downloads.manager.as_ref() {
+            manager.flush_for_shutdown();
+        }
         if let Some(mut st) = self.storage.take() {
             st.shutdown_and_flush();
         }

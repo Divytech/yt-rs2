@@ -651,6 +651,64 @@ pub async fn fetch_watch(api: &InnerTubeSession, video_id: &str) -> Result<Watch
     Ok(WatchLoad { streams, details })
 }
 
+/// Download manager backend: `fetch_watch` whose `/player` requests follow
+/// the session's configured InnerTube base URL. In production the base is
+/// the real YouTube host (identical behaviour to [`fetch_watch`]); local
+/// test fixtures point it at a loopback server so download tests never
+/// touch the real service.
+pub async fn fetch_watch_with_player_base(
+    api: &InnerTubeSession,
+    video_id: &str,
+) -> Result<WatchLoad, AppError> {
+    if !is_video_id(video_id) {
+        return Err(AppError::Parse("invalid YouTube video ID".to_owned()));
+    }
+    let start_epoch = api.epoch();
+    let next_json = api.post_web("next", json!({"videoId": video_id})).await?;
+    let visitor = api.remember_visitor_for_epoch(start_epoch, &next_json);
+    if visitor.is_empty() {
+        return Err(AppError::Parse(
+            "missing visitorData from InnerTube /next".to_owned(),
+        ));
+    }
+    let base = api.base_url().to_owned();
+    let streams = match resolve_player_clients(
+        &api.player_http,
+        video_id,
+        &visitor,
+        api.account().is_some(),
+        false,
+        HEDGE_DELAY,
+        Some(&base),
+    )
+    .await
+    {
+        Ok(streams) => streams,
+        Err(e) => return Err(AppError::classify_player(&e.message)),
+    };
+    if api.epoch() != start_epoch {
+        return Err(AppError::Cancelled);
+    }
+    let mut details = parse_watch(&next_json);
+    if details.title.is_empty() {
+        details.title = streams.title.clone();
+    }
+    if details.channel.is_empty() {
+        details.channel = streams.author.clone();
+    }
+    Ok(WatchLoad { streams, details })
+}
+
+/// Download manager backend: URL-refresh resolution routed through the
+/// session's configured InnerTube base (see
+/// [`fetch_watch_with_player_base`]).
+pub async fn refresh_player_streams_from_base(
+    api: &InnerTubeSession,
+    video_id: &str,
+) -> Result<PlayerStreams, AppError> {
+    refresh_player_streams_with_endpoint(api, video_id, Some(api.base_url())).await
+}
+
 pub async fn refresh_player_streams(
     api: &InnerTubeSession,
     video_id: &str,

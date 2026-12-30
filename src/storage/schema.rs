@@ -5,7 +5,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::error::AppError;
 
-pub const LIBRARY_SCHEMA_VERSION: i32 = 3;
+pub const LIBRARY_SCHEMA_VERSION: i32 = 4;
 pub const CACHE_SCHEMA_VERSION: i32 = 1;
 
 const LIBRARY_V1_SQL: &str = r#"
@@ -179,10 +179,48 @@ ALTER TABLE profiles ADD COLUMN shorts_quality_mode TEXT NOT NULL DEFAULT 'auto'
 UPDATE profiles SET shorts_quality_mode = quality_mode;
 "#;
 
+/// Download manager backend: persistent download records (queue +
+/// history). Files live in per-profile directories under the managed
+/// downloads root; the engine rebuilds its plan from these rows after an
+/// application restart.
+const LIBRARY_V4_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS downloads (
+    download_id        INTEGER PRIMARY KEY,
+    profile_id         INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    video_id           TEXT    NOT NULL,
+    title              TEXT    NOT NULL DEFAULT '',
+    channel_name       TEXT    NOT NULL DEFAULT '',
+    thumb_url          TEXT    NOT NULL DEFAULT '',
+    kind               TEXT    NOT NULL,
+    status             TEXT    NOT NULL,
+    destination_kind   TEXT    NOT NULL,
+    tier               INTEGER NOT NULL DEFAULT 0,
+    fps                INTEGER NULL,
+    audio_lang         TEXT    NULL,
+    quality_label      TEXT    NOT NULL DEFAULT '',
+    video_itag         INTEGER NULL,
+    audio_itag         INTEGER NULL,
+    total_bytes        INTEGER NULL,
+    downloaded_bytes   INTEGER NOT NULL DEFAULT 0,
+    external_dir       TEXT    NULL,
+    external_file_name TEXT    NULL,
+    error_kind         TEXT    NULL,
+    error_detail       TEXT    NULL,
+    retryable          INTEGER NOT NULL DEFAULT 0,
+    merge_note         TEXT    NULL,
+    local_paths_json   TEXT    NULL,
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_downloads_recent
+    ON downloads(profile_id, updated_at DESC);
+"#;
+
 pub const LIBRARY_MIGRATION_STEPS: &[(i32, &str)] = &[
     (1, LIBRARY_V1_SQL),
     (2, LIBRARY_V2_SQL),
     (3, LIBRARY_V3_SQL),
+    (4, LIBRARY_V4_SQL),
 ];
 
 const CACHE_V1_SQL: &str = r#"

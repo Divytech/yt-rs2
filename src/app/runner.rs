@@ -1623,9 +1623,24 @@ impl eframe::App for YtApp {
             }
         }
 
-        // Defer libmpv initialization until Watch is active and the first interactive frame has painted.
-        if self.first_ui_logged && self.loading_watch && self.mpv.is_none() {
+        // Defer libmpv initialization until Watch (or a queued offline
+        // download) is active and the first interactive frame has painted.
+        if self.first_ui_logged
+            && (self.loading_watch || self.downloads.pending_local_play.is_some())
+            && self.mpv.is_none()
+        {
             self.ensure_mpv();
+        }
+
+        // Download manager backend: load a queued offline playback as soon
+        // as the player exists (local files pass through the chunker
+        // unchanged — see docs/DOWNLOAD_MANAGER_BACKEND_HANDOFF.md).
+        if let Some(plan) = self.downloads.pending_local_play.take() {
+            if self.mpv.is_some() {
+                self.start_offline_playback(plan);
+            } else {
+                self.downloads.pending_local_play = Some(plan);
+            }
         }
 
         let mut signals = Vec::new();

@@ -515,6 +515,56 @@ pub enum UiAction {
     CheckForUpdates,
     SetUpdateChannel(crate::platform::updater::UpdateChannel),
     SetUpdateAutoCheck(bool),
+
+    // Download manager backend (the Downloads page contract — see
+    // docs/DOWNLOAD_MANAGER_BACKEND_HANDOFF.md). The UI page ships later;
+    // these actions drive the backend today and in tests.
+    /// Ask the download manager for the selectable qualities of a video
+    /// (async — the answer arrives through the manager's events).
+    // ponytail: Downloads-page contract — the future page emits this.
+    #[allow(dead_code)]
+    DownloadQueryOptions {
+        video_id: String,
+    },
+    /// Enqueue a download (active local profile; refused during private
+    /// sessions).
+    // ponytail: Downloads-page contract — the future page emits this.
+    #[allow(dead_code)]
+    DownloadEnqueue {
+        request: crate::downloads::DownloadRequest,
+    },
+    /// Pause a queued/running download (keeps the partial file).
+    // ponytail: Downloads-page contract — the future page emits this.
+    #[allow(dead_code)]
+    DownloadPause(u64),
+    /// Resume a paused download.
+    // ponytail: Downloads-page contract — the future page emits this.
+    #[allow(dead_code)]
+    DownloadResume(u64),
+    /// Cancel a queued/running download (discards the partial file).
+    // ponytail: Downloads-page contract — the future page emits this.
+    #[allow(dead_code)]
+    DownloadCancel(u64),
+    /// Re-arm a failed or cancelled download.
+    // ponytail: Downloads-page contract — the future page emits this.
+    #[allow(dead_code)]
+    DownloadRetry(u64),
+    /// Delete a download (record always; files when `remove_files`).
+    // ponytail: Downloads-page contract — the future page emits this.
+    #[allow(dead_code)]
+    DownloadDelete {
+        download_id: u64,
+        remove_files: bool,
+    },
+    /// Resume all interrupted downloads of the active profile (after an
+    /// application restart).
+    // ponytail: Downloads-page contract — the future page emits this.
+    #[allow(dead_code)]
+    DownloadResumeInterrupted,
+    /// Play a finished download offline through libmpv.
+    // ponytail: Downloads-page contract — the future page emits this.
+    #[allow(dead_code)]
+    DownloadPlay(u64),
 }
 
 impl UiAction {

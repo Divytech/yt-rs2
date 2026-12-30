@@ -6,10 +6,10 @@ use crate::error::AppError;
 
 use super::models::{
     AutoplayPolicy, BufferProfileSetting, CollectionItem, CollectionKind, CollectionSummary,
-    HistoryEntry, LocalSubscription, PowerModeSetting, ProfileSettings, ProfileSummary,
-    QualityModeSetting, QueueEntry, RepeatMode, ResumeEntry, SearchHistoryItem, SubFeedItem,
-    SubscriptionSort, ToneMappingSetting, VideoLibraryFlags, WatchRecordInput, compute_progress,
-    sort_sub_feed_latest,
+    DownloadRecord, HistoryEntry, LocalSubscription, PowerModeSetting, ProfileSettings,
+    ProfileSummary, QualityModeSetting, QueueEntry, RepeatMode, ResumeEntry, SearchHistoryItem,
+    SubFeedItem, SubscriptionSort, ToneMappingSetting, VideoLibraryFlags, WatchRecordInput,
+    compute_progress, sort_sub_feed_latest,
 };
 use super::schema::now_unix;
 
@@ -1753,6 +1753,137 @@ pub fn guest_channel_avatars(
         .collect::<Result<HashMap<_, _>, _>>()
         .map_err(|e| map_err("collect guest_channel_avatars", e))?;
     Ok(avatars)
+}
+
+// ---------------------------------------------------------------------------
+// Download manager backend (library.db v4 `downloads`)
+// ---------------------------------------------------------------------------
+
+const DOWNLOAD_COLUMNS: &str = "download_id, profile_id, video_id, title, channel_name, \
+     thumb_url, kind, status, destination_kind, tier, fps, audio_lang, quality_label, \
+     video_itag, audio_itag, total_bytes, downloaded_bytes, external_dir, external_file_name, \
+     error_kind, error_detail, retryable, merge_note, local_paths_json, created_at, updated_at";
+
+fn download_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> {
+    let as_u64 = |v: i64| -> u64 { v.max(0) as u64 };
+    Ok(DownloadRecord {
+        download_id: as_u64(r.get::<_, i64>(0)?),
+        profile_id: r.get(1)?,
+        video_id: r.get(2)?,
+        title: r.get(3)?,
+        channel_name: r.get(4)?,
+        thumb_url: r.get(5)?,
+        kind: r.get(6)?,
+        status: r.get(7)?,
+        destination_kind: r.get(8)?,
+        tier: as_u64(r.get::<_, i64>(9)?),
+        fps: r.get::<_, Option<i64>>(10)?.map(|v| v.max(0) as u64),
+        audio_lang: r.get(11)?,
+        quality_label: r.get(12)?,
+        video_itag: r.get::<_, Option<i64>>(13)?.map(|v| v.max(0) as u64),
+        audio_itag: r.get::<_, Option<i64>>(14)?.map(|v| v.max(0) as u64),
+        total_bytes: r.get::<_, Option<i64>>(15)?.map(|v| v.max(0) as u64),
+        downloaded_bytes: as_u64(r.get::<_, i64>(16)?),
+        external_dir: r.get(17)?,
+        external_file_name: r.get(18)?,
+        error_kind: r.get(19)?,
+        error_detail: r.get(20)?,
+        retryable: r.get::<_, i64>(21)? != 0,
+        merge_note: r.get(22)?,
+        local_paths_json: r.get(23)?,
+        created_at: r.get(24)?,
+        updated_at: r.get(25)?,
+    })
+}
+
+/// Upsert one download record (the engine generates the ids).
+pub fn save_download_record(
+    conn: &mut Connection,
+    record: &DownloadRecord,
+) -> Result<(), AppError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| map_err("begin save_download_record", e))?;
+    let n = tx
+        .execute(
+            "INSERT OR REPLACE INTO downloads (download_id, profile_id, video_id, title, \
+             channel_name, thumb_url, kind, status, destination_kind, tier, fps, audio_lang, \
+             quality_label, video_itag, audio_itag, total_bytes, downloaded_bytes, external_dir, \
+             external_file_name, error_kind, error_detail, retryable, merge_note, \
+             local_paths_json, created_at, updated_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,\
+             ?22,?23,?24,?25,?26)",
+            params![
+                record.download_id as i64,
+                record.profile_id,
+                record.video_id,
+                record.title,
+                record.channel_name,
+                record.thumb_url,
+                record.kind,
+                record.status,
+                record.destination_kind,
+                record.tier as i64,
+                record.fps.map(|v| v as i64),
+                record.audio_lang,
+                record.quality_label,
+                record.video_itag.map(|v| v as i64),
+                record.audio_itag.map(|v| v as i64),
+                record.total_bytes.map(|v| v as i64),
+                record.downloaded_bytes as i64,
+                record.external_dir,
+                record.external_file_name,
+                record.error_kind,
+                record.error_detail,
+                i64::from(record.retryable),
+                record.merge_note,
+                record.local_paths_json,
+                record.created_at,
+                record.updated_at,
+            ],
+        )
+        .map_err(|e| map_err("upsert download record", e))?;
+    if n == 0 {
+        return Err(AppError::Storage(
+            "download record could not be saved".to_owned(),
+        ));
+    }
+    tx.commit()
+        .map_err(|e| map_err("commit save_download_record", e))
+}
+
+/// List one profile's download records (most recent first, bounded).
+pub fn list_downloads(
+    conn: &Connection,
+    profile_id: i64,
+    limit: usize,
+) -> Result<Vec<DownloadRecord>, AppError> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT {DOWNLOAD_COLUMNS} FROM downloads WHERE profile_id = ?1 \
+             ORDER BY updated_at DESC, download_id DESC LIMIT ?2"
+        ))
+        .map_err(|e| map_err("prepare list_downloads", e))?;
+    let rows = stmt
+        .query_map(params![profile_id, limit as i64], download_from_row)
+        .map_err(|e| map_err("query list_downloads", e))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| map_err("collect list_downloads", e))
+}
+
+/// Delete one download record; returns whether the row existed.
+pub fn delete_download_record(
+    conn: &Connection,
+    profile_id: i64,
+    download_id: u64,
+) -> Result<bool, AppError> {
+    let n = conn
+        .execute(
+            "DELETE FROM downloads WHERE profile_id = ?1 AND download_id = ?2",
+            params![profile_id, download_id as i64],
+        )
+        .map_err(|e| map_err("delete download record", e))?;
+    Ok(n > 0)
 }
 
 #[cfg(test)]

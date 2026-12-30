@@ -1092,6 +1092,12 @@ impl YtApp {
                     self.select_browsing_identity(super::identity::BrowsingIdentity::Account, ctx);
                 }
                 other => {
+                    // Download manager backend: the contract actions are
+                    // consumed here first (the future Downloads page emits
+                    // them).
+                    if self.handle_download_action(&other) {
+                        continue;
+                    }
                     if let Some(unhandled) = self.handle_desktop_action(other, ctx) {
                         self.handle_library_action(unhandled, ctx);
                     }

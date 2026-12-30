@@ -285,6 +285,11 @@ pub struct YtApp {
     #[cfg(test)]
     pub(super) guest_stub_transports: bool,
 
+    /// Download manager backend: the app-side session (manager handle,
+    /// notices, deferred offline playback). See `app::downloads` and
+    /// `docs/DOWNLOAD_MANAGER_BACKEND_HANDOFF.md`.
+    pub(super) downloads: crate::downloads::DownloadsSession,
+
     pub(super) watch: Option<WatchLoad>,
     pub(super) loading_watch: bool,
     pub(super) loading_related: bool,
@@ -438,6 +443,8 @@ impl YtApp {
         let account_epoch = backend.api.epoch();
         let rt_handle = backend.runtime_handle();
         let thumbs = ThumbCache::new(rt_handle, backend.api.http.clone());
+        let downloads_session =
+            super::downloads::new_downloads_session(&backend, Some(cc.egui_ctx.clone()));
         let safe_mode = cli_launch.safe_mode;
         let portable_status = paths.portable_status.clone();
         let initial_profile_id = global_cfg.active_profile_id;
@@ -536,6 +543,7 @@ impl YtApp {
             account_playlist_mutation_in_flight: None,
             #[cfg(test)]
             guest_stub_transports: false,
+            downloads: downloads_session,
             watch: None,
             loading_watch: false,
             loading_related: false,
@@ -713,6 +721,7 @@ impl YtApp {
         let backend = Backend::new(None);
         let account_epoch = backend.api.epoch();
         let thumbs = ThumbCache::new(backend.runtime_handle(), backend.api.http.clone());
+        let downloads_session = super::downloads::new_downloads_session(&backend, None);
         let initial_profile_id = global_cfg.active_profile_id;
         let private_mode_flag = Arc::new(AtomicBool::new(false));
         let effective_desktop_cfg = effective_desktop_config(&global_cfg.desktop, safe_mode);
@@ -768,6 +777,7 @@ impl YtApp {
             account_playlist_mutation_in_flight: None,
             #[cfg(test)]
             guest_stub_transports: true,
+            downloads: downloads_session,
             watch: None,
             loading_watch: false,
             loading_related: false,
@@ -2426,6 +2436,9 @@ impl YtApp {
 
     pub(super) fn drain_messages(&mut self, ctx: &egui::Context) {
         self.drain_storage_events(ctx);
+        // Download manager backend: drain engine events each frame and keep
+        // the playback pacing flag current (before the UI draws).
+        self.drain_download_events();
         while let Some(msg) = self.backend.try_recv() {
             match msg {
                 BgMessage::Feed {

@@ -5,6 +5,7 @@ mod app;
 mod auth;
 mod backend;
 mod diagnostics;
+mod downloads;
 mod error;
 mod mpv;
 mod platform;

@@ -753,6 +753,48 @@ pub struct ProfileSnapshot {
     pub stats: StorageStats,
 }
 
+/// Download manager backend: one persistent download record (library.db
+/// v4 `downloads` table). The live engine (`crate::downloads`) owns the
+/// richer runtime state and maps to/from this flat shape; stringly-typed
+/// on purpose so the storage layer stays independent of the engine
+/// module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadRecord {
+    pub download_id: u64,
+    pub profile_id: i64,
+    pub video_id: String,
+    pub title: String,
+    pub channel_name: String,
+    pub thumb_url: String,
+    /// "video" | "audio"
+    pub kind: String,
+    /// "queued" | "running" | "paused" | "completed" | "failed" | "cancelled"
+    pub status: String,
+    /// "managed" | "external"
+    pub destination_kind: String,
+    pub tier: u64,
+    pub fps: Option<u64>,
+    pub audio_lang: Option<String>,
+    pub quality_label: String,
+    pub video_itag: Option<u64>,
+    pub audio_itag: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub downloaded_bytes: u64,
+    /// Canonical external directory (external destinations only).
+    pub external_dir: Option<String>,
+    pub external_file_name: Option<String>,
+    /// Machine-readable failure kind (see `downloads::DownloadFailureKind`).
+    pub error_kind: Option<String>,
+    pub error_detail: Option<String>,
+    pub retryable: bool,
+    /// Why an external export kept separate tracks instead of merging.
+    pub merge_note: Option<String>,
+    /// JSON array of finalized local paths (completed items only).
+    pub local_paths_json: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 /// Computes `(progress, completed)` using completion margins (`>= 90%`, or within final `15s`
 /// on videos `>= 30s`) while clamping invalid/zero durations cleanly.
 pub fn compute_progress(position_secs: f64, duration_secs: f64) -> (f64, bool) {

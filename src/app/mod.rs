@@ -4,7 +4,11 @@ mod actions;
 // (see the module docs).
 mod account_library;
 mod desktop;
+// Download manager backend: the app-side wiring (UiAction contract,
+// per-frame event draining, offline playback handoff). See
+// docs/DOWNLOAD_MANAGER_BACKEND_HANDOFF.md.
 mod discovery;
+mod downloads;
 // Browsing identities: the explicit separation between the connected
 // Google account, the active browsing identity, the active local storage
 // profile and the private-session state (see the module docs).

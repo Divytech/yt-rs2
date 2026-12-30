@@ -17,7 +17,7 @@ use super::dirs::StoragePaths;
 use super::disk_cache::{self, CachedFeed, CachedSearch, CachedWatchMeta, DiskThumbBacking};
 use super::global::GlobalConfig;
 use super::models::{
-    CollectionItem, CollectionKind, GuestHistorySeeds, GuestSubFeed, HistoryEntry,
+    CollectionItem, CollectionKind, DownloadRecord, GuestHistorySeeds, GuestSubFeed, HistoryEntry,
     LocalSubscription, ProfileSettings, ProfileSnapshot, QueueEntry, RepeatMode, ResumeEntry,
     SearchHistoryItem, StorageStats, SubFeedItem, SubscriptionSort, VideoLibraryFlags,
     WatchRecordInput,
@@ -40,6 +40,10 @@ const GUEST_SEED_LIMIT: usize = 12;
 const GUEST_WATCHED_LIMIT: usize = 250;
 const GUEST_SUB_FEED_ROWS: usize = 96;
 const GUEST_SUB_REFRESH_CHANNELS: usize = 12;
+
+/// Download manager backend: row cap for one profile's download history
+/// read (the engine only needs recent history + the queue for recovery).
+const DOWNLOADS_LIST_LIMIT: usize = 500;
 
 pub enum StorageCmd {
     LoadSnapshot {
@@ -365,6 +369,23 @@ pub enum StorageCmd {
         file_name: String,
     },
     ListBackups,
+    /// Download manager backend: persist one download record (state
+    /// transitions and debounced progress checkpoints from the engine).
+    /// Errors are surfaced through [`StorageEvent::Error`] only.
+    SaveDownloadRecord(DownloadRecord),
+    /// Download manager backend: answer with
+    /// [`StorageEvent::DownloadsLoaded`] (the profile's records, most
+    /// recent first, bounded to 500 rows).
+    QueryDownloads {
+        epoch: u64,
+        profile_id: i64,
+    },
+    /// Download manager backend: delete one download record.
+    DeleteDownloadRecord {
+        epoch: u64,
+        profile_id: i64,
+        download_id: u64,
+    },
     FlushAndShutdown(mpsc::Sender<()>),
 }
 
@@ -463,6 +484,13 @@ pub enum StorageEvent {
         stats: StorageStats,
     },
     BackupsListed(Vec<BackupSummary>),
+    /// Download manager backend: reply to [`StorageCmd::QueryDownloads`].
+    /// A storage error is an `Err` (never an empty success).
+    DownloadsLoaded {
+        epoch: u64,
+        profile_id: i64,
+        records: Result<Vec<DownloadRecord>, AppError>,
+    },
     Notice(u64, String),
     Error(AppError),
 }
@@ -791,6 +819,11 @@ fn run_loop(
             } => {
                 match repo_library::delete_profile(lib, profile_id) {
                     Ok(fallback_id) => {
+                        // Download manager backend: the profile's managed
+                        // download files cascade with its rows.
+                        let _ = std::fs::remove_dir_all(
+                            paths.downloads_dir.join(profile_id.to_string()),
+                        );
                         if profile_id == active_profile_id {
                             let res = build_snapshot(paths, lib, cache, fallback_id).map(Box::new);
                             let _ = tx.send(StorageEvent::Snapshot { epoch, res });
@@ -1679,6 +1712,39 @@ fn run_loop(
                 let _ = tx.send(StorageEvent::BackupsListed(backup::list_backups(
                     &paths.backups_dir,
                 )));
+                wake();
+            }
+            StorageCmd::SaveDownloadRecord(record) => {
+                // Quiet persistence: the engine's next transition re-sends
+                // the record, so a failure is only surfaced as an error
+                // event (never blocking the transfer).
+                if let Err(e) = repo_library::save_download_record(lib, &record) {
+                    let _ = tx.send(StorageEvent::Error(e));
+                    wake();
+                }
+            }
+            StorageCmd::QueryDownloads { epoch, profile_id } => {
+                let records = repo_library::list_downloads(lib, profile_id, DOWNLOADS_LIST_LIMIT);
+                let _ = tx.send(StorageEvent::DownloadsLoaded {
+                    epoch,
+                    profile_id,
+                    records,
+                });
+                wake();
+            }
+            StorageCmd::DeleteDownloadRecord {
+                epoch,
+                profile_id,
+                download_id,
+            } => {
+                if let Err(e) = repo_library::delete_download_record(lib, profile_id, download_id) {
+                    let _ = tx.send(StorageEvent::Error(e));
+                } else {
+                    let _ = tx.send(StorageEvent::Notice(
+                        epoch,
+                        "download removed from history".to_owned(),
+                    ));
+                }
                 wake();
             }
             StorageCmd::FlushAndShutdown(ack) => {

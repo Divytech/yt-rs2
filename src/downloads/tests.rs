@@ -1,0 +1,1127 @@
+//! Download manager backend: integration tests against local HTTP
+//! fixtures and synthetic media (see `fixtures.rs`). No real network access,
+//! no real Google services, no real account is ever contacted.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::fixtures::{self, FixtureRequest, FixtureResponse, FixtureServer, MediaBytes};
+use super::model::{
+    DownloadDestination, DownloadEvent, DownloadQualityChoice, DownloadRequest, DownloadStatus,
+};
+use super::{DownloadDeps, DownloadItemView, DownloadManager};
+use crate::api::InnerTubeSession;
+use crate::storage::StoragePaths;
+use crate::storage::models::DownloadRecord;
+use crate::storage::worker::{StorageCmd, StorageEvent, StorageWorker};
+
+const VIDEO_LEN: usize = 4 * 1024 * 1024;
+const AUDIO_LEN: usize = 512 * 1024;
+const PROFILE: i64 = 1;
+
+/// Scripted media behaviour; shared mutable so tests can flip the source
+/// mid-run (failure → recovery).
+#[derive(Clone)]
+enum Mode {
+    /// Proper 206 + Content-Range.
+    Proper,
+    /// 206 whose Content-Range start disagrees with the request.
+    LieStart,
+    /// The first video media response is truncated after `after` bytes;
+    /// later responses are proper (one simulated interruption).
+    TruncateOnce(usize),
+    /// Proper ranged responses, drip-fed (deterministic pause windows).
+    Slow,
+    /// Proper until the Nth video media request; then the media is gone
+    /// (404).
+    Flaky(usize),
+    /// Every media response is 416.
+    All416,
+    /// Proper until the Nth video media request; then every response
+    /// ignores Range (200 + full body).
+    NoRangeAfter(usize),
+}
+
+struct Harness {
+    paths: StoragePaths,
+    manager: DownloadManager,
+    worker: StorageWorker,
+    rt: tokio::runtime::Runtime,
+    video: Arc<Vec<u8>>,
+    audio: Arc<Vec<u8>>,
+    server: FixtureServer,
+    mode: Arc<Mutex<Mode>>,
+    root: PathBuf,
+}
+
+impl Harness {
+    fn new(tag: &str, mode: Mode) -> Self {
+        let root = temp_root(tag);
+        let paths = StoragePaths::for_root(&root);
+        paths.ensure_dirs().unwrap();
+        let worker = StorageWorker::spawn(paths.clone(), PROFILE, None).unwrap();
+        let video = MediaBytes::of(VIDEO_LEN);
+        let audio = MediaBytes::of(AUDIO_LEN);
+        let video_data = Arc::clone(&video.data);
+        let audio_data = Arc::clone(&audio.data);
+        let mode_cell = Arc::new(Mutex::new(mode));
+        let mode_cell2 = Arc::clone(&mode_cell);
+        let video_hits = Arc::new(AtomicUsize::new(0));
+        let video_hits2 = Arc::clone(&video_hits);
+        let server = fixtures::spawn(move |req: &FixtureRequest, base: &str| -> FixtureResponse {
+            if req.path.contains("/youtubei/v1/next") {
+                return FixtureResponse::Json(fixtures::next_body());
+            }
+            if req.path.contains("/youtubei/v1/player") {
+                return FixtureResponse::Json(fixtures::player_body(base, VIDEO_LEN, AUDIO_LEN));
+            }
+            let media = MediaBytes {
+                data: if req.path.ends_with("/media/video") {
+                    Arc::clone(&video_data)
+                } else {
+                    Arc::clone(&audio_data)
+                },
+            };
+            if req.path.ends_with("/media/audio") {
+                // Audio always serves properly unless the script says the
+                // media is gone.
+                return match &*mode_cell2.lock().unwrap() {
+                    Mode::Flaky(n) if video_hits2.load(Ordering::SeqCst) > *n => {
+                        FixtureResponse::Status(404)
+                    }
+                    Mode::All416 => FixtureResponse::Status(416),
+                    _ => media.ranged(req),
+                };
+            }
+            if req.path.ends_with("/media/video") {
+                let n = video_hits2.fetch_add(1, Ordering::SeqCst);
+                let mode = mode_cell2.lock().unwrap().clone();
+                return match mode {
+                    Mode::Proper => media.ranged(req),
+                    Mode::LieStart => {
+                        // Lie only on the second request: a partial already
+                        // exists, and the engine must discard it rather than
+                        // append incompatible bytes.
+                        if n == 1 {
+                            media.lying_start(req)
+                        } else {
+                            media.ranged(req)
+                        }
+                    }
+                    Mode::TruncateOnce(after) => {
+                        if n == 0 {
+                            media.truncated(req, after)
+                        } else {
+                            media.ranged(req)
+                        }
+                    }
+                    Mode::Slow => media.slow(req, 8 * 1024, Duration::from_millis(5)),
+                    Mode::Flaky(gone_after) => {
+                        if n > gone_after {
+                            FixtureResponse::Status(404)
+                        } else {
+                            media.ranged(req)
+                        }
+                    }
+                    Mode::All416 => FixtureResponse::Status(416),
+                    Mode::NoRangeAfter(flip) => {
+                        if n > flip {
+                            media.full()
+                        } else {
+                            media.ranged(req)
+                        }
+                    }
+                };
+            }
+            FixtureResponse::Status(404)
+        });
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let api = InnerTubeSession::with_base_url(format!("http://{}", server.base), None);
+        let manager = DownloadManager::new(DownloadDeps {
+            rt: rt.handle().clone(),
+            http: crate::api::build_http_client(),
+            api: Arc::new(api),
+            ui_ctx: None,
+        });
+        manager.set_storage(Some(worker.cmd_tx()), &paths);
+        Self {
+            paths,
+            manager,
+            worker,
+            rt,
+            video: video.data,
+            audio: audio.data,
+            server,
+            mode: mode_cell,
+            root,
+        }
+    }
+
+    fn set_mode(&self, mode: Mode) {
+        *self.mode.lock().unwrap() = mode;
+    }
+
+    fn teardown(self) {
+        let Harness {
+            root,
+            rt,
+            mut worker,
+            ..
+        } = self;
+        rt.shutdown_timeout(Duration::from_secs(5));
+        worker.shutdown_and_flush();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Stop this session's runtime and worker but keep the files and the
+    /// fixture server alive; the restart-recovery test builds its second
+    /// session on the result.
+    fn hibernate(self) -> Hibernated {
+        let Harness {
+            paths,
+            manager,
+            server,
+            root,
+            rt,
+            mut worker,
+            ..
+        } = self;
+        drop(manager);
+        rt.shutdown_timeout(Duration::from_secs(5));
+        worker.shutdown_and_flush();
+        let requests = server.requests_handle();
+        Hibernated {
+            root,
+            server_base: server.base,
+            requests,
+            paths,
+        }
+    }
+}
+
+/// The surviving pieces of a hibernated harness.
+struct Hibernated {
+    root: PathBuf,
+    server_base: String,
+    requests: Arc<Mutex<Vec<FixtureRequest>>>,
+    paths: StoragePaths,
+}
+
+fn temp_root(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "yt-rs-dl-{tag}-{}-{}",
+        std::process::id(),
+        Instant::now().elapsed().as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if pred() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    false
+}
+
+fn status_of(manager: &DownloadManager, id: u64) -> Option<DownloadStatus> {
+    manager
+        .items(PROFILE)
+        .into_iter()
+        .find(|v| v.id == id)
+        .map(|v| v.status.clone())
+}
+
+fn view_of(manager: &DownloadManager, id: u64) -> Option<DownloadItemView> {
+    manager.items(PROFILE).into_iter().find(|v| v.id == id)
+}
+
+fn request(video_id: &str, title: &str, quality: DownloadQualityChoice) -> DownloadRequest {
+    DownloadRequest {
+        video_id: video_id.to_owned(),
+        title: title.to_owned(),
+        channel_name: "Fixture Channel".to_owned(),
+        thumb_url: String::new(),
+        quality,
+        destination: DownloadDestination::Managed,
+    }
+}
+
+fn quality() -> DownloadQualityChoice {
+    DownloadQualityChoice::Video {
+        tier: 1080,
+        fps: None,
+    }
+}
+
+fn query_records(worker: &StorageWorker, profile: i64) -> Vec<DownloadRecord> {
+    worker.send(StorageCmd::QueryDownloads {
+        epoch: 1,
+        profile_id: profile,
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        while let Some(ev) = worker.try_recv() {
+            if let StorageEvent::DownloadsLoaded {
+                records: Ok(records),
+                profile_id: p,
+                ..
+            } = ev
+                && p == profile
+            {
+                return records;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("storage worker did not answer QueryDownloads in time");
+}
+
+fn managed_file(root: &std::path::Path, profile: i64, glob: &str) -> Option<PathBuf> {
+    let dir = root
+        .join("data")
+        .join("downloads")
+        .join(profile.to_string());
+    let mut found = None;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.contains(glob) {
+                found = Some(e.path());
+            }
+        }
+    }
+    found
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn successful_download_completes_with_exact_bytes_and_record() {
+    let h = Harness::new("success", Mode::Proper);
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .expect("enqueue");
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "download should complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    // Exact bytes, nothing invented.
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    let af = managed_file(&h.root, PROFILE, ".audio.").expect("audio file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    assert_eq!(std::fs::read(&af).unwrap(), *h.audio);
+    assert!(
+        managed_file(&h.root, PROFILE, ".part").is_none(),
+        "no partials left"
+    );
+    let view = view_of(&h.manager, id).unwrap();
+    assert_eq!(view.downloaded_bytes, view.total_bytes.unwrap());
+    assert_eq!(view.percent(), Some(100.0));
+    // Record persisted as completed with stored paths.
+    let records = query_records(&h.worker, PROFILE);
+    let rec = records.iter().find(|r| r.download_id == id).unwrap();
+    assert_eq!(rec.status, "completed");
+    assert!(rec.local_paths_json.is_some());
+    assert_eq!(rec.video_itag, Some(137));
+    assert_eq!(rec.audio_itag, Some(251));
+    // Multi-chunk Range download actually happened.
+    let starts: Vec<Option<u64>> = h
+        .server
+        .requests()
+        .iter()
+        .filter(|r| r.path.ends_with("/media/video"))
+        .map(|r| r.range_start)
+        .collect();
+    assert!(starts.len() >= 4, "expected 4 chunks, got {starts:?}");
+    assert_eq!(starts[0], Some(0));
+    h.teardown();
+}
+
+#[test]
+fn pause_and_resume_complete_from_partial() {
+    let h = Harness::new("pause", Mode::Slow);
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(20), || {
+            view_of(&h.manager, id)
+                .map(|v| v.downloaded_bytes > 64 * 1024)
+                .unwrap_or(false)
+        }),
+        "download should make progress before pause"
+    );
+    assert!(h.manager.pause(id));
+    assert!(wait_until(Duration::from_secs(10), || {
+        matches!(status_of(&h.manager, id), Some(DownloadStatus::Paused))
+    }));
+    // The partial file is a proper prefix of the source.
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("partial video");
+    let partial = std::fs::read(&vf).unwrap();
+    assert!(partial.len() < VIDEO_LEN);
+    assert_eq!(&partial[..], &h.video[..partial.len()]);
+    let paused_len = partial.len() as u64;
+    // The paused state is persisted.
+    assert!(wait_until(Duration::from_secs(10), || {
+        query_records(&h.worker, PROFILE)
+            .iter()
+            .find(|r| r.download_id == id)
+            .map(|r| r.status == "paused")
+            .unwrap_or(false)
+    }));
+    assert!(h.manager.resume(id));
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "resumed download should complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("final video");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    // Resume continued from the paused prefix.
+    assert!(
+        h.server
+            .requests()
+            .iter()
+            .any(|r| { r.path.ends_with("/media/video") && r.range_start == Some(paused_len) }),
+        "resume should issue a Range at the paused prefix"
+    );
+    h.teardown();
+}
+
+#[test]
+fn lying_content_range_discards_partial_and_restarts() {
+    let h = Harness::new("lie", Mode::LieStart);
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "download should complete despite the lying server, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    h.teardown();
+}
+
+#[test]
+fn no_range_support_on_resume_restarts_from_zero() {
+    // Proper ranged chunks first, then the server starts ignoring Range:
+    // the engine must discard the partial instead of appending a full body.
+    let h = Harness::new("norange", Mode::NoRangeAfter(1));
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "restart-from-zero should complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    h.teardown();
+}
+
+#[test]
+fn always_416_fails_honestly() {
+    let h = Harness::new("r416", Mode::All416);
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            matches!(
+                status_of(&h.manager, id),
+                Some(DownloadStatus::Failed { kind, .. })
+                    if kind == super::model::DownloadFailureKind::SourceUnavailable
+            )
+        }),
+        "416 should fail honestly, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    h.teardown();
+}
+
+#[test]
+fn interrupted_network_body_retries_and_completes() {
+    // First chunk response truncates at 0 bytes; the engine retries from
+    // the file length and completes.
+    let h = Harness::new("truncate", Mode::TruncateOnce(0));
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "truncated bodies should retry to completion, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    h.teardown();
+}
+
+#[test]
+fn cancel_discards_partial_then_retry_redownloads() {
+    let h = Harness::new("cancel", Mode::Slow);
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(20), || {
+        view_of(&h.manager, id)
+            .map(|v| v.downloaded_bytes > 64 * 1024)
+            .unwrap_or(false)
+    }));
+    assert!(h.manager.cancel(id));
+    assert!(wait_until(Duration::from_secs(10), || {
+        matches!(status_of(&h.manager, id), Some(DownloadStatus::Cancelled))
+    }));
+    assert!(managed_file(&h.root, PROFILE, ".part").is_none());
+    // Retry re-arms the same item.
+    assert!(h.manager.retry(id));
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "retried download should complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    h.teardown();
+}
+
+#[test]
+fn retry_after_source_failure_resumes_kept_partial() {
+    // The source disappears after the first chunk: the item fails with the
+    // partial kept; flipping the fixture back on and retrying completes
+    // from the partial.
+    let h = Harness::new("retry", Mode::Flaky(1));
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            matches!(
+                status_of(&h.manager, id),
+                Some(DownloadStatus::Failed { .. })
+            )
+        }),
+        "source loss should fail the download, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    // The partial survived the failure.
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("kept partial");
+    let partial_len = std::fs::read(&vf).unwrap().len() as u64;
+    assert!(partial_len > 0);
+    // Turn the source back on and retry.
+    h.set_mode(Mode::Proper);
+    assert!(h.manager.retry(id));
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "retried download should complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    // The retry continued from the kept partial.
+    assert!(
+        h.server.requests().iter().any(|r| {
+            r.path.ends_with("/media/video")
+                && r.range_start == Some(partial_len)
+                && r.range_end.is_some()
+        }),
+        "retry should issue a Range at the kept partial"
+    );
+    h.teardown();
+}
+
+#[test]
+fn restart_recovery_auto_resumes_from_partial() {
+    // Session one: start a slow download, "shut down" mid-flight.
+    let h = Harness::new("restart", Mode::Slow);
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(20), || {
+        view_of(&h.manager, id)
+            .map(|v| v.downloaded_bytes > 128 * 1024)
+            .unwrap_or(false)
+    }));
+    // Simulate application shutdown: flush records, stop the runtime and
+    // the worker.
+    h.manager.flush_for_shutdown();
+    assert!(wait_until(Duration::from_secs(10), || {
+        query_records(&h.worker, PROFILE)
+            .iter()
+            .find(|r| r.download_id == id)
+            .map(|r| r.status == "running")
+            .unwrap_or(false)
+    }));
+    let partial_len = std::fs::read(managed_file(&h.root, PROFILE, ".video.").expect("partial"))
+        .expect("read")
+        .len();
+    let Hibernated {
+        root,
+        server_base,
+        requests,
+        paths,
+    } = h.hibernate();
+    // Session two: fresh runtime + manager adopt the records; the
+    // interrupted item auto-resumes.
+    let rt2 = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut worker2 = StorageWorker::spawn(paths.clone(), PROFILE, None).unwrap();
+    let api2 = InnerTubeSession::with_base_url(format!("http://{server_base}"), None);
+    let manager2 = DownloadManager::new(DownloadDeps {
+        rt: rt2.handle().clone(),
+        http: crate::api::build_http_client(),
+        api: Arc::new(api2),
+        ui_ctx: None,
+    });
+    manager2.set_storage(Some(worker2.cmd_tx()), &paths);
+    manager2.load_records(PROFILE, query_records(&worker2, PROFILE));
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            manager2
+                .items(PROFILE)
+                .iter()
+                .find(|v| v.id == id)
+                .map(|v| matches!(v.status, DownloadStatus::Completed))
+                .unwrap_or(false)
+        }),
+        "interrupted download should auto-resume after restart, status: {:?}",
+        manager2
+            .items(PROFILE)
+            .iter()
+            .find(|v| v.id == id)
+            .map(|v| v.status.clone())
+    );
+    assert!(
+        requests.lock().unwrap().iter().any(|r| {
+            r.path.ends_with("/media/video") && r.range_start == Some(partial_len as u64)
+        }),
+        "restart recovery should issue a Range at the persisted partial"
+    );
+    let vf = managed_file(&root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *video_bytes());
+    rt2.shutdown_timeout(Duration::from_secs(5));
+    worker2.shutdown_and_flush();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn video_bytes() -> Vec<u8> {
+    // Deterministic — identical to MediaBytes::of(VIDEO_LEN).
+    let mut data = Vec::with_capacity(VIDEO_LEN);
+    let mut x: u32 = 0x1234_5678;
+    for _ in 0..VIDEO_LEN {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        data.push((x >> 24) as u8);
+    }
+    data
+}
+
+#[test]
+fn profile_isolation_keeps_records_and_files_apart() {
+    let h = Harness::new("profiles", Mode::Proper);
+    h.worker.send(StorageCmd::CreateProfile {
+        name: "Second".to_owned(),
+    });
+    let second_profile = loop {
+        let mut found = None;
+        while let Some(ev) = h.worker.try_recv() {
+            if let StorageEvent::ProfilesListed(profiles) = ev
+                && let Some(p) = profiles.iter().find(|p| p.name == "Second")
+            {
+                found = Some(p.id);
+            }
+        }
+        if let Some(id) = found {
+            break id;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let id1 = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Video One", quality()))
+        .unwrap();
+    let id2 = h
+        .manager
+        .enqueue(
+            second_profile,
+            request("FIXTUREVID2", "Video Two", quality()),
+        )
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || {
+        matches!(status_of(&h.manager, id1), Some(DownloadStatus::Completed))
+            && h.manager
+                .items(second_profile)
+                .iter()
+                .find(|v| v.id == id2)
+                .map(|v| matches!(v.status, DownloadStatus::Completed))
+                .unwrap_or(false)
+    }));
+    let p1 = h.manager.items(PROFILE);
+    assert!(p1.iter().all(|v| v.profile_id == PROFILE));
+    assert!(p1.iter().any(|v| v.id == id1));
+    assert!(!p1.iter().any(|v| v.id == id2));
+    let p2 = h.manager.items(second_profile);
+    assert!(p2.iter().any(|v| v.id == id2));
+    assert!(!p2.iter().any(|v| v.id == id1));
+    assert!(managed_file(&h.root, PROFILE, "Video One").is_some());
+    assert!(managed_file(&h.root, second_profile, "Video Two").is_some());
+    // Records are profile-scoped in the database as well.
+    let rec1 = query_records(&h.worker, PROFILE);
+    assert!(rec1.iter().any(|r| r.download_id == id1));
+    assert!(!rec1.iter().any(|r| r.download_id == id2));
+    let rec2 = query_records(&h.worker, second_profile);
+    assert!(rec2.iter().any(|r| r.download_id == id2));
+    assert!(!rec2.iter().any(|r| r.download_id == id1));
+    h.teardown();
+}
+
+#[test]
+fn private_session_rejects_new_downloads() {
+    let h = Harness::new("private", Mode::Proper);
+    h.manager.set_private_session(true);
+    let err = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap_err();
+    assert!(err.contains("private session"), "got: {err}");
+    h.manager.set_private_session(false);
+    assert!(
+        h.manager
+            .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+            .is_ok()
+    );
+    h.teardown();
+}
+
+#[test]
+fn duplicates_and_invalid_input_are_rejected() {
+    let h = Harness::new("dupes", Mode::Slow);
+    let req = request("FIXTUREVID1", "Fixture Video", quality());
+    let _id = h.manager.enqueue(PROFILE, req.clone()).unwrap();
+    let err = h.manager.enqueue(PROFILE, req.clone()).unwrap_err();
+    assert!(err.contains("already"), "got: {err}");
+    let other = DownloadRequest {
+        quality: DownloadQualityChoice::AudioOnly { lang: None },
+        ..req.clone()
+    };
+    assert!(h.manager.enqueue(PROFILE, other).is_ok());
+    let bad = DownloadRequest {
+        video_id: "has space".to_owned(),
+        ..req.clone()
+    };
+    assert!(h.manager.enqueue(PROFILE, bad).is_err());
+    let ext = DownloadRequest {
+        destination: DownloadDestination::External {
+            directory: PathBuf::from("relative/dir"),
+            file_name: "x".to_owned(),
+        },
+        ..req.clone()
+    };
+    assert!(h.manager.enqueue(PROFILE, ext).is_err());
+    let missing = DownloadRequest {
+        destination: DownloadDestination::External {
+            directory: h.root.join("does-not-exist"),
+            file_name: "x".to_owned(),
+        },
+        ..req
+    };
+    assert!(h.manager.enqueue(PROFILE, missing).is_err());
+    h.teardown();
+}
+
+#[test]
+fn unavailable_quality_fails_honestly() {
+    let h = Harness::new("quality", Mode::Proper);
+    let id = h
+        .manager
+        .enqueue(
+            PROFILE,
+            request(
+                "FIXTUREVID1",
+                "Fixture Video",
+                DownloadQualityChoice::Video {
+                    tier: 2160,
+                    fps: None,
+                },
+            ),
+        )
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            matches!(
+                status_of(&h.manager, id),
+                Some(DownloadStatus::Failed { kind, .. })
+                    if kind == super::model::DownloadFailureKind::QualityUnavailable
+            )
+        }),
+        "missing quality should fail honestly, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    h.teardown();
+}
+
+#[test]
+fn external_destination_export_and_ffmpeg_behaviour() {
+    let h = Harness::new("external", Mode::Proper);
+    let out_dir = h.root.join("export");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let id = h
+        .manager
+        .enqueue(
+            PROFILE,
+            DownloadRequest {
+                video_id: "FIXTUREVID1".to_owned(),
+                title: "Fixture Video".to_owned(),
+                channel_name: "Fixture Channel".to_owned(),
+                thumb_url: String::new(),
+                quality: quality(),
+                destination: DownloadDestination::External {
+                    directory: out_dir.clone(),
+                    file_name: "My Export!".to_owned(),
+                },
+            },
+        )
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "external export should complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let names: Vec<String> = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    let view = view_of(&h.manager, id).unwrap();
+    if names.len() == 1 {
+        // FFmpeg merged the two tracks into a single export.
+        assert!(names[0].starts_with("My Export"), "{names:?}");
+        let merged = out_dir.join(&names[0]);
+        assert!(merged.metadata().unwrap().len() > VIDEO_LEN as u64);
+        assert!(view.merge_note.is_none(), "no note expected after a merge");
+    } else {
+        // Honest fallback: two visible separate tracks with sanitized
+        // names, plus a recorded reason. Synthetic media bytes are not
+        // real streams, so an available FFmpeg may legitimately fail to
+        // stream-copy them — both outcomes keep separate tracks.
+        assert!(
+            names
+                .iter()
+                .any(|n| n.contains("My Export") && n.contains("video")),
+            "visible video track missing: {names:?}"
+        );
+        assert!(
+            names
+                .iter()
+                .any(|n| n.contains("My Export") && n.contains("audio")),
+            "visible audio track missing: {names:?}"
+        );
+        assert!(
+            view.merge_note.as_deref().unwrap_or("").contains("FFmpeg"),
+            "merge note should mention FFmpeg: {:?}",
+            view.merge_note
+        );
+    }
+    h.teardown();
+}
+
+#[test]
+fn unwritable_destination_fails_with_clear_kind() {
+    let h = Harness::new("readonly", Mode::Proper);
+    let out_dir = h.root.join("readonly-export");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(
+        &out_dir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o555),
+    )
+    .unwrap();
+    #[cfg(windows)]
+    {
+        // `set_readonly` on a directory does not block creating files on Windows;
+        // placing a directory at the first item's `.part` path triggers Access Denied.
+        std::fs::create_dir_all(out_dir.join(".x.1.video.part")).unwrap();
+    }
+    let id = h
+        .manager
+        .enqueue(
+            PROFILE,
+            DownloadRequest {
+                video_id: "FIXTUREVID1".to_owned(),
+                title: "Fixture Video".to_owned(),
+                channel_name: "Fixture Channel".to_owned(),
+                thumb_url: String::new(),
+                quality: quality(),
+                destination: DownloadDestination::External {
+                    directory: out_dir,
+                    file_name: "x".to_owned(),
+                },
+            },
+        )
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            matches!(
+                status_of(&h.manager, id),
+                Some(DownloadStatus::Failed { kind, retryable, .. })
+                    if kind == super::model::DownloadFailureKind::DestinationIo && retryable
+            )
+        }),
+        "read-only destination should fail honestly, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    h.teardown();
+}
+
+#[test]
+fn delete_removes_record_and_files() {
+    let h = Harness::new("delete", Mode::Proper);
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || {
+        matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+    }));
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    assert!(h.manager.delete(id, true));
+    assert!(wait_until(Duration::from_secs(10), || !vf.exists()));
+    assert!(!h.manager.items(PROFILE).iter().any(|v| v.id == id));
+    assert!(wait_until(Duration::from_secs(10), || {
+        !query_records(&h.worker, PROFILE)
+            .iter()
+            .any(|r| r.download_id == id)
+    }));
+    h.teardown();
+}
+
+#[test]
+fn concurrency_limit_bounds_active_transfers() {
+    let h = Harness::new("limit", Mode::Slow);
+    for n in 0..4u32 {
+        h.manager
+            .enqueue(
+                PROFILE,
+                request(&format!("FIXVID{n:05}"), "Fixture Video", quality()),
+            )
+            .unwrap();
+    }
+    // Only MAX_ACTIVE_TRANSFERS items are Running simultaneously.
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            h.manager
+                .items(PROFILE)
+                .iter()
+                .filter(|v| matches!(v.status, DownloadStatus::Running))
+                .count()
+                == 2
+        }),
+        "expected exactly two running downloads"
+    );
+    h.teardown();
+}
+
+#[test]
+fn local_playback_plan_requires_completion() {
+    let h = Harness::new("plan", Mode::Proper);
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || {
+        matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+    }));
+    let plan = h.manager.local_playback_plan(id).expect("playback plan");
+    assert_eq!(plan.video_id, "FIXTUREVID1");
+    let video = plan.video_path.expect("video track");
+    let audio = plan.audio_path.expect("audio track");
+    assert!(video.is_file());
+    assert!(audio.is_file());
+    assert!(video.to_string_lossy().contains(".video."));
+    assert!(audio.to_string_lossy().contains(".audio."));
+    // An incomplete item never produces a plan.
+    let other = h
+        .manager
+        .enqueue(
+            PROFILE,
+            request(
+                "FIXTUREVID9",
+                "Another Video",
+                DownloadQualityChoice::Video {
+                    tier: 2160,
+                    fps: None,
+                },
+            ),
+        )
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || {
+        !matches!(status_of(&h.manager, other), Some(DownloadStatus::Queued))
+    }));
+    assert!(h.manager.local_playback_plan(other).is_none());
+    h.teardown();
+}
+
+#[test]
+fn events_report_completion() {
+    let h = Harness::new("events", Mode::Proper);
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || {
+        h.manager
+            .take_events()
+            .iter()
+            .any(|ev| matches!(ev, DownloadEvent::Completed { id: seen, .. } if *seen == id))
+    }));
+    h.teardown();
+}
+
+#[test]
+fn live_stream_source_is_refused() {
+    // The fixture player body must report isLive — a dedicated fixture
+    // server injects the flag at the JSON layer.
+    let root2 = temp_root("live2");
+    let paths2 = StoragePaths::for_root(&root2);
+    paths2.ensure_dirs().unwrap();
+    let mut worker = StorageWorker::spawn(paths2.clone(), PROFILE, None).unwrap();
+    let server = fixtures::spawn(|req: &FixtureRequest, base: &str| -> FixtureResponse {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            let body = fixtures::player_body(base, VIDEO_LEN, AUDIO_LEN)
+                .replace("\"isLive\":false", "\"isLive\":true");
+            return FixtureResponse::Json(body);
+        }
+        FixtureResponse::Status(404)
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let api = InnerTubeSession::with_base_url(format!("http://{}", server.base), None);
+    let manager = DownloadManager::new(DownloadDeps {
+        rt: rt.handle().clone(),
+        http: crate::api::build_http_client(),
+        api: Arc::new(api),
+        ui_ctx: None,
+    });
+    manager.set_storage(Some(worker.cmd_tx()), &paths2);
+    let id = manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            matches!(
+                status_of(&manager, id),
+                Some(DownloadStatus::Failed { kind, .. })
+                    if kind == super::model::DownloadFailureKind::LiveStream
+            )
+        }),
+        "live sources must be refused, status: {:?}",
+        status_of(&manager, id)
+    );
+    rt.shutdown_timeout(Duration::from_secs(5));
+    worker.shutdown_and_flush();
+    let _ = std::fs::remove_dir_all(&root2);
+}
+
+#[test]
+fn query_options_lists_qualities_async() {
+    let h = Harness::new("qopts", Mode::Proper);
+    h.manager.query_options(7, "FIXTUREVID1".to_owned());
+    assert!(wait_until(Duration::from_secs(30), || {
+        h.manager.take_events().iter().any(|ev| {
+            matches!(ev, DownloadEvent::OptionsReady { tag, result: Ok(opts), .. }
+                if *tag == 7 && !opts.is_empty())
+        })
+    }));
+    h.teardown();
+}
+
+#[test]
+fn records_survive_worker_restart_and_id_allocator_advances() {
+    let h = Harness::new("ids", Mode::Proper);
+    let first = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || {
+        matches!(
+            status_of(&h.manager, first),
+            Some(DownloadStatus::Completed)
+        )
+    }));
+    // A second manager on the same storage allocates ids past the max
+    // persisted one.
+    let rt2 = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let api2 = InnerTubeSession::with_base_url(format!("http://{}", h.server.base), None);
+    let manager2 = DownloadManager::new(DownloadDeps {
+        rt: rt2.handle().clone(),
+        http: crate::api::build_http_client(),
+        api: Arc::new(api2),
+        ui_ctx: None,
+    });
+    manager2.set_storage(Some(h.worker.cmd_tx()), &h.paths);
+    manager2.load_records(PROFILE, query_records(&h.worker, PROFILE));
+    let second = manager2
+        .enqueue(PROFILE, request("FIXTUREVID2", "Another Video", quality()))
+        .unwrap();
+    assert!(
+        second > first,
+        "id allocator should advance past persisted ids"
+    );
+    rt2.shutdown_timeout(Duration::from_secs(5));
+    h.teardown();
+}

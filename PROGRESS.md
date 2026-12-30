@@ -2792,3 +2792,53 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - **Manual Windows verification (2026-12-30): PASS (tested by user).**
 
 **VERDICT: PASS (local fix + Windows fmt/clippy/723 tests/release build/smoke and user manual verification PASS)**
+
+## Native download manager backend (2026-12-30, Linux backend phase)
+
+- **Baseline `main`:** `afcf373212ae3fa7d068e55cbd05704c01bc224b` (fresh clone; working tree clean at start).
+- **Scope:** Implemented the full **native download manager backend** (`src/downloads/` + storage v4 + app wiring): queue with bounded concurrency, validated HTTP-Range transfers into atomic `.part` siblings, honest progress/speed/ETA, pause/resume/cancel/retry, delete files+records, persistent download history with restart auto-resume, per-profile file/record isolation, private-session refusal, managed offline playback through the existing libmpv player, external exports with optional FFmpeg stream-copy merge, playback-friendly rate pacing, and a frontend handoff contract (`UiAction` surface + events + snapshots). **No Downloads UI page** was built (sidebar entry stays "Upcoming"), the playback engine/ABR/quality/Shorts/animations were not modified (the only runner change is a lazy-`ensure_mpv` condition extension + deferred offline play), and Python/yt-dlp/FFmpeg remain optional.
+- **New files (8):**
+  - `src/downloads/mod.rs` — `DownloadManager` facade (enqueue/pause/resume/cancel/retry/delete/items/take_events/query_options/load_records/local_playback_plan/flush_for_shutdown), `Entry`, `EngineDeps`, `DownloadsSession`.
+  - `src/downloads/model.rs` — domain types (statuses, requests, options, views, events, failure kinds) + `download_options(&PlayerStreams)`.
+  - `src/downloads/paths.rs` — Windows+Linux-safe filename sanitization, external destination validation, IO-error classification (ENOSPC → DiskFull).
+  - `src/downloads/engine.rs` — transfer engine: semaphore-bounded tasks, 1 MiB Range chunks, `206 Content-Range`/`200`-at-zero validation, restart-from-zero on incompatible responses, transient retry ladder, `429 Retry-After`, URL-expiry re-resolve by itag, `ControlSignal` (pause/cancel/reset), `Pacer` (≤4 MiB/s while playback is active), `ProgressShared` (per-track honest bytes, EWMA speed, ETA).
+  - `src/downloads/merge.rs` — trusted-path FFmpeg discovery (`YT_FFMPEG_PATH` → exe-sibling → well-known), stream-copy merge (`-c copy`, sanitized diagnostics, timeout, atomic finalize).
+  - `src/downloads/persist.rs` — record bridge to the storage worker (debounced progress checkpoints, state transitions, shutdown flush).
+  - `src/downloads/fixtures.rs` + `src/downloads/tests.rs` — dependency-free loopback HTTP fixtures (no real network/Google contact) and 36 tests.
+  - `src/app/downloads.rs` — app wiring: `UiAction` routing, per-frame event drain + playback pacing flag, offline playback handoff.
+- **Modified files (13):** `src/main.rs` (+`mod downloads`), `src/storage/dirs.rs` (+`downloads_dir`), `src/storage/schema.rs` (library.db v4 `downloads` table + migration step), `src/storage/models.rs` (+`DownloadRecord`), `src/storage/repo_library.rs` (save/list/delete download records), `src/storage/worker.rs` (+`SaveDownloadRecord`/`QueryDownloads`/`DeleteDownloadRecord` cmds, `DownloadsLoaded` event, profile-delete file cascade), `src/storage/mod.rs` (re-exports), `src/ui/helpers.rs` (+9 `UiAction::Download*` contract variants), `src/app/{mod,state,actions,runner,library}.rs` (session field + constructors, action fallthrough, drain hook, deferred offline play, storage connect, profile-switch query, private flag, shutdown flush), `src/streams/resolver.rs` (+`fetch_watch_with_player_base`/`refresh_player_streams_from_base` — additive, production-identical routing via the session base URL).
+- **Linux gates (fresh sandbox; `CARGO_BUILD_JOBS=2`, `CARGO_INCREMENTAL=0`, profile debug-info off, release LTO off/codegen-units 16 — environment-only overrides):**
+  - `cargo fmt --check`: pass.
+  - `cargo check --locked --all-targets`: pass with the **5 pre-existing baseline warnings only** (same set as the untouched clone: `ui/mod.rs` unused import + 4 `win_shell.rs` dead-code items; zero new warnings).
+  - `cargo clippy --locked --all-targets -- -D warnings`: fails **only** on the pre-existing baseline items (5 bin / 2 test duplicates, all `platform/win_shell.rs` Linux dead-code — proven identical on the untouched clone before any edit; gate logs preserved). Zero newly introduced clippy diagnostics.
+  - `cargo test --locked`: **`758 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (722 pre-existing + 36 new download tests; no existing test was changed or weakened).
+  - `cargo build --release --locked`: pass (`6m 52s`); `target/release/yt-rs` (`27,662,512` B) runs (`--version` exit `0`).
+  - New automated coverage (loopback fixtures + synthetic media): success with byte-exact files; pause/resume from the paused prefix; lying `Content-Range` discard-and-restart; no-Range restart-from-zero; always-416 honest failure; truncated-body retry; cancel+retry; retry-after-source-loss resuming the kept partial; restart recovery; profile isolation (records, files, DB); private-session rejection; duplicate/invalid input; quality-unavailable failure; external export with/without FFmpeg; read-only destination failure; delete (record+files); concurrency cap of 2; playback-plan gating; events; live-source refusal; async options listing; id-allocator advance.
+- **Windows runtime verification: PENDING** (manual test cases listed in `docs/DOWNLOAD_MANAGER_BACKEND_HANDOFF.md` §9).
+- **Frontend contract:** `docs/DOWNLOAD_MANAGER_BACKEND_HANDOFF.md` (actions, state model, quality selection, progress/errors, offline playback, storage/deletion, external dependencies, known limitations, Windows manual cases).
+
+**VERDICT: PASS (backend implementation + automated tests on Linux; clippy pre-existing-baseline-only failure documented; Windows runtime verification pending)**
+
+### Local Windows verification & Windows fixes (2026-12-30, uncommitted on top of `afcf373` — not pushed)
+- **Fixes applied for Windows compilation & confirmed Windows regressions (4 files):**
+  - `src/downloads/tests.rs:876-888` (`E0433` compile blocker): gated Unix `std::os::unix::fs::PermissionsExt::from_mode(0o555)` with `#[cfg(unix)]`; on `#[cfg(windows)]` placed a directory at `out_dir.join(".x.1.video.part")` to trigger `Access Denied` → `DestinationIo` deterministically (since `set_readonly` on a directory does not block creating files on Windows).
+  - `src/downloads/engine.rs:515-545` (confirmed Windows production bug — 2 test failures): replaced `.append(true)` with `.create(true).truncate(false).read(true).write(true)` + `std::io::Seek::seek(&mut file, SeekFrom::Start(len))` because Win32 `FILE_APPEND_DATA` without `FILE_WRITE_DATA` made `file.set_len(0)` fail with `ERROR_ACCESS_DENIED` (`DestinationIo`) when discarding a partial after a lying `Content-Range` or dropped `Range` support.
+  - `src/downloads/paths.rs:141-147, 212-222`: matched Windows `raw_os_error()` `112 | 39` (`ERROR_DISK_FULL` / `ERROR_HANDLE_DISK_FULL`) alongside `ErrorKind::StorageFull` in `classify_io_error`, and used `#[cfg(windows)]` `(112, 5)` (`ERROR_DISK_FULL` / `ERROR_ACCESS_DENIED`) in `io_errors_classify_enospc_and_permissions` (keeping `(28, 13)` on `#[cfg(unix)]`).
+  - `src/downloads/merge.rs:56-64`: changed Windows `.exe` extension check to `eq_ignore_ascii_case("exe")` so uppercase `FFMPEG.EXE` is recognized cleanly.
+- **Exact Windows verification gates:**
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo check --locked --all-targets`: pass (`0` errors, `4.37s`).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors, `5.53s`). *(Initial edit tripped `clippy::suspicious_open_options` until `.truncate(false)` was added.)*
+  - `cargo test --locked -- --test-threads=1`: **`759 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`68.20s`, incl. `36/36` `downloads::` and `9/9` `streams::resolver::` tests; `google-session.yt-rs` remained intact afterward).
+  - `cargo build --release --locked`: pass (`4m 06s`, full `fat` LTO).
+- **Staged binary & isolated smoke:**
+  - [dist/windows-download-manager-backend/](dist/windows-download-manager-backend/): `yt-rs.exe` (`20,321,280` B, SHA-256 `D9EEE7120F92B37C4D8A2BD5D71AC938141418234173A5EF4FBE764C2FFBB13D`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version`: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+  - Isolated `--portable-dir <temp> --private` Home smoke (`YT_TRACE=1`, `YT_BENCH=close:3`): exit `0`, `STDERR_BYTES=0`, `DOWNLOADS_DIR_EXISTS=True`, `SCHEMA_VERSION: [(4,)]`, `DOWNLOADS_TABLE: [('downloads',)]`, `TRACE_FIRST_UI elapsed_ms=4 route=feed`, `TRACE_STORAGE_INIT elapsed_ms=36.008`.
+- **Audit findings logged (unmodified, see [KNOWN_ISSUES.md](KNOWN_ISSUES.md)):**
+  - **Medium — Cross-profile `download_id` collision on restart:** `downloads.download_id` is a global `INTEGER PRIMARY KEY` written via `INSERT OR REPLACE`, while `QueryDownloads` filters by `profile_id` only; restarting on Profile 2 (0 rows) after Profile 1 stored `download_id = 1` leaves `next_id = 1`, so Profile 2's first enqueue can overwrite Profile 1's SQLite row.
+  - **Low — `CON.foo` embedded-dot reserved names:** `safe_filename` checks whole stem equality against `WINDOWS_RESERVED` (`CON` → `_CON`), not the first dot-separated segment (`CON.2026`).
+  - **Low — Verbatim `\\?\` canonicalized external paths:** `validate_external_destination` returns `std::fs::canonicalize(dir)`, passing `\\?\C:\...` verbatim paths to `libmpv`/FFmpeg on Windows (live external-export/FFmpeg/offline-playback checks remain pending).
+- **Manual Windows runtime verification:** **PENDING** (handoff doc §9 checklist; Downloads UI not yet built).
+
+**VERDICT: PASS (Windows fmt/check/clippy/759 tests/release build/smoke PASS; 4 Windows fixes applied; manual §9 checklist & cross-profile ID collision follow-up open)**
