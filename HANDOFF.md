@@ -2614,4 +2614,6 @@ Zero changes to `src/api/*`, `src/app/account_library.rs`, `src/backend.rs`, `sr
   8. Switch between two local profiles and restart the app → confirm both preferences persist independently per profile, and existing pre-upgrade profiles migrate their saved `quality_mode` to both defaults.
   9. Check visual spacing, typography, dropdown styling, and info hint across **Dark**, **Black**, and **Light** themes.
 
-**VERDICT: FAIL (2/2 CI cap reached; 1 missing import `crate::api::VideoLink` at `src/app/tests.rs:4493:26`; manual Windows verification PENDING)**
+**Local Windows fix & verification (2026-12-30, on top of `b106612`):** Fixed `src/app/tests.rs:4493` (`crate::api::VideoLink`). Gates: `cargo fmt --check` pass (`0` diffs); `cargo clippy --locked --all-targets -- -D warnings` pass (`0` warnings, `12.84s`); `cargo test --locked -- --test-threads=1` **`723 passed; 0 failed; 0 ignored`** (`57.02s`; `google-session.yt-rs` confirmed intact afterward); `cargo build --release --locked` pass (`3m 45s`, full `fat` LTO). Staged `dist/windows-independent-playback-quality/yt-rs.exe` (`20,015,104` B, SHA-256 `EF03F7DE35D53F1AABE29CFC58F269D9BF11BB6DF6E94DC3BAA71D89AF718C5A`) + pinned `libmpv-2.dll`. `--version` exit `0` (cached `build.rs` SHA `d633aefe9427`); isolated `--portable-dir --private` Home smoke exit `0` (`FirstUI=4ms`, `StorageInit=29.789ms`, `STDERR_BYTES=0`). **Manual Windows verification (2026-12-30): PASS (tested by user).**
+
+**VERDICT: PASS (local fix + Windows fmt/clippy/723 tests/release build/smoke and user manual verification PASS)**

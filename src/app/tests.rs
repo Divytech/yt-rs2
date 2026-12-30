@@ -4490,7 +4490,7 @@ fn independent_playback_quality_defaults_overrides_and_profile_isolation() {
         &ctx,
     );
     app.navigate(
-        Route::WatchLink(VideoLink {
+        Route::WatchLink(crate::api::VideoLink {
             id: "FFFFFFFFFFF".into(),
             start: None,
             playlist: None,

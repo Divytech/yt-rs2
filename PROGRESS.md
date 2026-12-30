@@ -2780,6 +2780,15 @@ feed — no player redesign, no sidebar changes, no frontend work.
   - Attempt 2 (`28c145de8922a06dc5c020c859e6ba431e77be50`, run `52699994145`): `cargo fmt --check` **PASS**. `Build, Lint & Test (Windows x64)` (`163096788503`) **FAIL** on `Check all targets (--locked)` with **1 single compile error** in the new test:
     - `error[E0422]: cannot find struct, variant or union type \`VideoLink\` in this scope` at `src/app/tests.rs:4493:26` (`Route::WatchLink(VideoLink {`). Exact one-line fix: qualify as `crate::api::VideoLink` (or `use crate::api::VideoLink;`).
   - `clippy`, `cargo test --locked`, release build, and CLI smoke were **not reached** because of `E0422`. `Dependency & License Policy Audit` (`163096788184`) **FAIL** on pre-existing `Run cargo-audit & cargo-deny`.
-- **Manual Windows verification:** **PENDING (not claimed).**
+- **Local Windows fix & verification (2026-12-30, uncommitted on top of `b106612` — not pushed):**
+  - Applied the one-line fix in [src/app/tests.rs](src/app/tests.rs): `Route::WatchLink(VideoLink {` -> `Route::WatchLink(crate::api::VideoLink {` (`L4493`).
+  - `cargo fmt --check`: pass (`0` diffs).
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (`0` warnings, `0` errors, `12.84s`).
+  - `cargo test --locked -- --test-threads=1`: **`723 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (`57.02s`; `google-session.yt-rs` confirmed intact afterward).
+  - `cargo build --release --locked`: pass (`3m 45s`, full `fat` LTO).
+  - Staged [dist/windows-independent-playback-quality/](dist/windows-independent-playback-quality/): `yt-rs.exe` (`20,015,104` B, SHA-256 `EF03F7DE35D53F1AABE29CFC58F269D9BF11BB6DF6E94DC3BAA71D89AF718C5A`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+  - Isolated `--portable-dir <temp> --private` Home smoke (`YT_TRACE=1`, `YT_BENCH=close:3`): exit `0`, `TRACE_FIRST_UI elapsed_ms=4 route=feed`, `TRACE_STORAGE_INIT elapsed_ms=29.789`, `BENCH_EXEC op=close arg=None t_launch_ms=3000`, `STDERR_BYTES=0`.
+- **Manual Windows verification (2026-12-30): PASS (tested by user).**
 
-**VERDICT: FAIL (2/2 CI cap reached; fmt PASS, 1 missing import `crate::api::VideoLink` at `src/app/tests.rs:4493:26`; clippy/tests/release build/manual verification pending)**
+**VERDICT: PASS (local fix + Windows fmt/clippy/723 tests/release build/smoke and user manual verification PASS)**

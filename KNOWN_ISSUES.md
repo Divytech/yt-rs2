@@ -722,6 +722,6 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 
 ## Independent default playback quality settings (2026-12-30)
 
-- **CI blocker (`2/2` CI cap reached — OPEN):** Commit `28c145de8922a06dc5c020c859e6ba431e77be50` (CI run `52699994145`, job `163096788503`) passed `cargo fmt --check` and failed `cargo check --locked --all-targets` on **1 error** in the new unit test: `error[E0422]: cannot find struct, variant or union type \`VideoLink\` in this scope` at `src/app/tests.rs:4493:26` (`Route::WatchLink(VideoLink {`). Fix: qualify as `crate::api::VideoLink`. *Prior attempt:* `89f86c8dab8cfb983772d4b272ba727d0f95d86f` (run `52699544569`) failed `cargo fmt --check` only.
-- **Unreached / pending:** `clippy`, `cargo test --locked` (including the 3 new tests), Windows release build, CLI smoke, and **manual Windows verification (PENDING)**.
+- **CI blocker (`E0422` — FIXED locally, 2026-12-30):** Fixed `src/app/tests.rs:4493` (`Route::WatchLink(crate::api::VideoLink {`). Local Windows gates passed: `fmt` clean, `clippy -D warnings` `0` warnings, `cargo test --locked -- --test-threads=1` **`723 passed; 0 failed; 0 ignored`** (`google-session.yt-rs` intact), `cargo build --release --locked` (`3m 45s`), staged `dist/windows-independent-playback-quality/yt-rs.exe` (SHA-256 `EF03F7DE35D53F1AABE29CFC58F269D9BF11BB6DF6E94DC3BAA71D89AF718C5A`), and isolated Home smoke exit `0` (`FirstUI=4ms`, `StorageInit=29.789ms`, `STDERR_BYTES=0`).
+- **Status:** **CLOSED — PASS (tested by user, 2026-12-30).**
 - **Pre-existing CI failure (unchanged):** `Dependency & License Policy Audit` continues to fail on `Run cargo-audit & cargo-deny` (untouched).
