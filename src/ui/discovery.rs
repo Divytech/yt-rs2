@@ -920,6 +920,8 @@ enum RpGlyph {
     Dots,
     Folder,
     Alert,
+    Edit,
+    Trash,
 }
 
 fn rp_lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
@@ -1003,6 +1005,25 @@ fn paint_rp_glyph(p: &egui::Painter, glyph: RpGlyph, c: egui::Pos2, sz: f32, col
             p.circle_stroke(pt(9.0, 9.0), 6.5 * s, st);
             p.line_segment([pt(9.0, 5.4), pt(9.0, 9.8)], st);
             p.circle_filled(pt(9.0, 12.6), (1.0 * s).max(0.95), col);
+        }
+        RpGlyph::Edit => {
+            let pts = vec![
+                pt(3.5, 14.5),
+                pt(6.8, 13.7),
+                pt(14.5, 6.0),
+                pt(12.0, 3.5),
+                pt(4.3, 11.2),
+            ];
+            p.add(egui::Shape::closed_line(pts, st));
+        }
+        RpGlyph::Trash => {
+            p.line_segment([pt(3.5, 5.0), pt(14.5, 5.0)], st);
+            p.line_segment([pt(6.8, 5.0), pt(6.8, 3.2)], st);
+            p.line_segment([pt(6.8, 3.2), pt(11.2, 3.2)], st);
+            p.line_segment([pt(11.2, 3.2), pt(11.2, 5.0)], st);
+            p.line_segment([pt(5.0, 5.0), pt(5.8, 14.6)], st);
+            p.line_segment([pt(5.8, 14.6), pt(12.2, 14.6)], st);
+            p.line_segment([pt(12.2, 14.6), pt(13.0, 5.0)], st);
         }
     }
 }
@@ -1336,6 +1357,17 @@ fn draw_rp_menu_item(
     label: &str,
     enabled: bool,
 ) -> bool {
+    draw_rp_menu_item_styled(ui, width, glyph, label, enabled, false)
+}
+
+fn draw_rp_menu_item_styled(
+    ui: &mut egui::Ui,
+    width: f32,
+    glyph: RpGlyph,
+    label: &str,
+    enabled: bool,
+    danger: bool,
+) -> bool {
     let (rect, resp) = ui.allocate_exact_size(
         egui::vec2(width, 34.0),
         if enabled {
@@ -1348,15 +1380,27 @@ fn draw_rp_menu_item(
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         if enabled && (resp.hovered() || resp.has_focus()) {
-            p.rect_filled(
-                rect,
-                egui::CornerRadius::same(6),
-                egui::Color32::from_white_alpha(21),
-            );
+            let hover_fill = if danger {
+                egui::Color32::from_rgba_unmultiplied(0xA4, 0x3C, 0x53, 48)
+            } else {
+                egui::Color32::from_white_alpha(21)
+            };
+            p.rect_filled(rect, egui::CornerRadius::same(6), hover_fill);
         }
         let alpha = if enabled { 1.0 } else { 0.38 };
-        let fg = egui::Color32::from_rgb(0xEC, 0xF0, 0xF4).gamma_multiply(alpha);
-        let ic_col = egui::Color32::from_rgb(0xAA, 0xB9, 0xC8).gamma_multiply(alpha);
+        let (fg_base, ic_base) = if danger {
+            (
+                egui::Color32::from_rgb(0xFF, 0xA4, 0xB8),
+                egui::Color32::from_rgb(0xFF, 0x8A, 0xA3),
+            )
+        } else {
+            (
+                egui::Color32::from_rgb(0xEC, 0xF0, 0xF4),
+                egui::Color32::from_rgb(0xAA, 0xB9, 0xC8),
+            )
+        };
+        let fg = fg_base.gamma_multiply(alpha);
+        let ic_col = ic_base.gamma_multiply(alpha);
         paint_rp_glyph(
             p,
             glyph,
@@ -1422,8 +1466,23 @@ fn draw_remote_playlist_menu(
     let min_x = screen.left() + 8.0;
     let max_x = (screen.right() - pop_w - 8.0).max(min_x);
     let pos_x = (menu.anchor.right() - pop_w).clamp(min_x, max_x);
+    let bare_id = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+    let can_manage_account_pl = card_ctx.account_playlists.is_some_and(|ap| {
+        page.editable != Some(false)
+            && super::account_library::is_manageable_account_playlist_id(bare_id)
+            && ap
+                .items
+                .iter()
+                .any(|p| p.playlist_id.strip_prefix("VL").unwrap_or(&p.playlist_id) == bare_id)
+    });
     let est_h = match &menu.kind {
-        RemotePlaylistMenuKind::Summary => 210.0,
+        RemotePlaylistMenuKind::Summary => {
+            if can_manage_account_pl {
+                288.0
+            } else {
+                210.0
+            }
+        }
         RemotePlaylistMenuKind::Row(card) => {
             if card_ctx.account_playlists.is_some()
                 && page.editable != Some(false)
@@ -1521,6 +1580,42 @@ fn draw_remote_playlist_menu(
                             {
                                 ctx.open_url(egui::OpenUrl::new_tab(target.url()));
                                 close_now = true;
+                            }
+                            if can_manage_account_pl
+                                && let Some(ap) = card_ctx.account_playlists
+                            {
+                                draw_rp_menu_divider(ui, iw);
+                                if draw_rp_menu_item(
+                                    ui,
+                                    iw,
+                                    RpGlyph::Edit,
+                                    "Rename playlist",
+                                    !ap.mutation_in_flight,
+                                ) {
+                                    super::account_library::open_account_rename_playlist_dialog(
+                                        &ctx,
+                                        ap.account_epoch,
+                                        bare_id,
+                                        &page.title,
+                                    );
+                                    close_now = true;
+                                }
+                                if draw_rp_menu_item_styled(
+                                    ui,
+                                    iw,
+                                    RpGlyph::Trash,
+                                    "Delete playlist",
+                                    !ap.mutation_in_flight,
+                                    true,
+                                ) {
+                                    super::account_library::open_account_delete_playlist_dialog(
+                                        &ctx,
+                                        ap.account_epoch,
+                                        bare_id,
+                                        &page.title,
+                                    );
+                                    close_now = true;
+                                }
                             }
                         }
                         RemotePlaylistMenuKind::Row(card) => {
@@ -2626,6 +2721,24 @@ fn remote_playlist_page(
         );
     }
     super::account_library::draw_account_remove_item_dialog(ui.ctx(), card_ctx, acts);
+    if let Some(ap) = card_ctx.account_playlists {
+        super::account_library::draw_account_rename_playlist_dialog(
+            ui.ctx(),
+            true,
+            false,
+            ap.account_epoch,
+            ap.mutation_in_flight,
+            acts,
+        );
+        super::account_library::draw_account_delete_playlist_dialog(
+            ui.ctx(),
+            true,
+            false,
+            ap.account_epoch,
+            ap.mutation_in_flight,
+            acts,
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -5259,8 +5372,117 @@ pub(super) fn draw_account_playlists_grid(
     }
 }
 
-pub(super) fn draw_account_playlists_menu(ui: &egui::Ui, menu_key: &str, acts: &mut Vec<UiAction>) {
-    channel_playlist_menu(ui, menu_key, acts);
+pub(super) fn draw_account_playlists_menu(
+    ui: &egui::Ui,
+    menu_key: &str,
+    entries: &[crate::api::PlaylistEntry],
+    account_epoch: u64,
+    mutation_in_flight: bool,
+    acts: &mut Vec<UiAction>,
+) {
+    let ctx = ui.ctx();
+    let menu_id = channel_playlist_menu_id(menu_key);
+    let Some(state) = ctx.data(|d| d.get_temp::<ChannelPlaylistMenuState>(menu_id)) else {
+        return;
+    };
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
+        return;
+    }
+    let entry = entries.iter().find(|e| e.link.target == state.target);
+    let manageable_id = match (&state.target, entry) {
+        (RemoteTarget::Playlist(id), Some(e))
+            if !e.is_mix && super::account_library::is_manageable_account_playlist_id(id) =>
+        {
+            Some(id.strip_prefix("VL").unwrap_or(id))
+        }
+        _ => None,
+    };
+    let entry_title = entry.map_or("", |e| e.link.title.as_str());
+    let now = ctx.input(|i| i.time);
+    let t = rp_popup_enter(ctx, state.opened_at, now);
+    let screen = ctx.content_rect();
+    let menu_w = super::design::PLAYLIST_MENU_W;
+    let est_h = if manageable_id.is_some() { 166.0 } else { 88.0 };
+    let left =
+        (state.anchor.right() - menu_w).clamp(screen.left() + 8.0, screen.right() - menu_w - 8.0);
+    let top = (state.anchor.bottom() + 5.0 - (1.0 - t) * 5.0)
+        .clamp(screen.top() + 8.0, screen.bottom() - est_h - 8.0);
+
+    let area = egui::Area::new(menu_id.with("area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(left, top))
+        .show(ctx, |ui| {
+            if t < 1.0 {
+                ui.multiply_opacity(t);
+            }
+            egui::Frame::NONE
+                .fill(super::design::shell_popup_bg().gamma_multiply(t))
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    super::design::MENU_BORDER.gamma_multiply(t),
+                ))
+                .corner_radius(egui::CornerRadius::same(
+                    super::design::PLAYLIST_MENU_RADIUS as u8,
+                ))
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    let row_w = menu_w - 10.0;
+                    ui.set_width(row_w);
+                    if draw_rp_menu_item(ui, row_w, RpGlyph::Folder, "Open playlist", true) {
+                        acts.push(UiAction::OpenRemote(state.target.clone()));
+                        ctx.data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
+                    }
+                    if draw_rp_menu_item(ui, row_w, RpGlyph::External, "Open in browser", true) {
+                        ctx.open_url(egui::OpenUrl::new_tab(state.target.url()));
+                        ctx.data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
+                    }
+                    if let Some(bare_id) = manageable_id {
+                        draw_rp_menu_divider(ui, row_w);
+                        if draw_rp_menu_item(
+                            ui,
+                            row_w,
+                            RpGlyph::Edit,
+                            "Rename playlist",
+                            !mutation_in_flight,
+                        ) {
+                            super::account_library::open_account_rename_playlist_dialog(
+                                ctx,
+                                account_epoch,
+                                bare_id,
+                                entry_title,
+                            );
+                            ctx.data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
+                        }
+                        if draw_rp_menu_item_styled(
+                            ui,
+                            row_w,
+                            RpGlyph::Trash,
+                            "Delete playlist",
+                            !mutation_in_flight,
+                            true,
+                        ) {
+                            super::account_library::open_account_delete_playlist_dialog(
+                                ctx,
+                                account_epoch,
+                                bare_id,
+                                entry_title,
+                            );
+                            ctx.data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
+                        }
+                    }
+                });
+        });
+
+    let clicked_outside = ctx.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|pos| !area.response.rect.contains(pos) && !state.anchor.contains(pos))
+    });
+    if clicked_outside {
+        ctx.data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
+    }
 }
 
 // ---------------------------------------------------------------------------

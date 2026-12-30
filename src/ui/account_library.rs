@@ -11,7 +11,7 @@ use eframe::egui::{
     Stroke, Ui, vec2,
 };
 
-use crate::api::{PlaylistEntry, PlaylistPrivacy, VideoCard, is_video_id};
+use crate::api::{PlaylistEntry, PlaylistPrivacy, VideoCard, is_playlist_id, is_video_id};
 use crate::thumbs::ThumbCache;
 
 use super::components::CardViewCtx;
@@ -87,6 +87,26 @@ struct AccountRemoveDialogState {
     opened_at: f64,
 }
 
+#[derive(Clone, Debug)]
+struct AccountRenameDialogState {
+    account_epoch: u64,
+    playlist_id: String,
+    input: String,
+    error: Option<String>,
+    focus_requested: bool,
+    opened_at: f64,
+    pending: bool,
+}
+
+#[derive(Clone, Debug)]
+struct AccountDeleteDialogState {
+    account_epoch: u64,
+    playlist_id: String,
+    playlist_title: String,
+    opened_at: f64,
+    pending: bool,
+}
+
 fn create_dialog_id() -> Id {
     Id::unique("account-create-playlist-dialog")
 }
@@ -95,14 +115,32 @@ fn remove_dialog_id() -> Id {
     Id::unique("account-remove-playlist-item-dialog")
 }
 
+fn rename_dialog_id() -> Id {
+    Id::unique("account-rename-playlist-dialog")
+}
+
+fn delete_dialog_id() -> Id {
+    Id::unique("account-delete-playlist-dialog")
+}
+
 fn lazy_load_id() -> Id {
     Id::unique("account-playlists-lazy-load")
+}
+
+/// Structural check mirroring the backend's protection rules: strips a `VL`
+/// browse prefix, rejects system families (`WL`, `LL`, `RD…` mixes), and
+/// verifies a valid playlist ID. Ownership remains upstream's authority.
+pub(super) fn is_manageable_account_playlist_id(id: &str) -> bool {
+    let bare = id.strip_prefix("VL").unwrap_or(id);
+    !matches!(bare, "WL" | "LL") && !bare.starts_with("RD") && is_playlist_id(bare)
 }
 
 pub fn clear_account_playlist_dialogs(ctx: &egui::Context) {
     ctx.data_mut(|d| {
         d.remove::<AccountCreateDialogState>(create_dialog_id());
         d.remove::<AccountRemoveDialogState>(remove_dialog_id());
+        d.remove::<AccountRenameDialogState>(rename_dialog_id());
+        d.remove::<AccountDeleteDialogState>(delete_dialog_id());
     });
 }
 
@@ -141,6 +179,58 @@ pub(super) fn open_account_remove_item_dialog(
                 set_video_id: set_video_id.to_owned(),
                 video_title: video_title.to_owned(),
                 opened_at: now,
+            },
+        );
+    });
+}
+
+pub(super) fn open_account_rename_playlist_dialog(
+    ctx: &egui::Context,
+    account_epoch: u64,
+    playlist_id: &str,
+    current_title: &str,
+) {
+    let bare_id = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+    if !is_manageable_account_playlist_id(bare_id) {
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            rename_dialog_id(),
+            AccountRenameDialogState {
+                account_epoch,
+                playlist_id: bare_id.to_owned(),
+                input: current_title.to_owned(),
+                error: None,
+                focus_requested: false,
+                opened_at: now,
+                pending: false,
+            },
+        );
+    });
+}
+
+pub(super) fn open_account_delete_playlist_dialog(
+    ctx: &egui::Context,
+    account_epoch: u64,
+    playlist_id: &str,
+    playlist_title: &str,
+) {
+    let bare_id = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+    if !is_manageable_account_playlist_id(bare_id) {
+        return;
+    }
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            delete_dialog_id(),
+            AccountDeleteDialogState {
+                account_epoch,
+                playlist_id: bare_id.to_owned(),
+                playlist_title: playlist_title.to_owned(),
+                opened_at: now,
+                pending: false,
             },
         );
     });
@@ -718,6 +808,347 @@ pub(super) fn draw_account_remove_item_dialog(
     }
 }
 
+/// Renders the rename modal for a Google account playlist, reusing the Create
+/// playlist dialog visual language.
+pub(super) fn draw_account_rename_playlist_dialog(
+    ctx: &egui::Context,
+    signed_in: bool,
+    private_mode: bool,
+    account_epoch: u64,
+    mutation_in_flight: bool,
+    acts: &mut Vec<UiAction>,
+) {
+    let Some(mut dlg) = ctx.data(|d| d.get_temp::<AccountRenameDialogState>(rename_dialog_id()))
+    else {
+        return;
+    };
+    if !signed_in || private_mode || dlg.account_epoch != account_epoch {
+        ctx.data_mut(|d| d.remove::<AccountRenameDialogState>(rename_dialog_id()));
+        return;
+    }
+    if dlg.pending && !mutation_in_flight {
+        ctx.data_mut(|d| d.remove::<AccountRenameDialogState>(rename_dialog_id()));
+        return;
+    }
+    if !dlg.pending && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.remove::<AccountRenameDialogState>(rename_dialog_id()));
+        return;
+    }
+
+    let enter_t = dialog_enter_t(ctx, dlg.opened_at);
+    let fade = |c: Color32| {
+        if enter_t >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(enter_t)
+        }
+    };
+    let screen = ctx.content_rect();
+    let dlg_w = design::PLAYLIST_DIALOG_W.min((screen.width() - 32.0).max(260.0));
+    let text_col = Color32::from_rgb(0xEC, 0xED, 0xF0);
+    let muted_col = Color32::from_rgb(0xA4, 0xAF, 0xBA);
+    let input_bg = Color32::from_rgb(0x20, 0x26, 0x2D);
+    let input_stroke = Color32::from_rgb(0x41, 0x4D, 0x5A);
+
+    let mut close_dialog = false;
+    let mut submitted = false;
+    let in_flight = dlg.pending || mutation_in_flight;
+
+    egui::Area::new(Id::unique("account-rename-playlist-backdrop"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (_, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(screen, 0.0, fade(Color32::from_black_alpha(136)));
+            if resp.clicked() && !in_flight {
+                close_dialog = true;
+            }
+        });
+
+    let center_y = screen.center().y - (1.0 - enter_t) * 5.0;
+    egui::Area::new(Id::unique("account-rename-playlist-card"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, center_y - screen.center().y))
+        .show(ctx, |ui| {
+            ui.set_width(dlg_w);
+            if enter_t < 1.0 {
+                ui.multiply_opacity(enter_t);
+            }
+            egui::Frame::NONE
+                .fill(fade(design::shell_popup_bg()))
+                .stroke(Stroke::new(1.0, fade(design::MENU_BORDER)))
+                .corner_radius(CornerRadius::same(design::PLAYLIST_DIALOG_RADIUS as u8))
+                .shadow(Shadow {
+                    offset: [0, 18],
+                    blur: 52,
+                    spread: 0,
+                    color: fade(Color32::from_black_alpha(170)),
+                })
+                .inner_margin(egui::Margin::same(20))
+                .show(ui, |ui| {
+                    let iw = dlg_w - 40.0;
+                    ui.set_width(iw);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Rename playlist")
+                                .size(18.0)
+                                .strong()
+                                .color(text_col),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let close_btn =
+                                egui::Button::new(RichText::new("×").size(18.0).color(muted_col))
+                                    .frame(false)
+                                    .min_size(vec2(28.0, 28.0));
+                            if ui
+                                .add_enabled(!in_flight, close_btn)
+                                .on_hover_text("Close")
+                                .clicked()
+                            {
+                                close_dialog = true;
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Name").size(12.5).color(muted_col));
+                    ui.add_space(6.0);
+                    let input_id = Id::unique("account-rename-playlist-name-input");
+                    let (in_rect, _) = ui.allocate_exact_size(vec2(iw, 38.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(in_rect, CornerRadius::same(8), input_bg);
+                    ui.painter().rect_stroke(
+                        in_rect,
+                        CornerRadius::same(8),
+                        Stroke::new(1.0, input_stroke),
+                        egui::StrokeKind::Inside,
+                    );
+                    let inner_r = in_rect.shrink2(vec2(10.0, 6.0));
+                    let edit = ui
+                        .scope_builder(egui::UiBuilder::new().max_rect(inner_r), |ui| {
+                            let r = ui.add_enabled(
+                                !in_flight,
+                                egui::TextEdit::singleline(&mut dlg.input)
+                                    .id(input_id)
+                                    .desired_width(inner_r.width())
+                                    .char_limit(150)
+                                    .frame(egui::Frame::NONE)
+                                    .text_color(text_col)
+                                    .hint_text("Playlist name"),
+                            );
+                            if !dlg.focus_requested {
+                                r.request_focus();
+                                dlg.focus_requested = true;
+                            }
+                            r
+                        })
+                        .inner;
+                    if edit.changed() {
+                        dlg.error = None;
+                    }
+                    if !in_flight && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submitted = true;
+                    }
+                    if let Some(err) = &dlg.error {
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(err)
+                                .size(12.0)
+                                .color(Color32::from_rgb(0xFF, 0xA4, 0xB8)),
+                        );
+                    }
+                    if in_flight {
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Renaming playlist…")
+                                    .size(12.0)
+                                    .color(muted_col),
+                            );
+                        });
+                    }
+                    ui.add_space(18.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            let rename_lbl = if in_flight { "Renaming…" } else { "Rename" };
+                            if dialog_button(ui, rename_lbl, true, false, !in_flight).clicked() {
+                                submitted = true;
+                            }
+                            if dialog_button(ui, "Cancel", false, false, !in_flight).clicked() {
+                                close_dialog = true;
+                            }
+                        });
+                    });
+                });
+        });
+
+    if submitted && !in_flight {
+        let trimmed = dlg.input.trim();
+        if trimmed.is_empty() {
+            dlg.error = Some("Enter a playlist name.".to_owned());
+            ctx.request_repaint();
+        } else if trimmed.chars().count() > 150 {
+            dlg.error = Some("Playlist name must be 150 characters or fewer.".to_owned());
+            ctx.request_repaint();
+        } else {
+            dlg.error = None;
+            dlg.pending = true;
+            acts.push(UiAction::AccountRenamePlaylist {
+                playlist_id: dlg.playlist_id.clone(),
+                title: trimmed.to_owned(),
+            });
+            ctx.request_repaint();
+        }
+    }
+
+    if close_dialog {
+        ctx.data_mut(|d| d.remove::<AccountRenameDialogState>(rename_dialog_id()));
+    } else {
+        ctx.data_mut(|d| d.insert_temp(rename_dialog_id(), dlg));
+    }
+}
+
+/// Renders the explicit destructive confirmation modal for deleting a Google
+/// account playlist. Enter never submits — only clicking Delete emits
+/// `UiAction::AccountDeletePlaylist`.
+pub(super) fn draw_account_delete_playlist_dialog(
+    ctx: &egui::Context,
+    signed_in: bool,
+    private_mode: bool,
+    account_epoch: u64,
+    mutation_in_flight: bool,
+    acts: &mut Vec<UiAction>,
+) {
+    let Some(mut dlg) = ctx.data(|d| d.get_temp::<AccountDeleteDialogState>(delete_dialog_id()))
+    else {
+        return;
+    };
+    if !signed_in || private_mode || dlg.account_epoch != account_epoch {
+        ctx.data_mut(|d| d.remove::<AccountDeleteDialogState>(delete_dialog_id()));
+        return;
+    }
+    if dlg.pending && !mutation_in_flight {
+        ctx.data_mut(|d| d.remove::<AccountDeleteDialogState>(delete_dialog_id()));
+        return;
+    }
+    if !dlg.pending && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ctx.data_mut(|d| d.remove::<AccountDeleteDialogState>(delete_dialog_id()));
+        return;
+    }
+
+    let enter_t = dialog_enter_t(ctx, dlg.opened_at);
+    let fade = |c: Color32| {
+        if enter_t >= 1.0 {
+            c
+        } else {
+            c.gamma_multiply(enter_t)
+        }
+    };
+    let screen = ctx.content_rect();
+    let dlg_w = design::PLAYLIST_DIALOG_W.min((screen.width() - 32.0).max(260.0));
+    let text_col = Color32::from_rgb(0xEC, 0xED, 0xF0);
+    let muted_col = Color32::from_rgb(0xA4, 0xAF, 0xBA);
+    let mut close_dialog = false;
+    let in_flight = dlg.pending || mutation_in_flight;
+
+    egui::Area::new(Id::unique("account-delete-playlist-backdrop"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (_, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(screen, 0.0, fade(Color32::from_black_alpha(136)));
+            if resp.clicked() && !in_flight {
+                close_dialog = true;
+            }
+        });
+
+    let center_y = screen.center().y - (1.0 - enter_t) * 5.0;
+    egui::Area::new(Id::unique("account-delete-playlist-card"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, center_y - screen.center().y))
+        .show(ctx, |ui| {
+            ui.set_width(dlg_w);
+            if enter_t < 1.0 {
+                ui.multiply_opacity(enter_t);
+            }
+            egui::Frame::NONE
+                .fill(fade(design::shell_popup_bg()))
+                .stroke(Stroke::new(1.0, fade(design::MENU_BORDER)))
+                .corner_radius(CornerRadius::same(design::PLAYLIST_DIALOG_RADIUS as u8))
+                .shadow(Shadow {
+                    offset: [0, 18],
+                    blur: 52,
+                    spread: 0,
+                    color: fade(Color32::from_black_alpha(170)),
+                })
+                .inner_margin(egui::Margin::same(20))
+                .show(ui, |ui| {
+                    let iw = dlg_w - 40.0;
+                    ui.set_width(iw);
+                    ui.label(
+                        RichText::new("Delete playlist?")
+                            .size(18.0)
+                            .strong()
+                            .color(text_col),
+                    );
+                    ui.add_space(10.0);
+                    let title = if dlg.playlist_title.trim().is_empty() {
+                        dlg.playlist_id.as_str()
+                    } else {
+                        dlg.playlist_title.as_str()
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!(
+                                "Deleting “{title}” affects your Google account. YouTube verifies permission before deleting this playlist, and it is removed from the list only after confirmation."
+                            ))
+                            .size(13.0)
+                            .color(muted_col),
+                        )
+                        .wrap()
+                        .selectable(false),
+                    );
+                    if in_flight {
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Deleting playlist…")
+                                    .size(12.0)
+                                    .color(muted_col),
+                            );
+                        });
+                    }
+                    ui.add_space(18.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            let del_lbl = if in_flight { "Deleting…" } else { "Delete" };
+                            if dialog_button(ui, del_lbl, false, true, !in_flight).clicked() {
+                                dlg.pending = true;
+                                acts.push(UiAction::AccountDeletePlaylist {
+                                    playlist_id: dlg.playlist_id.clone(),
+                                });
+                                ctx.request_repaint();
+                            }
+                            if dialog_button(ui, "Cancel", false, false, !in_flight).clicked() {
+                                close_dialog = true;
+                            }
+                        });
+                    });
+                });
+        });
+
+    if close_dialog {
+        ctx.data_mut(|d| d.remove::<AccountDeleteDialogState>(delete_dialog_id()));
+    } else {
+        ctx.data_mut(|d| d.insert_temp(delete_dialog_id(), dlg));
+    }
+}
+
 fn playlist_count_subtitle(count: usize, loaded: bool) -> String {
     if !loaded {
         "Playlists saved to your Google account".to_owned()
@@ -1007,8 +1438,31 @@ pub fn account_playlists_page(
     });
 
     if props.signed_in && !props.private_mode {
-        super::discovery::draw_account_playlists_menu(ui, ACCOUNT_PLAYLISTS_MENU_KEY, acts);
+        super::discovery::draw_account_playlists_menu(
+            ui,
+            ACCOUNT_PLAYLISTS_MENU_KEY,
+            props.entries,
+            props.account_epoch,
+            props.mutation_in_flight,
+            acts,
+        );
         draw_account_create_playlist_dialog(ui.ctx(), props, acts);
+        draw_account_rename_playlist_dialog(
+            ui.ctx(),
+            props.signed_in,
+            props.private_mode,
+            props.account_epoch,
+            props.mutation_in_flight,
+            acts,
+        );
+        draw_account_delete_playlist_dialog(
+            ui.ctx(),
+            props.signed_in,
+            props.private_mode,
+            props.account_epoch,
+            props.mutation_in_flight,
+            acts,
+        );
         let offset_y = out.state.clamped_offset().y;
         let remaining = out.content_size.y - (offset_y + out.inner_rect.height());
         if let Some(tok) = props.continuation
@@ -1501,5 +1955,488 @@ mod tests {
             account_liked_page(ui, &props, &mut thumbs, &mut acts);
         });
         assert!(acts.contains(&UiAction::OpenWatch("SHORTLIKE01".into())));
+    }
+
+    #[test]
+    fn manageable_playlist_id_guards_system_families() {
+        assert!(is_manageable_account_playlist_id("PL1234567890123456"));
+        assert!(is_manageable_account_playlist_id("VLPL1234567890123456"));
+        assert!(!is_manageable_account_playlist_id("WL"));
+        assert!(!is_manageable_account_playlist_id("VLWL"));
+        assert!(!is_manageable_account_playlist_id("LL"));
+        assert!(!is_manageable_account_playlist_id("VLLL"));
+        assert!(!is_manageable_account_playlist_id("RDMM12345"));
+        assert!(!is_manageable_account_playlist_id("VLRDMM12345"));
+        assert!(!is_manageable_account_playlist_id("bad id!"));
+    }
+
+    #[test]
+    fn rename_dialog_prefills_validates_trims_and_clears_on_identity_change() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 720.0));
+        let mut acts = Vec::new();
+
+        open_account_rename_playlist_dialog(&ctx, 3, "VLPLRENAME01234567", "  Original Name  ");
+        let dlg = ctx
+            .data(|d| d.get_temp::<AccountRenameDialogState>(rename_dialog_id()))
+            .expect("rename dialog should open");
+        assert_eq!(dlg.playlist_id, "PLRENAME01234567");
+        assert_eq!(dlg.input, "  Original Name  ");
+
+        // Blank title validates locally without emitting an action.
+        ctx.data_mut(|d| {
+            let mut st = dlg.clone();
+            st.input = "   ".into();
+            d.insert_temp(rename_dialog_id(), st);
+        });
+        let mut o1 = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.0),
+                events: vec![Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                draw_account_rename_playlist_dialog(ui.ctx(), true, false, 3, false, &mut acts);
+            },
+        );
+        o1.textures_delta.clear();
+        let mut o2 = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.05),
+                ..Default::default()
+            },
+            |ui| {
+                draw_account_rename_playlist_dialog(ui.ctx(), true, false, 3, false, &mut acts);
+            },
+        );
+        o2.textures_delta.clear();
+        assert!(
+            all_text(&o2)
+                .iter()
+                .any(|t| t.contains("Enter a playlist name."))
+        );
+        assert!(acts.is_empty());
+
+        // Over-limit title (>150 chars) validates locally without emitting an action.
+        ctx.data_mut(|d| {
+            let mut st = d
+                .get_temp::<AccountRenameDialogState>(rename_dialog_id())
+                .unwrap();
+            st.input = "a".repeat(151);
+            st.error = None;
+            d.insert_temp(rename_dialog_id(), st);
+        });
+        let mut o3 = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.1),
+                events: vec![Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                draw_account_rename_playlist_dialog(ui.ctx(), true, false, 3, false, &mut acts);
+            },
+        );
+        o3.textures_delta.clear();
+        let mut o4 = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.15),
+                ..Default::default()
+            },
+            |ui| {
+                draw_account_rename_playlist_dialog(ui.ctx(), true, false, 3, false, &mut acts);
+            },
+        );
+        o4.textures_delta.clear();
+        assert!(
+            all_text(&o4)
+                .iter()
+                .any(|t| t.contains("150 characters or fewer"))
+        );
+        assert!(acts.is_empty());
+
+        // Valid trimmed submit emits AccountRenamePlaylist once and locks against duplicates.
+        ctx.data_mut(|d| {
+            let mut st = d
+                .get_temp::<AccountRenameDialogState>(rename_dialog_id())
+                .unwrap();
+            st.input = "  Renamed List  ".into();
+            st.error = None;
+            d.insert_temp(rename_dialog_id(), st);
+        });
+        let mut o5 = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.2),
+                ..Default::default()
+            },
+            |ui| {
+                draw_account_rename_playlist_dialog(ui.ctx(), true, false, 3, false, &mut acts);
+            },
+        );
+        let rename_pos = center_for_label(&o5, "Rename").expect("Rename button missing");
+        o5.textures_delta.clear();
+        click_at(&ctx, screen, rename_pos, |ui| {
+            draw_account_rename_playlist_dialog(ui.ctx(), true, false, 3, false, &mut acts);
+        });
+        assert_eq!(
+            acts,
+            vec![UiAction::AccountRenamePlaylist {
+                playlist_id: "PLRENAME01234567".into(),
+                title: "Renamed List".into(),
+            }]
+        );
+        acts.clear();
+
+        // While in flight, Enter cannot duplicate the submission.
+        let mut o6 = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.3),
+                events: vec![Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                draw_account_rename_playlist_dialog(ui.ctx(), true, false, 3, true, &mut acts);
+            },
+        );
+        o6.textures_delta.clear();
+        assert!(acts.is_empty());
+
+        // Switching identity closes any open rename dialog.
+        let mut o7 = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.35),
+                ..Default::default()
+            },
+            |ui| {
+                draw_account_rename_playlist_dialog(ui.ctx(), true, false, 4, true, &mut acts);
+            },
+        );
+        o7.textures_delta.clear();
+        assert!(
+            ctx.data(|d| d.get_temp::<AccountRenameDialogState>(rename_dialog_id()))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn delete_dialog_requires_explicit_confirm_and_clears_when_unavailable() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 720.0));
+        let mut acts = Vec::new();
+
+        open_account_delete_playlist_dialog(&ctx, 7, "VLPLDELETE01234567", "Trip Planning");
+        // Pressing Enter does NOT dispatch deletion.
+        let mut o1 = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.0),
+                events: vec![Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                draw_account_delete_playlist_dialog(ui.ctx(), true, false, 7, false, &mut acts);
+            },
+        );
+        o1.textures_delta.clear();
+        assert!(acts.is_empty());
+        let mut o2 = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.05),
+                ..Default::default()
+            },
+            |ui| {
+                draw_account_delete_playlist_dialog(ui.ctx(), true, false, 7, false, &mut acts);
+            },
+        );
+        let texts = all_text(&o2);
+        assert!(texts.iter().any(|t| t.contains("Trip Planning")));
+        assert!(texts.iter().any(|t| t.contains("Google account")));
+        assert!(texts.iter().any(|t| t.contains("verifies permission")));
+        let del_pos = center_for_label(&o2, "Delete").expect("Delete button missing");
+        o2.textures_delta.clear();
+
+        click_at(&ctx, screen, del_pos, |ui| {
+            draw_account_delete_playlist_dialog(ui.ctx(), true, false, 7, false, &mut acts);
+        });
+        assert_eq!(
+            acts,
+            vec![UiAction::AccountDeletePlaylist {
+                playlist_id: "PLDELETE01234567".into(),
+            }]
+        );
+
+        // Private mode invalidates the open dialog.
+        let mut o3 = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.2),
+                ..Default::default()
+            },
+            |ui| {
+                draw_account_delete_playlist_dialog(ui.ctx(), true, true, 7, true, &mut acts);
+            },
+        );
+        o3.textures_delta.clear();
+        assert!(
+            ctx.data(|d| d.get_temp::<AccountDeleteDialogState>(delete_dialog_id()))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn account_playlists_menu_hides_mutations_for_mix_and_system_playlists() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 720.0));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let mut acts = Vec::new();
+        let entries = vec![
+            PlaylistEntry {
+                link: DiscoveryLink {
+                    title: "Owned List".into(),
+                    target: RemoteTarget::Playlist("PLMANAGEABLE0001".into()),
+                    owner: "You".into(),
+                    video_count: "4 videos".into(),
+                    thumb_url: String::new(),
+                },
+                is_mix: false,
+            },
+            PlaylistEntry {
+                link: DiscoveryLink {
+                    title: "My Mix".into(),
+                    target: RemoteTarget::Playlist("PLMIX00000000001".into()),
+                    owner: "YouTube".into(),
+                    video_count: "50 videos".into(),
+                    thumb_url: String::new(),
+                },
+                is_mix: true,
+            },
+        ];
+        let props = AccountPlaylistsPageProps {
+            signed_in: true,
+            private_mode: false,
+            signing_in: false,
+            loading: false,
+            in_flight: false,
+            loaded: true,
+            failed: false,
+            capped: false,
+            mutation_in_flight: false,
+            account_epoch: 1,
+            entries: &entries,
+            continuation: None,
+        };
+
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ui| account_playlists_page(ui, &props, &mut thumbs, &mut acts),
+        );
+        let mut dots: Vec<Pos2> = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| {
+                (n.label() == Some("Playlist actions"))
+                    .then_some(n.bounds()?)
+                    .map(|b| pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32))
+            })
+            .collect();
+        dots.sort_by(|a, b| a.x.total_cmp(&b.x));
+        out.textures_delta.clear();
+        assert_eq!(dots.len(), 2);
+
+        // First card (regular playlist) exposes Rename and Delete.
+        click_at(&ctx, screen, dots[0], |ui| {
+            account_playlists_page(ui, &props, &mut thumbs, &mut acts);
+        });
+        let mut m1 = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.2),
+                ..Default::default()
+            },
+            |ui| account_playlists_page(ui, &props, &mut thumbs, &mut acts),
+        );
+        let rename_btn = center_for_label(&m1, "Rename playlist");
+        let delete_btn = center_for_label(&m1, "Delete playlist");
+        m1.textures_delta.clear();
+        assert!(rename_btn.is_some(), "Rename playlist should appear");
+        assert!(delete_btn.is_some(), "Delete playlist should appear");
+
+        // Second card (Mix) hides Rename and Delete.
+        click_at(&ctx, screen, dots[1], |ui| {
+            account_playlists_page(ui, &props, &mut thumbs, &mut acts);
+        });
+        let mut m2 = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.4),
+                ..Default::default()
+            },
+            |ui| account_playlists_page(ui, &props, &mut thumbs, &mut acts),
+        );
+        assert!(center_for_label(&m2, "Rename playlist").is_none());
+        assert!(center_for_label(&m2, "Delete playlist").is_none());
+        m2.textures_delta.clear();
+    }
+
+    #[test]
+    fn account_liked_menu_emits_remove_only_with_account_identity() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 720.0));
+        let watched = HashSet::new();
+        let ap = AccountPlaylistMenuCtx {
+            items: &[],
+            in_flight: false,
+            loaded: true,
+            failed: false,
+            dirty: false,
+            mutation_in_flight: false,
+            account_epoch: 1,
+        };
+        let card = VideoCard {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Liked Clip".into(),
+            channel: "Creator".into(),
+            ..Default::default()
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let mut acts = Vec::new();
+        let card_ctx = CardViewCtx {
+            playlists: &[],
+            watched_ids: &watched,
+            signed_in: true,
+            remote_playlist_id: None,
+            account_playlists: Some(&ap),
+        };
+        let entries = [card];
+        let props = AccountLikedPageProps {
+            signed_in: true,
+            private_mode: false,
+            signing_in: false,
+            loading: false,
+            in_flight: false,
+            loaded: true,
+            failed: false,
+            capped: false,
+            entries: &entries,
+            continuation: None,
+            card_ctx: &card_ctx,
+        };
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ui| account_liked_page(ui, &props, &mut thumbs, &mut acts),
+        );
+        let dots = center_for_label(&out, "More actions for Liked Clip")
+            .expect("Liked row 3-dot button missing");
+        out.textures_delta.clear();
+        click_at(&ctx, screen, dots, |ui| {
+            account_liked_page(ui, &props, &mut thumbs, &mut acts);
+        });
+        let mut menu_out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.2),
+                ..Default::default()
+            },
+            |ui| account_liked_page(ui, &props, &mut thumbs, &mut acts),
+        );
+        let rm_pos = center_for_label(&menu_out, "Remove from Liked videos")
+            .expect("Remove from Liked videos item missing");
+        menu_out.textures_delta.clear();
+        click_at(&ctx, screen, rm_pos, |ui| {
+            account_liked_page(ui, &props, &mut thumbs, &mut acts);
+        });
+        assert!(acts.contains(&UiAction::AccountRemoveFromLikedVideos {
+            video_id: "dQw4w9WgXcQ".into(),
+        }));
+
+        // Local / private identity hides Remove from Liked videos.
+        let local_ctx = CardViewCtx {
+            account_playlists: None,
+            signed_in: false,
+            ..card_ctx
+        };
+        let local_props = AccountLikedPageProps {
+            card_ctx: &local_ctx,
+            ..props
+        };
+        let mut l1 = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.4),
+                ..Default::default()
+            },
+            |ui| account_liked_page(ui, &local_props, &mut thumbs, &mut acts),
+        );
+        let ldots = center_for_label(&l1, "More actions for Liked Clip")
+            .expect("Liked row 3-dot button missing");
+        l1.textures_delta.clear();
+        click_at(&ctx, screen, ldots, |ui| {
+            account_liked_page(ui, &local_props, &mut thumbs, &mut acts);
+        });
+        let mut lmenu = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.6),
+                ..Default::default()
+            },
+            |ui| account_liked_page(ui, &local_props, &mut thumbs, &mut acts),
+        );
+        assert!(center_for_label(&lmenu, "Remove from Liked videos").is_none());
+        lmenu.textures_delta.clear();
     }
 }

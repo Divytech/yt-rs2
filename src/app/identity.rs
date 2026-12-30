@@ -271,6 +271,7 @@ impl YtApp {
         // An unsettled account playlist mutation settles as cancelled —
         // its result must never apply under the new identity.
         self.account_playlist_mutation_in_flight = None;
+        crate::ui::clear_account_playlist_dialogs(ctx);
         // Guest (local) recommendations: the personalized session and its
         // caches belong to the previous local identity.
         self.reset_guest_feed();

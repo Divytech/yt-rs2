@@ -184,6 +184,7 @@ fn paint_card_menu_items(
     ui: &mut Ui,
     card: &VideoCard,
     ctx: &CardViewCtx<'_>,
+    account_liked: bool,
     acts: &mut Vec<UiAction>,
 ) -> bool {
     let mut close = false;
@@ -259,6 +260,21 @@ fn paint_card_menu_items(
             }
         });
     }
+    if account_liked
+        && let Some(ap) = ctx.account_playlists
+        && crate::api::is_video_id(&card.id)
+    {
+        let enabled = !ap.mutation_in_flight;
+        if ui
+            .add_enabled(enabled, egui::Button::new("Remove from Liked videos"))
+            .clicked()
+        {
+            acts.push(UiAction::AccountRemoveFromLikedVideos {
+                video_id: card.id.clone(),
+            });
+            close = true;
+        }
+    }
     let is_watched = ctx.watched_ids.contains(&card.id);
     let mark_label = if is_watched {
         "Mark Unwatched"
@@ -323,7 +339,7 @@ pub fn video_context_menu(
         return;
     }
     response.context_menu(|ui| {
-        if paint_card_menu_items(ui, card, ctx, acts) {
+        if paint_card_menu_items(ui, card, ctx, false, acts) {
             ui.close();
         }
     });
@@ -522,7 +538,13 @@ pub fn draw_card_action_menu(
                             ui.with_layout(
                                 egui::Layout::top_down_justified(egui::Align::LEFT),
                                 |ui| {
-                                    if paint_card_menu_items(ui, &state.card, card_ctx, acts) {
+                                    if paint_card_menu_items(
+                                        ui,
+                                        &state.card,
+                                        card_ctx,
+                                        source == "account-liked",
+                                        acts,
+                                    ) {
                                         close_now = true;
                                     }
                                 },
