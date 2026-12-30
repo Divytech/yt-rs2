@@ -4338,19 +4338,20 @@ fn independent_playback_quality_defaults_overrides_and_profile_isolation() {
         is_default_audio: false,
         url: format!("https://example.invalid/{itag}"),
     };
-    let deliver_watch = |app: &mut YtApp, ctx: &egui::Context, route: Route, id: &str, v: Vec<_>| {
-        app.navigate(route, ctx);
-        let mut load = mock_watch(id, id);
-        load.streams.videos = v;
-        app.backend.send_test(BgMessage::Watch {
-            epoch: app.account_epoch,
-            gen_id: app.watch_gen,
-            video_id: id.into(),
-            sub_seq: 0,
-            res: Ok(Box::new(load)),
-        });
-        app.drain_messages(ctx);
-    };
+    let deliver_watch =
+        |app: &mut YtApp, ctx: &egui::Context, route: Route, id: &str, v: Vec<_>| {
+            app.navigate(route, ctx);
+            let mut load = mock_watch(id, id);
+            load.streams.videos = v;
+            app.backend.send_test(BgMessage::Watch {
+                epoch: app.account_epoch,
+                gen_id: app.watch_gen,
+                video_id: id.into(),
+                sub_seq: 0,
+                res: Ok(Box::new(load)),
+            });
+            app.drain_messages(ctx);
+        };
 
     // Set independent defaults: 2160p for normal videos, 720p for Shorts.
     let q2160 = QualityMode::Manual {

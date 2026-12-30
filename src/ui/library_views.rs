@@ -7018,11 +7018,22 @@ mod settings_tests {
         let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
         let texts = collect_texts(&out);
         assert!(texts.iter().any(|t| t == "Default video quality"));
-        assert!(texts.iter().any(|t| t.contains("preferred resolution is unavailable")));
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("preferred resolution is unavailable"))
+        );
 
         let normal_anchor =
             find_label_prefix_center(&out, "Normal videos:").expect("Normal videos dropdown");
-        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, normal_anchor);
+        let _ = click_at(
+            &ctx,
+            &props,
+            &mut form,
+            &mut thumbs,
+            &mut acts,
+            normal_anchor,
+        );
         let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
         for expected in [
             "Auto",
@@ -7062,7 +7073,14 @@ mod settings_tests {
         acts.clear();
         let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
         let shorts_anchor = find_label_prefix_center(&out, "Shorts:").expect("Shorts dropdown");
-        let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, shorts_anchor);
+        let _ = click_at(
+            &ctx,
+            &props,
+            &mut form,
+            &mut thumbs,
+            &mut acts,
+            shorts_anchor,
+        );
         let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
         let target_480 = find_label_center(&out, "480p").expect("480p item");
         let _ = click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, target_480);
