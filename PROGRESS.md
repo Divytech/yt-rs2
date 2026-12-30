@@ -2758,3 +2758,28 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - **Manual Windows verification:** **PASS (tested by user, 2026-12-30).** The user verified the deletion confirmation fix on Windows: a successfully deleted account playlist disappears automatically with the success note and no incorrect format error. Genuine failures remain visible and keep valid playlists listed (existing mocked regression coverage).
 
 **VERDICT: PASS (deletion-confirmation fix: fmt/clippy/720 tests/release build/smoke and user manual verification PASS)**
+
+## Independent default playback quality settings for normal videos and Shorts (2026-12-30)
+
+- **Baseline `main`:** `4218ec7a8576052cd817c8c55d7125d89aecdcef` (latest code commit `28c145de8922a06dc5c020c859e6ba431e77be50`; prior attempt `89f86c8dab8cfb983772d4b272ba727d0f95d86f`).
+- **Scope:** Added a dedicated **Playback** category in Settings between **Window** and **Audio and power** with two independent dropdowns under **Default video quality** (**Normal videos** and **Shorts**), backed by per-profile SQLite persistence and backward-compatible v2→v3 migration. No unrelated Settings, ABR, HDR, codec, audio, feed, animation, or mini-player edits. HTML simulation controls were ignored.
+- **Modified files (14):**
+  - `src/storage/models.rs` — added `shorts_quality_mode: QualityModeSetting` (default `Auto`, `#[serde(default)]`) to `ProfileSettings`.
+  - `src/storage/schema.rs` — bumped `LIBRARY_SCHEMA_VERSION` `2 -> 3`, added `LIBRARY_V3_SQL` (`ALTER TABLE profiles ADD COLUMN shorts_quality_mode TEXT NOT NULL DEFAULT 'auto'; UPDATE profiles SET shorts_quality_mode = quality_mode;`), registered `(3, LIBRARY_V3_SQL)` in `LIBRARY_MIGRATION_STEPS`, and added `migrates_v2_quality_mode_into_independent_shorts_quality_mode`.
+  - `src/storage/repo_library.rs` — wired `shorts_quality_mode` into `load_profile_settings` (index `39`) and `save_profile_settings` (`?42`).
+  - `src/ui/helpers.rs` — added `UiAction::SetDefaultVideoQuality(QualityMode)` and `UiAction::SetDefaultShortsQuality(QualityMode)`; replaced `Self::SelectQuality(_)` with both in `UiAction::changes_persisted_setting()` so manual player quality changes are temporary current-video overrides.
+  - `src/app/library.rs` — replaced `saved_quality` with `normal_quality_pref` and `shorts_quality_pref` on `LibraryState`; synced active quality on profile load only when `self.watch.is_none()`.
+  - `src/app/state.rs` — added `is_current_route_short(&self)` and `default_quality_for_current_route(&self)` (respecting `diagnostics::quality_env_set()`); updated `BgMessage::Watch` load path to apply the route-appropriate default and set `quality_user_pinned`. Replay/recovery continue reusing `self.quality` so temporary overrides survive same-video recovery.
+  - `src/app/actions.rs` — handled `SetDefaultVideoQuality` and `SetDefaultShortsQuality` by updating only the matching `self.lib.*_quality_pref` without restarting or altering active playback.
+  - `src/app/runner.rs` — passed `default_video_quality` and `default_shorts_quality` into `LibraryPageProps`.
+  - `src/ui/library_views.rs` — inserted `"Playback"` at `SETTINGS` index `2` (shifting indices `2..6 -> 3..7`), added `DEFAULT_QUALITY_OPTIONS` (13 entries: `Auto`, `Best available`, `Data Saver`, `Battery Saver`, `4320p (8K)`, `2160p (4K)`, `1440p (QHD)`, `1080p (Full HD)`, `720p (HD)`, `480p`, `360p`, `240p`, `144p`), `default_quality_select_items` (preserves legacy fps-pinned/HLS settings as a disabled selected display item without overwriting), `default_quality_at`, `playback_options`, updated Settings tests, and added `settings_playback_quality_dropdowns_are_independent_and_complete`.
+  - `src/ui/history.rs`, `src/ui/collections.rs`, `src/ui/subscriptions.rs`, `src/ui/storage.rs` — added `default_video_quality` / `default_shorts_quality` (`QualityMode::Auto`) to test `LibraryPageProps` constructors.
+  - `src/app/tests.rs` — updated 3 existing fallback tests to set saved defaults explicitly and added `independent_playback_quality_defaults_overrides_and_profile_isolation`.
+- **Windows CI results (strict 2-failure cap reached — 2/2 used; STOPPED):**
+  - Attempt 1 (`89f86c8dab8cfb983772d4b272ba727d0f95d86f`, run `52699544569`): `Build, Lint & Test (Windows x64)` (`163095335966`) **FAIL** on `Verify formatting` (`cargo fmt --check`, 4 diffs: `src/app/tests.rs:4338`, `src/ui/library_views.rs:7018`, `7025`, `7062`). `Dependency & License Policy Audit` (`163095336259`) **FAIL** on pre-existing `Run cargo-audit & cargo-deny`.
+  - Attempt 2 (`28c145de8922a06dc5c020c859e6ba431e77be50`, run `52699994145`): `cargo fmt --check` **PASS**. `Build, Lint & Test (Windows x64)` (`163096788503`) **FAIL** on `Check all targets (--locked)` with **1 single compile error** in the new test:
+    - `error[E0422]: cannot find struct, variant or union type \`VideoLink\` in this scope` at `src/app/tests.rs:4493:26` (`Route::WatchLink(VideoLink {`). Exact one-line fix: qualify as `crate::api::VideoLink` (or `use crate::api::VideoLink;`).
+  - `clippy`, `cargo test --locked`, release build, and CLI smoke were **not reached** because of `E0422`. `Dependency & License Policy Audit` (`163096788184`) **FAIL** on pre-existing `Run cargo-audit & cargo-deny`.
+- **Manual Windows verification:** **PENDING (not claimed).**
+
+**VERDICT: FAIL (2/2 CI cap reached; fmt PASS, 1 missing import `crate::api::VideoLink` at `src/app/tests.rs:4493:26`; clippy/tests/release build/manual verification pending)**

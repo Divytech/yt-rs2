@@ -2588,3 +2588,30 @@ Zero changes to `src/api/*`, `src/app/account_library.rs`, `src/backend.rs`, `sr
 - **Manual Windows verification:** **PASS (tested by user, 2026-12-30).** The user verified the deletion confirmation fix on Windows: successful deletion disappears automatically with the success note and no format error; genuine failures remain visible. See `PROGRESS.md` for the full evidence.
 
 **VERDICT: PASS (deletion-confirmation fix: fmt/clippy/720 tests/release build/smoke and user manual verification PASS)**
+
+## Independent default playback quality settings handoff (2026-12-30)
+
+- **Status:** Implemented and pushed to `main` at **`28c145de8922a06dc5c020c859e6ba431e77be50`** (prior attempt `89f86c8dab8cfb983772d4b272ba727d0f95d86f`; baseline `4218ec7a8576052cd817c8c55d7125d89aecdcef`). Stopped at the strict **2-failed-CI-run cap**.
+- **Modified files (14):** `src/storage/models.rs`, `src/storage/schema.rs`, `src/storage/repo_library.rs`, `src/ui/helpers.rs`, `src/app/library.rs`, `src/app/state.rs`, `src/app/actions.rs`, `src/app/runner.rs`, `src/ui/library_views.rs`, `src/ui/history.rs`, `src/ui/collections.rs`, `src/ui/subscriptions.rs`, `src/ui/storage.rs`, `src/app/tests.rs`.
+- **CI outcome (2/2 failed runs used):**
+  - Run `52699544569` (`89f86c8dab8cfb983772d4b272ba727d0f95d86f`): `Build, Lint & Test (Windows x64)` (`163095335966`) failed `cargo fmt --check` (4 formatting diffs in `src/app/tests.rs` and `src/ui/library_views.rs`).
+  - Run `52699994145` (`28c145de8922a06dc5c020c859e6ba431e77be50`): `cargo fmt --check` **PASS**; `Build, Lint & Test (Windows x64)` (`163096788503`) failed `cargo check --locked --all-targets` on **1 error only**:
+    - `src/app/tests.rs:4493:26` — `error[E0422]: cannot find struct, variant or union type \`VideoLink\` in this scope` (`Route::WatchLink(VideoLink {`).
+  - `Dependency & License Policy Audit` retains the pre-existing `cargo-audit`/`cargo-deny` failure (unrelated, untouched).
+  - `clippy`, `cargo test --locked` (expected 720 prior + 3 new tests), release build, and CLI smoke were **not reached**.
+- **Exact one-line fix for next local/CI run:**
+  - Change `Route::WatchLink(VideoLink {` at `src/app/tests.rs:4493` to `Route::WatchLink(crate::api::VideoLink {` (or add `use crate::api::VideoLink;`).
+  - Then run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked -- --test-threads=1`, and `cargo build --release --locked`.
+  - New tests added: `storage::schema::tests::migrates_v2_quality_mode_into_independent_shorts_quality_mode`, `ui::library_views::tests::settings_playback_quality_dropdowns_are_independent_and_complete`, and `app::tests::independent_playback_quality_defaults_overrides_and_profile_isolation`.
+- **Windows manual verification checklist (PENDING — not claimed passed):**
+  1. Open Settings → verify **Playback** appears between **Window** and **Audio and power**, and searching for playback/quality/normal/Shorts matches it properly.
+  2. Under **Default video quality**, confirm **Normal videos** and **Shorts** are independent dropdowns, each listing: `Auto`, `Best available`, `Data Saver`, `Battery Saver`, `4320p (8K)`, `2160p (4K)`, `1440p (QHD)`, `1080p (Full HD)`, `720p (HD)`, `480p`, `360p`, `240p`, and `144p`.
+  3. Set different defaults (e.g., `2160p (4K)` for Normal videos, `720p (HD)` for Shorts); verify changing one never modifies the other.
+  4. Open a normal video and confirm it starts at the Normal videos default; open Shorts and step through multiple Shorts and confirm they use the Shorts default.
+  5. Test unavailable preferred resolution (e.g., `2160p (4K)` on a `1080p` video/Short) → confirm fallback applies cleanly without overwriting the saved default.
+  6. Manually change quality inside the player → confirm it applies as a temporary override for the current video only, and opening the next video/Short reverts to its saved default.
+  7. Change Settings defaults while a video is actively playing → confirm current playback does not restart or switch quality.
+  8. Switch between two local profiles and restart the app → confirm both preferences persist independently per profile, and existing pre-upgrade profiles migrate their saved `quality_mode` to both defaults.
+  9. Check visual spacing, typography, dropdown styling, and info hint across **Dark**, **Black**, and **Light** themes.
+
+**VERDICT: FAIL (2/2 CI cap reached; 1 missing import `crate::api::VideoLink` at `src/app/tests.rs:4493:26`; manual Windows verification PENDING)**
