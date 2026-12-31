@@ -72,6 +72,10 @@ pub struct DownloadDialogInit {
     /// Explicit backend download authorization flag. Production passes `None`
     /// until the backend contract exposes it.
     pub source_authorized: Option<bool>,
+    /// D2B: the profile's remembered external download folder (empty =
+    /// none remembered). Prefills the external destination field; the
+    /// user can still change it freely (edit box or Browse).
+    pub remembered_external_dir: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -175,6 +179,22 @@ pub fn open_download_dialog(ctx: &egui::Context, init: DownloadDialogInit) {
     let default_name = sanitize_default_stem(&init.title);
     let loading_options =
         init.initial_options.is_empty() && is_download_source_authorized(init.source_authorized);
+    // Prefill the remembered external destination folder (D2B). A folder
+    // that no longer exists (removed, unmounted drive, renamed share) is
+    // dropped instead of prefilled — picking a valid one via the edit box
+    // or Browse stays available, and the enqueue validation still guards
+    // the final path.
+    let remembered_dir = {
+        let candidate = init.remembered_external_dir.trim();
+        if !candidate.is_empty()
+            && std::path::Path::new(candidate).is_absolute()
+            && std::path::Path::new(candidate).is_dir()
+        {
+            candidate.to_owned()
+        } else {
+            String::new()
+        }
+    };
     let state = DownloadDialogState {
         video_id: init.video_id,
         title: init.title,
@@ -186,7 +206,7 @@ pub fn open_download_dialog(ctx: &egui::Context, init: DownloadDialogInit) {
         options: init.initial_options,
         selected_idx: 0,
         destination: DestinationKind::Managed,
-        external_dir: String::new(),
+        external_dir: remembered_dir,
         file_name: default_name,
         validation_error: None,
         picker: None,
@@ -1120,7 +1140,7 @@ fn draw_status_line(ui: &mut Ui, item: &DownloadItemView) {
         DownloadStatus::Resolving => ("Resolving", ink),
         DownloadStatus::Running => ("Downloading", ink),
         DownloadStatus::Paused => ("Paused", ink),
-        DownloadStatus::Merging => ("Merging", ink),
+        DownloadStatus::Merging => ("Processing", ink),
         DownloadStatus::Completed => ("Completed", good_color(ui)),
         DownloadStatus::Failed { .. } => ("Failed", failure_color(ui)),
         DownloadStatus::Cancelled => ("Cancelled", ink),
@@ -2264,7 +2284,7 @@ mod tests {
             "Resolving",
             "Downloading",
             "Paused",
-            "Merging",
+            "Processing",
             "Completed",
             "Failed",
             "Cancelled",
@@ -2596,6 +2616,7 @@ mod tests {
                 thumb_url: String::new(),
                 initial_options: download_options(&sample_streams()),
                 source_authorized: Some(true),
+                remembered_external_dir: String::new(),
             },
         );
         let mut acts = Vec::new();
@@ -2656,6 +2677,7 @@ mod tests {
                 thumb_url: String::new(),
                 initial_options: opts.clone(),
                 source_authorized: None,
+                remembered_external_dir: String::new(),
             },
         );
         let mut acts = Vec::new();
@@ -2699,6 +2721,7 @@ mod tests {
                 thumb_url: String::new(),
                 initial_options: opts,
                 source_authorized: Some(true),
+                remembered_external_dir: String::new(),
             },
         );
         let mut out_as = ctx.run_ui(
@@ -2760,6 +2783,7 @@ mod tests {
                 thumb_url: String::new(),
                 initial_options: Vec::new(),
                 source_authorized: Some(true),
+                remembered_external_dir: String::new(),
             },
         );
         let mut acts = Vec::new();
@@ -2845,5 +2869,81 @@ mod tests {
         assert_eq!(format_eta(42.0), "42 sec left");
         assert_eq!(format_eta(125.0), "2 min 5 sec left");
         assert_eq!(format_eta(3600.0), "1 hr left");
+    }
+    #[test]
+    fn dialog_prefills_remembered_external_dir_and_drops_missing_folders() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, Scheme::Dark, true);
+        let (_rt, _thumbs) = test_thumbs();
+        let base = std::env::temp_dir().join(format!(
+            "yt-rs-dl-dialog-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        // A remembered folder that still exists prefills the external
+        // destination field.
+        open_download_dialog(
+            &ctx,
+            DownloadDialogInit {
+                video_id: "dQw4w9WgXcQ".to_owned(),
+                title: "Remember".to_owned(),
+                channel_name: "Author".to_owned(),
+                thumb_url: String::new(),
+                initial_options: download_options(&sample_streams()),
+                source_authorized: Some(true),
+                remembered_external_dir: base.to_string_lossy().to_string(),
+            },
+        );
+        let dlg = ctx
+            .data(|d| d.get_temp::<DownloadDialogState>(dialog_state_id()))
+            .expect("dialog state");
+        assert_eq!(
+            dlg.external_dir,
+            base.to_string_lossy().to_string(),
+            "existing remembered folder must be prefilled"
+        );
+
+        // A remembered folder that vanished (unmounted drive, deleted
+        // directory) is dropped instead of prefilled — graceful, and the
+        // Browse button / edit box still let the user pick a new one.
+        open_download_dialog(
+            &ctx,
+            DownloadDialogInit {
+                video_id: "dQw4w9WgXcQ".to_owned(),
+                title: "Gone".to_owned(),
+                channel_name: "Author".to_owned(),
+                thumb_url: String::new(),
+                initial_options: download_options(&sample_streams()),
+                source_authorized: Some(true),
+                remembered_external_dir: base.join("vanished").to_string_lossy().to_string(),
+            },
+        );
+        let dlg = ctx
+            .data(|d| d.get_temp::<DownloadDialogState>(dialog_state_id()))
+            .expect("dialog state");
+        assert_eq!(dlg.external_dir, "", "missing folder must not be prefilled");
+
+        // Nothing remembered: empty stays empty.
+        open_download_dialog(
+            &ctx,
+            DownloadDialogInit {
+                video_id: "dQw4w9WgXcQ".to_owned(),
+                title: "Fresh".to_owned(),
+                channel_name: "Author".to_owned(),
+                thumb_url: String::new(),
+                initial_options: download_options(&sample_streams()),
+                source_authorized: Some(true),
+                remembered_external_dir: String::new(),
+            },
+        );
+        let dlg = ctx
+            .data(|d| d.get_temp::<DownloadDialogState>(dialog_state_id()))
+            .expect("dialog state");
+        assert_eq!(dlg.external_dir, "");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

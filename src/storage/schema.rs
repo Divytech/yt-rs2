@@ -5,7 +5,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::error::AppError;
 
-pub const LIBRARY_SCHEMA_VERSION: i32 = 4;
+pub const LIBRARY_SCHEMA_VERSION: i32 = 5;
 pub const CACHE_SCHEMA_VERSION: i32 = 1;
 
 const LIBRARY_V1_SQL: &str = r#"
@@ -216,11 +216,20 @@ CREATE INDEX IF NOT EXISTS idx_downloads_recent
     ON downloads(profile_id, updated_at DESC);
 "#;
 
+/// D2B download fixes: remember the last successfully used external
+/// download destination folder per profile (empty = none remembered),
+/// so subsequent external downloads prefill it instead of forcing the
+/// user to re-pick the folder every time.
+const LIBRARY_V5_SQL: &str = r#"
+ALTER TABLE profiles ADD COLUMN downloads_external_dir TEXT NOT NULL DEFAULT '';
+"#;
+
 pub const LIBRARY_MIGRATION_STEPS: &[(i32, &str)] = &[
     (1, LIBRARY_V1_SQL),
     (2, LIBRARY_V2_SQL),
     (3, LIBRARY_V3_SQL),
     (4, LIBRARY_V4_SQL),
+    (5, LIBRARY_V5_SQL),
 ];
 
 const CACHE_V1_SQL: &str = r#"
@@ -570,6 +579,74 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM playback_queue", [], |r| r.get(0))
             .unwrap();
         assert_eq!(queue_count, 1);
+        drop(migrated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrates_v4_to_v5_adding_and_roundtripping_downloads_external_dir() {
+        // D2B: v5 adds the per-profile remembered external download
+        // destination folder. A v4 database migrates in place (pre-migration
+        // backup included) with existing data preserved, and the new
+        // setting round-trips through load/save with per-profile isolation.
+        let dir = temp_dir("migrate-v4-v5");
+        let db_path = dir.join("library.db");
+        let mut conn = open_checked(&db_path, 4000, true).unwrap();
+        migrate_library_to(
+            &mut conn,
+            4,
+            None,
+            &[
+                (1, LIBRARY_V1_SQL),
+                (2, LIBRARY_V2_SQL),
+                (3, LIBRARY_V3_SQL),
+                (4, LIBRARY_V4_SQL),
+            ],
+        )
+        .unwrap();
+        ensure_default_profile(&conn).unwrap();
+        conn.execute("UPDATE profiles SET volume = 42 WHERE id = 1", [])
+            .unwrap();
+        let now = now_unix();
+        conn.execute(
+            "INSERT INTO profiles (name, created_at, updated_at) VALUES ('Second', ?1, ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        drop(conn);
+
+        let migrated = open_library_db(&db_path, Some(&dir.join("backups"))).unwrap();
+        let ver: i32 = migrated
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, LIBRARY_SCHEMA_VERSION);
+        let loaded = crate::storage::repo_library::load_profile_settings(&migrated, 1).unwrap();
+        // Existing data preserved, new column defaults to "nothing remembered".
+        assert_eq!(loaded.downloads_external_dir, "");
+        assert!((loaded.volume - 42.0).abs() < 0.01);
+
+        // Round-trip the remembered folder for profile 1 only.
+        let mut updated = loaded.clone();
+        updated.downloads_external_dir = dir.canonicalize().unwrap().to_string_lossy().to_string();
+        crate::storage::repo_library::save_profile_settings(&migrated, 1, &updated).unwrap();
+        let reloaded = crate::storage::repo_library::load_profile_settings(&migrated, 1).unwrap();
+        assert_eq!(
+            reloaded.downloads_external_dir,
+            updated.downloads_external_dir
+        );
+        assert!((reloaded.volume - 42.0).abs() < 0.01);
+
+        // Profile isolation: profile 2 still has nothing remembered.
+        let other = crate::storage::repo_library::load_profile_settings(&migrated, 2).unwrap();
+        assert_eq!(other.downloads_external_dir, "");
+
+        // Sanitization: relative or oversized values never persist.
+        let mut bad = reloaded.clone();
+        bad.downloads_external_dir = "relative/path".to_owned();
+        crate::storage::repo_library::save_profile_settings(&migrated, 1, &bad).unwrap();
+        let resanitized =
+            crate::storage::repo_library::load_profile_settings(&migrated, 1).unwrap();
+        assert_eq!(resanitized.downloads_external_dir, "");
         drop(migrated);
         let _ = std::fs::remove_dir_all(&dir);
     }

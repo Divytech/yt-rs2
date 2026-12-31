@@ -133,6 +133,11 @@ pub(super) struct LibraryState {
     pub last_hidden_video: Option<String>,
     pub bypass_filters: bool,
 
+    /// D2B: last successfully used external download destination folder of
+    /// the active profile (mirrors the persisted profile setting; empty =
+    /// none). Prefilled by the Download dialog.
+    pub downloads_external_dir: String,
+
     pub form: LibraryFormState,
 }
 
@@ -236,6 +241,7 @@ impl LibraryState {
             hidden_videos: HashSet::new(),
             last_hidden_video: None,
             bypass_filters: false,
+            downloads_external_dir: String::new(),
             form: LibraryFormState::default(),
         }
     }
@@ -453,6 +459,7 @@ impl YtApp {
             hide_upcoming: self.lib.hide_upcoming,
             blocked_channels: self.lib.blocked_channels.clone(),
             blocked_keywords: self.lib.blocked_keywords.clone(),
+            downloads_external_dir: self.lib.downloads_external_dir.clone(),
         }
         .sanitized()
     }
@@ -514,6 +521,7 @@ impl YtApp {
         self.lib.hide_upcoming = s.hide_upcoming;
         self.lib.blocked_channels = s.blocked_channels.clone();
         self.lib.blocked_keywords = s.blocked_keywords.clone();
+        self.lib.downloads_external_dir = s.downloads_external_dir.clone();
         self.lib.sync_filter_cache();
         self.lib.discard_watch_progress |= self.lib.private_mode;
         self.lib.private_route |= self.lib.private_mode;

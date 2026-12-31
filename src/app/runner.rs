@@ -632,6 +632,7 @@ impl YtApp {
                     && !w.streams.is_active_live
                     && (!w.streams.videos.is_empty() || !w.streams.audios.is_empty())
             }),
+            downloads_external_dir: self.lib.downloads_external_dir.clone(),
             offline_notice: self.lib.offline_notice.as_deref(),
             queue_pos: self.lib.queue_idx,
             queue_len: self.lib.queue.len(),
@@ -756,6 +757,7 @@ impl YtApp {
                 // Option A (user-approved): non-live/non-upcoming cards open the dialog,
                 // where `resolve_for_download` checks live/DRM/format eligibility honestly.
                 download_authorized: Some(true),
+                downloads_external_dir: self.lib.downloads_external_dir.as_str(),
             };
             let on_shorts = matches!(route, Route::Shorts(_) | Route::ShortsFeed);
             // Signed-out Home Feed Part B2: the personalized guest feed pages

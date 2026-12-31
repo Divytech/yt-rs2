@@ -5707,6 +5707,7 @@ mod settings_tests {
             account_playlists: None,
             download_private: false,
             download_authorized: None,
+            downloads_external_dir: "",
         };
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
@@ -5793,6 +5794,7 @@ mod settings_tests {
             account_playlists: None,
             download_private: false,
             download_authorized: None,
+            downloads_external_dir: "",
         };
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
@@ -7267,6 +7269,7 @@ mod playlist_tests {
             account_playlists: None,
             download_private: false,
             download_authorized: None,
+            downloads_external_dir: "",
         };
 
         // Pre-open the playlist context menu to verify RGBA(8,8,8,240) rendering.
@@ -7415,6 +7418,7 @@ mod playlist_tests {
             account_playlists: None,
             download_private: false,
             download_authorized: None,
+            downloads_external_dir: "",
         };
         ctx.data_mut(|d| {
             d.insert_temp(

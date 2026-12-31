@@ -152,6 +152,10 @@ pub struct ProfileSettings {
     pub hide_upcoming: bool,
     pub blocked_channels: Vec<String>,
     pub blocked_keywords: Vec<String>,
+    /// Last successfully used external download destination folder (D2B):
+    /// prefilled by the Download dialog and updated when an external
+    /// download is enqueued. Empty = nothing remembered yet. Per profile.
+    pub downloads_external_dir: String,
 }
 
 impl Default for ProfileSettings {
@@ -197,6 +201,7 @@ impl Default for ProfileSettings {
             hide_upcoming: false,
             blocked_channels: Vec::new(),
             blocked_keywords: Vec::new(),
+            downloads_external_dir: String::new(),
         }
     }
 }
@@ -247,6 +252,19 @@ impl ProfileSettings {
             .collect();
         self.history_retention_days = self.history_retention_days.map(|d| d.clamp(1, 3650));
         self.search_history_limit = self.search_history_limit.clamp(10, 1000);
+        // Remembered external download folder: absolute paths only (the
+        // enqueue path validates existence separately — a folder that went
+        // missing between runs is simply not prefilled, never fatal).
+        self.downloads_external_dir = self
+            .downloads_external_dir
+            .trim()
+            .chars()
+            .take(1024)
+            .filter(|c| !c.is_control())
+            .collect::<String>();
+        if !std::path::Path::new(&self.downloads_external_dir).is_absolute() {
+            self.downloads_external_dir.clear();
+        }
         self
     }
 }

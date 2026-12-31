@@ -150,7 +150,8 @@ pub fn load_profile_settings(
                     persist_queue, autoplay_policy, sub_font_scale, sub_bottom_margin,
                     sub_bg_alpha, ryd_enabled, dearrow_enabled, sb_categories,
                     sb_excluded_channels, hide_shorts, hide_watched, hide_upcoming,
-                    blocked_channels, blocked_keywords, shorts_quality_mode
+                    blocked_channels, blocked_keywords, shorts_quality_mode,
+                    downloads_external_dir
              FROM profiles WHERE id = ?1",
             params![profile_id],
             |r| {
@@ -167,6 +168,7 @@ pub fn load_profile_settings(
                 let blk_ch_json: String = r.get(37)?;
                 let blk_kw_json: String = r.get(38)?;
                 let sqm: String = r.get(39)?;
+                let dl_dir: String = r.get(40)?;
                 Ok(ProfileSettings {
                     volume: r.get(0)?,
                     muted: r.get::<_, i64>(1)? != 0,
@@ -208,6 +210,7 @@ pub fn load_profile_settings(
                     hide_upcoming: r.get::<_, i64>(36)? != 0,
                     blocked_channels: serde_json::from_str(&blk_ch_json).unwrap_or_default(),
                     blocked_keywords: serde_json::from_str(&blk_kw_json).unwrap_or_default(),
+                    downloads_external_dir: dl_dir,
                 })
             },
         )
@@ -266,7 +269,8 @@ pub fn save_profile_settings(
             hide_upcoming = ?39,
             blocked_channels = ?40,
             blocked_keywords = ?41,
-            shorts_quality_mode = ?42
+            shorts_quality_mode = ?42,
+            downloads_external_dir = ?43
          WHERE id = ?27",
         params![
             now_unix(),
@@ -311,6 +315,7 @@ pub fn save_profile_settings(
             blk_ch,
             blk_kw,
             s.shorts_quality_mode.as_db_str(),
+            s.downloads_external_dir,
         ],
     )
     .map_err(|e| map_err("save_profile_settings", e))?;

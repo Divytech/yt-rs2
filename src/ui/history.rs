@@ -2512,6 +2512,7 @@ mod tests {
             account_playlists: None,
             download_private: false,
             download_authorized: None,
+            downloads_external_dir: "",
         };
         let mut scroll_y = 0.0;
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -2588,6 +2589,7 @@ mod tests {
             account_playlists: None,
             download_private: false,
             download_authorized: None,
+            downloads_external_dir: "",
         };
         let mut out2 = ctx.run_ui(
             egui::RawInput {

@@ -133,8 +133,23 @@ impl Pacer {
 }
 
 /// Honest per-track byte accounting for one item, shared with the UI thread.
+///
+/// Two layers of truth are tracked per track:
+/// - `tracks` — the contiguous, on-disk (committed) prefix a resume trusts;
+/// - `buffered` — fully verified bytes already received by parallel Range
+///   workers but still waiting for their turn in the reorder buffer.
+///
+/// Reported progress is the sum of both (actual verified transferred
+/// bytes): while workers stream out-of-order chunks ahead of the
+/// contiguous prefix, the readout keeps moving instead of freezing and
+/// jumping when the gap finally closes. Buffered bytes are counted exactly
+/// once (at arrival) and moved — never re-counted — to the committed layer
+/// when the chunk is written; they are dropped when a buffer is discarded
+/// (pause/cancel/restart), so the readout never fabricates progress beyond
+/// what was actually received.
 pub(crate) struct ProgressShared {
     tracks: Mutex<HashMap<&'static str, u64>>,
+    buffered: Mutex<HashMap<&'static str, u64>>,
     total: Mutex<Option<u64>>,
     speed_bps: Mutex<f64>,
     window: Mutex<(Instant, u64)>,
@@ -145,6 +160,7 @@ impl ProgressShared {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             tracks: Mutex::new(HashMap::new()),
+            buffered: Mutex::new(HashMap::new()),
             total: Mutex::new(None),
             speed_bps: Mutex::new(0.0),
             window: Mutex::new((Instant::now(), 0)),
@@ -152,15 +168,9 @@ impl ProgressShared {
         })
     }
 
-    /// Record `n` freshly written bytes for a track. Returns true when the
-    /// UI should be woken (throttled inside).
-    pub(crate) fn add_bytes(&self, tag: &'static str, n: u64) -> bool {
-        let mut wake = false;
-        {
-            let mut tracks = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
-            let slot = tracks.entry(tag).or_insert(0);
-            *slot = slot.saturating_add(n);
-        }
+    /// Feed the speed/ETA window with `n` received bytes. Returns true when
+    /// the UI should be woken (throttled to ~2 Hz inside).
+    fn feed_window(&self, n: u64) -> bool {
         let now = Instant::now();
         let mut window = self.window.lock().unwrap_or_else(|e| e.into_inner());
         window.1 = window.1.saturating_add(n);
@@ -174,24 +184,93 @@ impl ProgressShared {
                 *speed * 0.5 + inst * 0.5
             };
             *window = (now, 0);
-            wake = true;
+            return true;
         }
-        wake
+        false
+    }
+
+    /// Record `n` freshly written contiguous bytes for a track (sequential
+    /// streaming: arrival and commit coincide). Returns true when the UI
+    /// should be woken.
+    pub(crate) fn add_bytes(&self, tag: &'static str, n: u64) -> bool {
+        {
+            let mut tracks = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = tracks.entry(tag).or_insert(0);
+            *slot = slot.saturating_add(n);
+        }
+        self.feed_window(n)
+    }
+
+    /// Record `n` bytes of a fully verified chunk that was received by a
+    /// parallel worker but is buffered out of order (not on disk yet).
+    /// Counted exactly once, at arrival — a retried range that was never
+    /// delivered is never counted, and a delivered range is never counted
+    /// twice. Returns true when the UI should be woken.
+    pub(crate) fn add_buffered(&self, tag: &'static str, n: u64) -> bool {
+        {
+            let mut buffered = self.buffered.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = buffered.entry(tag).or_insert(0);
+            *slot = slot.saturating_add(n);
+        }
+        self.feed_window(n)
+    }
+
+    /// Move `n` buffered bytes of a track onto the contiguous on-disk prefix
+    /// (the chunk was written). The UI-visible total is unchanged — the
+    /// bytes were already counted at arrival — so the speed window is not
+    /// touched. `set_track` remains the authoritative re-anchor.
+    pub(crate) fn commit_buffered(&self, tag: &'static str, n: u64) {
+        {
+            let mut buffered = self.buffered.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(slot) = buffered.get_mut(tag) {
+                *slot = slot.saturating_sub(n);
+            }
+        }
+        let mut tracks = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = tracks.entry(tag).or_insert(0);
+        *slot = slot.saturating_add(n);
+    }
+
+    /// Drop a track's buffered (not yet contiguous) bytes — the reorder
+    /// buffer of a finished parallel phase is discarded, so those bytes
+    /// must stop counting (they are re-fetched on the next attempt).
+    pub(crate) fn clear_buffered(&self, tag: &'static str) {
+        self.buffered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(tag);
     }
 
     /// Set the authoritative on-disk byte count for a track (resume,
-    /// restart-from-zero, completion).
+    /// restart-from-zero, completion). Re-anchoring the disk truth
+    /// invalidates any pending buffer for the track.
     pub(crate) fn set_track(&self, tag: &'static str, bytes: u64) {
-        let mut tracks = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
-        tracks.insert(tag, bytes);
+        {
+            let mut tracks = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
+            tracks.insert(tag, bytes);
+        }
+        self.buffered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(tag);
     }
 
+    /// Actual verified transferred bytes: committed prefix plus buffered
+    /// verified chunks.
     pub(crate) fn downloaded(&self) -> u64 {
-        self.tracks
+        let committed: u64 = self
+            .tracks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .sum()
+            .sum();
+        let buffered: u64 = self
+            .buffered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .sum();
+        committed.saturating_add(buffered)
     }
 
     pub(crate) fn total(&self) -> Option<u64> {
@@ -224,12 +303,19 @@ impl ProgressShared {
     }
 
     /// Idle the transfer window (pause/finish) so stale speed does not
-    /// linger in the UI.
+    /// linger in the UI. Transfers have settled by the time this runs, so
+    /// any stray buffered count is dropped too (defensive).
     pub(crate) fn freeze(&self) {
         let mut speed = self.speed_bps.lock().unwrap_or_else(|e| e.into_inner());
         *speed = 0.0;
         let mut window = self.window.lock().unwrap_or_else(|e| e.into_inner());
         *window = (Instant::now(), 0);
+        drop(window);
+        drop(speed);
+        self.buffered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     pub(crate) fn note(&self, detail: String) {
@@ -690,6 +776,12 @@ pub(crate) async fn transfer_track(
                 &mut dirty,
             )
             .await;
+            // The parallel phase is over: its reorder buffer is gone, so
+            // any buffered (not yet contiguous) bytes of this track stop
+            // counting — from here on the on-disk prefix is the only truth.
+            // This must precede every outcome's sync/persist below so a
+            // paused/failed record never persists buffered bytes.
+            entry.progress.clear_buffered(tag);
             track.url = shared_url.current();
             swapped_host = shared_url.swapped.load(Ordering::Acquire);
             match outcome {
@@ -1291,6 +1383,22 @@ async fn transfer_parallel(
                     // Valid shorter 206 slice; re-queue the remaining tail.
                     retry_queue.insert(start + got, end);
                 }
+                // Verified arrival: count the chunk's bytes the moment it
+                // is fully received and validated, even though the
+                // contiguous `.part` prefix cannot hold them yet — a slow
+                // predecessor chunk no longer freezes the progress bar
+                // while later chunks stream. A range already waiting in the
+                // reorder buffer is never counted twice.
+                if !reorder.contains_key(&start) {
+                    let wake = ctx.entry.progress.add_buffered(ctx.tag, got);
+                    if wake {
+                        ctx.deps.wake_ui();
+                        wake_pending = true;
+                    }
+                    // Pacing is driven by received bytes (the workers,
+                    // not the write path, consume the link).
+                    window_bytes = window_bytes.saturating_add(got);
+                }
                 reorder.insert(start, bytes);
                 let mut advanced = false;
                 while let Some((&k, _)) = reorder.first_key_value() {
@@ -1311,13 +1419,10 @@ async fn transfer_parallel(
                     *len = len.saturating_add(n);
                     *dirty = true;
                     advanced = true;
-                    let wake = ctx.entry.progress.add_bytes(ctx.tag, n);
-                    progress_set_track(ctx.entry, ctx.tag, *len);
-                    if wake {
-                        ctx.deps.wake_ui();
-                        wake_pending = true;
-                    }
-                    window_bytes = window_bytes.saturating_add(n);
+                    // Buffered bytes move onto the on-disk prefix. They
+                    // were counted at arrival, so this moves — never
+                    // re-counts — them to the committed layer.
+                    ctx.entry.progress.commit_buffered(ctx.tag, n);
                 }
                 if advanced {
                     *transient = 0;
@@ -1326,11 +1431,6 @@ async fn transfer_parallel(
                     if prev_dirty && !*dirty && wake_pending {
                         ctx.deps.persist_progress_checkpoint(ctx.entry);
                         wake_pending = false;
-                    }
-                    if window_bytes >= 256 * 1024 {
-                        ctx.deps.pacer.pace(window_bytes, window_start).await;
-                        window_bytes = 0;
-                        window_start = Instant::now();
                     }
                 }
             }
@@ -1386,6 +1486,15 @@ async fn transfer_parallel(
                     retryable: false,
                 };
             }
+        }
+
+        // Pacing is driven by received bytes now (arrivals feed the
+        // window), so it must run even when the contiguous prefix did not
+        // advance this iteration.
+        if window_bytes >= 256 * 1024 {
+            ctx.deps.pacer.pace(window_bytes, window_start).await;
+            window_bytes = 0;
+            window_start = Instant::now();
         }
     }
 }
@@ -1949,7 +2058,7 @@ pub(crate) async fn run_item(deps: Arc<EngineDeps>, entry: Arc<Entry>) {
     }
 
     // Phase 3: finalize (merge for external exports when possible).
-    match finalize_plan(&deps, &entry, &plan).await {
+    match finalize_plan(&deps, &entry, &plan, &tracks).await {
         Ok(paths) => {
             set_status(&deps, &entry, DownloadStatus::Completed);
             entry.progress.freeze();
@@ -1992,6 +2101,7 @@ async fn finalize_plan(
     deps: &Arc<EngineDeps>,
     entry: &Entry,
     plan: &FilePlan,
+    tracks: &ResolvedTracks,
 ) -> Result<Vec<PathBuf>, (DownloadFailureKind, String, bool)> {
     match &entry.request.destination {
         DownloadDestination::Managed => {
@@ -2007,13 +2117,22 @@ async fn finalize_plan(
         DownloadDestination::External { .. } => {
             match (&plan.video, &plan.audio, &plan.merged_out) {
                 (Some(v), Some(a), Some(out)) => {
-                    // Both tracks: try an FFmpeg stream-copy merge.
+                    // Both tracks: try an FFmpeg stream-copy merge. The
+                    // muxer is selected from the actual track codecs —
+                    // MP4 when everything is MP4-compatible, Matroska
+                    // otherwise (vp9/opus etc.).
+                    let (v_spec, a_spec) = (
+                        tracks.video.as_ref().expect("merged export has video"),
+                        tracks.audio.as_ref().expect("merged export has audio"),
+                    );
+                    let (_, muxer) = merge::merged_container_for(&v_spec.codec, &a_spec.codec);
                     set_status(deps, entry, DownloadStatus::Merging);
                     deps.persist_entry(entry);
-                    match merge::merge_tracks(&v.final_path, &a.final_path, out).await {
+                    match merge::merge_tracks(&v.final_path, &a.final_path, out, muxer).await {
                         Ok(()) => {
-                            // Merged export succeeded; the raw hidden tracks
-                            // were only intermediates — remove them.
+                            // Merged export verified (exists + non-empty)
+                            // by `merge_tracks`; the raw hidden tracks were
+                            // only intermediates — remove them.
                             let _ = std::fs::remove_file(&v.final_path);
                             let _ = std::fs::remove_file(&a.final_path);
                             Ok(vec![out.clone()])

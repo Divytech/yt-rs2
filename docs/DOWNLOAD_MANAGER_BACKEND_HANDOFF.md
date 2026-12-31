@@ -2,7 +2,7 @@
 
 **Scope of this document.** The native download manager backend is complete and covered by automated tests; the Downloads **UI page is intentionally not built yet** (the sidebar entry stays disabled/"Upcoming"). This document is the contract the frontend (AI Studio phase) integrates against: actions, state model, quality selection, progress, offline playback, storage, external dependencies, known limitations, and Windows manual test cases.
 
-Implementation lives in `src/downloads/` (engine, model, paths, merge, persist, manager facade) with app-layer wiring in `src/app/downloads.rs` and persistence in the storage layer (`downloads` table, library.db v4).
+Implementation lives in `src/downloads/` (engine, model, paths, merge, persist, manager facade) with app-layer wiring in `src/app/downloads.rs` and persistence in the storage layer (`downloads` table; library.db v4, plus the v5 `downloads_external_dir` profile column for the remembered external destination).
 
 ---
 
@@ -45,6 +45,14 @@ enum DownloadDestination {
     External { directory: PathBuf, file_name: String }, // user-picked absolute dir + stem
 }
 ```
+
+The last successfully enqueued `External { directory }` is remembered per
+profile (`ProfileSettings.downloads_external_dir`, library.db schema v5):
+the Download dialog prefills it (only while the folder still exists and is
+absolute), the existing edit box / Browse button changes it, and it
+survives restarts with the profile snapshot. Rejected destinations and
+managed enqueues never update it; switching profiles switches the
+remembered folder with the profile.
 
 **Sync option listing.** When the video is already loaded (Watch page), the UI can call `crate::downloads::download_options(&PlayerStreams)` directly — no network round-trip. `DownloadQueryOptions` is for any video (one resolve).
 
@@ -97,6 +105,7 @@ Each option's `choice` is what `DownloadEnqueue` expects. The engine re-resolves
 ## 4. Progress, and how transfers work
 
 - Bounded `Range` chunks (1 MiB) over the existing reqwest client; memory stays bounded (64 KiB reads).
+- **Verified-byte accounting (D2B):** the reported `downloaded_bytes`/percentage/speed/ETA include both the contiguous on-disk prefix and **fully verified chunks received by parallel workers ahead of it** (validated `206` bodies sitting in the reorder buffer). Out-of-order arrivals therefore move the progress bar instead of freezing it until the gap closes; committed chunks move (never re-count) their bytes to the on-disk layer, and every parallel-phase exit (pause/cancel/restart) drops buffered bytes so a paused record persists exactly the resumable prefix. Duplicate ranges never count twice and retries deliver disjoint ranges.
 - Hidden `.part` siblings (same directory as the final file) guarantee the final rename is atomic on one filesystem.
 - **Range validation before appending**: a `206` must carry `Content-Range: bytes <requested-start>-…/<total>` matching the current file length (and a consistent `Content-Length`); a `200` is accepted only from offset 0. A lying/broken response discards the partial and restarts from zero (once) — incompatible or corrupted response data is never appended. A server that keeps misbehaving fails the item honestly.
 - Transient transport failures retry with backoff (≤8 attempts); `429` honours `Retry-After` (≤5 waits); `401/403` or an expiring URL (`expire=` within 90 s) triggers a re-resolve that remaps the same itags to fresh URLs (≤4 per run).
@@ -129,7 +138,7 @@ Each option's `choice` is what `DownloadEnqueue` expects. The engine re-resolves
 
 ## 6. Storage and deletion behaviour
 
-- Records: `downloads` table (library.db schema v4, auto-migrated with a pre-migration backup like every version bump). Rows cascade on profile deletion, and the profile's managed files (`data/downloads/<profile_id>/`) are removed with them.
+- Records: `downloads` table (library.db schema v4; the v5 bump adds `profiles.downloads_external_dir`. Auto-migrated with a pre-migration backup like every version bump). Rows cascade on profile deletion, and the profile's managed files (`data/downloads/<profile_id>/`) are removed with them.
 - Files: managed downloads live under `data/downloads/<profile_id>/` (portable mode aware); external exports in the user-chosen directory. Final names are `<safe-title>.<video-id>.video.<ext>` / `…audio.<ext>` (managed) or `<safe-stem>.video.<ext>` / `…audio.<ext>` (external fallback). Filenames are sanitized for Windows + Linux (reserved names, separators, control chars, length caps).
 - `DownloadDelete { remove_files }` removes the record; files only when flagged.
 - Backups: SQLite backups include the records (the media files are not part of backups, like thumbnails).
@@ -139,7 +148,7 @@ Each option's `choice` is what `DownloadEnqueue` expects. The engine re-resolves
 ## 7. External dependency requirements
 
 - **None are mandatory.** Python, yt-dlp and FFmpeg are all optional; ordinary browsing and playback (including offline playback of managed downloads) never need them.
-- **FFmpeg (optional)** is discovered only through validated, trusted paths — the `YT_FFMPEG_PATH` environment variable (must be absolute + executable), an `ffmpeg(.exe)` next to the app binary, or `/usr/bin/ffmpeg` / `/usr/local/bin/ffmpeg` (`C:\ffmpeg\bin\ffmpeg.exe` on Windows). The ambient `PATH` and CWD are never searched. It is only used for **stream copy** (`-c copy -map 0:v:0 -map 1:a:0`) of already-downloaded local files; the engine never re-encodes media and never installs binaries. No credentials, cookies or URLs are passed to the subprocess, and its output is sanitized of local paths. Container choice: MP4 when every codec is MP4-compatible (avc1/av01/hevc + aac/mp4a), Matroska otherwise (vp9/opus etc.). If FFmpeg is unavailable, or stream-copy fails, the export completes with **separate tracks** and a `merge_note` explaining why — playback is unaffected.
+- **FFmpeg (optional)** is discovered only through validated, trusted paths — the `YT_FFMPEG_PATH` environment variable (must be absolute + executable), an `ffmpeg(.exe)` next to the app binary, or `/usr/bin/ffmpeg` / `/usr/local/bin/ffmpeg` (`C:\ffmpeg\bin\ffmpeg.exe` on Windows). The ambient `PATH` and CWD are never searched. It is only used for **stream copy** (`-c copy -map 0:v:0 -map 1:a:0 -f <muxer>`) of already-downloaded local files; the engine never re-encodes media and never installs binaries. No credentials, cookies or URLs are passed to the subprocess, and its output is sanitized of local paths. Container choice: MP4 when every codec is MP4-compatible (avc1/av01/hevc + aac/mp4a), Matroska otherwise (vp9/opus etc.) — the muxer is passed **explicitly via `-f`** (the temporary `.merge.part` output gives FFmpeg nothing to infer from), and the finalized file is verified (exists + non-empty) before the intermediate tracks are deleted. If FFmpeg is unavailable, or stream-copy fails, the export completes with **separate tracks** and a `merge_note` explaining why — playback is unaffected.
 
 ## 8. Known limitations (honest list)
 
@@ -162,7 +171,7 @@ The backend is exercised by Linux CI tests only so far; these cases verify the W
 2. **Pause/resume/cancel/retry.** Each transition visible in the UI state; partial files (`.part`) appear/disappear under `data\downloads\<profile>\`.
 3. **Restart recovery.** Kill the app mid-download (Task Manager), relaunch: the item auto-resumes and completes with the correct bytes.
 4. **Windows filenames.** Download a video titled with reserved/unsafe characters (`<>:"/\|?*`, trailing dots, `CON`); the file must land with a safe name; external export to `Documents` works.
-5. **FFmpeg present** (`ffmpeg.exe` beside the exe or `YT_FFMPEG_PATH`): external video download yields a single merged MP4 (H.264/AAC) or MKV; no console window flashes (`CREATE_NO_WINDOW`).
+5. **FFmpeg present** (`ffmpeg.exe` beside the exe or `YT_FFMPEG_PATH`): external video download shows "Processing" after both tracks finish, then yields a single merged MP4 (H.264/AAC) or MKV (VP9/Opus) — no separate `.video`/`.audio` leftovers, no `.merge.part`, no console window flashes (`CREATE_NO_WINDOW`), and the file plays end-to-end; the progress bar moves smoothly (~2 Hz) through the parallel phase.
 6. **FFmpeg absent**: external video download yields two track files plus a visible "FFmpeg is not installed…" note.
 7. **Offline playback.** `DownloadPlay` on a finished item plays through libmpv with working audio (separate tracks case) without any network.
 8. **Disk full.** Fill the drive; the item fails with "Disk full" (retryable), partial kept; after freeing space, retry completes it.
@@ -176,7 +185,7 @@ The backend is exercised by Linux CI tests only so far; these cases verify the W
 ## 10. Reference notes for integrators
 
 - Module map: `src/downloads/mod.rs` (manager facade + `EngineDeps`), `engine.rs` (transfer loop, pacer, progress, resolve), `model.rs` (types + option listing + `LocalPlaybackPlan`/`LocalPlayOwner`), `paths.rs` (sanitization/validation), `merge.rs` (FFmpeg), `persist.rs` (record bridge), `tests.rs`/`fixtures.rs` (loopback HTTP fixtures — no real network).
-- Storage: `StorageCmd::{SaveDownloadRecord, QueryDownloads, DeleteDownloadRecord}` and `StorageEvent::DownloadsLoaded` (see `storage/worker.rs`); `downloads` table in `storage/schema.rs` v4; record shape in `storage/models.rs::DownloadRecord`.
+- Storage: `StorageCmd::{SaveDownloadRecord, QueryDownloads, DeleteDownloadRecord}` and `StorageEvent::DownloadsLoaded` (see `storage/worker.rs`); `downloads` table in `storage/schema.rs` (v4; schema is now v5 for the profile setting), record shape in `storage/models.rs::DownloadRecord`.
 - App wiring: `app/downloads.rs` (action routing, events, offline playback lifecycle: Watch-page presentation, ownership claim/stop-before-delete, local-file guards), `app/state.rs` (`activate_route` offline branch — no online fetch for a parked plan; recovery guards), `app/runner.rs` (per-frame drain + deferred offline play), `app/library.rs` (storage hook, profile switch query, private flag, shutdown flush).
-- Automated coverage (37 tests in `src/downloads/`: the original 36 plus `local_playback_plan_carries_ownership_and_media_shape`): successful transfer with byte-exact files, pause/resume from the paused prefix, lying `Content-Range` discard-and-restart, no-Range restart-from-zero, always-416 honest failure, truncated-body retry, cancel+retry, retry-after-source-loss resuming the kept partial, restart recovery, profile isolation (records + files + DB), private-session rejection, duplicate/invalid input rejection, quality-unavailable failure, external export with and without FFmpeg, read-only destination failure, delete (record + files), concurrency limit of two, playback plan gating, events, live-source refusal, async options listing, id-allocator advance across restarts.
+- Automated coverage (42 tests in `src/downloads/`: the original 36, the D1 plan-shape test, and 5 D2B regressions — out-of-order buffered progress, retry double-count, pause drop, merged-export single-file plan, real-media end-to-end merge): successful transfer with byte-exact files, pause/resume from the paused prefix, lying `Content-Range` discard-and-restart, no-Range restart-from-zero, always-416 honest failure, truncated-body retry, cancel+retry, retry-after-source-loss resuming the kept partial, restart recovery, profile isolation (records + files + DB), private-session rejection, duplicate/invalid input rejection, quality-unavailable failure, external export with and without FFmpeg, read-only destination failure, delete (record + files), concurrency limit of two, playback plan gating, events, live-source refusal, async options listing, id-allocator advance across restarts. `src/downloads/merge.rs` adds 4 real-FFmpeg merge tests (MP4 + MKV stream-copy of lavfi-generated `libx264`/`aac` and `libvpx-vp9`/`libopus` media, decode-verified; corrupt-input failure preserving sources; muxer vocabulary).
 - D1 offline-playback lifecycle tests (`src/app/tests.rs`, synthetic local media + headless app): `download_play_routes_through_watch_page_without_online_resolution`, `download_play_supports_audio_only_and_separate_track_plans`, `delete_of_active_download_stops_playback_and_clears_state`, `delete_of_unrelated_download_preserves_offline_playback`, `online_watch_supersedes_offline_playback_ownership`, `offline_playback_failures_never_schedule_online_recovery`, `offline_watch_renders_through_existing_surfaces`.

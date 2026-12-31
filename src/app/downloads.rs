@@ -145,7 +145,26 @@ impl super::state::YtApp {
                     return true;
                 };
                 match manager.enqueue(profile_id, request.clone()) {
-                    Ok(_id) => {}
+                    Ok(_id) => {
+                        // D2B: persist the last successfully selected
+                        // external download folder through the existing
+                        // profile settings pipeline, so the next dialog
+                        // prefills it (the enqueue above already validated
+                        // that the folder is absolute, exists and is
+                        // writable — only a *successful* selection is
+                        // remembered). Per profile, never during private
+                        // sessions (those never reach this arm).
+                        if let crate::downloads::DownloadDestination::External {
+                            directory, ..
+                        } = &request.destination
+                        {
+                            let dir = directory.to_string_lossy().to_string();
+                            if !dir.is_empty() {
+                                self.lib.downloads_external_dir = dir;
+                                self.mark_settings_dirty();
+                            }
+                        }
+                    }
                     Err(detail) => {
                         self.downloads
                             .notice(format!("Download rejected: {detail}"));

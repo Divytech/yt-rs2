@@ -107,6 +107,9 @@ pub struct WatchPageProps<'a> {
     /// Explicit backend download authorization flag (`None` until backend
     /// provides a per-video authorization contract).
     pub download_authorized: Option<bool>,
+    /// D2B: the active profile's remembered external download folder
+    /// (empty = none) — prefilled by the Download dialog it opens.
+    pub downloads_external_dir: String,
     pub offline_notice: Option<&'a str>,
     pub queue_pos: Option<usize>,
     pub queue_len: usize,
@@ -5721,6 +5724,9 @@ pub fn watch_page(
                                                             &w.streams,
                                                         ),
                                                     source_authorized: props.download_authorized,
+                                                    remembered_external_dir: props
+                                                        .downloads_external_dir
+                                                        .clone(),
                                                 },
                                             );
                                             *close = true;
@@ -6646,6 +6652,7 @@ mod watch_action_icon_tests {
                 account_playlists: None,
                 download_private: false,
                 download_authorized: None,
+                downloads_external_dir: String::new(),
                 offline_notice: None,
                 queue_pos: None,
                 queue_len: 0,
@@ -7047,6 +7054,7 @@ mod watch_action_icon_tests {
                 account_playlists: None,
                 download_private: false,
                 download_authorized: None,
+                downloads_external_dir: String::new(),
                 offline_notice: None,
                 queue_pos: None,
                 queue_len: 0,

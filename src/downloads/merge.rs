@@ -101,14 +101,30 @@ pub fn resolve_trusted_ffmpeg_path() -> Option<PathBuf> {
     None
 }
 
-/// Run the stream-copy merge of two local track files into `out`.
-/// Returns the honest reason on failure (the caller keeps separate tracks
-/// instead of failing the whole download).
-pub(crate) async fn merge_tracks(video: &Path, audio: &Path, out: &Path) -> Result<(), String> {
+/// Run the stream-copy merge of two local track files into `out`, using
+/// the explicitly selected `muxer` ("mp4" / "matroska"). The temporary
+/// output ends in `.merge.part`, so FFmpeg cannot infer the container from
+/// the file extension — the muxer MUST be passed explicitly via `-f`,
+/// otherwise FFmpeg refuses to guess a format for the unknown extension
+/// and the merge always fails. Returns the honest reason on failure (the
+/// caller keeps separate tracks instead of failing the whole download).
+pub(crate) async fn merge_tracks(
+    video: &Path,
+    audio: &Path,
+    out: &Path,
+    muxer: &str,
+) -> Result<(), String> {
+    // Only the two muxers `merged_container_for` selects are accepted —
+    // the value drives an ffmpeg `-f` argument, so it is a fixed
+    // vocabulary, never free-form input.
+    if !matches!(muxer, "mp4" | "matroska") {
+        return Err(format!("unsupported merge container: {muxer}"));
+    }
     let ffmpeg = resolve_trusted_ffmpeg_path();
     let video = video.to_path_buf();
     let audio = audio.to_path_buf();
     let out = out.to_path_buf();
+    let muxer = muxer.to_owned();
     spawn_blocking(move || {
         let Some(ffmpeg) = ffmpeg else {
             return Err(
@@ -119,13 +135,19 @@ pub(crate) async fn merge_tracks(video: &Path, audio: &Path, out: &Path) -> Resu
         if out.exists() {
             return Err("the destination file already exists".to_owned());
         }
-        run_ffmpeg(&ffmpeg, &video, &audio, &out)
+        run_ffmpeg(&ffmpeg, &video, &audio, &out, &muxer)
     })
     .await
     .map_err(|e| format!("the merge task failed: {e}"))?
 }
 
-fn run_ffmpeg(ffmpeg: &Path, video: &Path, audio: &Path, out: &Path) -> Result<(), String> {
+fn run_ffmpeg(
+    ffmpeg: &Path,
+    video: &Path,
+    audio: &Path,
+    out: &Path,
+    muxer: &str,
+) -> Result<(), String> {
     let tmp = {
         let name = out
             .file_name()
@@ -151,6 +173,13 @@ fn run_ffmpeg(ffmpeg: &Path, video: &Path, audio: &Path, out: &Path) -> Result<(
         .arg("1:a:0")
         .arg("-c")
         .arg("copy")
+        // The temporary output ends in `.merge.part`: FFmpeg cannot pick a
+        // muxer from that unknown extension, so it must be selected
+        // explicitly. Without `-f` every stream-copy merge fails with
+        // "Unable to find a suitable output format" and the download
+        // falls back to separate tracks.
+        .arg("-f")
+        .arg(muxer)
         .arg(&tmp)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -213,12 +242,24 @@ fn run_ffmpeg(ffmpeg: &Path, video: &Path, audio: &Path, out: &Path) -> Result<(
         };
         return Err(format!("FFmpeg merge failed: {reason}"));
     }
-    // Atomic finalize.
+    // Atomic finalize, then verify before reporting success: a merged
+    // export is only ever claimed when the finalized file actually exists
+    // and is non-empty (never report a successful merge from separate
+    // tracks).
+    if !tmp.is_file() {
+        return Err("FFmpeg did not produce a merged file".to_owned());
+    }
     if let Err(e) = std::fs::rename(&tmp, out) {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("finalizing the merged file failed: {e}"));
     }
-    Ok(())
+    match out.metadata() {
+        Ok(m) if m.is_file() && m.len() > 0 => Ok(()),
+        _ => {
+            let _ = std::fs::remove_file(out);
+            Err("the merged file is empty".to_owned())
+        }
+    }
 }
 
 /// Strip local filesystem paths from ffmpeg diagnostics (no user data in
@@ -281,11 +322,233 @@ mod tests {
         // so this asserts the honest failure path. If a trusted ffmpeg IS
         // present the merge runs and either succeeds or reports a real
         // reason; both outcomes are acceptable, so only assert no panic.
-        let res = rt.block_on(merge_tracks(&dir.join("v.mp4"), &dir.join("a.m4a"), &out));
+        let res = rt.block_on(merge_tracks(
+            &dir.join("v.mp4"),
+            &dir.join("a.m4a"),
+            &out,
+            "mp4",
+        ));
         match res {
             Ok(()) => {}
             Err(reason) => assert!(!reason.is_empty()),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn muxer_vocabulary_is_enforced() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("yt-rs-muxer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let res = rt.block_on(merge_tracks(
+            &dir.join("v.mp4"),
+            &dir.join("a.m4a"),
+            &dir.join("out.mp4"),
+            "mov;evil",
+        ));
+        assert_eq!(res.unwrap_err(), "unsupported merge container: mov;evil");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- real FFmpeg merging with synthetic local media fixtures ----
+    //
+    // These tests create tiny real media files with the discovered FFmpeg
+    // (lavfi test sources), run the production `merge_tracks` path, then
+    // decode-verify the merged output through FFmpeg itself. When no
+    // trusted FFmpeg exists they are skipped with a logged note (the
+    // honest-missing-ffmpeg path is covered above).
+
+    fn run_ffmpeg_sync(ffmpeg: &Path, args: &[&str]) -> Result<(), String> {
+        let mut cmd = Command::new(ffmpeg);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        crate::platform::configure_background_command(&mut cmd);
+        let out = cmd.output().map_err(|e| format!("spawn: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).to_string())
+        }
+    }
+
+    /// Generate a 1-second real media fixture with the discovered FFmpeg.
+    fn make_fixture(ffmpeg: &Path, out: &Path, filter: &str, codec: &str) -> Result<(), String> {
+        run_ffmpeg_sync(
+            ffmpeg,
+            &[
+                "-y",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                filter,
+                "-t",
+                "1",
+                "-c",
+                codec,
+                out.to_str().unwrap_or_default(),
+            ],
+        )
+    }
+
+    /// Decode the whole file with FFmpeg: a passing exit code proves the
+    /// container is parseable and both demuxed streams decode.
+    fn decode_verifies(ffmpeg: &Path, path: &Path) -> bool {
+        run_ffmpeg_sync(
+            ffmpeg,
+            &[
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-i",
+                path.to_str().unwrap_or_default(),
+                "-f",
+                "null",
+                "-",
+            ],
+        )
+        .is_ok()
+    }
+
+    fn unique_tag(name: &str) -> String {
+        format!("{name}-{}-{}", std::process::id(), line!())
+    }
+
+    #[test]
+    fn real_ffmpeg_stream_copy_merges_synthetic_media_into_single_mp4() {
+        let Some(ffmpeg) = resolve_trusted_ffmpeg_path() else {
+            eprintln!("no trusted FFmpeg present; skipping real mp4 merge test");
+            return;
+        };
+        let dir = std::env::temp_dir().join(unique_tag("yt-rs-real-mp4"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("track.video.mp4");
+        let audio = dir.join("track.audio.m4a");
+        let out = dir.join("merged.mp4");
+        // Real synthetic media: H.264 video-only + AAC audio-only.
+        make_fixture(
+            &ffmpeg,
+            &video,
+            "testsrc=duration=1:size=160x120:rate=10",
+            "libx264",
+        )
+        .expect("video fixture");
+        make_fixture(&ffmpeg, &audio, "sine=frequency=440:duration=1", "aac")
+            .expect("audio fixture");
+        assert!(video.metadata().unwrap().len() > 0);
+        assert!(audio.metadata().unwrap().len() > 0);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(merge_tracks(&video, &audio, &out, "mp4"))
+            .expect("real FFmpeg stream-copy merge should produce one mp4");
+
+        // One playable merged file, non-empty and fully decodable.
+        let meta = out.metadata().expect("merged file exists");
+        assert!(meta.is_file());
+        assert!(meta.len() > 0, "merged file must not be empty");
+        assert!(decode_verifies(&ffmpeg, &out), "merged mp4 must decode");
+        // The temporary merge output was finalized (no `.merge.part` left).
+        let leftover: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".merge.part"))
+            .collect();
+        assert!(leftover.is_empty(), "tmp merge files left: {leftover:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_ffmpeg_stream_copy_merges_synthetic_media_into_single_mkv() {
+        let Some(ffmpeg) = resolve_trusted_ffmpeg_path() else {
+            eprintln!("no trusted FFmpeg present; skipping real mkv merge test");
+            return;
+        };
+        let dir = std::env::temp_dir().join(unique_tag("yt-rs-real-mkv"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("track.video.webm");
+        let audio = dir.join("track.audio.webm");
+        let out = dir.join("merged.mkv");
+        // Real synthetic media: VP9 video-only + Opus audio-only.
+        make_fixture(
+            &ffmpeg,
+            &video,
+            "testsrc=duration=1:size=160x120:rate=10",
+            "libvpx-vp9",
+        )
+        .expect("video fixture");
+        make_fixture(&ffmpeg, &audio, "sine=frequency=440:duration=1", "libopus")
+            .expect("audio fixture");
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(merge_tracks(&video, &audio, &out, "matroska"))
+            .expect("real FFmpeg stream-copy merge should produce one mkv");
+
+        let meta = out.metadata().expect("merged file exists");
+        assert!(meta.is_file());
+        assert!(meta.len() > 0, "merged file must not be empty");
+        assert!(decode_verifies(&ffmpeg, &out), "merged mkv must decode");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_ffmpeg_merge_failure_preserves_source_tracks_and_reports_reason() {
+        if resolve_trusted_ffmpeg_path().is_none() {
+            eprintln!("no trusted FFmpeg present; skipping merge-failure test");
+            return;
+        }
+        let dir = std::env::temp_dir().join(unique_tag("yt-rs-merge-fail"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("track.video.mp4");
+        let audio = dir.join("track.audio.m4a");
+        let out = dir.join("merged.mp4");
+        // Corrupt "media": real FFmpeg cannot demux random bytes, so the
+        // stream-copy merge fails after starting — the honest failure path.
+        std::fs::write(&video, b"this is not a real media file at all").unwrap();
+        std::fs::write(&audio, b"neither is this").unwrap();
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let res = rt.block_on(merge_tracks(&video, &audio, &out, "mp4"));
+        let reason = res.expect_err("corrupt inputs must fail the merge");
+        assert!(
+            reason.contains("FFmpeg"),
+            "failure reason must mention FFmpeg: {reason}"
+        );
+        // Source tracks are preserved untouched.
+        assert_eq!(
+            std::fs::read(&video).unwrap(),
+            b"this is not a real media file at all"
+        );
+        assert_eq!(std::fs::read(&audio).unwrap(), b"neither is this");
+        // No merged file and no leftover temp file may be reported or left.
+        assert!(!out.exists(), "failed merge must not leave an output");
+        let leftover: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".merge.part"))
+            .collect();
+        assert!(leftover.is_empty(), "tmp merge files left: {leftover:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

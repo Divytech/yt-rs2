@@ -23,6 +23,9 @@ pub struct CardViewCtx<'a> {
     /// Explicit backend download authorization flag (`None` until backend
     /// provides a per-video authorization contract).
     pub download_authorized: Option<bool>,
+    /// D2B: the active profile's remembered external download folder
+    /// (empty = none) — prefilled by the Download dialog it opens.
+    pub downloads_external_dir: &'a str,
 }
 
 impl Default for CardViewCtx<'_> {
@@ -37,6 +40,7 @@ impl Default for CardViewCtx<'_> {
             account_playlists: None,
             download_private: false,
             download_authorized: None,
+            downloads_external_dir: "",
         }
     }
 }
@@ -316,6 +320,7 @@ fn paint_card_menu_items(
                     thumb_url: card.thumbnail_url.clone(),
                     initial_options: Vec::new(),
                     source_authorized: ctx.download_authorized,
+                    remembered_external_dir: ctx.downloads_external_dir.to_owned(),
                 },
             );
             close = true;

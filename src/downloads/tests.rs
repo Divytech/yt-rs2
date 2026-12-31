@@ -1376,3 +1376,590 @@ fn local_playback_plan_carries_ownership_and_media_shape() {
     );
     h.teardown();
 }
+
+// ---------------------------------------------------------------------------
+// D2B: progress reporting regression tests (verified buffered bytes)
+// ---------------------------------------------------------------------------
+
+/// Track the video partial's on-disk length while the fixture stalls the
+/// first parallel chunk, so later chunks can only be counted through the
+/// verified buffered-byte accounting.
+fn partial_len(root: &std::path::Path, profile: i64) -> u64 {
+    managed_file(root, profile, ".part")
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .unwrap_or(0)
+}
+
+#[test]
+fn parallel_progress_counts_buffered_out_of_order_chunks() {
+    // A 10 MiB track fans out to parallel Range workers after the probe
+    // chunk. The fixture delays the FIRST parallel chunk (offset 1 MiB), so
+    // the workers for the following chunks finish while the contiguous
+    // `.part` prefix cannot advance — exactly the situation that used to
+    // freeze the progress bar and then jump.
+    const LARGE_VIDEO_LEN: usize = 10 * 1024 * 1024;
+    let root = temp_root("progress-stall");
+    let paths = StoragePaths::for_root(&root);
+    paths.ensure_dirs().unwrap();
+    let mut worker = StorageWorker::spawn(paths.clone(), PROFILE, None).unwrap();
+    let video = MediaBytes::of(LARGE_VIDEO_LEN);
+    let audio = MediaBytes::of(AUDIO_LEN);
+    let video_data = Arc::clone(&video.data);
+    let audio_data = Arc::clone(&audio.data);
+    let stall_until = Arc::new(Mutex::new(Instant::now() + Duration::from_millis(900)));
+    let stall_until2 = Arc::clone(&stall_until);
+    let server = fixtures::spawn(move |req: &FixtureRequest, base: &str| -> FixtureResponse {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            return FixtureResponse::Json(fixtures::player_body(base, LARGE_VIDEO_LEN, AUDIO_LEN));
+        }
+        if req.path.ends_with("/media/audio") {
+            return MediaBytes {
+                data: Arc::clone(&audio_data),
+            }
+            .ranged(req);
+        }
+        if req.path.ends_with("/media/video") {
+            // The first parallel chunk (offset 1 MiB, right after the
+            // 1 MiB probe) is held back until the stall window passes.
+            if req.range_start == Some(super::engine::CHUNK_BYTES)
+                && Instant::now() < *stall_until2.lock().unwrap()
+            {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            return MediaBytes {
+                data: Arc::clone(&video_data),
+            }
+            .ranged(req);
+        }
+        FixtureResponse::Status(404)
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let api = InnerTubeSession::with_base_url(format!("http://{}", server.base), None);
+    let manager = DownloadManager::new(DownloadDeps {
+        rt: rt.handle().clone(),
+        http: crate::api::build_http_client(),
+        api: Arc::new(api),
+        ui_ctx: None,
+    });
+    manager.set_storage(Some(worker.cmd_tx()), &paths);
+    let id = manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+
+    // While the first parallel chunk is stalled, verified later chunks
+    // arrive out of order: the progress readout must already include them
+    // (buffered bytes) and keep moving while the on-disk prefix is frozen.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut saw_buffered_ahead = false;
+    let mut last_reported = 0u64;
+    let mut progress_moved_while_stalled = false;
+    while Instant::now() < deadline {
+        let Some(view) = view_of(&manager, id) else {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        if matches!(view.status, DownloadStatus::Running) {
+            let on_disk = partial_len(&root, PROFILE);
+            if view.downloaded_bytes > on_disk {
+                saw_buffered_ahead = true;
+                if view.downloaded_bytes > last_reported {
+                    progress_moved_while_stalled = true;
+                }
+                last_reported = last_reported.max(view.downloaded_bytes);
+            }
+            if matches!(status_of(&manager, id), Some(DownloadStatus::Completed)) {
+                break;
+            }
+        }
+        if matches!(status_of(&manager, id), Some(DownloadStatus::Completed)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        saw_buffered_ahead,
+        "verified out-of-order chunks must be counted while the contiguous prefix stalls"
+    );
+    assert!(
+        progress_moved_while_stalled,
+        "progress must keep moving during an out-of-order stall"
+    );
+
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            matches!(status_of(&manager, id), Some(DownloadStatus::Completed))
+        }),
+        "stalled-first-chunk download should complete, status: {:?}",
+        status_of(&manager, id)
+    );
+    let vf = managed_file(&root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *video.data);
+    // Exact accounting: no double counting, nothing invented.
+    let view = view_of(&manager, id).unwrap();
+    assert_eq!(view.total_bytes, Some((LARGE_VIDEO_LEN + AUDIO_LEN) as u64));
+    assert_eq!(view.downloaded_bytes, view.total_bytes.unwrap());
+    assert_eq!(view.percent(), Some(100.0));
+    rt.shutdown_timeout(Duration::from_secs(5));
+    worker.shutdown_and_flush();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn parallel_progress_across_retries_does_not_double_count() {
+    // The first parallel chunk (offset 1 MiB) is truncated mid-body on its
+    // first delivery: the worker retries the same range internally. The
+    // partially received bytes were never verified, so they must not be
+    // counted, and the retried delivery must be counted exactly once —
+    // the final readout equals the true total, never more.
+    const LARGE_VIDEO_LEN: usize = 10 * 1024 * 1024;
+    let root = temp_root("progress-retry");
+    let paths = StoragePaths::for_root(&root);
+    paths.ensure_dirs().unwrap();
+    let mut worker = StorageWorker::spawn(paths.clone(), PROFILE, None).unwrap();
+    let video = MediaBytes::of(LARGE_VIDEO_LEN);
+    let audio = MediaBytes::of(AUDIO_LEN);
+    let video_data = Arc::clone(&video.data);
+    let audio_data = Arc::clone(&audio.data);
+    let truncated_once = Arc::new(AtomicUsize::new(0));
+    let truncated_once2 = Arc::clone(&truncated_once);
+    let server = fixtures::spawn(move |req: &FixtureRequest, base: &str| -> FixtureResponse {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            return FixtureResponse::Json(fixtures::player_body(base, LARGE_VIDEO_LEN, AUDIO_LEN));
+        }
+        if req.path.ends_with("/media/audio") {
+            return MediaBytes {
+                data: Arc::clone(&audio_data),
+            }
+            .ranged(req);
+        }
+        if req.path.ends_with("/media/video") {
+            if req.range_start == Some(super::engine::CHUNK_BYTES)
+                && truncated_once2.fetch_add(1, Ordering::SeqCst) == 0
+            {
+                let media = MediaBytes {
+                    data: Arc::clone(&video_data),
+                };
+                return media.truncated(req, 64 * 1024);
+            }
+            return MediaBytes {
+                data: Arc::clone(&video_data),
+            }
+            .ranged(req);
+        }
+        FixtureResponse::Status(404)
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let api = InnerTubeSession::with_base_url(format!("http://{}", server.base), None);
+    let manager = DownloadManager::new(DownloadDeps {
+        rt: rt.handle().clone(),
+        http: crate::api::build_http_client(),
+        api: Arc::new(api),
+        ui_ctx: None,
+    });
+    manager.set_storage(Some(worker.cmd_tx()), &paths);
+    let id = manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            matches!(status_of(&manager, id), Some(DownloadStatus::Completed))
+        }),
+        "retried parallel chunk should complete, status: {:?}",
+        status_of(&manager, id)
+    );
+    // Byte-exact file and honest totals: the truncated partial delivery
+    // must not have been counted and the retry counted exactly once.
+    let vf = managed_file(&root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *video.data);
+    let view = view_of(&manager, id).unwrap();
+    assert_eq!(view.downloaded_bytes, view.total_bytes.unwrap());
+    assert_eq!(view.total_bytes, Some((LARGE_VIDEO_LEN + AUDIO_LEN) as u64));
+    // The persisted record agrees (no inflated checkpoint values).
+    let records = query_records(&worker, PROFILE);
+    let rec = records.iter().find(|r| r.download_id == id).unwrap();
+    assert_eq!(rec.status, "completed");
+    assert_eq!(rec.downloaded_bytes, rec.total_bytes.unwrap_or(0));
+    rt.shutdown_timeout(Duration::from_secs(5));
+    worker.shutdown_and_flush();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn pause_drops_buffered_bytes_and_reported_progress_matches_disk() {
+    // Pausing mid-parallel-transfer discards the reorder buffer: the
+    // reported progress must fall back to the contiguous on-disk prefix
+    // (the partial file a resume trusts), never keep buffered bytes.
+    const LARGE_VIDEO_LEN: usize = 10 * 1024 * 1024;
+    let root = temp_root("progress-pause");
+    let paths = StoragePaths::for_root(&root);
+    paths.ensure_dirs().unwrap();
+    let mut worker = StorageWorker::spawn(paths.clone(), PROFILE, None).unwrap();
+    let video = MediaBytes::of(LARGE_VIDEO_LEN);
+    let audio = MediaBytes::of(AUDIO_LEN);
+    let video_data = Arc::clone(&video.data);
+    let audio_data = Arc::clone(&audio.data);
+    let stall_forever = Arc::new(Mutex::new(true));
+    let stall_forever2 = Arc::clone(&stall_forever);
+    let server = fixtures::spawn(move |req: &FixtureRequest, base: &str| -> FixtureResponse {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            return FixtureResponse::Json(fixtures::player_body(base, LARGE_VIDEO_LEN, AUDIO_LEN));
+        }
+        if req.path.ends_with("/media/audio") {
+            return MediaBytes {
+                data: Arc::clone(&audio_data),
+            }
+            .ranged(req);
+        }
+        if req.path.ends_with("/media/video") {
+            // Hold the first parallel chunk back indefinitely until the
+            // test pauses the item.
+            if req.range_start == Some(super::engine::CHUNK_BYTES)
+                && *stall_forever2.lock().unwrap()
+            {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            return MediaBytes {
+                data: Arc::clone(&video_data),
+            }
+            .ranged(req);
+        }
+        FixtureResponse::Status(404)
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let api = InnerTubeSession::with_base_url(format!("http://{}", server.base), None);
+    let manager = DownloadManager::new(DownloadDeps {
+        rt: rt.handle().clone(),
+        http: crate::api::build_http_client(),
+        api: Arc::new(api),
+        ui_ctx: None,
+    });
+    manager.set_storage(Some(worker.cmd_tx()), &paths);
+    let id = manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    // Wait until buffered bytes exist (progress ahead of the disk prefix).
+    assert!(
+        wait_until(Duration::from_secs(15), || {
+            view_of(&manager, id)
+                .map(|v| v.downloaded_bytes > partial_len(&root, PROFILE))
+                .unwrap_or(false)
+        }),
+        "expected buffered progress before pausing"
+    );
+    assert!(manager.pause(id));
+    assert!(wait_until(Duration::from_secs(15), || {
+        matches!(status_of(&manager, id), Some(DownloadStatus::Paused))
+    }));
+    let view = view_of(&manager, id).unwrap();
+    let on_disk = partial_len(&root, PROFILE);
+    assert_eq!(
+        view.downloaded_bytes, on_disk,
+        "paused readout must equal the on-disk prefix (buffer dropped)"
+    );
+    // The persisted paused record agrees with the disk truth.
+    assert!(wait_until(Duration::from_secs(10), || {
+        query_records(&worker, PROFILE)
+            .iter()
+            .find(|r| r.download_id == id)
+            .map(|r| r.status == "paused" && r.downloaded_bytes == on_disk)
+            .unwrap_or(false)
+    }));
+    // Let the stall go and resume: the download completes byte-exactly
+    // from the paused prefix (resume semantics unchanged).
+    *stall_forever.lock().unwrap() = false;
+    assert!(manager.resume(id));
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&manager, id), Some(DownloadStatus::Completed))
+        }),
+        "resumed download should complete, status: {:?}",
+        status_of(&manager, id)
+    );
+    let vf = managed_file(&root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *video.data);
+    let view = view_of(&manager, id).unwrap();
+    assert_eq!(view.downloaded_bytes, view.total_bytes.unwrap());
+    rt.shutdown_timeout(Duration::from_secs(5));
+    worker.shutdown_and_flush();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn merged_external_export_yields_single_file_playback_plan() {
+    // D1 regression: a merged external export must surface exactly one
+    // playable file to the offline player (the merged container), while
+    // the separate-tracks fallback keeps the video+audio pair.
+    let h = Harness::new("plan-merge", Mode::Proper);
+    let out_dir = h.root.join("export");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let id = h
+        .manager
+        .enqueue(
+            PROFILE,
+            DownloadRequest {
+                video_id: "FIXTUREVID1".to_owned(),
+                title: "Fixture Video".to_owned(),
+                channel_name: "Fixture Channel".to_owned(),
+                thumb_url: String::new(),
+                quality: quality(),
+                destination: DownloadDestination::External {
+                    directory: out_dir.clone(),
+                    file_name: "Merged Export".to_owned(),
+                },
+            },
+        )
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "external export should complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let merged = out_dir.join("Merged Export.mkv");
+    let plan = h.manager.local_playback_plan(id).expect("plan");
+    assert!(!plan.audio_only);
+    if merged.is_file() {
+        // Real FFmpeg merged the tracks into one container (this sandbox
+        // has a trusted FFmpeg): exactly one playable file, no phantom
+        // audio track, ownership intact.
+        assert_eq!(plan.video_path.as_deref(), Some(merged.as_path()));
+        assert!(
+            plan.audio_path.is_none(),
+            "merged export must not expose a separate audio file: {plan:?}"
+        );
+        assert!(merged.metadata().unwrap().len() > 0);
+    } else {
+        // Honest fallback (no FFmpeg / merge refused): two separate track
+        // files play through the same pair-based mechanism as managed
+        // downloads — still a valid offline playback plan.
+        assert!(
+            plan.video_path
+                .as_ref()
+                .is_some_and(|p| { p.is_file() && p.to_string_lossy().contains(".video.") })
+        );
+        assert!(
+            plan.audio_path
+                .as_ref()
+                .is_some_and(|p| { p.is_file() && p.to_string_lossy().contains(".audio.") })
+        );
+        let view = view_of(&h.manager, id).unwrap();
+        assert!(
+            view.merge_note.as_deref().unwrap_or("").contains("FFmpeg"),
+            "separate-track fallback must record why: {:?}",
+            view.merge_note
+        );
+    }
+    h.teardown();
+}
+
+/// End-to-end external export with REAL media: synthetic-but-valid video and
+/// audio files generated by the trusted FFmpeg are served through the local
+/// fixture server, downloaded by the engine, and stream-copy merged by the
+/// real FFmpeg into one decodable container. Skipped when no trusted FFmpeg
+/// exists (the honest missing-FFmpeg path is covered elsewhere).
+#[test]
+fn external_export_merges_real_media_into_single_playable_file() {
+    fn run_sync(ffmpeg: &std::path::Path, args: &[&str]) {
+        let mut cmd = std::process::Command::new(ffmpeg);
+        cmd.args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        crate::platform::configure_background_command(&mut cmd);
+        let out = cmd.output().expect("run ffmpeg");
+        assert!(
+            out.status.success(),
+            "fixture generation failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let Some(ffmpeg) = crate::downloads::resolve_trusted_ffmpeg_path() else {
+        eprintln!("no trusted FFmpeg present; skipping real-media e2e merge test");
+        return;
+    };
+    let root = temp_root("e2e-real-merge");
+    let media_dir = root.join("fixtures");
+    std::fs::create_dir_all(&media_dir).unwrap();
+    // Real VP9 video-only and Opus audio-only tracks (the fixture `player`
+    // advertises vp9/opus, so the engine selects the Matroska container).
+    let video_file = media_dir.join("real.video.webm");
+    let audio_file = media_dir.join("real.audio.webm");
+    run_sync(
+        &ffmpeg,
+        &[
+            "-y",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=160x120:rate=10",
+            "-c:v",
+            "libvpx-vp9",
+            video_file.to_str().unwrap(),
+        ],
+    );
+    run_sync(
+        &ffmpeg,
+        &[
+            "-y",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-c:a",
+            "libopus",
+            audio_file.to_str().unwrap(),
+        ],
+    );
+    let video_bytes = std::fs::read(&video_file).unwrap();
+    let audio_bytes = std::fs::read(&audio_file).unwrap();
+    assert!(!video_bytes.is_empty() && !audio_bytes.is_empty());
+
+    let paths = StoragePaths::for_root(&root);
+    paths.ensure_dirs().unwrap();
+    let mut worker = StorageWorker::spawn(paths.clone(), PROFILE, None).unwrap();
+    let video_data = Arc::new(video_bytes);
+    let audio_data = Arc::new(audio_bytes);
+    let v_len = video_data.len();
+    let a_len = audio_data.len();
+    let server = fixtures::spawn(move |req: &FixtureRequest, base: &str| -> FixtureResponse {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            return FixtureResponse::Json(fixtures::player_body(base, v_len, a_len));
+        }
+        if req.path.ends_with("/media/video") {
+            return MediaBytes {
+                data: Arc::clone(&video_data),
+            }
+            .ranged(req);
+        }
+        if req.path.ends_with("/media/audio") {
+            return MediaBytes {
+                data: Arc::clone(&audio_data),
+            }
+            .ranged(req);
+        }
+        FixtureResponse::Status(404)
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let api = InnerTubeSession::with_base_url(format!("http://{}", server.base), None);
+    let manager = DownloadManager::new(DownloadDeps {
+        rt: rt.handle().clone(),
+        http: crate::api::build_http_client(),
+        api: Arc::new(api),
+        ui_ctx: None,
+    });
+    manager.set_storage(Some(worker.cmd_tx()), &paths);
+    let out_dir = root.join("export");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let id = manager
+        .enqueue(
+            PROFILE,
+            DownloadRequest {
+                video_id: "FIXTUREVID1".to_owned(),
+                title: "Fixture Video".to_owned(),
+                channel_name: "Fixture Channel".to_owned(),
+                thumb_url: String::new(),
+                quality: quality(),
+                destination: DownloadDestination::External {
+                    directory: out_dir.clone(),
+                    file_name: "Real Media".to_owned(),
+                },
+            },
+        )
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&manager, id), Some(DownloadStatus::Completed))
+        }),
+        "real-media external export should complete, status: {:?}",
+        status_of(&manager, id)
+    );
+    // Exactly one file: the merged Matroska container.
+    let entries: Vec<String> = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    let view = view_of(&manager, id).unwrap();
+    let merged = out_dir.join("Real Media.mkv");
+    assert!(
+        entries.len() == 1 && merged.is_file(),
+        "expected exactly one merged file, got: {entries:?} (merge_note: {:?})",
+        view.merge_note
+    );
+    assert!(
+        view.merge_note.is_none(),
+        "successful merge carries no note"
+    );
+    assert!(
+        merged.metadata().unwrap().len() > v_len as u64,
+        "merged file must contain both tracks"
+    );
+    // The merged container decodes fully (real playability, not just size).
+    let mut probe = std::process::Command::new(&ffmpeg);
+    probe
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-i",
+            merged.to_str().unwrap(),
+            "-f",
+            "null",
+            "-",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::platform::configure_background_command(&mut probe);
+    let probe_out = probe.output().expect("probe merged file");
+    assert!(
+        probe_out.status.success(),
+        "merged file must decode cleanly: {}",
+        String::from_utf8_lossy(&probe_out.stderr)
+    );
+    // D1 contract: the offline playback plan exposes the single merged file.
+    let plan = manager.local_playback_plan(id).expect("plan");
+    assert!(!plan.audio_only);
+    assert_eq!(plan.video_path.as_deref(), Some(merged.as_path()));
+    assert!(plan.audio_path.is_none());
+    rt.shutdown_timeout(Duration::from_secs(5));
+    worker.shutdown_and_flush();
+    let _ = std::fs::remove_dir_all(&root);
+}

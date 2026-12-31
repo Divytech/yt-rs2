@@ -17192,3 +17192,144 @@ fn offline_watch_renders_through_existing_surfaces() {
     );
     assert!(app.download_owns_active_playback(31));
 }
+
+// ---------------------------------------------------------------------------
+// D2B: external download destination persistence
+// ---------------------------------------------------------------------------
+
+#[test]
+fn external_download_destination_is_remembered_and_restored() {
+    use crate::downloads::{DownloadDestination, DownloadQualityChoice, DownloadRequest};
+
+    // A local fixture InnerTube endpoint so the enqueued item never touches
+    // the real network (the engine's transfer fails harmlessly against it).
+    struct FixtureDir(std::path::PathBuf);
+    impl Drop for FixtureDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let root =
+        FixtureDir(std::env::temp_dir().join(format!("yt-rs-d2b-dest-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let server = crate::downloads::fixtures::spawn(
+        |req: &crate::downloads::fixtures::FixtureRequest, base: &str| {
+            if req.path.contains("/youtubei/v1/player") || req.path.contains("/youtubei/v1/next") {
+                return crate::downloads::fixtures::FixtureResponse::Json(
+                    crate::downloads::fixtures::player_body(base, 1024, 512),
+                );
+            }
+            crate::downloads::fixtures::FixtureResponse::Status(404)
+        },
+    );
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let api = crate::api::InnerTubeSession::with_base_url(format!("http://{}", server.base), None);
+
+    let export_dir = root.0.join("exports");
+    std::fs::create_dir_all(&export_dir).unwrap();
+    let dir_str = export_dir.to_string_lossy().to_string();
+
+    {
+        let mut app = YtApp::new_headless_with_storage(&root.0);
+        wait_snapshot_ready(&mut app);
+        assert_eq!(app.lib.downloads_external_dir, "");
+
+        // Swap in the fixture-backed manager (no real network).
+        app.downloads.manager = Some(crate::downloads::DownloadManager::new(
+            crate::downloads::DownloadDeps {
+                rt: rt.handle().clone(),
+                http: crate::api::build_http_client(),
+                api: std::sync::Arc::new(api),
+                ui_ctx: None,
+            },
+        ));
+        let ctx = egui::Context::default();
+
+        // A Managed destination never touches the remembered folder.
+        app.apply_actions(
+            vec![UiAction::DownloadEnqueue {
+                request: DownloadRequest {
+                    video_id: "d2bManaged01".to_owned(),
+                    title: "Managed".to_owned(),
+                    channel_name: "C".to_owned(),
+                    thumb_url: String::new(),
+                    quality: DownloadQualityChoice::Video {
+                        tier: 1080,
+                        fps: None,
+                    },
+                    destination: DownloadDestination::Managed,
+                },
+            }],
+            &ctx,
+        );
+        assert_eq!(app.lib.downloads_external_dir, "");
+
+        // A rejected external destination (folder missing) is NOT remembered.
+        app.apply_actions(
+            vec![UiAction::DownloadEnqueue {
+                request: DownloadRequest {
+                    video_id: "d2bMissing01".to_owned(),
+                    title: "Missing".to_owned(),
+                    channel_name: "C".to_owned(),
+                    thumb_url: String::new(),
+                    quality: DownloadQualityChoice::Video {
+                        tier: 1080,
+                        fps: None,
+                    },
+                    destination: DownloadDestination::External {
+                        directory: root.0.join("no-such-folder"),
+                        file_name: "x".to_owned(),
+                    },
+                },
+            }],
+            &ctx,
+        );
+        assert_eq!(app.lib.downloads_external_dir, "");
+
+        // A successful external enqueue remembers the folder through the
+        // existing profile settings pipeline.
+        app.apply_actions(
+            vec![UiAction::DownloadEnqueue {
+                request: DownloadRequest {
+                    video_id: "d2bExternal01".to_owned(),
+                    title: "External".to_owned(),
+                    channel_name: "C".to_owned(),
+                    thumb_url: String::new(),
+                    quality: DownloadQualityChoice::Video {
+                        tier: 1080,
+                        fps: None,
+                    },
+                    destination: DownloadDestination::External {
+                        directory: export_dir.clone(),
+                        file_name: "My Export".to_owned(),
+                    },
+                },
+            }],
+            &ctx,
+        );
+        assert_eq!(app.lib.downloads_external_dir, dir_str);
+        let saved = app.current_profile_settings();
+        assert_eq!(saved.downloads_external_dir, dir_str);
+        app.flush_dirty_settings(true);
+        app.flush_and_shutdown_storage();
+    }
+
+    // The folder survives an application restart (profile settings).
+    let mut app2 = YtApp::new_headless_with_storage(&root.0);
+    wait_snapshot_ready(&mut app2);
+    assert_eq!(
+        app2.lib.downloads_external_dir, dir_str,
+        "remembered external folder must be restored from profile settings"
+    );
+    assert_eq!(
+        app2.current_profile_settings().downloads_external_dir,
+        dir_str
+    );
+    rt.shutdown_timeout(std::time::Duration::from_secs(5));
+    let _ = std::fs::remove_dir_all(&root.0);
+}

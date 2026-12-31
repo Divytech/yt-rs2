@@ -1707,6 +1707,7 @@ mod tests {
             account_playlists: None,
             download_private: false,
             download_authorized: None,
+            downloads_external_dir: "",
         };
 
         for (fullscreen, paused) in [(false, true), (false, false), (true, true), (true, false)] {
@@ -1748,6 +1749,7 @@ mod tests {
                 account_playlists: None,
                 download_private: false,
                 download_authorized: None,
+                downloads_external_dir: String::new(),
                 offline_notice: None,
                 queue_pos: None,
                 queue_len: 0,
