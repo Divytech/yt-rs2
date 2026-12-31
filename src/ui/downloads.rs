@@ -1138,7 +1138,16 @@ fn draw_status_line(ui: &mut Ui, item: &DownloadItemView) {
     let (status_label, status_color) = match &item.status {
         DownloadStatus::Queued => ("Queued", ink),
         DownloadStatus::Resolving => ("Resolving", ink),
-        DownloadStatus::Running => ("Downloading", ink),
+        DownloadStatus::Running => (
+            // Transient network feedback: while the engine is waiting for
+            // or retrying the connection, that is the honest status — never
+            // a claim of being disconnected (no OS-level evidence is used).
+            match item.net_phase {
+                crate::downloads::DownloadNetPhase::Downloading => "Downloading",
+                phase => phase.label(),
+            },
+            ink,
+        ),
         DownloadStatus::Paused => ("Paused", ink),
         DownloadStatus::Merging => ("Processing", ink),
         DownloadStatus::Completed => ("Completed", good_color(ui)),
@@ -1152,13 +1161,18 @@ fn draw_status_line(ui: &mut Ui, item: &DownloadItemView) {
             if let Some(pct) = item.percent() {
                 parts.push(format!("{:.0}%", pct.round()));
             }
-            if item.speed_bps > 1.0 {
-                parts.push(format_speed(item.speed_bps));
-            }
-            if let Some(eta) = item.eta_secs {
-                let txt = format_eta(eta);
-                if !txt.is_empty() {
-                    parts.push(txt);
+            // While the transfer is waiting for / retrying the connection,
+            // the speed and ETA would be misleading — progress is preserved
+            // and shown, throughput readouts are not.
+            if item.net_phase == crate::downloads::DownloadNetPhase::Downloading {
+                if item.speed_bps > 1.0 {
+                    parts.push(format_speed(item.speed_bps));
+                }
+                if let Some(eta) = item.eta_secs {
+                    let txt = format_eta(eta);
+                    if !txt.is_empty() {
+                        parts.push(txt);
+                    }
                 }
             }
         }
@@ -2102,6 +2116,7 @@ mod tests {
             thumb_url: String::new(),
             kind: DownloadKind::Video,
             status,
+            net_phase: crate::downloads::DownloadNetPhase::Downloading,
             quality_label: "1080p60".to_owned(),
             destination_kind: DestinationKind::Managed,
             downloaded_bytes: 50_000_000,
@@ -3123,5 +3138,126 @@ mod tests {
             .expect("dialog state");
         assert_eq!(dlg.external_dir, "");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// D4A: while an item is Running, the honest network phase is shown
+    /// ("Waiting for connection" / "Retrying connection" instead of a
+    /// plain "Downloading"), and the speed/ETA readout is hidden while the
+    /// transfer is stalled (a stale sample would mislead).
+    #[test]
+    fn network_stall_shows_honest_phase_and_hides_speed_and_eta() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, Scheme::Dark, true);
+        let (_rt, mut thumbs) = test_thumbs();
+
+        // A stalled item: Running + WaitingForConnection, with the raw
+        // speed/ETA fields still populated (the engine keeps its last real
+        // sample — the UI must not show them while stalled).
+        let mut waiting = make_item(21, 1, "Waiting Clip", DownloadStatus::Running);
+        waiting.net_phase = crate::downloads::DownloadNetPhase::WaitingForConnection;
+        let mut retrying = make_item(22, 1, "Retrying Clip", DownloadStatus::Running);
+        retrying.net_phase = crate::downloads::DownloadNetPhase::RetryingConnection;
+        let stalled = vec![waiting, retrying];
+        let props = DownloadsPageProps {
+            active_profile_id: 1,
+            private_mode: false,
+            items: &stalled,
+            private_session: false,
+        };
+        let mut acts = Vec::new();
+        let out = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
+        let texts = collect_texts(&out);
+        for needle in ["Waiting for connection", "Retrying connection"] {
+            assert!(
+                texts.iter().any(|t| t.contains(needle)),
+                "missing network phase text {needle:?} in {texts:?}"
+            );
+        }
+        assert!(
+            !texts.iter().any(|t| t.contains("/s")),
+            "no speed readout while stalled, got {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("left")),
+            "no ETA readout while stalled, got {texts:?}"
+        );
+        // Progress is still shown (preserved downloaded bytes).
+        assert!(texts.iter().any(|t| t.contains("50%")));
+
+        // A healthy running item keeps the plain Downloading label and
+        // its speed/ETA readout.
+        let flowing = vec![make_item(23, 1, "Flowing Clip", DownloadStatus::Running)];
+        let props = DownloadsPageProps {
+            active_profile_id: 1,
+            private_mode: false,
+            items: &flowing,
+            private_session: false,
+        };
+        let out = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
+        let texts = collect_texts(&out);
+        assert!(
+            texts.iter().any(|t| t.contains("Downloading")),
+            "healthy item shows Downloading, got {texts:?}"
+        );
+        assert!(texts.iter().any(|t| t.contains("/s")));
+
+        // Once the transfer resumes, the phase returns to Downloading and
+        // the readout comes back.
+        let mut recovered = make_item(21, 1, "Waiting Clip", DownloadStatus::Running);
+        recovered.net_phase = crate::downloads::DownloadNetPhase::Downloading;
+        let items = vec![recovered];
+        let props = DownloadsPageProps {
+            active_profile_id: 1,
+            private_mode: false,
+            items: &items,
+            private_session: false,
+        };
+        let out = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
+        let texts = collect_texts(&out);
+        assert!(texts.iter().any(|t| t.contains("Downloading")));
+        assert!(texts.iter().any(|t| t.contains("/s")));
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.contains("Waiting for connection") || t.contains("Retrying connection")),
+            "no stale phase text after recovery, got {texts:?}"
+        );
+    }
+
+    /// D4A: Pause stays actionable on a stalled item (a network
+    /// interruption must never freeze the controls).
+    #[test]
+    fn pause_is_actionable_while_stalled() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, Scheme::Dark, true);
+        let (_rt, mut thumbs) = test_thumbs();
+        let mut waiting = make_item(31, 1, "Stalled Clip", DownloadStatus::Running);
+        waiting.net_phase = crate::downloads::DownloadNetPhase::RetryingConnection;
+        let items = vec![waiting];
+        let props = DownloadsPageProps {
+            active_profile_id: 1,
+            private_mode: false,
+            items: &items,
+            private_session: false,
+        };
+        let mut acts = Vec::new();
+        let out = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
+        let (pause_pos, disabled) =
+            node_center(&out, "Pause").expect("Pause button on stalled item");
+        assert!(!disabled, "Pause must stay enabled while stalled");
+        let _ = run_page(
+            &ctx,
+            &props,
+            &mut thumbs,
+            click_events(pause_pos),
+            &mut acts,
+        );
+        assert!(
+            acts.iter()
+                .any(|a| matches!(a, UiAction::DownloadPause(31))),
+            "pause click on a stalled item must dispatch, got {acts:?}"
+        );
     }
 }

@@ -47,8 +47,8 @@ use eframe::egui;
 pub use merge::resolve_trusted_ffmpeg_path;
 pub use model::{
     DestinationKind, DownloadDestination, DownloadEvent, DownloadFailureKind, DownloadId,
-    DownloadItemView, DownloadKind, DownloadQualityChoice, DownloadQualityOption, DownloadRequest,
-    DownloadStatus, LocalPlayOwner, LocalPlaybackPlan, download_options,
+    DownloadItemView, DownloadKind, DownloadNetPhase, DownloadQualityChoice, DownloadQualityOption,
+    DownloadRequest, DownloadStatus, LocalPlayOwner, LocalPlaybackPlan, download_options,
 };
 
 use crate::api::InnerTubeSession;
@@ -688,6 +688,7 @@ impl DownloadManager {
                     _ => DownloadKind::Video,
                 }),
             status,
+            net_phase: entry.progress.net_phase(),
             quality_label: entry
                 .quality_label
                 .lock()

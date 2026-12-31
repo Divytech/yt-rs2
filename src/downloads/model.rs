@@ -109,6 +109,35 @@ impl DownloadFailureKind {
     }
 }
 
+/// Transient per-download network phase while a transfer is running.
+/// This is live engine feedback for the Downloads UI — it is never
+/// persisted and carries no connectivity claim beyond what the engine
+/// directly observed (a stalled/retried transfer). It deliberately avoids
+/// asserting "disconnected": without OS-level connectivity evidence the
+/// honest wording is that the engine is waiting or retrying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DownloadNetPhase {
+    /// Verified bytes are arriving (the normal transfer state).
+    #[default]
+    Downloading,
+    /// No verified bytes have arrived for a few seconds while the item is
+    /// running — the transfer is moving nowhere yet, cause unknown.
+    WaitingForConnection,
+    /// A transport attempt failed and the engine is backing off before
+    /// retrying with a fresh connection.
+    RetryingConnection,
+}
+
+impl DownloadNetPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Downloading => "Downloading",
+            Self::WaitingForConnection => "Waiting for connection",
+            Self::RetryingConnection => "Retrying connection",
+        }
+    }
+}
+
 /// Live state of a download item. Terminal states carry no in-flight task.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DownloadStatus {
@@ -264,6 +293,8 @@ pub struct DownloadItemView {
     pub thumb_url: String,
     pub kind: DownloadKind,
     pub status: DownloadStatus,
+    /// Transient network phase (only meaningful while `status` is `Running`).
+    pub net_phase: DownloadNetPhase,
     pub quality_label: String,
     pub destination_kind: DestinationKind,
     pub downloaded_bytes: u64,
@@ -553,6 +584,7 @@ mod tests {
             thumb_url: String::new(),
             kind: DownloadKind::Video,
             status: DownloadStatus::Running,
+            net_phase: DownloadNetPhase::Downloading,
             quality_label: "1080p60".to_owned(),
             destination_kind: DestinationKind::Managed,
             downloaded_bytes: 500,

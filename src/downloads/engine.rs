@@ -27,8 +27,8 @@ use crate::streams::resolver::{
 
 use super::merge;
 use super::model::{
-    DownloadDestination, DownloadEvent, DownloadFailureKind, DownloadKind, DownloadQualityChoice,
-    DownloadStatus,
+    DownloadDestination, DownloadEvent, DownloadFailureKind, DownloadKind, DownloadNetPhase,
+    DownloadQualityChoice, DownloadStatus,
 };
 use super::paths;
 use super::{EngineDeps, Entry};
@@ -80,6 +80,20 @@ const URL_EXPIRY_MARGIN_SECS: u64 = 90;
 const PLAYBACK_LIMIT_BPS: f64 = 4.0 * 1024.0 * 1024.0;
 /// Pause/poll interval while queued for a transfer slot.
 const QUEUE_POLL: Duration = Duration::from_millis(200);
+/// While an item is Running, no verified arrival for at least this long
+/// puts its live network phase into `WaitingForConnection` (the honest
+/// "transfer is moving nowhere" status; no connectivity claim is made).
+/// Deliberately below the 2 s worker slow-drip window so a silent stall is
+/// surfaced before the workers even classify it.
+const NET_STALL_AFTER: Duration = Duration::from_millis(1200);
+/// How often the transfer loops re-check for that inactivity while their
+/// in-flight requests are silent. This is not a connectivity poller — it
+/// only inspects the engine's own arrival timestamps.
+const NET_STALL_POLL: Duration = Duration::from_millis(250);
+/// A speed window whose start is older than this is considered stale (the
+/// transfer was interrupted or idle) and is re-anchored instead of letting
+/// the idle gap leak into the next speed sample.
+const NET_WINDOW_STALE_AFTER: Duration = Duration::from_millis(1000);
 
 /// Cooperative pause/cancel signal shared between the manager and the
 /// running item task.
@@ -163,6 +177,10 @@ pub(crate) struct ProgressShared {
     total: Mutex<Option<u64>>,
     speed_bps: Mutex<f64>,
     window: Mutex<(Instant, u64)>,
+    /// Live network phase for the UI (engine-written, never persisted).
+    net_phase: Mutex<DownloadNetPhase>,
+    /// Timestamp of the last verified byte arrival.
+    last_arrival: Mutex<Instant>,
     notices: Mutex<Vec<String>>,
 }
 
@@ -174,15 +192,28 @@ impl ProgressShared {
             total: Mutex::new(None),
             speed_bps: Mutex::new(0.0),
             window: Mutex::new((Instant::now(), 0)),
+            net_phase: Mutex::new(DownloadNetPhase::Downloading),
+            last_arrival: Mutex::new(Instant::now()),
             notices: Mutex::new(Vec::new()),
         })
     }
 
     /// Feed the speed/ETA window with `n` received bytes. Returns true when
     /// the UI should be woken (throttled to ~2 Hz inside).
+    ///
+    /// The window is gap-aware: when the previous sample started more than
+    /// `NET_WINDOW_STALE_AFTER` ago (an interruption/idle gap — no bytes
+    /// arrived to close it), it is re-anchored to now instead of dividing
+    /// the new arrivals by a duration that includes the idle gap. Without
+    /// this, the first sample after a reconnect understates the true rate
+    /// by the whole outage length and drags the smoothed speed down with it.
     fn feed_window(&self, n: u64) -> bool {
         let now = Instant::now();
         let mut window = self.window.lock().unwrap_or_else(|e| e.into_inner());
+        if now.duration_since(window.0) > NET_WINDOW_STALE_AFTER {
+            // Stale window: drop the idle gap, start measuring from now.
+            *window = (now, 0);
+        }
         window.1 = window.1.saturating_add(n);
         if now.duration_since(window.0) >= Duration::from_millis(500) {
             let secs = now.duration_since(window.0).as_secs_f64().max(0.001);
@@ -199,6 +230,86 @@ impl ProgressShared {
         false
     }
 
+    /// Record a verified arrival and keep the network phase honest:
+    /// bytes moving again means the transfer is downloading again.
+    fn note_arrival(&self) -> bool {
+        let mut last = self.last_arrival.lock().unwrap_or_else(|e| e.into_inner());
+        *last = Instant::now();
+        drop(last);
+        self.clear_net_stall()
+    }
+
+    /// Record wire-level activity of `n` received bytes: a parallel
+    /// worker reading a piece of its in-flight chunk feeds the speed
+    /// window there (piece reads are spread across the flow time, so the
+    /// readout stays smooth even when chunk *completions* bunch up in
+    /// lockstep across equally-paced connections) and keeps the
+    /// inactivity heuristic honest during healthy transfers of large
+    /// chunks. The bytes only count as *progress* at chunk completion
+    /// (see `add_buffered`), so a retried range is never double-counted
+    /// in the progress readout.
+    fn note_wire_activity(&self, n: u64) -> bool {
+        let mut last = self.last_arrival.lock().unwrap_or_else(|e| e.into_inner());
+        *last = Instant::now();
+        drop(last);
+        self.feed_window(n)
+    }
+
+    /// Move the live network phase back to `Downloading` when it was
+    /// stalled. Returns true when the UI should be woken.
+    fn clear_net_stall(&self) -> bool {
+        let mut phase = self.net_phase.lock().unwrap_or_else(|e| e.into_inner());
+        if *phase == DownloadNetPhase::Downloading {
+            return false;
+        }
+        *phase = DownloadNetPhase::Downloading;
+        true
+    }
+
+    /// Enter a stalled/retrying network phase (engine-written; also
+    /// exercised directly by the manager tests). The speed window is
+    /// re-anchored so the coming idle gap can never leak into the next
+    /// speed sample. The (possibly stale) speed value itself is *not*
+    /// zeroed here: the Downloads UI hides speed and ETA while the phase
+    /// is not `Downloading`, so zeroing would only risk wiping an
+    /// in-flight measurement window under load. Returns true when the UI
+    /// should be woken.
+    pub(crate) fn enter_net_phase(&self, phase: DownloadNetPhase) -> bool {
+        let mut cur = self.net_phase.lock().unwrap_or_else(|e| e.into_inner());
+        if *cur == phase {
+            return false;
+        }
+        *cur = phase;
+        drop(cur);
+        let mut window = self.window.lock().unwrap_or_else(|e| e.into_inner());
+        *window = (Instant::now(), 0);
+        true
+    }
+
+    /// Inactivity check run from the transfer loops while in-flight requests
+    /// are silent: once no verified byte arrived for `NET_STALL_AFTER`, the
+    /// item's network phase becomes `WaitingForConnection`. Returns true
+    /// when the UI should be woken. (Also exercised directly by tests.)
+    pub(crate) fn check_net_stall(&self) -> bool {
+        let stalled = {
+            let phase = self.net_phase.lock().unwrap_or_else(|e| e.into_inner());
+            if *phase != DownloadNetPhase::Downloading {
+                return false;
+            }
+            let last = self.last_arrival.lock().unwrap_or_else(|e| e.into_inner());
+            last.elapsed() >= NET_STALL_AFTER
+        };
+        if stalled {
+            self.enter_net_phase(DownloadNetPhase::WaitingForConnection)
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn net_phase(&self) -> DownloadNetPhase {
+        *self.net_phase.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Record `n` freshly written contiguous bytes for a track (sequential
     /// streaming: arrival and commit coincide). Returns true when the UI
     /// should be woken.
@@ -208,7 +319,9 @@ impl ProgressShared {
             let slot = tracks.entry(tag).or_insert(0);
             *slot = slot.saturating_add(n);
         }
-        self.feed_window(n)
+        let wake_stall = self.note_arrival();
+        let wake = self.feed_window(n);
+        wake_stall || wake
     }
 
     /// Record `n` bytes of a fully verified chunk that was received by a
@@ -222,7 +335,9 @@ impl ProgressShared {
             let slot = buffered.entry(tag).or_insert(0);
             *slot = slot.saturating_add(n);
         }
-        self.feed_window(n)
+        // The speed window was already fed at wire granularity (piece
+        // reads) — feeding it again here would double-count the chunk.
+        self.note_arrival()
     }
 
     /// Move `n` buffered bytes of a track onto the contiguous on-disk prefix
@@ -316,12 +431,22 @@ impl ProgressShared {
     /// linger in the UI. Transfers have settled by the time this runs, so
     /// any stray buffered count is dropped too (defensive).
     pub(crate) fn freeze(&self) {
-        let mut speed = self.speed_bps.lock().unwrap_or_else(|e| e.into_inner());
-        *speed = 0.0;
+        // Lock order matches `feed_window` (window before speed) so the
+        // two never deadlock against each other.
         let mut window = self.window.lock().unwrap_or_else(|e| e.into_inner());
         *window = (Instant::now(), 0);
         drop(window);
+        let mut speed = self.speed_bps.lock().unwrap_or_else(|e| e.into_inner());
+        *speed = 0.0;
         drop(speed);
+        // A settled/paused/terminal item starts its next run downloading;
+        // its stall phase must not leak into the paused readout.
+        let mut phase = self.net_phase.lock().unwrap_or_else(|e| e.into_inner());
+        *phase = DownloadNetPhase::Downloading;
+        drop(phase);
+        let mut last = self.last_arrival.lock().unwrap_or_else(|e| e.into_inner());
+        *last = Instant::now();
+        drop(last);
         self.buffered
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -682,7 +807,7 @@ fn current_epoch_secs() -> u64 {
 /// bounded out-of-order reassembly, slow-drip detection, `Connection: close`
 /// socket rotation, and `alternate_cdn_host` failover.
 pub(crate) async fn transfer_track(
-    deps: &EngineDeps,
+    deps: &Arc<EngineDeps>,
     entry: &Arc<Entry>,
     track: &mut TrackSpec,
     ua: &str,
@@ -771,7 +896,7 @@ pub(crate) async fn transfer_track(
             let shared_url = SharedUrl::new(track.url.clone());
             shared_url.swapped.store(swapped_host, Ordering::Release);
             let ctx = ParallelCtx {
-                deps,
+                deps: Arc::clone(deps),
                 entry,
                 ua,
                 tag,
@@ -1110,6 +1235,15 @@ pub(crate) async fn transfer_track(
                     track.url = alt;
                     swapped_host = true;
                 }
+                // A transport attempt failed and the engine is about to
+                // back off and retry with a fresh connection — surface
+                // that honestly instead of a stale "Downloading" readout.
+                if entry
+                    .progress
+                    .enter_net_phase(DownloadNetPhase::RetryingConnection)
+                {
+                    deps.wake_ui();
+                }
                 let backoff =
                     Duration::from_millis(400 * u64::from(transient)).min(Duration::from_secs(8));
                 if !sleep_cancellable(entry, backoff).await {
@@ -1138,7 +1272,7 @@ fn reset_partial_to_zero(file: &mut std::fs::File, len: &mut u64) -> std::io::Re
 }
 
 struct ParallelCtx<'a> {
-    deps: &'a EngineDeps,
+    deps: Arc<EngineDeps>,
     entry: &'a Arc<Entry>,
     ua: &'a str,
     tag: &'static str,
@@ -1187,10 +1321,13 @@ enum WorkerChunkResult {
     Fatal(String),
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn fetch_parallel_chunk(
     http: reqwest::Client,
     ua: String,
     shared_url: Arc<SharedUrl>,
+    progress: Arc<ProgressShared>,
+    deps: Arc<EngineDeps>,
     start: u64,
     end: u64,
     expected_total: u64,
@@ -1217,7 +1354,7 @@ async fn fetch_parallel_chunk(
                     Some(_) => return WorkerChunkResult::RangeBroken,
                     None => range_len,
                 };
-                match read_chunk_into_vec(body, cr_len, check_slow).await {
+                match read_chunk_into_vec(body, cr_len, check_slow, &progress, &deps).await {
                     Ok(bytes) => {
                         return WorkerChunkResult::Data { start, end, bytes };
                     }
@@ -1274,6 +1411,8 @@ async fn read_chunk_into_vec(
     mut body: reqwest::Response,
     expected_len: u64,
     check_slow: bool,
+    progress: &ProgressShared,
+    deps: &EngineDeps,
 ) -> Result<Vec<u8>, ChunkReadErr> {
     let mut buf = Vec::with_capacity((expected_len as usize).min(256 * 1024));
     let mut last_rate_check = Instant::now();
@@ -1286,6 +1425,15 @@ async fn read_chunk_into_vec(
         };
         if chunk.is_empty() {
             continue;
+        }
+        // Wire-level activity: bytes are moving on this connection, so
+        // the transfer is not stalled even though the chunk has not
+        // completed (and its bytes do not count as progress yet). The
+        // speed window is fed here — piece reads are spread across the
+        // flow time, keeping the readout smooth when chunk completions
+        // bunch up across equally-paced connections.
+        if progress.note_wire_activity(chunk.len() as u64) {
+            deps.wake_ui();
         }
         let next_len = (buf.len() as u64).saturating_add(chunk.len() as u64);
         if next_len > expected_len {
@@ -1375,9 +1523,11 @@ async fn transfer_parallel(
             let http = ctx.deps.http.clone();
             let ua = ctx.ua.to_owned();
             let shared_url = Arc::clone(&ctx.shared_url);
+            let progress = Arc::clone(&ctx.entry.progress);
+            let deps = Arc::clone(&ctx.deps);
             let total = ctx.total;
             join_set.spawn(async move {
-                fetch_parallel_chunk(http, ua, shared_url, start, end, total).await
+                fetch_parallel_chunk(http, ua, shared_url, progress, deps, start, end, total).await
             });
         }
 
@@ -1401,6 +1551,17 @@ async fn transfer_parallel(
                 continue;
             }
             res = join_set.join_next() => res,
+            // While every in-flight request is silent, keep the network
+            // phase honest: no verified arrival for NET_STALL_AFTER means
+            // the item is waiting, not downloading. This only inspects
+            // the engine's own arrival timestamps — no connectivity
+            // probing of any kind.
+            _ = tokio::time::sleep(NET_STALL_POLL) => {
+                if ctx.entry.progress.check_net_stall() {
+                    ctx.deps.wake_ui();
+                }
+                continue;
+            }
         };
         let Some(res) = joined else { continue };
         let Ok(worker_res) = res else {
@@ -1428,8 +1589,10 @@ async fn transfer_parallel(
                 if !reorder.contains_key(&start) {
                     let wake = ctx.entry.progress.add_buffered(ctx.tag, got);
                     if wake {
+                        // The stalled phase just cleared (bytes moving
+                        // again); the piece-level speed window feeds are
+                        // woken by the workers themselves.
                         ctx.deps.wake_ui();
-                        wake_pending = true;
                     }
                     // Pacing is driven by received bytes (the workers,
                     // not the write path, consume the link).
@@ -1463,6 +1626,11 @@ async fn transfer_parallel(
                 if advanced {
                     *transient = 0;
                     *forbidden = 0;
+                    // Byte flow implies wire-level UI wakes since the last
+                    // checkpoint (the workers wake on their piece feeds), so
+                    // a completed sync interval persists a checkpoint — the
+                    // same cadence the pre-D4A window emissions produced.
+                    wake_pending = true;
                     let prev_dirty = *dirty;
                     sync_if_due(file, last_sync, dirty);
                     if prev_dirty && !*dirty && wake_pending {
@@ -1520,6 +1688,15 @@ async fn transfer_parallel(
                 }
                 *transient += 1;
                 retry_queue.insert(start, end);
+                // The worker exhausted its fresh-connection retries: the
+                // engine is backing off before trying this range again.
+                if ctx
+                    .entry
+                    .progress
+                    .enter_net_phase(DownloadNetPhase::RetryingConnection)
+                {
+                    ctx.deps.wake_ui();
+                }
                 if join_set.is_empty() {
                     let backoff = Duration::from_millis(400 * u64::from(*transient))
                         .min(Duration::from_secs(8));
@@ -1592,18 +1769,42 @@ async fn stream_body(
     let mut last_rate_check = Instant::now();
     let mut bytes_at_check: u64 = 0;
     let mut wake_pending = false;
+    // Per-read deadline, reset by every arriving chunk (same semantics as
+    // the previous `timeout(READ_TIMEOUT, ..)` wrap — the loop just also
+    // ticks between reads so a silent stall is surfaced to the UI).
+    let mut read_deadline = Instant::now() + READ_TIMEOUT;
     loop {
-        let chunk = match tokio::time::timeout(READ_TIMEOUT, body.chunk()).await {
-            Ok(Ok(Some(c))) => c,
-            Ok(Ok(None)) | Ok(Err(_)) | Err(_) => {
-                let prev_dirty = *dirty;
-                sync_if_due(file, last_sync, dirty);
-                if prev_dirty && !*dirty && wake_pending {
-                    deps.persist_progress_checkpoint(entry);
+        let chunk = tokio::select! {
+            biased;
+            read = body.chunk() => match read {
+                Ok(Some(c)) => c,
+                Ok(None) | Err(_) => {
+                    let prev_dirty = *dirty;
+                    sync_if_due(file, last_sync, dirty);
+                    if prev_dirty && !*dirty && wake_pending {
+                        deps.persist_progress_checkpoint(entry);
+                    }
+                    return BodyOutcome::Ended;
                 }
-                return BodyOutcome::Ended;
+            },
+            _ = tokio::time::sleep(NET_STALL_POLL) => {
+                if Instant::now() >= read_deadline {
+                    let prev_dirty = *dirty;
+                    sync_if_due(file, last_sync, dirty);
+                    if prev_dirty && !*dirty && wake_pending {
+                        deps.persist_progress_checkpoint(entry);
+                    }
+                    return BodyOutcome::Ended;
+                }
+                // No data for a while: keep the network phase honest (no
+                // connectivity probing — just the engine's own arrivals).
+                if entry.progress.check_net_stall() {
+                    deps.wake_ui();
+                }
+                continue;
             }
         };
+        read_deadline = Instant::now() + READ_TIMEOUT;
         if chunk.is_empty() {
             continue;
         }

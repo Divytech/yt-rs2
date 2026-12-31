@@ -3,13 +3,14 @@
 //! no real Google services, no real account is ever contacted.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::fixtures::{self, FixtureRequest, FixtureResponse, FixtureServer, MediaBytes};
 use super::model::{
-    DownloadDestination, DownloadEvent, DownloadQualityChoice, DownloadRequest, DownloadStatus,
+    DownloadDestination, DownloadEvent, DownloadNetPhase, DownloadQualityChoice, DownloadRequest,
+    DownloadStatus,
 };
 use super::{DownloadDeps, DownloadItemView, DownloadManager};
 use crate::api::InnerTubeSession;
@@ -2753,4 +2754,606 @@ fn download_completes_while_playback_is_active() {
     let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
     assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
     h.teardown();
+}
+
+// ---------------------------------------------------------------------------
+// D4A: network interruption status, automatic recovery, and the
+// post-reconnection throughput readout. All scenarios use controlled
+// loopback fixtures with identical scripted bandwidth before and after the
+// interruption (see `fixtures::FixtureResponse::Paced`).
+// ---------------------------------------------------------------------------
+
+/// Shared scaffolding for the paced-interruption tests: a large synthetic
+/// video served at a fixed per-connection rate through a gate that can hold
+/// (silent stall) or hard-drop (transport error) the transfer mid-stream.
+struct PacedHarness {
+    root: PathBuf,
+    manager: DownloadManager,
+    worker: StorageWorker,
+    rt: tokio::runtime::Runtime,
+    video: Arc<Vec<u8>>,
+    gate: Arc<AtomicBool>,
+    counter: Arc<AtomicU64>,
+    hard_drop: Arc<AtomicBool>,
+}
+
+/// Serializes the paced-interruption tests: each spins its own tokio
+/// runtime, fixture-server threads and multi-MiB per-second pacing, so
+/// running several at once starves a loaded test machine and turns the
+/// engine's honest wire-read cadence into artificial starvation.
+static PACED_TEST_GATE: Mutex<()> = Mutex::new(());
+
+/// Build a harness whose video bytes are paced at `bps` per connection.
+/// `hard_drop` switches the interruption style: while the gate is closed,
+/// either the body is silently held (connection stays open) or every new
+/// video request is dropped outright.
+fn paced_harness(tag: &str, video_len: usize, bps: u32) -> PacedHarness {
+    let root = temp_root(tag);
+    let paths = StoragePaths::for_root(&root);
+    paths.ensure_dirs().unwrap();
+    let worker = StorageWorker::spawn(paths.clone(), PROFILE, None).unwrap();
+    let video = MediaBytes::of(video_len);
+    let audio = MediaBytes::of(AUDIO_LEN);
+    let video_data = Arc::clone(&video.data);
+    let audio_data = Arc::clone(&audio.data);
+    let gate = Arc::new(AtomicBool::new(true));
+    let counter = Arc::new(AtomicU64::new(0));
+    let hard_drop = Arc::new(AtomicBool::new(false));
+    let gate_media = Arc::clone(&gate);
+    let counter_media = Arc::clone(&counter);
+    let drop_media = Arc::clone(&hard_drop);
+    let server = fixtures::spawn(move |req: &FixtureRequest, base: &str| -> FixtureResponse {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            return FixtureResponse::Json(fixtures::player_body(base, video_len, AUDIO_LEN));
+        }
+        if req.path.ends_with("/media/audio") {
+            return MediaBytes {
+                data: Arc::clone(&audio_data),
+            }
+            .ranged(req);
+        }
+        if req.path.ends_with("/media/video") {
+            if drop_media.load(Ordering::SeqCst) && !gate_media.load(Ordering::SeqCst) {
+                return FixtureResponse::Drop;
+            }
+            return MediaBytes {
+                data: Arc::clone(&video_data),
+            }
+            .paced(
+                req,
+                bps,
+                Arc::clone(&gate_media),
+                Arc::clone(&drop_media),
+                Arc::clone(&counter_media),
+            );
+        }
+        FixtureResponse::Status(404)
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let api = InnerTubeSession::with_base_url(format!("http://{}", server.base), None);
+    let manager = DownloadManager::new(DownloadDeps {
+        rt: rt.handle().clone(),
+        http: crate::api::build_http_client(),
+        api: Arc::new(api),
+        ui_ctx: None,
+    });
+    manager.set_storage(Some(worker.cmd_tx()), &paths);
+    PacedHarness {
+        root,
+        manager,
+        worker,
+        rt,
+        video: video.data,
+        gate,
+        counter,
+        hard_drop,
+    }
+}
+
+impl PacedHarness {
+    fn enqueue(&self) -> u64 {
+        self.manager
+            .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+            .unwrap()
+    }
+
+    fn teardown(self) {
+        let PacedHarness {
+            root,
+            rt,
+            mut worker,
+            ..
+        } = self;
+        rt.shutdown_timeout(Duration::from_secs(5));
+        worker.shutdown_and_flush();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Wait until verified bytes are flowing (progress advanced at least
+    /// `bytes` beyond `from`).
+    fn wait_progress(&self, id: u64, from: u64, bytes: u64) -> bool {
+        wait_until(Duration::from_secs(20), || {
+            view_of(&self.manager, id).is_some_and(|v| v.downloaded_bytes >= from + bytes)
+        })
+    }
+}
+
+/// A silent mid-transfer interruption (nothing flows, connection stays
+/// open — the loopback stand-in for a Wi-Fi drop) surfaces the honest
+/// `Waiting for connection` phase while the item keeps its `Running`
+/// status, hides the misleading speed/ETA readout, preserves progress, and
+/// the transfer automatically returns to `Downloading` and completes when
+/// connectivity returns. The identical pacing applies on both sides.
+#[test]
+fn network_stall_shows_waiting_status_and_recovers() {
+    let _paced = PACED_TEST_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let h = paced_harness("d4a-waiting", 6 * 1024 * 1024, 2_000_000);
+    let id = h.enqueue();
+    let base = view_of(&h.manager, id).expect("view").downloaded_bytes;
+    assert!(
+        h.wait_progress(id, base, 2 * 1024 * 1024),
+        "transfer should be flowing before the interruption"
+    );
+    let before = view_of(&h.manager, id).expect("view");
+    assert_eq!(before.net_phase, DownloadNetPhase::Downloading);
+    assert!(before.speed_bps > 1.0, "paced transfer should show a speed");
+
+    // Interrupt: hold every in-flight body (silent stall).
+    h.gate.store(false, Ordering::SeqCst);
+    let stalled = wait_until(Duration::from_secs(5), || {
+        matches!(
+            view_of(&h.manager, id),
+            Some(v) if v.net_phase == DownloadNetPhase::WaitingForConnection
+        )
+    });
+    let during = view_of(&h.manager, id).expect("view");
+    assert!(
+        stalled,
+        "silent stall should surface WaitingForConnection, phase: {:?}",
+        during.net_phase
+    );
+    assert_eq!(during.status, DownloadStatus::Running);
+    // The speed/ETA readout is hidden by the Downloads UI while the
+    // phase is not Downloading (regression-tested in the UI tests); the
+    // raw value may still hold the last real sample.
+
+    // Progress is preserved: the on-disk partial is a strict prefix of the
+    // source bytes, and the reported readout never regressed.
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("partial exists");
+    let partial = std::fs::read(&vf).unwrap();
+    assert!(!partial.is_empty(), "some bytes flowed before the stall");
+    assert!(
+        h.video.starts_with(&partial),
+        "the kept partial must be a strict prefix of the source bytes"
+    );
+    assert!(
+        during.downloaded_bytes >= before.downloaded_bytes,
+        "reported progress must never regress"
+    );
+
+    // Reconnect: same scripted bandwidth, automatic recovery.
+    h.gate.store(true, Ordering::SeqCst);
+    assert!(
+        wait_until(Duration::from_secs(8), || {
+            matches!(
+                view_of(&h.manager, id),
+                Some(v) if v.net_phase == DownloadNetPhase::Downloading
+            )
+        }),
+        "transfer should return to Downloading after reconnection"
+    );
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "stall-recovery download should complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    h.teardown();
+}
+
+/// A hard transport interruption (connection dropped, requests refused)
+/// surfaces `Retrying connection` while the engine backs off and retries
+/// with fresh connections, then recovers and completes byte-exact when the
+/// link returns.
+#[test]
+fn hard_connection_drop_shows_retrying_status_and_recovers() {
+    let _paced = PACED_TEST_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let h = paced_harness("d4a-retrying", 6 * 1024 * 1024, 2_000_000);
+    h.hard_drop.store(true, Ordering::SeqCst);
+    let id = h.enqueue();
+    let base = view_of(&h.manager, id).expect("view").downloaded_bytes;
+    assert!(
+        h.wait_progress(id, base, 1024 * 1024),
+        "transfer should flow before the drop window"
+    );
+
+    // Interrupt: every new video request is refused at the transport level
+    // and in-flight bodies are killed mid-stream (fast transport errors).
+    // The gate reopens the moment the phase is observed so the bounded
+    // transient budget is never exhausted (the same way a real Wi-Fi
+    // blip is shorter than the engine's retry budget).
+    h.gate.store(false, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut phase_at_stall = DownloadNetPhase::Downloading;
+    let mut stall_seen = false;
+    while Instant::now() < deadline {
+        if let Some(v) = view_of(&h.manager, id)
+            && v.net_phase != DownloadNetPhase::Downloading
+        {
+            phase_at_stall = v.net_phase;
+            h.gate.store(true, Ordering::SeqCst);
+            stall_seen = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        stall_seen,
+        "transport errors should surface a stalled phase"
+    );
+    assert_eq!(
+        phase_at_stall,
+        DownloadNetPhase::RetryingConnection,
+        "killed connections should surface RetryingConnection"
+    );
+    let during = view_of(&h.manager, id).expect("view");
+    assert_eq!(during.status, DownloadStatus::Running);
+    // (speed/ETA hidden by the UI while not Downloading — see UI tests)
+
+    // Reconnected: automatic recovery with the same scripted pacing.
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "drop-recovery download should complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    h.teardown();
+}
+
+/// Throughput diagnosis: with identical scripted bandwidth before and
+/// after an interruption, the *actual* transferred rate recovers to the
+/// pre-interruption rate (no engine-level slowdown — the parallel workers,
+/// chunk sizes and connection reuse are unaffected by the outage), and the
+/// *displayed* speed reflects that real rate instead of dividing the
+/// resumed bytes by the outage length. This is the regression for the
+/// reported "post-recovery speed fluctuates and stays below 5 MB/s".
+#[test]
+fn displayed_speed_is_accurate_after_reconnection() {
+    let _paced = PACED_TEST_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    // A 96 MiB video: the fixed wall-clock measurement windows below can
+    // never exhaust the post-recovery runway, no matter how loaded the
+    // test machine is (a loaded machine only stretches the wall time).
+    let h = paced_harness("d4a-speed", 96 * 1024 * 1024, 2_000_000);
+    let id = h.enqueue();
+
+    // Steady pre-interruption flow: measure the actual server-side rate.
+    // The interruption is deliberately early in the item so the
+    // post-recovery phase has a long runway to observe the readout
+    // before the item completes.
+    let base = view_of(&h.manager, id).expect("view").downloaded_bytes;
+    assert!(
+        h.wait_progress(id, base, 2 * 1024 * 1024),
+        "transfer should be flowing before the interruption"
+    );
+    let (t0, c0) = (Instant::now(), h.counter.load(Ordering::SeqCst));
+    std::thread::sleep(Duration::from_millis(1200));
+    let pre_actual = (h.counter.load(Ordering::SeqCst) - c0) as f64 / t0.elapsed().as_secs_f64();
+    assert!(
+        pre_actual >= 2.5 * 1024.0 * 1024.0,
+        "sanity: paced parallel transfer should move at a real rate, got {pre_actual:.0} B/s"
+    );
+
+    // Interrupt, wait for the honest stall status, reconnect.
+    h.gate.store(false, Ordering::SeqCst);
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            matches!(
+                view_of(&h.manager, id),
+                Some(v) if v.net_phase != DownloadNetPhase::Downloading
+            )
+        }),
+        "interruption should surface a stalled phase"
+    );
+    std::thread::sleep(Duration::from_millis(1500)); // outage window
+    let stalled_progress = view_of(&h.manager, id).expect("view").downloaded_bytes;
+    h.gate.store(true, Ordering::SeqCst);
+
+    // Post-reconnection actual rate over a settled window.
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            matches!(
+                view_of(&h.manager, id),
+                Some(v) if v.net_phase == DownloadNetPhase::Downloading
+            )
+        }),
+        "transfer should resume after reconnection"
+    );
+    let (t1, c1) = (Instant::now(), h.counter.load(Ordering::SeqCst));
+    std::thread::sleep(Duration::from_millis(1500));
+    let post_actual = (h.counter.load(Ordering::SeqCst) - c1) as f64 / t1.elapsed().as_secs_f64();
+
+    // The diagnosis: identical fixture bandwidth before and after the
+    // interruption, and the engine's actual throughput recovers with it.
+    assert!(
+        post_actual >= pre_actual * 0.6,
+        "actual transfer rate must recover after reconnection (pre {pre_actual:.0} B/s, post {post_actual:.0} B/s)"
+    );
+
+    // The displayed (smoothed) speed must reflect the real recovered rate
+    // within a short settle — not the outage-length-divided under-read.
+    // (Polled with a generous bound: under parallel-test load the fixture
+    // threads and emission cadence slow down together.)
+    let mut displayed_max = 0.0f64;
+    let settle_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < settle_deadline {
+        std::thread::sleep(Duration::from_millis(200));
+        if let Some(v) = view_of(&h.manager, id) {
+            displayed_max = displayed_max.max(v.speed_bps);
+        }
+        if displayed_max >= post_actual * 0.5 {
+            break;
+        }
+    }
+    assert!(
+        displayed_max >= post_actual * 0.5,
+        "displayed speed should reflect the recovered rate (displayed {displayed_max:.0} B/s, actual {post_actual:.0} B/s)"
+    );
+    assert!(
+        displayed_max <= post_actual * 2.5 + 1024.0 * 1024.0,
+        "displayed speed should not wildly overstate (displayed {displayed_max:.0} B/s, actual {post_actual:.0} B/s)"
+    );
+
+    // Progress never regressed across the interruption and the item
+    // completes byte-exact with the same pacing on both sides.
+    let now_progress = view_of(&h.manager, id).expect("view").downloaded_bytes;
+    assert!(now_progress >= stalled_progress, "progress preserved");
+    assert!(
+        wait_until(Duration::from_secs(120), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "diagnosis download should complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    h.teardown();
+}
+
+/// Repeated disconnect/reconnect cycles: each interruption surfaces the
+/// stalled phase, each reconnection returns to Downloading automatically,
+/// and the item still completes byte-exact.
+#[test]
+fn repeated_disconnect_reconnect_completes() {
+    let _paced = PACED_TEST_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let h = paced_harness("d4a-repeated", 6 * 1024 * 1024, 2_000_000);
+    let id = h.enqueue();
+    let base = view_of(&h.manager, id).expect("view").downloaded_bytes;
+    assert!(h.wait_progress(id, base, 1024 * 1024));
+
+    let mut stalls_seen = 0usize;
+    let mut recoveries = 0usize;
+    for cycle in 0..2 {
+        let _ = cycle;
+        h.gate.store(false, Ordering::SeqCst);
+        if wait_until(Duration::from_secs(5), || {
+            matches!(
+                view_of(&h.manager, id),
+                Some(v) if v.net_phase != DownloadNetPhase::Downloading
+            )
+        }) {
+            stalls_seen += 1;
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        h.gate.store(true, Ordering::SeqCst);
+        if wait_until(Duration::from_secs(10), || {
+            matches!(
+                view_of(&h.manager, id),
+                Some(v) if v.net_phase == DownloadNetPhase::Downloading
+            )
+        }) {
+            recoveries += 1;
+        }
+    }
+    assert_eq!(stalls_seen, 2, "both interruptions should be surfaced");
+    assert_eq!(recoveries, 2, "both reconnections should resume transfer");
+
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "repeated-interruption download should complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    h.teardown();
+}
+
+/// Pause stays responsive during a connection stall (the engine's stall
+/// ticks let it notice the request without waiting for read timeouts),
+/// keeps the partial as a strict prefix, and resume completes the item.
+#[test]
+fn pause_during_connection_stall_keeps_partial_and_resumes() {
+    let _paced = PACED_TEST_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let h = paced_harness("d4a-pause", 6 * 1024 * 1024, 2_000_000);
+    let id = h.enqueue();
+    let base = view_of(&h.manager, id).expect("view").downloaded_bytes;
+    assert!(h.wait_progress(id, base, 1024 * 1024));
+
+    h.gate.store(false, Ordering::SeqCst);
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            matches!(
+                view_of(&h.manager, id),
+                Some(v) if v.net_phase != DownloadNetPhase::Downloading
+            )
+        }),
+        "interruption should surface a stalled phase"
+    );
+    let paused_ok = h.manager.pause(id);
+    assert!(paused_ok, "pause request is accepted while stalled");
+    assert!(
+        wait_until(Duration::from_secs(4), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Paused))
+        }),
+        "pause should be honoured promptly during a stall, status: {:?}",
+        status_of(&h.manager, id)
+    );
+
+    // The kept partial is a strict prefix of the source bytes.
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("kept partial");
+    let partial = std::fs::read(&vf).unwrap();
+    assert!(!partial.is_empty());
+    assert!(h.video.starts_with(&partial));
+
+    // Reconnect, resume: completes from the kept partial.
+    h.gate.store(true, Ordering::SeqCst);
+    assert!(h.manager.resume(id), "resume should be accepted");
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "resumed download should complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    h.teardown();
+}
+
+/// Cancel stays responsive during a connection stall and discards the
+/// partial (cancel semantics: no half files left behind).
+#[test]
+fn cancel_during_connection_stall_discards_partial() {
+    let _paced = PACED_TEST_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let h = paced_harness("d4a-cancel", 6 * 1024 * 1024, 2_000_000);
+    let id = h.enqueue();
+    let base = view_of(&h.manager, id).expect("view").downloaded_bytes;
+    assert!(h.wait_progress(id, base, 1024 * 1024));
+
+    h.gate.store(false, Ordering::SeqCst);
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            matches!(
+                view_of(&h.manager, id),
+                Some(v) if v.net_phase != DownloadNetPhase::Downloading
+            )
+        }),
+        "interruption should surface a stalled phase"
+    );
+    let cancel_ok = h.manager.cancel(id);
+    assert!(cancel_ok, "cancel request is accepted while stalled");
+    assert!(
+        wait_until(Duration::from_secs(4), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Cancelled))
+        }),
+        "cancel should be honoured promptly during a stall, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    wait_until(Duration::from_secs(5), || {
+        managed_file(&h.root, PROFILE, ".video.").is_none()
+    });
+    assert!(
+        managed_file(&h.root, PROFILE, ".video.").is_none(),
+        "cancel must discard the partial file"
+    );
+    h.teardown();
+}
+
+/// Unit-level regression for the throughput-readout root cause: after an
+/// interruption, the speed window must re-anchor instead of dividing the
+/// resumed bytes by the idle gap (the pre-D4A behaviour dragged the
+/// displayed speed down by the whole outage length).
+#[test]
+fn speed_estimator_reanchors_after_interruption_gap() {
+    let progress = super::engine::ProgressShared::new();
+    // Steady pre-interruption flow: ~1 MiB every 60 ms ≈ 17 MB/s.
+    for _ in 0..18 {
+        progress.add_bytes("video", 1024 * 1024);
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    assert!(
+        progress.speed_bps() > 10.0 * 1024.0 * 1024.0,
+        "pre-interruption speed should be real, got {} B/s",
+        progress.speed_bps()
+    );
+
+    // A silent gap (no error classified yet): the inactivity check
+    // surfaces the honest waiting phase and zeroes the misleading speed.
+    std::thread::sleep(Duration::from_millis(1400));
+    assert!(
+        progress.check_net_stall(),
+        "inactivity should be detected after the stall threshold"
+    );
+    assert_eq!(progress.net_phase(), DownloadNetPhase::WaitingForConnection);
+    // Idle gap comfortably past the stale-window threshold: the reported
+    // scenario is a multi-second outage (Wi-Fi drop), so the resume below
+    // re-anchors the window at its first arrivals. (Sub-second blips can
+    // still leak into one sample — see KNOWN_ISSUES, D4A.)
+    std::thread::sleep(Duration::from_millis(1200));
+
+    // Identical flow resumes. Capture the FIRST speed sample emitted
+    // after the interruption and compare it against the actually achieved
+    // resume rate (rate-relative so a loaded test machine cannot skew it):
+    // with the re-anchoring fix the first sample measures only resumed
+    // bytes over resumed time, i.e. ≈ the real rate; the pre-D4A arithmetic
+    // instead divided the first resumed batch by the whole idle gap
+    // (≈1 MiB / 2 s ≈ 0.5 MB/s — the collapsed readout the user saw right
+    // after reconnecting).
+    let resume_start = Instant::now();
+    let mut resumed_bytes = 0u64;
+    let mut first_sample = 0.0f64;
+    for _ in 0..14 {
+        progress.add_bytes("video", 1024 * 1024);
+        resumed_bytes += 1024 * 1024;
+        std::thread::sleep(Duration::from_millis(60));
+        if progress.speed_bps() > 0.0 {
+            first_sample = progress.speed_bps();
+            break;
+        }
+    }
+    assert!(
+        first_sample > 0.0,
+        "the resumed flow must emit a speed sample"
+    );
+    let resume_rate = resumed_bytes as f64 / resume_start.elapsed().as_secs_f64();
+    assert!(
+        first_sample >= resume_rate * 0.6,
+        "the first post-interruption speed sample must reflect the resumed \
+         rate, not the idle-gap-divided one (first sample {:.2} MB/s, actual \
+         resumed rate {:.2} MB/s)",
+        first_sample / (1024.0 * 1024.0),
+        resume_rate / (1024.0 * 1024.0)
+    );
+    assert_eq!(
+        progress.net_phase(),
+        DownloadNetPhase::Downloading,
+        "arrivals clear the stalled phase"
+    );
+    // Steady flow keeps the readout at the real rate.
+    for _ in 0..8 {
+        progress.add_bytes("video", 1024 * 1024);
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    let speed = progress.speed_bps();
+    assert!(
+        speed >= resume_rate * 0.6,
+        "the estimator must track the resumed rate (readout {:.2} MB/s, \
+         actual {:.2} MB/s)",
+        speed / (1024.0 * 1024.0),
+        resume_rate / (1024.0 * 1024.0)
+    );
 }

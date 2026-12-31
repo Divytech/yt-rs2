@@ -7,7 +7,7 @@
 
 use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -57,6 +57,28 @@ pub enum FixtureResponse {
         piece: usize,
         delay: Duration,
     },
+    /// `206` headers followed by the body served at a fixed paced rate
+    /// (`bps` bytes per second), *held* (nothing written, connection kept
+    /// open) while `gate` is false. Used to reproduce a mid-transfer
+    /// network interruption with identical bandwidth on both sides of
+    /// the outage: the same pacing applies before and after the hold.
+    /// While `kill` is set *and* the gate is closed, an in-flight body is
+    /// terminated instead (the connection breaks mid-body — the fast
+    /// transport-error variant of the interruption, like an unreachable
+    /// network). `counter` accumulates the body bytes actually written so
+    /// tests can measure the real server-side transfer rate.
+    Paced {
+        body: Vec<u8>,
+        start: u64,
+        total: u64,
+        bps: u32,
+        gate: Arc<AtomicBool>,
+        kill: Arc<AtomicBool>,
+        counter: Arc<AtomicU64>,
+    },
+    /// Accept the request and drop the connection without any response
+    /// (transport-level interruption; the client sees a connection error).
+    Drop,
 }
 
 /// Deterministic synthetic media bytes.
@@ -146,6 +168,32 @@ impl MediaBytes {
             total: len,
             piece,
             delay,
+        }
+    }
+
+    /// Ranged response paced at `bps` bytes/second, held while `gate` is
+    /// false (see [`FixtureResponse::Paced`]). `counter` receives the body
+    /// bytes actually written; while `kill` is set and the gate is closed,
+    /// the in-flight body is terminated mid-stream instead of held.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paced(
+        &self,
+        req: &FixtureRequest,
+        bps: u32,
+        gate: Arc<AtomicBool>,
+        kill: Arc<AtomicBool>,
+        counter: Arc<AtomicU64>,
+    ) -> FixtureResponse {
+        let len = self.data.len() as u64;
+        let (start, body) = self.slice_for(req);
+        FixtureResponse::Paced {
+            body,
+            start,
+            total: len,
+            bps,
+            gate,
+            kill,
+            counter,
         }
     }
 }
@@ -328,6 +376,19 @@ fn write_response(stream: &mut TcpStream, resp: &FixtureResponse) -> std::io::Re
                 body.len()
             )
         }
+        FixtureResponse::Paced {
+            body, start, total, ..
+        } => {
+            let end = start + body.len().saturating_sub(1) as u64;
+            format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                start,
+                end,
+                total,
+                body.len()
+            )
+        }
+        FixtureResponse::Drop => String::new(),
     };
     stream.write_all(head.as_bytes())?;
     match resp {
@@ -348,6 +409,39 @@ fn write_response(stream: &mut TcpStream, resp: &FixtureResponse) -> std::io::Re
                 stream.write_all(chunk)?;
                 std::thread::sleep(*delay);
             }
+            Ok(())
+        }
+        FixtureResponse::Paced {
+            body,
+            bps,
+            gate,
+            kill,
+            counter,
+            ..
+        } => {
+            // Fixed pacing on both sides of the interruption: the hold only
+            // gates *when* bytes flow, never how fast.
+            let piece = 64 * 1024;
+            let per = Duration::from_secs_f64(piece as f64 / f64::from((*bps).max(1)));
+            for chunk in body.chunks(piece) {
+                if kill.load(Ordering::SeqCst) && !gate.load(Ordering::SeqCst) {
+                    // Fast transport-error interruption: the connection
+                    // breaks mid-body instead of idling out.
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    return Ok(());
+                }
+                while !gate.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                stream.write_all(chunk)?;
+                counter.fetch_add(chunk.len() as u64, Ordering::SeqCst);
+                std::thread::sleep(per);
+            }
+            Ok(())
+        }
+        FixtureResponse::Drop => {
+            // Simulate a dead connection: no response at all.
+            let _ = stream.shutdown(std::net::Shutdown::Both);
             Ok(())
         }
     }
