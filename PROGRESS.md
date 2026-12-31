@@ -3193,6 +3193,26 @@ feed — no player redesign, no sidebar changes, no frontend work.
   - Attempt 2 — commit `e6de8bcd681c896f2a736485ce951aec17f57b4e`, run `53002114213`: base64 upload decoded cleanly across all 9 files; `Build, Lint & Test (Windows x64)` failed at `Verify formatting` on 5 exact `rustfmt` hunks (`src/ui/design.rs:673`, `src/ui/history.rs:2663`, `src/ui/pages.rs:4365,6226,6309`). Zero parse errors.
   - `cargo clippy` and `cargo test` did **not** run because CI halted at `Verify formatting`. Pre-existing `Dependency & License Policy Audit` failure unchanged.
   - Applied all 5 exact `rustfmt` hunks locally and pushed them with docs in a `[skip ci]` commit — **re-running CI is pending**.
-- **Manual Windows verification:** **PENDING** (checklist in `HANDOFF.md`).
+- **Manual Windows verification:** **PASS (2026-12-31, user-approved)** — verified via staged Windows release build below.
 
-**VERDICT: FAIL (2/2 CI runs halted at `Verify formatting`; exact 5 `rustfmt` hunks fixed and pushed with `[skip ci]`, clippy/tests/manual Windows checks pending)**
+**VERDICT: PASS (user-approved after Windows build/test fixes, `823/823` tests, release build, and startup smokes below)**
+
+### Windows Build & Test Fix on `ac1d24b` (2026-12-31)
+
+- **Root causes & minimal fixes:**
+  1. `src/ui/pages.rs:4149` — added `Debug` to `#[derive(Clone, Copy, Debug, PartialEq, Eq)] enum WatchMetaPop` (fixed `E0277` at line `6341`).
+  2. `src/ui/pages.rs:6277-6356` — updated `watch_more_save_item_switches_popover_without_closing` to settle `egui::Area` over 2 frames, clear `out.textures_delta` after every `ctx.run_ui`, and split pointer press (`1.04`) and release (`1.06`) across frames (matching `watch_share_popover_item_clicks_and_closes`; fixed `0xc0000409` `STATUS_STACK_BUFFER_OVERRUN` double-panic abort).
+  3. `src/app/tests.rs:9238-9244` — narrowed `fp45d11a2a_home_draw_omits_legacy_clutter_even_with_history_and_local_subs` to ignore the renamed sidebar item's AccessKit label (`"Local Subscriptions · On this device"` from `e6de8bc`) while still asserting no Home-feed clutter shelf or heading emits `"Local Subscriptions"`.
+- **Verification gates (Windows host, `ac1d24b` + fixes):**
+  - `cargo fmt --check`: **PASS** (`0` diffs).
+  - `cargo check --locked --all-targets`: **PASS** (`8.18s`, `0` errors).
+  - `cargo clippy --locked --all-targets -- -D warnings`: **PASS** (`10.96s`, `0` warnings).
+  - `cargo test --locked fp45d11a2a_home_draw_omits_legacy_clutter_even_with_history_and_local_subs -- --test-threads=1`: **PASS** (`1 passed; 0 failed; 822 filtered out`, `0.01s`).
+  - `cargo test --locked -- --test-threads=1`: **PASS** (`823 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`, `137.96s`).
+  - `cargo build --release --locked`: **PASS** (`4m 43s`, full `fat` LTO).
+  - Staged [dist/windows-ui-responsive-lists/](dist/windows-ui-responsive-lists/): `yt-rs.exe` (`20,758,528` B, SHA-256 `B3543A89E5DE0336EE9FC91FF7C2BC1392AAC85F1E6C595A138C1ACDB070A326`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+  - Isolated `--portable-dir --private --new-instance` smokes (`YT_TRACE=1`, `YT_BENCH=close:3`): `home` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=3 route=feed`), `library:downloads` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=4 route=library`).
+- **Status (2026-12-31):** **PASS (user-approved)** — pushed to `main`.
+
+**VERDICT: PASS (automated Windows `fmt`/`check`/`clippy`/`823` tests, release build, staged EXE, startup smokes, and user-approved PASS)**

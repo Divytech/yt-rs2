@@ -4146,7 +4146,7 @@ fn draw_watch_related_feed(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WatchMetaPop {
     Share,
     Save,
@@ -6274,19 +6274,30 @@ mod watch_action_icon_tests {
             opened_at: 0.0,
         };
         ctx.data_mut(|d| d.insert_temp(watch_meta_pop_id(), st));
-        let raw = egui::RawInput {
+        let frame_input = |time: f64, events| egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 vec2(400.0, 300.0),
             )),
+            time: Some(time),
+            events,
             ..Default::default()
         };
-        let mut out = ctx.run_ui(raw.clone(), |ui| {
+        let mut out = ctx.run_ui(frame_input(1.0, Vec::new()), |ui| {
             let _ = ui;
             draw_watch_meta_popover(&ctx, anchor, st, 1.0, |ui, _close| {
                 let _ = watch_pop_item_icon(ui, WatchActionIcon::Bookmark, false, "Save", false);
             });
         });
+        out.textures_delta.clear();
+        // Settle egui::Area position and AccessKit tree on frame 2 before reading bounds.
+        let mut out = ctx.run_ui(frame_input(1.02, Vec::new()), |ui| {
+            let _ = ui;
+            draw_watch_meta_popover(&ctx, anchor, st, 1.02, |ui, _close| {
+                let _ = watch_pop_item_icon(ui, WatchActionIcon::Bookmark, false, "Save", false);
+            });
+        });
+        out.textures_delta.clear();
         let save_center = out
             .platform_output
             .accesskit_update
@@ -6299,43 +6310,56 @@ mod watch_action_icon_tests {
                     .map(|b| egui::pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32))
             })
             .expect("Save menu item bounds");
-        out.textures_delta.clear();
 
-        let click_raw = egui::RawInput {
-            screen_rect: raw.screen_rect,
-            events: vec![
-                egui::Event::PointerMoved(save_center),
-                egui::Event::PointerButton {
-                    pos: save_center,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-                egui::Event::PointerButton {
+        let mut out_press = ctx.run_ui(
+            frame_input(
+                1.04,
+                vec![
+                    egui::Event::PointerMoved(save_center),
+                    egui::Event::PointerButton {
+                        pos: save_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ),
+            |ui| {
+                let _ = ui;
+                draw_watch_meta_popover(&ctx, anchor, st, 1.04, |ui, _close| {
+                    let _ =
+                        watch_pop_item_icon(ui, WatchActionIcon::Bookmark, false, "Save", false);
+                });
+            },
+        );
+        out_press.textures_delta.clear();
+        let mut out2 = ctx.run_ui(
+            frame_input(
+                1.06,
+                vec![egui::Event::PointerButton {
                     pos: save_center,
                     button: egui::PointerButton::Primary,
                     pressed: false,
                     modifiers: egui::Modifiers::NONE,
-                },
-            ],
-            ..Default::default()
-        };
-        let mut out2 = ctx.run_ui(click_raw, |ui| {
-            let _ = ui;
-            draw_watch_meta_popover(&ctx, anchor, st, 1.1, |ui, _close| {
-                if watch_pop_item_icon(ui, WatchActionIcon::Bookmark, false, "Save", false) {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(
-                            watch_meta_pop_id(),
-                            WatchMetaPopState {
-                                open: WatchMetaPop::Save,
-                                opened_at: 1.1,
-                            },
-                        );
-                    });
-                }
-            });
-        });
+                }],
+            ),
+            |ui| {
+                let _ = ui;
+                draw_watch_meta_popover(&ctx, anchor, st, 1.06, |ui, _close| {
+                    if watch_pop_item_icon(ui, WatchActionIcon::Bookmark, false, "Save", false) {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(
+                                watch_meta_pop_id(),
+                                WatchMetaPopState {
+                                    open: WatchMetaPop::Save,
+                                    opened_at: 1.06,
+                                },
+                            );
+                        });
+                    }
+                });
+            },
+        );
         out2.textures_delta.clear();
         let next = ctx.data(|d| d.get_temp::<WatchMetaPopState>(watch_meta_pop_id()));
         assert_eq!(next.map(|s| s.open), Some(WatchMetaPop::Save));

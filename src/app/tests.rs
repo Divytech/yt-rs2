@@ -9235,7 +9235,11 @@ mod fp45d11a1_mixed_feed_tests {
             })
             .unwrap_or_default();
         assert!(!labels.iter().any(|l| l.contains("Continue Watching")));
-        assert!(!labels.iter().any(|l| l.contains("Local Subscriptions")));
+        // Ignore the renamed sidebar item ("Local Subscriptions · On this device");
+        // assert no Home-feed clutter shelf or heading emits "Local Subscriptions".
+        assert!(!labels.iter().any(|l| {
+            l.contains("Local Subscriptions") && l != "Local Subscriptions · On this device"
+        }));
         assert!(!labels.iter().any(|l| l.contains("Channels and playlists")));
         assert!(!labels.iter().any(|l| l == "Load more"));
         assert!(!labels.iter().any(|l| l == "Legacy Link"));
