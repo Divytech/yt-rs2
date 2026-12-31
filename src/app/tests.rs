@@ -16988,6 +16988,97 @@ fn delete_of_unrelated_download_preserves_offline_playback() {
 }
 
 #[test]
+fn cross_profile_delete_is_refused_and_keeps_entry_and_files() {
+    // D3: a stale delete action for another profile's download (the page
+    // lists only the active profile's items) must be refused with a notice
+    // — the entry, its record and its files stay untouched.
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let media = TempMediaDir::new("crossprofile");
+    let mut other_profile =
+        completed_download_record(31, "d3Cross001", "Other Profile Item", &media, false);
+    other_profile.profile_id = 77; // a different, non-active profile
+    app.downloads
+        .manager
+        .as_ref()
+        .unwrap()
+        .load_records(77, vec![other_profile]);
+    let video_file = media.0.join("Other Profile Item.d3Cross001.video.webm");
+    assert!(video_file.exists());
+
+    // The active profile is 1: deleting profile 77's item is refused.
+    assert_eq!(app.lib.active_profile_id, 1);
+    app.apply_actions(
+        vec![UiAction::DownloadDelete {
+            download_id: 31,
+            remove_files: true,
+        }],
+        &ctx,
+    );
+    // The item, its files and its playable plan survive untouched.
+    assert!(
+        video_file.exists(),
+        "other profile's files must not be deleted"
+    );
+    assert!(
+        app.downloads
+            .manager
+            .as_ref()
+            .unwrap()
+            .entry_profile(31)
+            .is_some(),
+        "the other profile's entry must be kept"
+    );
+    assert!(
+        app.downloads
+            .manager
+            .as_ref()
+            .unwrap()
+            .local_playback_plan(31)
+            .is_some(),
+        "the other profile's plan must be kept"
+    );
+    assert!(
+        app.downloads
+            .last_notice
+            .as_ref()
+            .is_some_and(|(n, _)| n.contains("another profile")),
+        "the refusal must be reported: {:?}",
+        app.downloads.last_notice
+    );
+    // The refusal never stopped or reset any playback state (nothing was
+    // playing to begin with — assert the untouched idle baseline).
+    assert_eq!(app.playback.phase, PlaybackPhase::Idle);
+
+    // A same-profile delete still works normally through the same path.
+    let same = completed_download_record(32, "d3Same0000001", "Own Profile Item", &media, false);
+    app.downloads
+        .manager
+        .as_ref()
+        .unwrap()
+        .load_records(1, vec![same]);
+    let own_file = media.0.join("Own Profile Item.d3Same0000001.video.webm");
+    assert!(own_file.exists());
+    app.apply_actions(
+        vec![UiAction::DownloadDelete {
+            download_id: 32,
+            remove_files: true,
+        }],
+        &ctx,
+    );
+    assert!(!own_file.exists(), "own-profile delete removes the files");
+    assert!(
+        app.downloads
+            .manager
+            .as_ref()
+            .unwrap()
+            .entry_profile(32)
+            .is_none(),
+        "own-profile delete removes the entry"
+    );
+}
+
+#[test]
 fn online_watch_supersedes_offline_playback_ownership() {
     let ctx = egui::Context::default();
     let mut app = YtApp::new_headless();

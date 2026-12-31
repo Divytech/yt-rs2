@@ -130,6 +130,17 @@ impl PersistBridge {
             });
         }
     }
+
+    /// Persist a terminal *cancelled* snapshot of an entry being deleted
+    /// while still live (D3). The engine stops persisting the moment it is
+    /// marked removed, so without this row a crash before the file cleanup
+    /// finished would auto-resume a download the user already deleted on
+    /// the next start.
+    pub(crate) fn save_terminal_cancelled(&self, entry: &Entry) {
+        let mut record = entry_to_record(entry, Vec::new());
+        record.status = DownloadStatus::Cancelled.as_db_str().to_owned();
+        self.send(record);
+    }
 }
 
 fn paths_to_json(paths: &[PathBuf]) -> String {

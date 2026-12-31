@@ -940,6 +940,324 @@ fn delete_removes_record_and_files() {
     h.teardown();
 }
 
+// ---------------------------------------------------------------------------
+// D3: deletion, file-removal failure, cross-profile id allocation
+// ---------------------------------------------------------------------------
+
+/// Ask the storage worker for the global id floor (the app wiring used at
+/// startup / `attach_storage`).
+fn query_id_floor(worker: &StorageWorker) -> u64 {
+    worker.send(StorageCmd::QueryDownloadsIdFloor);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        while let Some(ev) = worker.try_recv() {
+            if let StorageEvent::DownloadsIdFloor { floor: Ok(floor) } = ev {
+                return floor;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("storage worker did not answer QueryDownloadsIdFloor in time");
+}
+
+#[test]
+fn delete_during_active_transfer_waits_for_cleanup_and_removes_everything() {
+    // A live item is deleted mid-transfer: the engine task must be
+    // cancelled and wind down (handles closed) before the partial and the
+    // record are removed — nothing is left on disk and nothing silently
+    // swallowed.
+    let h = Harness::new("deletelive", Mode::Slow);
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(20), || {
+        view_of(&h.manager, id)
+            .map(|v| v.downloaded_bytes > 64 * 1024)
+            .unwrap_or(false)
+    }));
+    assert!(h.manager.delete(id, true));
+    // The row leaves the page immediately.
+    assert!(!h.manager.items(PROFILE).iter().any(|v| v.id == id));
+    // ... and the cleanup completes: partial gone, record gone.
+    assert!(wait_until(Duration::from_secs(20), || {
+        managed_file(&h.root, PROFILE, ".video.").is_none()
+            && managed_file(&h.root, PROFILE, ".audio.").is_none()
+    }));
+    assert!(wait_until(Duration::from_secs(10), || {
+        !query_records(&h.worker, PROFILE)
+            .iter()
+            .any(|r| r.download_id == id)
+    }));
+    // No silent failure surfaced as a notice either.
+    assert!(
+        !h.manager
+            .take_events()
+            .iter()
+            .any(|ev| matches!(ev, DownloadEvent::DeleteFailed { .. }))
+    );
+    h.teardown();
+}
+
+#[test]
+fn delete_file_failure_keeps_record_reports_and_recovers() {
+    // A permission failure during file removal must NOT silently discard
+    // the record: the row stays, the failure is reported, and a retry
+    // after the cause is fixed completes the delete.
+    let h = Harness::new("deletefail", Mode::Proper);
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || {
+        matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+    }));
+    assert!(
+        managed_file(&h.root, PROFILE, ".video.").is_some(),
+        "completed video file expected"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = h
+            .root
+            .join("data")
+            .join("downloads")
+            .join(PROFILE.to_string());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(h.manager.delete(id, true));
+        // The row is back (kept, retryable) and the failure is reported.
+        assert!(wait_until(Duration::from_secs(10), || h
+            .manager
+            .items(PROFILE)
+            .iter()
+            .any(|v| v.id == id)));
+        assert!(
+            h.manager
+                .take_events()
+                .iter()
+                .any(|ev| matches!(ev, DownloadEvent::DeleteFailed { .. }))
+        );
+        // The record was NOT discarded.
+        assert!(
+            query_records(&h.worker, PROFILE)
+                .iter()
+                .any(|r| r.download_id == id)
+        );
+        // Fixing the cause and deleting again succeeds (recovery/retry).
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(h.manager.delete(id, true));
+        assert!(wait_until(Duration::from_secs(10), || {
+            managed_file(&h.root, PROFILE, ".video.").is_none()
+        }));
+        assert!(wait_until(Duration::from_secs(10), || {
+            !query_records(&h.worker, PROFILE)
+                .iter()
+                .any(|r| r.download_id == id)
+        }));
+    }
+    h.teardown();
+}
+
+#[test]
+fn external_delete_record_only_keeps_files() {
+    // Unchecking "Also delete saved files" (the external default) removes
+    // only the record; the exported files stay.
+    let h = Harness::new("extkeep", Mode::Proper);
+    let out_dir = h.root.join("export");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let id = h
+        .manager
+        .enqueue(
+            PROFILE,
+            DownloadRequest {
+                video_id: "FIXTUREVID1".to_owned(),
+                title: "Fixture Video".to_owned(),
+                channel_name: "Fixture Channel".to_owned(),
+                thumb_url: String::new(),
+                quality: quality(),
+                destination: DownloadDestination::External {
+                    directory: out_dir.clone(),
+                    file_name: "Keep Me".to_owned(),
+                },
+            },
+        )
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(60), || {
+        matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+    }));
+    let names: Vec<String> = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert!(!names.is_empty(), "exported files expected: {names:?}");
+    assert!(h.manager.delete(id, false));
+    assert!(!h.manager.items(PROFILE).iter().any(|v| v.id == id));
+    assert!(wait_until(Duration::from_secs(10), || {
+        !query_records(&h.worker, PROFILE)
+            .iter()
+            .any(|r| r.download_id == id)
+    }));
+    // The files survive a record-only removal.
+    let names_after: Vec<String> = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(names_after, names, "files must be untouched");
+    h.teardown();
+}
+
+#[test]
+fn external_delete_with_files_removes_export_and_stale_partials() {
+    // Explicitly checking "Also delete saved files" removes the finalized
+    // export, a leftover `.part` and even a stale FFmpeg merge temp —
+    // only this download's exact files, nothing else in the folder.
+    let h = Harness::new("extrm", Mode::Proper);
+    let out_dir = h.root.join("export");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let id = h
+        .manager
+        .enqueue(
+            PROFILE,
+            DownloadRequest {
+                video_id: "FIXTUREVID1".to_owned(),
+                title: "Fixture Video".to_owned(),
+                channel_name: "Fixture Channel".to_owned(),
+                thumb_url: String::new(),
+                quality: quality(),
+                destination: DownloadDestination::External {
+                    directory: out_dir.clone(),
+                    file_name: "Remove Me".to_owned(),
+                },
+            },
+        )
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(60), || {
+        matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+    }));
+    // A foreign file in the same folder must survive the delete.
+    let foreign = out_dir.join("unrelated-notes.txt");
+    std::fs::write(&foreign, b"user data").unwrap();
+    // A stale merge temp of the merged output stem (crash leftover shape).
+    let view = view_of(&h.manager, id).unwrap();
+    let merged_stem = view
+        .local_paths
+        .iter()
+        .find_map(|p| {
+            let name = p.file_name()?.to_string_lossy().to_string();
+            let stem = name
+                .strip_suffix(".mp4")
+                .or_else(|| name.strip_suffix(".mkv"))?;
+            Some(stem.to_owned())
+        })
+        .map(|stem| out_dir.join(format!(".{stem}.mp4.merge.part")));
+    if let Some(temp) = merged_stem {
+        std::fs::write(&temp, b"stale").unwrap();
+    }
+    assert!(h.manager.delete(id, true));
+    assert!(wait_until(Duration::from_secs(15), || {
+        view_of(&h.manager, id).is_none() && h.manager.items(PROFILE).iter().all(|v| v.id != id)
+    }));
+    // The exported files and the stale temp are gone; the foreign file and
+    // the folder itself survive.
+    assert!(wait_until(Duration::from_secs(10), || {
+        std::fs::read_dir(&out_dir)
+            .map(|rd| {
+                rd.flatten()
+                    .all(|e| e.file_name().to_string_lossy() == "unrelated-notes.txt")
+            })
+            .unwrap_or(false)
+    }));
+    assert!(foreign.exists(), "unrelated files must never be deleted");
+    assert!(wait_until(Duration::from_secs(10), || {
+        !query_records(&h.worker, PROFILE)
+            .iter()
+            .any(|r| r.download_id == id)
+    }));
+    h.teardown();
+}
+
+#[test]
+fn id_floor_prevents_cross_profile_id_reuse_after_restart() {
+    // The reported collision: a restart on an empty second profile used to
+    // re-allocate id 1 (already owned by profile 1) and silently overwrite
+    // its row. The storage-reported global id floor must lift the
+    // allocator above every persisted id.
+    let h = Harness::new("idfloor", Mode::Proper);
+    h.worker.send(StorageCmd::CreateProfile {
+        name: "Second".to_owned(),
+    });
+    let second_profile = loop {
+        let mut found = None;
+        while let Some(ev) = h.worker.try_recv() {
+            if let StorageEvent::ProfilesListed(profiles) = ev
+                && let Some(p) = profiles.iter().find(|p| p.name == "Second")
+            {
+                found = Some(p.id);
+            }
+        }
+        if let Some(id) = found {
+            break id;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let id1 = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Video One", quality()))
+        .unwrap();
+    assert!(wait_until(Duration::from_secs(30), || {
+        matches!(status_of(&h.manager, id1), Some(DownloadStatus::Completed))
+    }));
+    let Hibernated {
+        root,
+        server_base,
+        paths,
+        ..
+    } = h.hibernate();
+
+    // Session two starts on the empty second profile — its records are
+    // empty, exactly the collision scenario.
+    let rt2 = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut worker2 = StorageWorker::spawn(paths.clone(), second_profile, None).unwrap();
+    let api2 = InnerTubeSession::with_base_url(format!("http://{server_base}"), None);
+    let manager2 = DownloadManager::new(DownloadDeps {
+        rt: rt2.handle().clone(),
+        http: crate::api::build_http_client(),
+        api: Arc::new(api2),
+        ui_ctx: None,
+    });
+    manager2.set_storage(Some(worker2.cmd_tx()), &paths);
+    manager2.load_records(second_profile, Vec::new());
+    // The app wiring (connect_storage): the storage worker answers the
+    // global id floor and the manager adopts it.
+    let floor = query_id_floor(&worker2);
+    assert!(floor >= id1, "floor must cover profile 1's id, got {floor}");
+    manager2.note_id_floor(floor);
+    let id2 = manager2
+        .enqueue(
+            second_profile,
+            request("FIXTUREVID2", "Video Two", quality()),
+        )
+        .expect("enqueue on the empty profile");
+    assert_ne!(id2, id1, "must not re-allocate another profile's id");
+    assert!(id2 > floor);
+    // Profile 1's row is intact (not overwritten by the new record).
+    assert!(wait_until(Duration::from_secs(30), || {
+        query_records(&worker2, PROFILE)
+            .iter()
+            .any(|r| r.download_id == id1 && r.video_id == "FIXTUREVID1")
+    }));
+    rt2.shutdown_timeout(Duration::from_secs(5));
+    worker2.shutdown_and_flush();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn concurrency_limit_bounds_active_transfers() {
     let h = Harness::new("limit", Mode::Slow);

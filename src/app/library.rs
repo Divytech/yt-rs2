@@ -1866,6 +1866,17 @@ impl YtApp {
                         }
                     }
                 }
+                StorageEvent::DownloadsIdFloor { floor } => {
+                    // D3: seed the download id allocator above every
+                    // persisted id (across ALL profiles). Applied regardless
+                    // of the epoch it was requested in — the floor is global
+                    // truth, and a lower value is a harmless no-op.
+                    if let Ok(floor) = floor
+                        && let Some(manager) = self.downloads.manager.as_ref()
+                    {
+                        manager.note_id_floor(floor);
+                    }
+                }
                 StorageEvent::Error(e) => {
                     if self.lib.history_loading {
                         self.lib.history_loading = false;

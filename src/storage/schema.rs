@@ -652,6 +652,111 @@ mod tests {
     }
 
     #[test]
+    fn migrates_v4_download_rows_preserving_records_across_profiles() {
+        // D3: a v4 database with download records for two profiles
+        // migrates to the current version with every row preserved, and
+        // the global id floor covers all profiles (the cross-profile id
+        // collision fix reads it at startup).
+        let dir = temp_dir("migrate-v4-downloads");
+        let db_path = dir.join("library.db");
+        let mut conn = open_checked(&db_path, 4000, true).unwrap();
+        migrate_library_to(
+            &mut conn,
+            4,
+            None,
+            &[
+                (1, LIBRARY_V1_SQL),
+                (2, LIBRARY_V2_SQL),
+                (3, LIBRARY_V3_SQL),
+                (4, LIBRARY_V4_SQL),
+            ],
+        )
+        .unwrap();
+        ensure_default_profile(&conn).unwrap();
+        let now = now_unix();
+        conn.execute(
+            "INSERT INTO profiles (name, created_at, updated_at) VALUES ('Second', ?1, ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        // One completed record per profile, profile 2 holding the higher id.
+        for (id, profile, video) in [
+            (1_i64, 1_i64, "d3old0000001"),
+            (5_i64, 2_i64, "d3old0000002"),
+        ] {
+            conn.execute(
+                "INSERT INTO downloads (download_id, profile_id, video_id, title, kind, status, \
+                 destination_kind, tier, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, 'Old Row', 'video', 'completed', 'managed', 1080, ?4, ?4)",
+                rusqlite::params![id, profile, video, now],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let mut migrated = open_library_db(&db_path, Some(&dir.join("backups"))).unwrap();
+        let ver: i32 = migrated
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, LIBRARY_SCHEMA_VERSION);
+        // Both profiles' records survived the migration verbatim.
+        let p1 = crate::storage::repo_library::list_downloads(&migrated, 1, 100)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.download_id, r.video_id, r.status))
+            .collect::<Vec<_>>();
+        let p2 = crate::storage::repo_library::list_downloads(&migrated, 2, 100)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.download_id, r.video_id, r.status))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            p1,
+            vec![(1, "d3old0000001".to_owned(), "completed".to_owned())]
+        );
+        assert_eq!(
+            p2,
+            vec![(5, "d3old0000002".to_owned(), "completed".to_owned())]
+        );
+        // The id floor is global: profile 2's higher id is what matters,
+        // even though profile 1 is the active one.
+        assert_eq!(
+            crate::storage::repo_library::downloads_id_floor(&migrated).unwrap(),
+            5
+        );
+        // The collision guard: another profile can never steal id 5.
+        let mut thief = crate::storage::repo_library::list_downloads(&migrated, 2, 100)
+            .unwrap()
+            .pop()
+            .unwrap();
+        thief.profile_id = 1;
+        assert!(crate::storage::repo_library::save_download_record(&mut migrated, &thief).is_err());
+        // Neither profile's row changed.
+        assert_eq!(
+            crate::storage::repo_library::list_downloads(&migrated, 1, 100)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            crate::storage::repo_library::list_downloads(&migrated, 2, 100)
+                .unwrap()
+                .len(),
+            1
+        );
+        // A same-profile update still replaces (normal engine flow).
+        let mut own = thief.clone();
+        own.profile_id = 2;
+        own.status = "paused".to_owned();
+        crate::storage::repo_library::save_download_record(&mut migrated, &own).unwrap();
+        let updated = crate::storage::repo_library::list_downloads(&migrated, 2, 100).unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].status, "paused");
+        drop(migrated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn migrates_v2_quality_mode_into_independent_shorts_quality_mode() {
         let dir = temp_dir("migrate-v2-v3");
         let db_path = dir.join("library.db");

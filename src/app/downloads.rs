@@ -110,6 +110,15 @@ impl super::state::YtApp {
             DownloadEvent::Cancelled { .. } => {
                 self.downloads.notice("Download cancelled".to_owned());
             }
+            DownloadEvent::DeleteFailed { detail, .. } => {
+                // D3: file removal failed (locked file / permission). The
+                // record and the row were kept — tell the user instead of
+                // silently leaving files behind.
+                self.downloads.notice(format!(
+                    "Could not delete the saved files: {detail}. The download entry was kept — \
+                     fix the cause and delete it again"
+                ));
+            }
             DownloadEvent::Notice(detail) => {
                 self.downloads.notice(format!("Download note: {detail}"));
             }
@@ -200,6 +209,18 @@ impl super::state::YtApp {
                 download_id,
                 remove_files,
             } => {
+                // D3 cross-profile guard: a stale action must never touch
+                // another profile's downloads (the page lists only the
+                // active profile's items; a same-id item of another profile
+                // is a different, unrelated download).
+                if let Some(m) = self.downloads.manager.as_ref()
+                    && let Some(owner) = m.entry_profile(*download_id)
+                    && owner != self.lib.active_profile_id
+                {
+                    self.downloads
+                        .notice("That download belongs to another profile".to_owned());
+                    return true;
+                }
                 // D1 fix: stop the offline playback this download owns before
                 // its record and files are removed — the player must release
                 // the local file handles first (otherwise audio keeps running
@@ -500,6 +521,10 @@ pub(super) fn connect_storage(
             epoch: app.lib.profile_epoch,
             profile_id: app.lib.active_profile_id,
         });
+        // D3: seed the id allocator above every persisted download id
+        // (across ALL profiles) so this session can never re-allocate an
+        // id another profile already owns.
+        worker.send(StorageCmd::QueryDownloadsIdFloor);
     }
 }
 

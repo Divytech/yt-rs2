@@ -2197,6 +2197,184 @@ mod tests {
         ]
     }
 
+    /// Press half of a realistic (multi-frame) click: pointer moves to the
+    /// widget and the button goes down this frame.
+    fn press_events(pos: Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    /// Release half: the button goes up a frame later, at the same spot.
+    fn release_events(pos: Pos2) -> Vec<egui::Event> {
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    /// Click a widget across frames the way a real user does (press, hold,
+    /// release in later frames) and settle one extra frame (centered
+    /// `egui::Area`s need it to report final AccessKit bounds). Returns the
+    /// settled frame's output.
+    fn click_across_frames(
+        ctx: &egui::Context,
+        props: &DownloadsPageProps<'_>,
+        thumbs: &mut ThumbCache,
+        pos: Pos2,
+        acts: &mut Vec<UiAction>,
+    ) -> egui::FullOutput {
+        let _ = run_page(ctx, props, thumbs, press_events(pos), acts);
+        let _ = run_page(ctx, props, thumbs, release_events(pos), acts);
+        run_page(ctx, props, thumbs, Vec::new(), acts)
+    }
+
+    // ---- D3: delete confirmation reliability (realistic cross-frame
+    // clicks) ------------------------------------------
+
+    #[test]
+    fn delete_confirmation_cancel_leaves_everything_unchanged() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, Scheme::Dark, true);
+        let (_rt, mut thumbs) = test_thumbs();
+        let items = vec![make_item(5, 1, "Managed One", DownloadStatus::Completed)];
+        let props = DownloadsPageProps {
+            active_profile_id: 1,
+            private_mode: false,
+            items: &items,
+            private_session: false,
+        };
+        let mut acts = Vec::new();
+        // Open the delete confirmation with a cross-frame click.
+        let out = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
+        let (rm_pos, disabled) = node_center(&out, "Remove").expect("Remove missing");
+        assert!(!disabled);
+        let out = click_across_frames(&ctx, &props, &mut thumbs, rm_pos, &mut acts);
+        assert!(acts.is_empty());
+        let (_cancel_pos, _) = node_center(&out, "Cancel").expect("dialog Cancel missing");
+        // The checkbox is visible with the record/files distinction.
+        let (cb_pos, cb_disabled) =
+            node_center(&out, "Also delete saved files").expect("checkbox missing");
+        assert!(!cb_disabled);
+
+        // Cancelling with a cross-frame click dispatches nothing and closes
+        // the dialog.
+        let out = click_across_frames(&ctx, &props, &mut thumbs, cb_pos, &mut acts);
+        assert!(acts.is_empty(), "toggling must not delete yet: {acts:?}");
+        let (cancel_pos, _) = node_center(&out, "Cancel").expect("dialog Cancel missing");
+        let _ = click_across_frames(&ctx, &props, &mut thumbs, cancel_pos, &mut acts);
+        assert!(
+            acts.is_empty(),
+            "cancel must leave everything unchanged: {acts:?}"
+        );
+        let out = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
+        assert!(
+            node_center(&out, "Also delete saved files").is_none(),
+            "the dialog must be closed after cancel"
+        );
+        // The row is still there with its actions available.
+        assert!(node_center(&out, "Remove").is_some());
+        assert_eq!(acts, Vec::<UiAction>::new());
+    }
+
+    #[test]
+    fn delete_confirmation_checkbox_toggles_with_cross_frame_clicks() {
+        // Managed default: files ARE deleted (checkbox pre-checked); a
+        // realistic uncheck then confirm dispatches remove_files = false.
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, Scheme::Dark, true);
+        let (_rt, mut thumbs) = test_thumbs();
+        let items = vec![make_item(7, 1, "Managed Two", DownloadStatus::Completed)];
+        let props = DownloadsPageProps {
+            active_profile_id: 1,
+            private_mode: false,
+            items: &items,
+            private_session: false,
+        };
+        let mut acts = Vec::new();
+        let out = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
+        let (rm_pos, _) = node_center(&out, "Remove").expect("Remove missing");
+        let out = click_across_frames(&ctx, &props, &mut thumbs, rm_pos, &mut acts);
+        let (cb_pos, _) = node_center(&out, "Also delete saved files").expect("checkbox missing");
+        let out = click_across_frames(&ctx, &props, &mut thumbs, cb_pos, &mut acts);
+        assert!(acts.is_empty());
+        let (confirm_pos, _) = node_center_last(&out, "Remove").expect("confirm Remove missing");
+        let _ = click_across_frames(&ctx, &props, &mut thumbs, confirm_pos, &mut acts);
+        assert_eq!(
+            acts,
+            vec![UiAction::DownloadDelete {
+                download_id: 7,
+                remove_files: false,
+            }],
+            "unchecking must dispatch a record-only removal"
+        );
+    }
+
+    #[test]
+    fn external_delete_confirmation_requires_explicit_check() {
+        // External default: files are KEPT (checkbox starts unchecked); the
+        // user must explicitly check it to delete the exported files.
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, Scheme::Dark, true);
+        let (_rt, mut thumbs) = test_thumbs();
+        let mut ext = make_item(4, 1, "External Two", DownloadStatus::Completed);
+        ext.destination_kind = DestinationKind::External;
+        let items = vec![ext];
+        let props = DownloadsPageProps {
+            active_profile_id: 1,
+            private_mode: false,
+            items: &items,
+            private_session: false,
+        };
+        let mut acts = Vec::new();
+        let out = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
+        let (rm_pos, _) = node_center(&out, "Remove").expect("Remove missing");
+        let out = click_across_frames(&ctx, &props, &mut thumbs, rm_pos, &mut acts);
+        assert!(
+            node_center(&out, "Also delete saved files").is_some(),
+            "the checkbox must be visible"
+        );
+        // First confirm without checking: record-only removal (files kept).
+        let (confirm_pos, _) = node_center_last(&out, "Remove").expect("confirm Remove missing");
+        let _ = click_across_frames(&ctx, &props, &mut thumbs, confirm_pos, &mut acts);
+        assert_eq!(
+            acts,
+            vec![UiAction::DownloadDelete {
+                download_id: 4,
+                remove_files: false,
+            }],
+            "external default must keep the files"
+        );
+        acts.clear();
+        // Second round: explicitly check the box, then confirm.
+        let out = run_page(&ctx, &props, &mut thumbs, Vec::new(), &mut acts);
+        let (rm_pos, _) = node_center(&out, "Remove").expect("Remove missing");
+        let out = click_across_frames(&ctx, &props, &mut thumbs, rm_pos, &mut acts);
+        let (cb_pos, _) = node_center(&out, "Also delete saved files").expect("checkbox missing");
+        let out = click_across_frames(&ctx, &props, &mut thumbs, cb_pos, &mut acts);
+        let (confirm_pos, _) = node_center_last(&out, "Remove").expect("confirm Remove missing");
+        let _ = click_across_frames(&ctx, &props, &mut thumbs, confirm_pos, &mut acts);
+        assert_eq!(
+            acts,
+            vec![UiAction::DownloadDelete {
+                download_id: 4,
+                remove_files: true,
+            }],
+            "an explicit check must delete the files"
+        );
+    }
+
     fn sample_streams() -> PlayerStreams {
         PlayerStreams {
             video_id: "dQw4w9WgXcQ".to_owned(),

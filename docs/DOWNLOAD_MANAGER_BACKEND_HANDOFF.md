@@ -18,7 +18,7 @@ The future Downloads page drives everything through these `UiAction` variants (a
 | `DownloadResume(id)` | Resume a paused download (re-validated via HTTP Range). |
 | `DownloadCancel(id)` | Cancel; the partial file is discarded. |
 | `DownloadRetry(id)` | Re-arm a failed/cancelled download (resumes any kept partial). |
-| `DownloadDelete { download_id, remove_files }` | Delete the record; removes files too when `remove_files` (external files are only removed when the flag is set). |
+| `DownloadDelete { download_id, remove_files }` | Delete the record; removes files too when `remove_files` (external files are only removed when the flag is set). D3: a live item is cancelled and persisted terminal-cancelled first, its files are removed only after its engine task wound down (handles closed), a stale cross-profile id is refused, and a failed file removal keeps the record and reports `DeleteFailed` (retry after fixing the cause). |
 | `DownloadResumeInterrupted` | Resume every interrupted (paused) download of the active profile — after an application restart. |
 | `DownloadPlay(id)` | Play a finished download offline through the existing libmpv player (see §5). |
 
@@ -140,7 +140,7 @@ Each option's `choice` is what `DownloadEnqueue` expects. The engine re-resolves
 
 - Records: `downloads` table (library.db schema v4; the v5 bump adds `profiles.downloads_external_dir`. Auto-migrated with a pre-migration backup like every version bump). Rows cascade on profile deletion, and the profile's managed files (`data/downloads/<profile_id>/`) are removed with them.
 - Files: managed downloads live under `data/downloads/<profile_id>/` (portable mode aware); external exports in the user-chosen directory. Final names are `<safe-title>.<video-id>.video.<ext>` / `…audio.<ext>` (managed) or `<safe-stem>.video.<ext>` / `…audio.<ext>` (external fallback). Filenames are sanitized for Windows + Linux (reserved names, separators, control chars, length caps).
-- `DownloadDelete { remove_files }` removes the record; files only when flagged.
+- `DownloadDelete { remove_files }` removes the record; files only when flagged. D3 hardening: the file list is exact-ownership (finalized tracks / merged export, per-track `.part`s by their exact `<stem>.<id>.<track>.part` formula, the FFmpeg `.<name>.merge.part` temp); a live item's files are removed only after its engine task fully returned (bounded 15 s wait, off the UI thread — a timeout or a locked/permission failure keeps the record and surfaces `DownloadEvent::DeleteFailed` for a retry); missing files count as gone; unrelated files and other profiles' items are never touched.
 - Backups: SQLite backups include the records (the media files are not part of backups, like thumbnails).
 - `ClearProfileActivity`, `ClearAllCaches` and library import/export deliberately do **not** touch downloads (they are device-local media, not activity).
 - Restart recovery: records with status `running`/`queued` at shutdown are re-enqueued automatically on the next start (auto-resume), validating the partial through HTTP Range. `paused` items stay paused for an explicit resume. When the source no longer supports the resume, the item fails honestly.

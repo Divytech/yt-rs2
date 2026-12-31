@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -61,6 +61,13 @@ use engine::{
 };
 use persist::PersistBridge;
 
+/// How long a delete-with-files waits (bounded) for a still-live item's
+/// engine task to wind down and close its file handles before reporting
+/// failure instead of deleting under open handles.
+const ENGINE_STOP_WAIT: Duration = Duration::from_secs(15);
+/// Poll interval of that wait.
+const ENGINE_STOP_POLL: Duration = Duration::from_millis(25);
+
 /// Everything one download item is, shared between the manager and its
 /// engine task.
 pub(crate) struct Entry {
@@ -78,6 +85,10 @@ pub(crate) struct Entry {
     /// Deleted entries stop persisting (the engine task may still be
     /// winding down).
     pub removed: Arc<AtomicBool>,
+    /// Set by the spawn wrapper when this entry's engine task has fully
+    /// returned (its file handles are closed). D3 delete waits on it
+    /// before removing the files of a still-live item.
+    pub engine_done: Arc<AtomicBool>,
 }
 
 /// Constructor dependencies. `ui_ctx` drives repaint wakeups while
@@ -94,7 +105,7 @@ pub struct DownloadManager {
     rt: tokio::runtime::Handle,
     deps: Arc<EngineDeps>,
     persist: Arc<PersistBridge>,
-    state: Mutex<ManagerState>,
+    state: Arc<Mutex<ManagerState>>,
     private_session: AtomicBool,
     next_id: AtomicU64,
 }
@@ -123,7 +134,7 @@ impl DownloadManager {
             rt: deps.rt,
             deps: engine_deps,
             persist,
-            state: Mutex::new(ManagerState::default()),
+            state: Arc::new(Mutex::new(ManagerState::default())),
             private_session: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
         }
@@ -205,6 +216,7 @@ impl DownloadManager {
             merge_note: Arc::new(Mutex::new(None)),
             local_paths: Arc::new(Mutex::new(Vec::new())),
             removed: Arc::new(AtomicBool::new(false)),
+            engine_done: Arc::new(AtomicBool::new(false)),
         });
         self.persist.save_entry(&entry, Vec::new());
         self.deps.wake_ui();
@@ -303,8 +315,19 @@ impl DownloadManager {
         true
     }
 
-    /// Delete a download: drop its record (and optionally its files). Live
-    /// items are cancelled first.
+    /// Delete a download: drop its record (and optionally its files).
+    ///
+    /// D3 invariants:
+    /// - A live item is cancelled first, and its files are only removed
+    ///   after its engine task has wound down and closed the file handles
+    ///   (bounded wait; the old behaviour deleted under open handles, which
+    ///   silently failed on platforms that lock open files).
+    /// - A terminal item's files are removed synchronously (its handles are
+    ///   closed; the app layer stops any offline playback of it before
+    ///   calling here, per the D1 stop-before-delete contract).
+    /// - A failed removal never silently discards the record: the row and
+    ///   the persisted record stay, and a `DeleteFailed` event reports the
+    ///   reason so the user can fix the cause and delete it again.
     pub fn delete(&self, id: DownloadId, remove_files: bool) -> bool {
         let entry = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -321,14 +344,115 @@ impl DownloadManager {
         if live {
             entry.removed.store(true, Ordering::Release);
             entry.control.request_cancel();
+            // Persist a terminal cancelled row right away: a crash before
+            // the cleanup finishes must not auto-resume a deleted download
+            // on the next start (the engine stops persisting from now on).
+            self.persist.save_terminal_cancelled(&entry);
         }
-        if remove_files {
-            let files = self.derived_files(&entry);
-            paths::remove_track_files(&files);
+        if !remove_files {
+            self.persist.delete_record(profile_id, id);
+            self.deps.wake_ui();
+            return true;
         }
-        self.persist.delete_record(profile_id, id);
+        let files = self.derived_files(&entry);
+        if live {
+            // Wait (off the UI thread) for the engine task to fully return —
+            // only then are its file handles closed and removal safe.
+            let deps = Arc::clone(&self.deps);
+            let persist = Arc::clone(&self.persist);
+            let state = Arc::clone(&self.state);
+            let entry_for_wait = Arc::clone(&entry);
+            self.rt.spawn(async move {
+                let done = 'wait: {
+                    let deadline = Instant::now() + ENGINE_STOP_WAIT;
+                    loop {
+                        if entry_for_wait.engine_done.load(Ordering::Acquire) {
+                            break 'wait true;
+                        }
+                        if Instant::now() >= deadline {
+                            break 'wait false;
+                        }
+                        tokio::time::sleep(ENGINE_STOP_POLL).await;
+                    }
+                };
+                if !done {
+                    Self::report_delete_failure(
+                        &state,
+                        &deps,
+                        &entry_for_wait,
+                        id,
+                        "the download did not stop in time; try deleting it again".to_owned(),
+                    );
+                    return;
+                }
+                match paths::remove_track_files(&files) {
+                    Ok(()) => persist.delete_record(profile_id, id),
+                    Err(detail) => {
+                        Self::report_delete_failure(&state, &deps, &entry_for_wait, id, detail);
+                    }
+                }
+            });
+        } else {
+            let state = Arc::clone(&self.state);
+            match paths::remove_track_files(&files) {
+                Ok(()) => {
+                    self.persist.delete_record(profile_id, id);
+                }
+                Err(detail) => {
+                    Self::report_delete_failure(&state, &self.deps, &entry, id, detail);
+                }
+            }
+        }
         self.deps.wake_ui();
         true
+    }
+
+    /// Keep the row (and its record) after a failed file removal and
+    /// report why, so the user can fix the cause and retry the delete.
+    fn report_delete_failure(
+        state: &Arc<Mutex<ManagerState>>,
+        deps: &Arc<EngineDeps>,
+        entry: &Arc<Entry>,
+        id: DownloadId,
+        detail: String,
+    ) {
+        // The entry was taken out of the page when the delete started; put
+        // it back so the item stays visible and retryable. The engine task
+        // (if any) has already wound down, and its record was last written as
+        // terminal cancelled / its own terminal state — never resurrected.
+        state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .insert(id, Arc::clone(entry));
+        deps.push_event(DownloadEvent::DeleteFailed { id, detail });
+        deps.wake_ui();
+    }
+
+    /// Profile that owns a download id (guards stale, cross-profile
+    /// actions from touching another profile's items).
+    pub fn entry_profile(&self, id: DownloadId) -> Option<i64> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.entries.get(&id).map(|e| e.profile_id)
+    }
+
+    /// Seed the id allocator above every persisted download id (global,
+    /// across all profiles). D3 cross-profile collision fix: a session
+    /// starting on an otherwise empty profile can no longer re-allocate an
+    /// id another profile already owns (the old allocator only advanced
+    /// past the active profile's records).
+    pub fn note_id_floor(&self, floor: u64) {
+        let target = floor.saturating_add(1);
+        let mut next = self.next_id.load(Ordering::Acquire);
+        while next < target {
+            match self
+                .next_id
+                .compare_exchange(next, target, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => break,
+                Err(cur) => next = cur,
+            }
+        }
     }
 
     /// Resume all interrupted (paused) downloads of a profile — used after
@@ -409,17 +533,8 @@ impl DownloadManager {
             // restart recovery.
             self.spawn_engine_task(entry);
         }
-        let floor = max_id.saturating_add(1);
-        let mut next = self.next_id.load(Ordering::Acquire);
-        while next < floor {
-            match self
-                .next_id
-                .compare_exchange(next, floor, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => break,
-                Err(cur) => next = cur,
-            }
-        }
+        let floor = max_id;
+        self.note_id_floor(floor);
         self.deps.wake_ui();
     }
 
@@ -523,8 +638,14 @@ impl DownloadManager {
 
     fn spawn_engine_task(&self, entry: Arc<Entry>) {
         let deps = Arc::clone(&self.deps);
+        // A resumed/retried entry re-arms the flag: a delete during this new
+        // run must wait for *this* task, not the previous one.
+        entry.engine_done.store(false, Ordering::Release);
         self.rt.spawn(async move {
-            run_item(deps, entry).await;
+            run_item(deps, entry.clone()).await;
+            // The task has fully returned: its file handles are closed. A
+            // delete waiting to remove this item's files may proceed.
+            entry.engine_done.store(true, Ordering::Release);
         });
     }
 
@@ -590,6 +711,13 @@ impl DownloadManager {
     }
 
     /// All files (finals + partials) an entry could own on disk.
+    ///
+    /// D3: exact-ownership list — finalized paths from the completed plan
+    /// (or the persisted `local_paths`), the per-track `.part` siblings by
+    /// their exact `<stem>.<id>.<track>.part` formula (also for adopted
+    /// records whose engine has not re-resolved yet, e.g. paused-after-
+    /// restart items), and the FFmpeg merge temp. Nothing is globbed and no
+    /// unrelated file shape is ever matched.
     fn derived_files(&self, entry: &Arc<Entry>) -> Vec<PathBuf> {
         let mut out = entry
             .local_paths
@@ -601,16 +729,37 @@ impl DownloadManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if let Some(tracks) = resolved {
-            let plan = build_file_plan(entry, &tracks, &self.deps.downloads_dir());
-            for tag in ["video", "audio"] {
-                if let Some(files) = plan.files(tag) {
-                    out.push(files.final_path.clone());
-                    out.push(files.partial.clone());
+        match resolved {
+            Some(tracks) => {
+                let plan = build_file_plan(entry, &tracks, &self.deps.downloads_dir());
+                for tag in ["video", "audio"] {
+                    if let Some(files) = plan.files(tag) {
+                        out.push(files.final_path.clone());
+                        out.push(files.partial.clone());
+                    }
+                }
+                if let Some(merged) = plan.merged_out {
+                    if let Some(name) = merged.file_name().map(|n| n.to_string_lossy().to_string())
+                        && let Some(parent) = merged.parent()
+                    {
+                        out.push(parent.join(format!(".{name}.merge.part")));
+                    }
+                    out.push(merged);
                 }
             }
-            if let Some(merged) = plan.merged_out {
-                out.push(merged);
+            None => {
+                // Not (yet) resolved this session: the exact per-track
+                // partials are still derivable from the request alone.
+                let stem = engine::entry_stem(entry);
+                let dir = match &entry.request.destination {
+                    DownloadDestination::Managed => {
+                        paths::profile_downloads_dir(&self.deps.downloads_dir(), entry.profile_id)
+                    }
+                    DownloadDestination::External { directory, .. } => directory.clone(),
+                };
+                for tag in ["video", "audio"] {
+                    out.push(dir.join(format!(".{stem}.{}.{}.part", entry.id, tag)));
+                }
             }
         }
         out
@@ -706,6 +855,7 @@ fn record_to_entry(record: DownloadRecord) -> Option<Arc<Entry>> {
         merge_note: Arc::new(Mutex::new(record.merge_note)),
         local_paths: Arc::new(Mutex::new(local_paths)),
         removed: Arc::new(AtomicBool::new(false)),
+        engine_done: Arc::new(AtomicBool::new(false)),
     };
     Some(Arc::new(entry))
 }

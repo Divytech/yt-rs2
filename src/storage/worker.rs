@@ -386,6 +386,12 @@ pub enum StorageCmd {
         profile_id: i64,
         download_id: u64,
     },
+    /// Download manager backend (D3): answer with
+    /// [`StorageEvent::DownloadsIdFloor`] — the highest allocated
+    /// download id across **all** profiles, so the manager's id allocator
+    /// can never re-allocate an id another profile already owns. The
+    /// answer is global truth, so no epoch correlation is needed.
+    QueryDownloadsIdFloor,
     FlushAndShutdown(mpsc::Sender<()>),
 }
 
@@ -490,6 +496,11 @@ pub enum StorageEvent {
         epoch: u64,
         profile_id: i64,
         records: Result<Vec<DownloadRecord>, AppError>,
+    },
+    /// Download manager backend (D3): reply to
+    /// [`StorageCmd::QueryDownloadsIdFloor`].
+    DownloadsIdFloor {
+        floor: Result<u64, AppError>,
     },
     Notice(u64, String),
     Error(AppError),
@@ -1745,6 +1756,11 @@ fn run_loop(
                         "download removed from history".to_owned(),
                     ));
                 }
+                wake();
+            }
+            StorageCmd::QueryDownloadsIdFloor => {
+                let floor = repo_library::downloads_id_floor(lib);
+                let _ = tx.send(StorageEvent::DownloadsIdFloor { floor });
                 wake();
             }
             StorageCmd::FlushAndShutdown(ack) => {

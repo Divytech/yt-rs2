@@ -1899,7 +1899,7 @@ pub(crate) fn build_file_plan(
     }
 }
 
-fn entry_stem(entry: &Entry) -> String {
+pub(crate) fn entry_stem(entry: &Entry) -> String {
     match &entry.request.destination {
         DownloadDestination::Managed => format!(
             "{}.{}",

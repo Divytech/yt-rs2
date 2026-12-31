@@ -1802,6 +1802,12 @@ fn download_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DownloadRecord> 
 }
 
 /// Upsert one download record (the engine generates the ids).
+///
+/// D3: refuses to write a record whose `download_id` already belongs to a
+/// different profile — the ids are a global primary key, and the old
+/// `INSERT OR REPLACE` silently overwrote the other profile's row when a
+/// session that only loaded its own profile's records re-allocated an
+/// existing id (see KNOWN_ISSUES "Cross-profile download_id collision").
 pub fn save_download_record(
     conn: &mut Connection,
     record: &DownloadRecord,
@@ -1809,6 +1815,20 @@ pub fn save_download_record(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| map_err("begin save_download_record", e))?;
+    let existing_owner: Option<i64> = tx
+        .query_row(
+            "SELECT profile_id FROM downloads WHERE download_id = ?1",
+            params![record.download_id as i64],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| map_err("check download record owner", e))?;
+    if existing_owner.is_some_and(|owner| owner != record.profile_id) {
+        return Err(AppError::Storage(format!(
+            "download id {} already belongs to another profile; keeping both records untouched",
+            record.download_id
+        )));
+    }
     let n = tx
         .execute(
             "INSERT OR REPLACE INTO downloads (download_id, profile_id, video_id, title, \
@@ -1855,6 +1875,19 @@ pub fn save_download_record(
     }
     tx.commit()
         .map_err(|e| map_err("commit save_download_record", e))
+}
+
+/// Highest allocated download id across **all** profiles (`0` when the
+/// table is empty). Seeds the manager's id allocator (D3) so a session
+/// starting on an empty profile can never re-allocate an id that another
+/// profile already owns.
+pub fn downloads_id_floor(conn: &Connection) -> Result<u64, AppError> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(download_id), 0) FROM downloads",
+        [],
+        |r| r.get::<_, i64>(0).map(|v| v.max(0) as u64),
+    )
+    .map_err(|e| map_err("query downloads_id_floor", e))
 }
 
 /// List one profile's download records (most recent first, bounded).

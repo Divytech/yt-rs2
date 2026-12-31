@@ -320,6 +320,9 @@ pub enum DownloadEvent {
     },
     /// An item was cancelled by the user.
     Cancelled { id: DownloadId, video_id: String },
+    /// Requested file removal failed (locked file, permission problem): the
+    /// record was kept so the user can fix the cause and delete it again.
+    DeleteFailed { id: DownloadId, detail: String },
     /// Recoverable state transition worth a notice (e.g. partial file
     /// discarded because the source stopped honouring Range).
     Notice(String),
