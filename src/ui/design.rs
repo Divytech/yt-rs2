@@ -673,8 +673,16 @@ mod tests {
         ];
         for (w, tw, th, rh) in cases {
             let m = super::library_list_metrics(w);
-            assert!((m.thumb_w - tw).abs() < 1e-3, "w={w}: thumb_w={}", m.thumb_w);
-            assert!((m.thumb_h - th).abs() < 1e-3, "w={w}: thumb_h={}", m.thumb_h);
+            assert!(
+                (m.thumb_w - tw).abs() < 1e-3,
+                "w={w}: thumb_w={}",
+                m.thumb_w
+            );
+            assert!(
+                (m.thumb_h - th).abs() < 1e-3,
+                "w={w}: thumb_h={}",
+                m.thumb_h
+            );
             assert!(
                 (m.min_row_h - rh).abs() < 1e-3,
                 "w={w}: min_row_h={}",

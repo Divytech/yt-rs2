@@ -4365,16 +4365,7 @@ fn watch_icon_action_btn(
     corner: egui::CornerRadius,
 ) -> egui::Response {
     watch_icon_action_btn_enabled(
-        ui,
-        icon,
-        filled,
-        count,
-        a11y_label,
-        pressed,
-        min_w,
-        corner,
-        true,
-        None,
+        ui, icon, filled, count, a11y_label, pressed, min_w, corner, true, None,
     )
 }
 
@@ -6226,16 +6217,12 @@ mod watch_action_icon_tests {
         out.textures_delta.clear();
         assert!((dl_rect.width() - 37.0).abs() < 0.01);
         assert!(!clicked);
-        let disabled_node = out
-            .platform_output
-            .accesskit_update
-            .as_ref()
-            .and_then(|u| {
-                u.nodes
-                    .iter()
-                    .find(|(_, n)| n.label() == Some("Download"))
-                    .map(|(_, n)| n.is_disabled())
-            });
+        let disabled_node = out.platform_output.accesskit_update.as_ref().and_then(|u| {
+            u.nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("Download"))
+                .map(|(_, n)| n.is_disabled())
+        });
         assert_eq!(disabled_node, Some(true));
 
         let center = dl_rect.center();
@@ -6309,9 +6296,7 @@ mod watch_action_icon_tests {
                     .iter()
                     .find(|(_, n)| n.label() == Some("Save"))
                     .and_then(|(_, n)| n.bounds())
-                    .map(|b| {
-                        egui::pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32)
-                    })
+                    .map(|b| egui::pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32))
             })
             .expect("Save menu item bounds");
         out.textures_delta.clear();

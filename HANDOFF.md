@@ -2803,3 +2803,20 @@ Zero changes to `src/api/*`, `src/app/account_library.rs`, `src/backend.rs`, `sr
 7. Regression: D1 offline playback, D2A consecutive downloads + mid-transfer hiccup recovery, D2B smooth progress + FFmpeg merging, D3 deletion/profile isolation all still behave as documented (the D4A engine changes touch none of those algorithms).
 
 **Local Windows build & verification (2026-12-31, on top of `879309b`):** `cargo fmt --check` pass (`0` diffs), `cargo check --locked --all-targets` pass (`25.33s`), `cargo clippy --locked --all-targets -- -D warnings` pass (`0` warnings, `21.41s`), `cargo test --locked -- --test-threads=1` **`818 passed; 0 failed; 0 ignored`** (`139.20s`; `google-session.yt-rs` intact), `cargo build --release --locked` pass (`5m 46s`, full `fat` LTO). Staged `dist/windows-downloads-d4a/yt-rs.exe` (`20,752,384` B, SHA-256 `8474F3797372BEE1773A7D4CD22DB1A002AD2CBB09F439BD93C55132C9F0800E`) + pinned `libmpv-2.dll`. `--version` exit `0`; isolated `home` (`FirstUI=3ms`) and `library:downloads` (`FirstUI=2ms`) smokes `STDERR=0`. Automated Windows normal playback (`YE7VzlLtp-4` `1080p24` `avsync=+0.0ms` `rebuf=0`, `aqz-KE-bpKQ` `4K60` `60.0 fps`) and concurrent playback-during-download (`1080p24` `24.0 fps` + `4.6 MB/s` `64.0 MB / 712 MB`, `1` `0.9s` cold-cache fill) passed. **Status (2026-12-31): PASS (user-approved).**
+
+## Responsive library lists, sidebar naming, Downloads footer & Watch action swap (2026-12-31)
+
+- **Baseline `main`:** `cd6ac5570ad126c50850e8fb76fad7613d47f139`
+- **CI attempts (stopped at 2/2 failed runs):**
+  - Attempt 1 (`821e94b15d1a29620715fd3b66d55d0fdb9ed432`, run `53001815288`): failed `Verify formatting` due to raw UTF-8 passed to base64-expecting bridge.
+  - Attempt 2 (`e6de8bcd681c896f2a736485ce951aec17f57b4e`, run `53002114213`): all 9 files valid UTF-8; failed `Verify formatting` on 5 exact `rustfmt` hunks (`src/ui/design.rs:673`, `src/ui/history.rs:2663`, `src/ui/pages.rs:4365,6226,6309`). `cargo clippy` and `cargo test` have **not** run yet.
+- **Follow-up `[skip ci]` commit:** applies the exact 5 `rustfmt` diffs in `src/ui/design.rs`, `src/ui/history.rs`, and `src/ui/pages.rs` alongside doc updates (`PROGRESS.md`, `HANDOFF.md`, `KNOWN_ISSUES.md`).
+- **Next step before release:** trigger one fresh `Windows CI` run on `main` to execute `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked`.
+- **Manual Windows verification checklist: PENDING**
+  - [ ] Resize window across `<600`, `600–899`, `900–1199`, `1200–1499`, and `>=1500 px` (including maximized `1920 px`) on Account History, Account Watch Later, Account Liked Videos, Local History, and Local Watch Later; verify smooth `16:9` thumbnail scaling up to `384×216 px`.
+  - [ ] Confirm Local Favorites, Home/Search/Channel grids, and playlist detail pages retain their existing sizing.
+  - [ ] Confirm sidebar under `On this device` reads `Local History`, `Local Subscriptions`, `Local Playlists`, `Local Watch Later`, `Local Favorites`, `Queue`, and corresponding page headers/tooltips match.
+  - [ ] Confirm Google account sidebar labels and routes are unchanged.
+  - [ ] Confirm `Downloads` sits in the pinned footer immediately above `Storage & privacy` and `Settings` in both guest and signed-in modes (including at `1240×760`).
+  - [ ] On Watch page (wide `>=760 px` and narrow `<760 px`), confirm visible `Download` icon button opens Download dialog when eligible/authorized and is disabled with tooltip for live streams, private sessions, or unauthorized sources.
+  - [ ] On Watch page, open `•••` More → `Save`/`Saved` and confirm Bookmark icon renders and switches cleanly to the Save popover anchored to `•••` (with both local and Google account options intact).

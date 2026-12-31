@@ -794,3 +794,10 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
   - **Wire-fed speed samples during a failed chunk (`Low`):** a chunk that fails after partially arriving feeds the speed window with those received bytes; the retried range re-feeds them, so a 403/transport retry can momentarily overstate the *rate* display (progress remains strictly verified-bytes-only, per D2B).
   - **429/`Retry-After` waits:** a throttle wait longer than 1.2 s shows `Waiting for connection` although the connection itself is fine (server-driven wait); the D2A throttle semantics are deliberately untouched. Bounded (`≤5` waits, honoured `Retry-After`).
   - **Windows build, playback verification & status (2026-12-31): PASS (user-approved)** — `dist/windows-downloads-d4a/yt-rs.exe` (SHA-256 `8474F3797372BEE1773A7D4CD22DB1A002AD2CBB09F439BD93C55132C9F0800E`), `818/818` tests, automated normal (`1080p24` / `4K60`) and concurrent playback-during-download (`1080p24` + `4.6 MB/s` `712 MB` transfer) passed.
+
+## Responsive library lists, sidebar naming, Downloads footer & Watch action swap (2026-12-31)
+
+- **CI formatting gate not yet re-verified after 2/2 cap (`Medium` — OPEN):** Runs `53001815288` (`821e94b1`) and `53002114213` (`e6de8bcd`) stopped at `Verify formatting` (first from bridge base64 decoding of raw UTF-8, second from 5 exact `rustfmt` hunks in `src/ui/design.rs:673`, `src/ui/history.rs:2663`, `src/ui/pages.rs:4365,6226,6309`). All 5 hunks were fixed and pushed with `[skip ci]`; `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` still need one green CI run.
+- **Downloads footer clipping note (previously noted at `1240×760`):** Moving `Downloads` into the pinned footer directly above `Storage & privacy` and `Settings` resolves its scroll clipping at `1240×760` — **PENDING** live Windows visual verification.
+- **Manual Windows verification:** **PENDING** (see checklist in `HANDOFF.md`).
+- **Pre-existing `Dependency & License Policy Audit` (`cargo-audit` / `cargo-deny`):** unchanged (still failing on baseline).

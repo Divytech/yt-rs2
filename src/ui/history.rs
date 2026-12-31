@@ -2663,7 +2663,14 @@ mod tests {
         let portable = PortableStatus::Standard;
         let watched = HashSet::new();
         let now = days_from_civil(2026, 12, 24) * 86_400 + 12 * 3600;
-        let items = vec![sample_entry("vid00000001", "Local Entry", now, 10.0, 120.0, false)];
+        let items = vec![sample_entry(
+            "vid00000001",
+            "Local Entry",
+            now,
+            10.0,
+            120.0,
+            false,
+        )];
         let props = LibraryPageProps {
             section: LibrarySection::History,
             downloads: None,
