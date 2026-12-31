@@ -702,24 +702,35 @@ pub async fn fetch_watch_with_player_base(
 /// Download manager backend: URL-refresh resolution routed through the
 /// session's configured InnerTube base (see
 /// [`fetch_watch_with_player_base`]).
+///
+/// Deliberately does **not** CDN-probe the fresh URLs
+/// (`verify_reachability = false`), mirroring the initial resolution the
+/// tracks came from: the download engine validates every chunk itself
+/// (and bounds re-resolves), while a probe here rejects the primary
+/// client whenever *any* of its formats is briefly rate-limited — which
+/// degrades the answer to a fallback client whose different itag set
+/// loses the active representation (the D2A mid-transfer failure chain).
+/// A probe also spends CDN requests under the very throttling that
+/// caused the refresh.
 pub async fn refresh_player_streams_from_base(
     api: &InnerTubeSession,
     video_id: &str,
 ) -> Result<PlayerStreams, AppError> {
-    refresh_player_streams_with_endpoint(api, video_id, Some(api.base_url())).await
+    refresh_player_streams_with_endpoint(api, video_id, Some(api.base_url()), false).await
 }
 
 pub async fn refresh_player_streams(
     api: &InnerTubeSession,
     video_id: &str,
 ) -> Result<PlayerStreams, AppError> {
-    refresh_player_streams_with_endpoint(api, video_id, None).await
+    refresh_player_streams_with_endpoint(api, video_id, None, true).await
 }
 
 async fn refresh_player_streams_with_endpoint(
     api: &InnerTubeSession,
     video_id: &str,
     player_endpoint_override: Option<&str>,
+    verify_reachability: bool,
 ) -> Result<PlayerStreams, AppError> {
     let start_epoch = api.epoch();
     // Always refresh /next on stream recovery so stale visitorData does not loop HTTP 403s.
@@ -750,14 +761,14 @@ async fn refresh_player_streams_with_endpoint(
             video_id,
             &visitor,
             api.account().is_some(),
-            true,
+            verify_reachability,
             HEDGE_DELAY,
             Some(endpoint),
         )
         .await
         .map_err(|e| AppError::classify_player(&e.message))?
     } else {
-        resolve_streams_with_options(api, video_id, &visitor, true)
+        resolve_streams_with_options(api, video_id, &visitor, verify_reachability)
             .await
             .map_err(|e| AppError::classify_player(&e))?
     };
@@ -1174,6 +1185,7 @@ mod tests {
                 &api,
                 "5C_HPTJg5ek",
                 Some(&base_url),
+                true,
             ))
             .unwrap();
         assert!(refreshed.videos[0].url.contains("/cdn/ok_v"));

@@ -1963,3 +1963,476 @@ fn external_export_merges_real_media_into_single_playable_file() {
     worker.shutdown_and_flush();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// ---------------------------------------------------------------------------
+// D2A: mid-transfer rejection and refresh regressions
+// ---------------------------------------------------------------------------
+
+impl Harness {
+    /// A harness whose fixture handler is fully scripted by the test
+    /// (client-aware `/player` bodies, rejection windows, expiry stamps).
+    /// Same plumbing as [`Harness::new`]; the `mode` cell is a dummy
+    /// because scripted tests drive behaviour through their handler
+    /// instead of `set_mode`.
+    fn with_handler<H>(tag: &str, handler: H) -> Self
+    where
+        H: Fn(&FixtureRequest, &str) -> FixtureResponse + Send + Sync + 'static,
+    {
+        let root = temp_root(tag);
+        let paths = StoragePaths::for_root(&root);
+        paths.ensure_dirs().unwrap();
+        let worker = StorageWorker::spawn(paths.clone(), PROFILE, None).unwrap();
+        let server = fixtures::spawn(handler);
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let api = InnerTubeSession::with_base_url(format!("http://{}", server.base), None);
+        let manager = DownloadManager::new(DownloadDeps {
+            rt: rt.handle().clone(),
+            http: crate::api::build_http_client(),
+            api: Arc::new(api),
+            ui_ctx: None,
+        });
+        manager.set_storage(Some(worker.cmd_tx()), &paths);
+        Self {
+            paths,
+            manager,
+            worker,
+            rt,
+            video: MediaBytes::of(VIDEO_LEN).data,
+            audio: MediaBytes::of(AUDIO_LEN).data,
+            server,
+            mode: Arc::new(Mutex::new(Mode::Proper)),
+            root,
+        }
+    }
+}
+
+/// Primary-client (VISIONOS-style) fixture `/player` body: itag 137 video
+/// plus itag 251 audio at the shared fixture media paths. `expire_in`
+/// stamps an `expire=` query inside the engine's refresh margin (None
+/// means long-lived URLs).
+fn primary_player_body(media_base: &str, expire_in: Option<u64>) -> String {
+    let stamp = expire_in
+        .map(|secs| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("?expire={}", now.saturating_add(secs))
+        })
+        .unwrap_or_default();
+    format!(
+        r#"{{"playabilityStatus":{{"status":"OK"}},"videoDetails":{{"videoId":"FIXVID000000001","title":"Fixture Video","author":"Fixture Channel","isLive":false}},"streamingData":{{"adaptiveFormats":[{{"itag":137,"url":"{media_base}/media/video{stamp}","mimeType":"video/webm; codecs=\"vp9\"","bitrate":2500000,"contentLength":"{VIDEO_LEN}","qualityLabel":"1080p","width":1920,"height":1080,"fps":30}},{{"itag":251,"url":"{media_base}/media/audio{stamp}","mimeType":"audio/webm; codecs=\"opus\"","bitrate":128000,"contentLength":"{AUDIO_LEN}","audioTrack":{{"id":"en.3","displayName":"English original","audioIsDefault":true}}}}]}}}}"#
+    )
+}
+
+/// Fallback-client (IOS_PRODUCER-style) fixture `/player` body: a
+/// different representation (itag 136 H.264 video + itag 140 AAC audio)
+/// at alternate paths that stay healthy — what the client chain answers
+/// with when the primary client degrades mid-transfer.
+fn fallback_player_body(media_base: &str) -> String {
+    format!(
+        r#"{{"playabilityStatus":{{"status":"OK"}},"videoDetails":{{"videoId":"FIXVID000000001","title":"Fixture Video","author":"Fixture Channel","isLive":false}},"streamingData":{{"adaptiveFormats":[{{"itag":136,"url":"{media_base}/media/video-ios","mimeType":"video/mp4; codecs=\"avc1.4d401f\"","bitrate":2000000,"contentLength":"{VIDEO_LEN}","qualityLabel":"1080p","width":1920,"height":1080,"fps":30}},{{"itag":140,"url":"{media_base}/media/audio-ios","mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":128000,"contentLength":"{AUDIO_LEN}","audioTrack":{{"id":"en.3","displayName":"English original","audioIsDefault":true}}}}]}}}}"#
+    )
+}
+
+/// Primary-client body whose video itag was rotated away upstream (only
+/// the audio representation remains).
+fn rotated_player_body(media_base: &str) -> String {
+    format!(
+        r#"{{"playabilityStatus":{{"status":"OK"}},"videoDetails":{{"videoId":"FIXVID000000001","title":"Fixture Video","author":"Fixture Channel","isLive":false}},"streamingData":{{"adaptiveFormats":[{{"itag":251,"url":"{media_base}/media/audio","mimeType":"audio/webm; codecs=\"opus\"","bitrate":128000,"contentLength":"{AUDIO_LEN}","audioTrack":{{"id":"en.3","displayName":"English original","audioIsDefault":true}}}}]}}}}"#
+    )
+}
+
+/// Serve a plain byte slice with proper `206` + `Content-Range`.
+fn ranged_slice(data: &[u8], req: &FixtureRequest) -> FixtureResponse {
+    let len = data.len() as u64;
+    let end = req
+        .range_end
+        .unwrap_or(len.saturating_sub(1))
+        .min(len.saturating_sub(1));
+    let start = req.range_start.unwrap_or(0);
+    if start >= len || start > end {
+        return FixtureResponse::Status(416);
+    }
+    FixtureResponse::Range206 {
+        body: data[start as usize..=end as usize].to_vec(),
+        start,
+        total: len,
+    }
+}
+
+fn player_request_count(h: &Harness) -> usize {
+    h.server
+        .requests()
+        .iter()
+        .filter(|r| r.path.contains("/youtubei/v1/player"))
+        .count()
+}
+
+/// D2A regression: a transient mid-transfer 403 window used to kill
+/// downloads with a terminal "the downloaded quality is no longer
+/// available upstream" instead of riding it out. Failure chain: the 403
+/// was classified as URL expiry; the re-resolve's own CDN verification
+/// probed media URLs still inside the rejection window, so the primary
+/// client was rejected and the chain answered from a fallback client
+/// whose format set lacks the active itag. The engine must ride the
+/// window out with bounded backoffs, refresh without degrading the
+/// resolution, keep the requested representation byte-exact, and never
+/// touch the fallback representation.
+#[test]
+fn mid_transfer_rejection_window_recovers_without_quality_loss() {
+    let video = MediaBytes::of(VIDEO_LEN);
+    let audio = MediaBytes::of(AUDIO_LEN);
+    let mut fallback_video = (*video.data).clone();
+    fallback_video.reverse();
+    let fallback_audio: Vec<u8> = audio.data.iter().map(|b| !b).collect();
+    let video_data = Arc::clone(&video.data);
+    let audio_data = Arc::clone(&audio.data);
+    let video_requests = Arc::new(AtomicUsize::new(0));
+    let window_until: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+    let h = Harness::with_handler("reject-window", move |req: &FixtureRequest, base: &str| {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            if req.body.contains("\"clientName\":\"IOS_PRODUCER\"") {
+                return FixtureResponse::Json(fallback_player_body(base));
+            }
+            return FixtureResponse::Json(primary_player_body(base, None));
+        }
+        if req.path.ends_with("/media/video") {
+            let n = video_requests.fetch_add(1, Ordering::SeqCst);
+            let mut window = window_until.lock().unwrap();
+            if window.is_none() && n >= 2 {
+                // Transient rejection window on the primary URLs: the
+                // source keeps serving again a few seconds later.
+                *window = Some(Instant::now() + Duration::from_secs(6));
+            }
+            if window.is_some_and(|until| Instant::now() < until) {
+                return FixtureResponse::Status(403);
+            }
+            drop(window);
+            return MediaBytes {
+                data: Arc::clone(&video_data),
+            }
+            .ranged(req);
+        }
+        if req.path.ends_with("/media/audio") {
+            if window_until
+                .lock()
+                .unwrap()
+                .is_some_and(|until| Instant::now() < until)
+            {
+                return FixtureResponse::Status(403);
+            }
+            return MediaBytes {
+                data: Arc::clone(&audio_data),
+            }
+            .ranged(req);
+        }
+        // The fallback client's representation stays reachable the whole
+        // time — the degraded path is temptingly available.
+        if req.path.ends_with("/media/video-ios") {
+            return ranged_slice(&fallback_video, req);
+        }
+        if req.path.ends_with("/media/audio-ios") {
+            return ranged_slice(&fallback_audio, req);
+        }
+        FixtureResponse::Status(404)
+    });
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(90), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "a transient 403 window must not lose the download, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    let af = managed_file(&h.root, PROFILE, ".audio.").expect("audio file");
+    assert_eq!(
+        std::fs::read(&vf).unwrap(),
+        *h.video,
+        "video bytes must stay exact through the window"
+    );
+    assert_eq!(
+        std::fs::read(&af).unwrap(),
+        *h.audio,
+        "audio bytes must stay exact through the window"
+    );
+    // The active representation never changed: not one byte (not even a
+    // reachability probe) went to the fallback representation.
+    assert!(
+        h.server.requests().iter().all(|r| {
+            !r.path.contains("/media/video-ios") && !r.path.contains("/media/audio-ios")
+        }),
+        "the fallback representation must never be touched"
+    );
+    let player_calls = player_request_count(&h);
+    assert!(player_calls >= 2, "a URL refresh must have happened");
+    assert!(
+        player_calls <= 6,
+        "no resolution storm: {player_calls} /player calls"
+    );
+    h.teardown();
+}
+
+/// Multiple consecutive authorized transfers against the same source must
+/// all complete byte-exact — no cross-item state degradation.
+#[test]
+fn consecutive_authorized_transfers_complete_repeatedly() {
+    let h = Harness::new("consecutive", Mode::Proper);
+    for i in 1..=3i64 {
+        let id = h
+            .manager
+            .enqueue(
+                PROFILE,
+                request(&format!("FIXTUREVID{i}"), "Fixture Video", quality()),
+            )
+            .unwrap();
+        assert!(
+            wait_until(Duration::from_secs(60), || {
+                matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+            }),
+            "download {i} should complete, status: {:?}",
+            status_of(&h.manager, id)
+        );
+        let vf =
+            managed_file(&h.root, PROFILE, &format!("FIXTUREVID{i}.video.")).expect("video file");
+        let af =
+            managed_file(&h.root, PROFILE, &format!("FIXTUREVID{i}.audio.")).expect("audio file");
+        assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+        assert_eq!(std::fs::read(&af).unwrap(), *h.audio);
+    }
+    assert_eq!(player_request_count(&h), 3);
+    h.teardown();
+}
+
+/// Authorized URLs that expire within the refresh margin are re-resolved
+/// (same itags, fresh URLs) and the download completes.
+#[test]
+fn near_expiry_urls_refresh_and_complete() {
+    let player_calls = Arc::new(AtomicUsize::new(0));
+    let calls_seen = Arc::clone(&player_calls);
+    let video_data = Arc::clone(&MediaBytes::of(VIDEO_LEN).data);
+    let audio_data = Arc::clone(&MediaBytes::of(AUDIO_LEN).data);
+    let h = Harness::with_handler("expiring-urls", move |req: &FixtureRequest, base: &str| {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            let n = player_calls.fetch_add(1, Ordering::SeqCst);
+            // The first resolution hands out URLs that expire inside the
+            // engine's 90 s margin; every later answer is long-lived.
+            let expiring = (n == 0).then_some(30);
+            return FixtureResponse::Json(primary_player_body(base, expiring));
+        }
+        if req.path.ends_with("/media/video") {
+            return MediaBytes {
+                data: Arc::clone(&video_data),
+            }
+            .ranged(req);
+        }
+        if req.path.ends_with("/media/audio") {
+            return MediaBytes {
+                data: Arc::clone(&audio_data),
+            }
+            .ranged(req);
+        }
+        FixtureResponse::Status(404)
+    });
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "expiring URLs should refresh and complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    let af = managed_file(&h.root, PROFILE, ".audio.").expect("audio file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    assert_eq!(std::fs::read(&af).unwrap(), *h.audio);
+    assert_eq!(
+        calls_seen.load(Ordering::SeqCst),
+        2,
+        "exactly one refresh for the expiring URLs"
+    );
+    h.teardown();
+}
+
+/// A genuine access denial — every representation keeps answering 403
+/// even after fresh resolutions — fails honestly and retryably, keeps
+/// the partial intact, and never escalates into a retry storm.
+#[test]
+fn genuine_access_denial_fails_honestly_without_retry_storm() {
+    let video_requests = Arc::new(AtomicUsize::new(0));
+    let video_data = Arc::clone(&MediaBytes::of(VIDEO_LEN).data);
+    let h = Harness::with_handler("denied", move |req: &FixtureRequest, base: &str| {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            if req.body.contains("\"clientName\":\"IOS_PRODUCER\"") {
+                return FixtureResponse::Json(fallback_player_body(base));
+            }
+            return FixtureResponse::Json(primary_player_body(base, None));
+        }
+        // Every media URL of every representation starts refusing a few
+        // requests in and never recovers (a genuine access restriction no
+        // URL refresh can clear).
+        if !req.path.ends_with("/media/video") {
+            return FixtureResponse::Status(403);
+        }
+        if video_requests.fetch_add(1, Ordering::SeqCst) >= 2 {
+            return FixtureResponse::Status(403);
+        }
+        MediaBytes {
+            data: Arc::clone(&video_data),
+        }
+        .ranged(req)
+    });
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(90), || {
+            matches!(
+                status_of(&h.manager, id),
+                Some(DownloadStatus::Failed {
+                    kind,
+                    retryable,
+                    ..
+                }) if kind == super::model::DownloadFailureKind::SourceUnavailable
+                    && retryable
+            )
+        }),
+        "a genuine 403 denial should fail honestly as a retryable source rejection, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    // Partial integrity: the kept partial is a strict prefix of the
+    // original representation (the denial started after data flowed).
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("kept partial");
+    let partial = std::fs::read(&vf).unwrap();
+    assert!(!partial.is_empty(), "some bytes flowed before the denial");
+    assert!(
+        h.video.starts_with(&partial),
+        "the kept partial must be a strict prefix of the source bytes"
+    );
+    let player_calls = player_request_count(&h);
+    assert!(
+        player_calls <= 6,
+        "no resolution storm: {player_calls} /player calls"
+    );
+    h.teardown();
+}
+
+/// The requested quality genuinely disappearing upstream (the refreshed
+/// metadata from the same client no longer lists the active itag) fails
+/// honestly with `QualityUnavailable` — the engine never silently
+/// switches representations mid-transfer.
+#[test]
+fn representation_rotation_fails_honestly_with_quality_unavailable() {
+    let player_calls = Arc::new(AtomicUsize::new(0));
+    let calls_seen = Arc::clone(&player_calls);
+    let video_data = Arc::clone(&MediaBytes::of(VIDEO_LEN).data);
+    let audio_data = Arc::clone(&MediaBytes::of(AUDIO_LEN).data);
+    let h = Harness::with_handler("rotated", move |req: &FixtureRequest, base: &str| {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            let n = player_calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                // First answer is valid but expires soon, forcing the
+                // refresh that observes the rotation.
+                return FixtureResponse::Json(primary_player_body(base, Some(30)));
+            }
+            return FixtureResponse::Json(rotated_player_body(base));
+        }
+        if req.path.ends_with("/media/video") {
+            return MediaBytes {
+                data: Arc::clone(&video_data),
+            }
+            .ranged(req);
+        }
+        if req.path.ends_with("/media/audio") {
+            return MediaBytes {
+                data: Arc::clone(&audio_data),
+            }
+            .ranged(req);
+        }
+        FixtureResponse::Status(404)
+    });
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(
+                status_of(&h.manager, id),
+                Some(DownloadStatus::Failed { kind, .. })
+                    if kind == super::model::DownloadFailureKind::QualityUnavailable
+            )
+        }),
+        "rotated formats should fail honestly, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    let view = view_of(&h.manager, id).expect("view");
+    assert!(
+        view.error_detail
+            .as_deref()
+            .is_some_and(|d| d.contains("no longer available")),
+        "honest rotation detail, got: {:?}",
+        view.error_detail
+    );
+    assert_eq!(
+        calls_seen.load(Ordering::SeqCst),
+        2,
+        "the rotation was observed on the single refresh"
+    );
+    h.teardown();
+}
+
+/// Transfers under active local playback are paced, not broken: the item
+/// completes byte-exact while the aggregate rate stays capped.
+#[test]
+fn download_completes_while_playback_is_active() {
+    let h = Harness::new("playback-active", Mode::Proper);
+    h.manager.set_playback_active(true);
+    let id = h
+        .manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    let started = Instant::now();
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            matches!(status_of(&h.manager, id), Some(DownloadStatus::Completed))
+        }),
+        "download under active playback should complete, status: {:?}",
+        status_of(&h.manager, id)
+    );
+    // The pacer must have throttled the aggregate to its ~4 MiB/s cap:
+    // (VIDEO_LEN + AUDIO_LEN) at that rate is a hard floor on elapsed time.
+    let floor = (VIDEO_LEN + AUDIO_LEN) as f64 / (4.0 * 1024.0 * 1024.0);
+    assert!(
+        started.elapsed().as_secs_f64() + 0.1 >= floor,
+        "pacer should throttle the transfer (elapsed {:?}, floor {floor:.2}s)",
+        started.elapsed()
+    );
+    let vf = managed_file(&h.root, PROFILE, ".video.").expect("video file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *h.video);
+    h.teardown();
+}

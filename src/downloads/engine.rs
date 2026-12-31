@@ -57,6 +57,16 @@ const MAX_TRANSIENT_ATTEMPTS: u32 = 8;
 const MAX_THROTTLE_WAITS: u32 = 5;
 /// Re-resolve attempts (expired URL / 403) per item run.
 const MAX_RERESOLVES: u32 = 4;
+/// Mid-transfer 401/403 rejections treated as transient (rate limiting)
+/// before the URL is declared dead and re-resolved. A rejection that
+/// survives these bounded backoffs escalates to a URL refresh.
+const MAX_FORBIDDEN_RETRIES: u32 = 3;
+/// Backoff before escalating a mid-transfer rejection: 500 ms, 1 s, 2 s
+/// — long enough to ride out short rate-limit windows without stalling
+/// a genuinely revoked URL for long.
+fn forbidden_backoff(attempt: u32) -> Duration {
+    Duration::from_millis(500 * (1u64 << (attempt - 1).min(3)))
+}
 /// Header wait for a chunk response.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(20);
 /// Per-read deadline while streaming a chunk body.
@@ -456,8 +466,10 @@ pub(crate) enum TransferOutcome {
     Paused,
     /// Cancel was requested.
     Cancelled,
-    /// The transfer URL expired or was rejected; re-resolve and continue.
-    NeedsReResolve,
+    /// The transfer URL expired or was rejected; re-resolve and
+    /// continue. `rejected` distinguishes an HTTP 401/403 rejection (the
+    /// source kept refusing) from an expiry-driven refresh.
+    NeedsReResolve { rejected: bool },
     Failed {
         kind: DownloadFailureKind,
         detail: String,
@@ -719,6 +731,7 @@ pub(crate) async fn transfer_track(
     let mut restarts: u32 = 0;
     let mut transient: u32 = 0;
     let mut throttles: u32 = 0;
+    let mut forbidden: u32 = 0;
     let mut last_len: Option<u64> = None;
     let mut force_close = false;
     let mut slow_rotations: u32 = 0;
@@ -746,7 +759,7 @@ pub(crate) async fn transfer_track(
         // Refresh the transfer URL close to expiry.
         if url_is_expiring_soon(&track.url, current_epoch_secs(), URL_EXPIRY_MARGIN_SECS) {
             sync_now(&mut file, &mut last_sync, &mut dirty);
-            return TransferOutcome::NeedsReResolve;
+            return TransferOutcome::NeedsReResolve { rejected: false };
         }
 
         // Once the initial sequential Range probe confirms 206 support with a
@@ -772,6 +785,7 @@ pub(crate) async fn transfer_track(
                 &mut len,
                 &mut transient,
                 &mut throttles,
+                &mut forbidden,
                 &mut last_sync,
                 &mut dirty,
             )
@@ -797,9 +811,9 @@ pub(crate) async fn transfer_track(
                     let _ = file.flush();
                     return TransferOutcome::Cancelled;
                 }
-                ParallelOutcome::NeedsReResolve => {
+                ParallelOutcome::NeedsReResolve { rejected } => {
                     sync_now(&mut file, &mut last_sync, &mut dirty);
-                    return TransferOutcome::NeedsReResolve;
+                    return TransferOutcome::NeedsReResolve { rejected };
                 }
                 ParallelOutcome::RangeBroken { written } => {
                     if let Some(total) = track.total_hint
@@ -888,6 +902,7 @@ pub(crate) async fn transfer_track(
                         if advanced {
                             force_close = false;
                             slow_rotations = 0;
+                            forbidden = 0;
                         }
                         continue;
                     }
@@ -1047,8 +1062,22 @@ pub(crate) async fn transfer_track(
                     last_len = None;
                     continue;
                 }
-                sync_now(&mut file, &mut last_sync, &mut dirty);
-                return TransferOutcome::NeedsReResolve;
+                // A mid-transfer 403 is not automatically URL expiry: the
+                // token was minted for hours and served bytes seconds ago,
+                // so transient rejection (rate limiting) is far more
+                // likely. Back off and retry the same URL with a fresh
+                // connection; only a rejection that survives these
+                // bounded backoffs escalates to a re-resolve.
+                if forbidden >= MAX_FORBIDDEN_RETRIES {
+                    sync_now(&mut file, &mut last_sync, &mut dirty);
+                    return TransferOutcome::NeedsReResolve { rejected: true };
+                }
+                forbidden += 1;
+                force_close = true;
+                if !sleep_cancellable(entry, forbidden_backoff(forbidden)).await {
+                    let _ = file.flush();
+                    return TransferOutcome::Cancelled;
+                }
             }
             Validated::Throttled(wait) => {
                 if throttles >= MAX_THROTTLE_WAITS {
@@ -1122,7 +1151,9 @@ enum ParallelOutcome {
     Completed,
     Paused,
     Cancelled,
-    NeedsReResolve,
+    NeedsReResolve {
+        rejected: bool,
+    },
     RangeBroken {
         written: u64,
     },
@@ -1140,7 +1171,10 @@ enum WorkerChunkResult {
         bytes: Vec<u8>,
     },
     RangeBroken,
-    Forbidden,
+    Forbidden {
+        start: u64,
+        end: u64,
+    },
     Throttled {
         start: u64,
         end: u64,
@@ -1213,7 +1247,7 @@ async fn fetch_parallel_chunk(
                 if next != active_url && attempt < 2 {
                     continue;
                 }
-                return WorkerChunkResult::Forbidden;
+                return WorkerChunkResult::Forbidden { start, end };
             }
             Validated::Throttled(wait) => {
                 return WorkerChunkResult::Throttled { start, end, wait };
@@ -1277,12 +1311,14 @@ async fn read_chunk_into_vec(
     Ok(buf)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn transfer_parallel(
     ctx: &ParallelCtx<'_>,
     file: &mut std::fs::File,
     len: &mut u64,
     transient: &mut u32,
     throttles: &mut u32,
+    forbidden: &mut u32,
     last_sync: &mut Instant,
     dirty: &mut bool,
 ) -> ParallelOutcome {
@@ -1334,7 +1370,7 @@ async fn transfer_parallel(
                 URL_EXPIRY_MARGIN_SECS,
             ) {
                 join_set.abort_all();
-                return ParallelOutcome::NeedsReResolve;
+                return ParallelOutcome::NeedsReResolve { rejected: false };
             }
             let http = ctx.deps.http.clone();
             let ua = ctx.ua.to_owned();
@@ -1426,6 +1462,7 @@ async fn transfer_parallel(
                 }
                 if advanced {
                     *transient = 0;
+                    *forbidden = 0;
                     let prev_dirty = *dirty;
                     sync_if_due(file, last_sync, dirty);
                     if prev_dirty && !*dirty && wake_pending {
@@ -1438,9 +1475,23 @@ async fn transfer_parallel(
                 join_set.abort_all();
                 return ParallelOutcome::RangeBroken { written: *len };
             }
-            WorkerChunkResult::Forbidden => {
-                join_set.abort_all();
-                return ParallelOutcome::NeedsReResolve;
+            WorkerChunkResult::Forbidden { start, end } => {
+                // Same classification as the sequential path: a
+                // mid-transfer 403 is treated as a transient rejection
+                // (rate limiting) first — the range is re-queued and the
+                // dispatch loop backs off — and only escalates to a URL
+                // refresh after the bounded streak survives.
+                if *forbidden >= MAX_FORBIDDEN_RETRIES {
+                    join_set.abort_all();
+                    return ParallelOutcome::NeedsReResolve { rejected: true };
+                }
+                *forbidden += 1;
+                retry_queue.insert(start, end);
+                let backoff = forbidden_backoff(*forbidden);
+                if !sleep_cancellable(ctx.entry, backoff).await {
+                    join_set.abort_all();
+                    return ParallelOutcome::Cancelled;
+                }
             }
             WorkerChunkResult::Throttled { start, end, wait } => {
                 if *throttles >= MAX_THROTTLE_WAITS {
@@ -1704,16 +1755,36 @@ fn classify_resolve_error(e: &crate::error::AppError) -> (DownloadFailureKind, S
     }
 }
 
+/// Why a URL refresh could not remap the active tracks.
+#[derive(Debug)]
+pub(crate) enum RefreshError {
+    /// The refresh request itself failed (network, playability, auth).
+    Resolve(DownloadFailureKind, String),
+    /// The refreshed metadata no longer lists a representation the
+    /// transfer is using. `client_degraded` is true when the refresh
+    /// answered from a different InnerTube client than the active tracks
+    /// came from (the fallback chain serves a different itag set), so
+    /// the miss is a resolution artifact rather than proof that upstream
+    /// dropped the quality.
+    RepresentationGone { audio: bool, client_degraded: bool },
+}
+
 /// Re-resolve and remap the given itags to fresh URLs (expired tokens,
-/// transient 403s). Same-itag matching keeps the requested quality.
+/// persistent 403s). Same-itag matching keeps the requested quality: the
+/// remap only succeeds when the refreshed metadata still lists the
+/// exact representation the transfer is appending, so bytes from a
+/// different representation are never mixed into a partial file.
 pub(crate) async fn re_resolve_tracks(
     api: &Arc<crate::api::InnerTubeSession>,
     video_id: &str,
     current: &ResolvedTracks,
-) -> Result<ResolvedTracks, (DownloadFailureKind, String)> {
+) -> Result<ResolvedTracks, RefreshError> {
     let streams = refresh_player_streams_from_base(api, video_id)
         .await
-        .map_err(|e| classify_resolve_error(&e))?;
+        .map_err(|e| {
+            let (kind, detail) = classify_resolve_error(&e);
+            RefreshError::Resolve(kind, detail)
+        })?;
     let remap = |spec: &Option<TrackSpec>| -> Option<TrackSpec> {
         let spec = spec.as_ref()?;
         let formats = if spec.tag == "video" {
@@ -1737,16 +1808,16 @@ pub(crate) async fn re_resolve_tracks(
     let video = remap(&current.video);
     let audio = remap(&current.audio);
     if current.video.is_some() && video.is_none() {
-        return Err((
-            DownloadFailureKind::QualityUnavailable,
-            "the downloaded quality is no longer available upstream".to_owned(),
-        ));
+        return Err(RefreshError::RepresentationGone {
+            audio: false,
+            client_degraded: streams.playback_ua != current.ua,
+        });
     }
     if current.audio.is_some() && audio.is_none() {
-        return Err((
-            DownloadFailureKind::QualityUnavailable,
-            "the downloaded audio track is no longer available upstream".to_owned(),
-        ));
+        return Err(RefreshError::RepresentationGone {
+            audio: true,
+            client_degraded: streams.playback_ua != current.ua,
+        });
     }
     Ok(ResolvedTracks {
         kind: current.kind,
@@ -1992,40 +2063,88 @@ pub(crate) async fn run_item(deps: Arc<EngineDeps>, entry: Arc<Entry>) {
             .await
             {
                 TransferOutcome::Completed => break,
-                TransferOutcome::NeedsReResolve => {
-                    re_resolves += 1;
-                    if re_resolves > MAX_RERESOLVES {
-                        finish_failed(
-                            &deps,
-                            &entry,
-                            DownloadFailureKind::Network,
-                            "the download URL could not be refreshed".to_owned(),
-                            true,
-                        );
-                        return;
-                    }
-                    match re_resolve_tracks(&deps.api, &entry.request.video_id, &tracks).await {
-                        Ok(fresh) if fresh.spec(tag).is_some() => {
-                            tracks = fresh;
-                            *entry.resolved.lock().unwrap_or_else(|e| e.into_inner()) =
-                                Some(tracks.clone());
-                            plan = build_file_plan(&entry, &tracks, &deps.downloads_dir());
-                            set_item_total(&entry, &tracks);
-                        }
-                        Ok(_) => {
-                            finish_failed(
-                                &deps,
-                                &entry,
-                                DownloadFailureKind::QualityUnavailable,
-                                "the downloaded quality is no longer available upstream".to_owned(),
-                                false,
-                            );
+                TransferOutcome::NeedsReResolve { rejected } => {
+                    // Bounded refresh loop. A refresh that lands on a
+                    // different InnerTube client (the fallback chain
+                    // serves a different itag set) cannot serve the
+                    // active representation, so the miss is retried
+                    // briefly — the primary client usually recovers —
+                    // before the item fails honestly.
+                    loop {
+                        re_resolves += 1;
+                        if re_resolves > MAX_RERESOLVES {
+                            let (kind, detail) = if rejected {
+                                (
+                                    DownloadFailureKind::SourceUnavailable,
+                                    "the source kept rejecting the download (HTTP 403)".to_owned(),
+                                )
+                            } else {
+                                (
+                                    DownloadFailureKind::Network,
+                                    "the download URL could not be refreshed".to_owned(),
+                                )
+                            };
+                            finish_failed(&deps, &entry, kind, detail, true);
                             return;
                         }
-                        Err((kind, detail)) => {
-                            let retryable = matches!(kind, DownloadFailureKind::Network);
-                            finish_failed(&deps, &entry, kind, detail, retryable);
-                            return;
+                        match re_resolve_tracks(&deps.api, &entry.request.video_id, &tracks).await {
+                            Ok(fresh) if fresh.spec(tag).is_some() => {
+                                tracks = fresh;
+                                *entry.resolved.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some(tracks.clone());
+                                plan = build_file_plan(&entry, &tracks, &deps.downloads_dir());
+                                set_item_total(&entry, &tracks);
+                                break;
+                            }
+                            Err(RefreshError::RepresentationGone {
+                                client_degraded: true,
+                                ..
+                            }) => {
+                                // Resolution artifact, not proof the
+                                // quality is gone: wait briefly and
+                                // refresh again (the retry consumes the
+                                // same bounded budget counted above).
+                                if !sleep_cancellable(&entry, Duration::from_millis(1000)).await {
+                                    finish_cancelled(&deps, &entry);
+                                    return;
+                                }
+                            }
+                            Err(RefreshError::RepresentationGone { audio, .. }) => {
+                                let detail = if audio {
+                                    "the downloaded audio track is no longer available upstream"
+                                        .to_owned()
+                                } else {
+                                    "the downloaded quality is no longer available upstream"
+                                        .to_owned()
+                                };
+                                finish_failed(
+                                    &deps,
+                                    &entry,
+                                    DownloadFailureKind::QualityUnavailable,
+                                    detail,
+                                    false,
+                                );
+                                return;
+                            }
+                            Err(RefreshError::Resolve(kind, detail)) => {
+                                let retryable = matches!(kind, DownloadFailureKind::Network);
+                                finish_failed(&deps, &entry, kind, detail, retryable);
+                                return;
+                            }
+                            Ok(_) => {
+                                // Defensive: the refreshed tracks cannot
+                                // serve this tag — never append bytes of
+                                // another representation.
+                                finish_failed(
+                                    &deps,
+                                    &entry,
+                                    DownloadFailureKind::QualityUnavailable,
+                                    "the downloaded quality is no longer available upstream"
+                                        .to_owned(),
+                                    false,
+                                );
+                                return;
+                            }
                         }
                     }
                 }
