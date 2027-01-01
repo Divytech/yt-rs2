@@ -2937,3 +2937,10 @@ This supersedes the pending checklist above for the second pass. The documented 
   - T7: Standalone `Go to Live Edge` button is removed.
   - T8: Archived broadcasts and ordinary videos do not display `Live`.
   - T9: Existing livestream playback and DVR restrictions remain intact.
+
+### D4B.2 follow-up: Interactive `● LIVE` indicator moved to player controls overlay (2027-01-01)
+
+- **Commit:** `8d20304d3db72c551d31a1028e13301067b30b7b` (`src/ui/pages.rs`, `src/ui/controls.rs`).
+- **Change:** Removed the duplicate `LIVE` indicator/row below channel info in `src/ui/pages.rs` (`show_status_row` now checks only `d.is_upcoming || props.has_live_chat || props.can_undo_sponsor`). Replaced the static `"● LIVE"` label in `src/ui/controls.rs` (`draw_controls_body`, next to the timeline/volume cluster) with `draw_live_indicator(ui, ctrl.dvr_enabled, ctrl.status, acts)` preserving its exact `"● LIVE"` text, `12.0` strong typography, and `SEEKBAR_COLOR` red at the live edge, turning `weak_text_color()` grey and clickable (`UiAction::GoLive`, tooltip `"Go to Live Edge"`) when behind `buffered_ranges.last().end` by more than `3.0s`.
+- **Windows CI (`53141685297`):** fmt, build, clippy, and all 3 D4B.2 tests PASS; `846 passed; 1 failed` (sole failure remains `app::tests::buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` at `src/app/tests.rs:986`).
+- **Manual Windows verification:** **PENDING** (confirm there is only one `● LIVE` indicator inside the player overlay, red at live edge, grey when rewound inside DVR range, clicking jumps to live edge, and none appears on archived/ordinary videos or below channel info).

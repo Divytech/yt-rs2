@@ -3356,3 +3356,11 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - **Scope preserved:** Zero changes to mpv/playback engine, DVR seek algorithms, livestream classification, EOF/autoplay, stream resolution, download engine, authorization policy, quality selection/recovery, miniplayer/PiP, library lists, sidebar, or animations.
 
 **VERDICT: FAIL (D4B.2 CI 2/2 cap reached — all 3 new D4B.2 tests, fmt, and clippy PASS; 1 existing blanket URL assertion in `app::tests::buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` at `src/app/tests.rs:986` needs scoping to Stats for Nerds labels; manual Windows verification T1–T9 PENDING)**
+
+### D4B.2 follow-up: Move interactive `● LIVE` indicator into player controls overlay (2027-01-01)
+
+- **Commit:** `8d20304d3db72c551d31a1028e13301067b30b7b` (`src/ui/pages.rs`, `src/ui/controls.rs`).
+- **Change:** Removed `live_edge_state`, `draw_watch_live_indicator`, `w.streams.is_active_live` from `show_status_row`, and the duplicate `Live` indicator below channel info in `src/ui/pages.rs`. Moved `live_edge_state` and `draw_live_indicator` into `src/ui/controls.rs` so the original `"● LIVE"` indicator (`.size(12.0).strong()`, `super::design::SEEKBAR_COLOR` when at live edge, `weak_text_color()` when behind, tooltip `"Go to Live Edge"`, click dispatches `UiAction::GoLive`) inside `draw_controls_body` is the single interactive indicator. Moved `d4b2_live_indicator_tests` into `src/ui/controls.rs`.
+- **Windows CI (`53141685297`, job `164560673149`):** `cargo fmt --check`, build, and clippy all **PASS**. Tests: **846 passed; 1 failed** (all 3 D4B.2 tests PASS; sole failure remains the existing `app::tests::buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` at `src/app/tests.rs:986`). Pre-existing `Dependency & License Policy Audit` unchanged.
+- **Manual Windows verification:** **PENDING**.
+- **VERDICT: FAIL (sole remaining failure is existing blanket URL assertion `src/app/tests.rs:986` from Task A address bar sync; visual relocation compiles, formats, lints, and passes both moved indicator tests)**

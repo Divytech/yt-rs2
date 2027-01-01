@@ -817,3 +817,9 @@ Earlier open items remain unchanged: `WIN-FP4.2-002` (deferred), `WIN-FP4.3-002/
 - **Live-edge source limitation (`Low`, by design):** `live_edge_state` compares `status.time_pos` against `status.buffered_ranges.last().end` (mpv `demuxer-cache-state` `seekable-ranges`, with `LIVE_EDGE_TOLERANCE_SECS = 3.0`), not an authoritative HLS/DASH manifest live-edge timestamp. When DVR is disabled, playback is non-seekable, or `buffered_ranges` is empty/non-finite/inverted, the `Live` indicator stays red and non-interactive rather than inventing an unreliable grey state.
 - **Manual Windows verification (T1–T9):** **PENDING** (see `HANDOFF.md`).
 - **Pre-existing `Dependency & License Policy Audit` (`cargo-audit` / `cargo-deny`):** unchanged (still failing on baseline).
+
+### D4B.2 follow-up (2027-01-01)
+
+- **Duplicate `LIVE` indicator below channel info — CLOSED in code (`8d20304d3db72c551d31a1028e13301067b30b7b`, Windows manual PENDING):** Removed from `src/ui/pages.rs`; interactivity moved onto the original `"● LIVE"` indicator inside `src/ui/controls.rs`.
+- **Theme note (`Low`):** Behind-edge grey reuses `ui.visuals().weak_text_color()` per request; verify contrast over the dark player scrim in Light mode during manual Windows verification.
+- **CI test regression (`src/app/tests.rs:986`):** unchanged from Task A (`846 passed; 1 failed` on run `53141685297`).
