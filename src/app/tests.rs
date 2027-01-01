@@ -17074,6 +17074,62 @@ fn download_play_routes_through_watch_page_without_online_resolution() {
 }
 
 #[test]
+fn d4b2_download_play_updates_address_bar_without_online_fetch() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let media = TempMediaDir::new("addrbar");
+    let record = completed_download_record(8, "d1Vid000001", "Offline Addr", &media, false);
+    app.downloads
+        .manager
+        .as_ref()
+        .unwrap()
+        .load_records(1, vec![record]);
+
+    // T1: Online video A -> downloaded video B updates the address bar to B.
+    app.apply_actions(vec![UiAction::OpenWatch("onlineVid01".into())], &ctx);
+    assert_eq!(
+        app.search_input,
+        "https://www.youtube.com/watch?v=onlineVid01"
+    );
+    app.apply_actions(vec![UiAction::DownloadPlay(8)], &ctx);
+    assert_eq!(
+        app.search_input,
+        "https://www.youtube.com/watch?v=d1Vid000001"
+    );
+    assert!(app.watch.is_none(), "no online watch state built for B");
+    assert!(app.downloads.pending_local_play.is_some());
+
+    // T3: Deferred offline presentation keeps B's canonical URL and local ownership.
+    deferred_offline_load(&mut app);
+    assert_eq!(
+        app.search_input,
+        "https://www.youtube.com/watch?v=d1Vid000001"
+    );
+    assert!(app.downloads.active_local_play.is_some());
+    assert!(!app.loading_watch);
+
+    // T2: Switching back to online video A updates the address bar back to A.
+    app.apply_actions(vec![UiAction::OpenWatch("onlineVid01".into())], &ctx);
+    assert_eq!(
+        app.search_input,
+        "https://www.youtube.com/watch?v=onlineVid01"
+    );
+
+    // History navigation preserves address bar sync too.
+    app.apply_actions(vec![UiAction::GoBack], &ctx);
+    assert!(matches!(app.current_route(), Route::Watch(v) if v == "d1Vid000001"));
+    assert_eq!(
+        app.search_input,
+        "https://www.youtube.com/watch?v=d1Vid000001"
+    );
+    app.apply_actions(vec![UiAction::GoForward], &ctx);
+    assert_eq!(
+        app.search_input,
+        "https://www.youtube.com/watch?v=onlineVid01"
+    );
+}
+
+#[test]
 fn download_play_supports_audio_only_and_separate_track_plans() {
     let ctx = egui::Context::default();
     let mut app = YtApp::new_headless();

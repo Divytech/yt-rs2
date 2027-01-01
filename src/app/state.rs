@@ -994,6 +994,14 @@ impl YtApp {
         }
     }
 
+    /// Keep the top address bar synced to the canonical URL of the Watch video
+    /// being presented without triggering search edits or online resolution.
+    pub(super) fn set_watch_address_bar(&mut self, video_id: &str) {
+        if is_video_id(video_id) {
+            self.search_input = format!("https://www.youtube.com/watch?v={video_id}");
+        }
+    }
+
     pub(super) fn activate_route(&mut self, route: Route, ctx: &egui::Context) {
         self.error = None;
         self.discovery.deferred_until_snapshot = false;
@@ -1007,6 +1015,7 @@ impl YtApp {
         self.backend.abort_list();
         self.list_gen = self.list_gen.wrapping_add(1);
         self.loading_list = false;
+        let is_watch_route = matches!(route, Route::Watch(_) | Route::WatchLink(_));
         match route {
             Route::Feed(_) | Route::Search(_) | Route::Remote(_, _) => {
                 self.open_discovery(route, ctx)
@@ -1017,6 +1026,9 @@ impl YtApp {
             Route::Watch(video_id)
             | Route::WatchLink(VideoLink { id: video_id, .. })
             | Route::Shorts(video_id) => {
+                if is_watch_route {
+                    self.set_watch_address_bar(&video_id);
+                }
                 if matches!(self.current_route(), Route::Shorts(_)) {
                     self.shorts.ensure_single(&video_id);
                 } else {
