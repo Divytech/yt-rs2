@@ -585,12 +585,7 @@ fn draw_control_row(
         // Timestamp / LIVE badge.
         ui.add_space(4.0);
         if ctrl.is_live {
-            ui.label(
-                RichText::new("● LIVE")
-                    .size(12.0)
-                    .strong()
-                    .color(super::design::SEEKBAR_COLOR),
-            );
+            draw_live_indicator(ui, ctrl.dvr_enabled, ctrl.status, acts);
         } else {
             ui.label(
                 RichText::new(format!(
@@ -2489,4 +2484,234 @@ fn comment_badge(ui: &mut Ui, text: &str, color: Color32) {
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(10.0).color(color));
         });
+}
+
+/// Tolerance (seconds) behind mpv's reported seekable range end while still
+/// treating playback as at the live edge (`GoLive` targets `range.end - 0.5`).
+const LIVE_EDGE_TOLERANCE_SECS: f64 = 3.0;
+
+/// Returns `(can_jump, behind_live_edge)` using mpv's reported seekable range
+/// end (`buffered_ranges.last()`), never full media `duration`.
+// shortcut: mpv exposes demuxer cache seekable-ranges, not a manifest live edge;
+// upgrade when the player reports an authoritative HLS/DASH live-edge timestamp.
+fn live_edge_state(dvr_enabled: bool, status: &PlaybackStatus) -> (bool, bool) {
+    if !dvr_enabled || !status.seekable || !status.time_pos.is_finite() {
+        return (false, false);
+    }
+    let Some(range) = status.buffered_ranges.last() else {
+        return (false, false);
+    };
+    if !range.start.is_finite() || !range.end.is_finite() || range.end < range.start {
+        return (false, false);
+    }
+    (
+        true,
+        (range.end - status.time_pos) > LIVE_EDGE_TOLERANCE_SECS,
+    )
+}
+
+fn draw_live_indicator(
+    ui: &mut Ui,
+    dvr_enabled: bool,
+    status: &PlaybackStatus,
+    acts: &mut Vec<UiAction>,
+) -> egui::Response {
+    let (can_jump, behind) = live_edge_state(dvr_enabled, status);
+    let color = if behind {
+        ui.visuals().weak_text_color()
+    } else {
+        super::design::SEEKBAR_COLOR
+    };
+    let sense = if behind {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let resp = ui.add(
+        egui::Label::new(RichText::new("● LIVE").size(12.0).strong().color(color)).sense(sense),
+    );
+    let resp = if can_jump {
+        resp.on_hover_text(tr!(phase6_go_live))
+    } else {
+        resp
+    };
+    if behind {
+        if resp.clicked() {
+            acts.push(UiAction::GoLive);
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+#[cfg(test)]
+mod d4b2_live_indicator_tests {
+    use super::*;
+    use crate::mpv::state::BufferedRange;
+
+    fn dvr_status(time_pos: f64, ranges: Vec<BufferedRange>, seekable: bool) -> PlaybackStatus {
+        PlaybackStatus {
+            seekable,
+            time_pos,
+            duration: 3617.5,
+            buffered_ranges: ranges,
+            ..Default::default()
+        }
+    }
+
+    fn render_and_optional_click(
+        ctx: &egui::Context,
+        dvr_enabled: bool,
+        status: &PlaybackStatus,
+        click_pos: Option<Pos2>,
+    ) -> (Rect, Vec<(String, Color32)>, Vec<UiAction>) {
+        let mut events = Vec::new();
+        if let Some(pos) = click_pos {
+            events.push(egui::Event::PointerMoved(pos));
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 100.0))),
+            events,
+            ..Default::default()
+        };
+        let mut rect = Rect::NOTHING;
+        let mut acts = Vec::new();
+        let mut out = ctx.run_ui(raw, |ui| {
+            rect = draw_live_indicator(ui, dvr_enabled, status, &mut acts).rect;
+        });
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        for cs in &out.shapes {
+            if let egui::Shape::Text(t) = &cs.shape {
+                let color = t
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map_or(t.fallback_color, |s| s.format.color);
+                texts.push((t.galley.job.text.clone(), color));
+            }
+        }
+        (rect, texts, acts)
+    }
+
+    #[test]
+    fn live_edge_state_uses_seekable_range_not_duration() {
+        let range = vec![BufferedRange {
+            start: 3000.0,
+            end: 3600.0,
+        }];
+        assert_eq!(
+            live_edge_state(true, &dvr_status(3599.5, range.clone(), true)),
+            (true, false)
+        );
+        assert_eq!(
+            live_edge_state(true, &dvr_status(3597.0, range.clone(), true)),
+            (true, false)
+        );
+        assert_eq!(
+            live_edge_state(true, &dvr_status(3596.9, range.clone(), true)),
+            (true, true)
+        );
+        assert_eq!(
+            live_edge_state(true, &dvr_status(3500.0, range.clone(), true)),
+            (true, true)
+        );
+        assert_eq!(
+            live_edge_state(false, &dvr_status(3500.0, range.clone(), true)),
+            (false, false)
+        );
+        assert_eq!(
+            live_edge_state(true, &dvr_status(3500.0, range, false)),
+            (false, false)
+        );
+        assert_eq!(
+            live_edge_state(true, &dvr_status(3500.0, Vec::new(), true)),
+            (false, false)
+        );
+        assert_eq!(
+            live_edge_state(
+                true,
+                &dvr_status(
+                    f64::NAN,
+                    vec![BufferedRange {
+                        start: 3000.0,
+                        end: 3600.0,
+                    }],
+                    true,
+                ),
+            ),
+            (false, false)
+        );
+        assert_eq!(
+            live_edge_state(
+                true,
+                &dvr_status(
+                    3500.0,
+                    vec![BufferedRange {
+                        start: 3600.0,
+                        end: 3000.0,
+                    }],
+                    true,
+                ),
+            ),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn live_indicator_color_and_click_follow_live_edge() {
+        let ctx = egui::Context::default();
+        let red = crate::ui::design::SEEKBAR_COLOR;
+        let grey = ctx.global_style().visuals.weak_text_color();
+        let range = vec![BufferedRange {
+            start: 3000.0,
+            end: 3600.0,
+        }];
+
+        // At live edge -> original red ● LIVE, click does not emit GoLive.
+        let at_edge = dvr_status(3599.5, range.clone(), true);
+        let (rect, texts, acts) = render_and_optional_click(&ctx, true, &at_edge, None);
+        assert_eq!(texts, vec![("● LIVE".to_owned(), red)]);
+        assert!(acts.is_empty());
+        let (_, _, acts) = render_and_optional_click(&ctx, true, &at_edge, Some(rect.center()));
+        assert!(acts.is_empty());
+
+        // Behind live edge -> grey ● LIVE, click emits GoLive.
+        let behind = dvr_status(3500.0, range, true);
+        let (rect, texts, acts) = render_and_optional_click(&ctx, true, &behind, None);
+        assert_eq!(texts, vec![("● LIVE".to_owned(), grey)]);
+        assert!(acts.is_empty());
+        let (_, _, acts) = render_and_optional_click(&ctx, true, &behind, Some(rect.center()));
+        assert!(matches!(acts.as_slice(), [UiAction::GoLive]));
+
+        // Returns to red only after playback reaches the live edge.
+        let (_, texts, _) = render_and_optional_click(&ctx, true, &at_edge, None);
+        assert_eq!(texts, vec![("● LIVE".to_owned(), red)]);
+
+        // Non-DVR and missing live-edge ranges stay red and non-interactive.
+        let (rect, texts, _) = render_and_optional_click(&ctx, false, &behind, None);
+        assert_eq!(texts, vec![("● LIVE".to_owned(), red)]);
+        let (_, _, acts) = render_and_optional_click(&ctx, false, &behind, Some(rect.center()));
+        assert!(acts.is_empty());
+
+        let no_ranges = dvr_status(3500.0, Vec::new(), true);
+        let (rect, texts, _) = render_and_optional_click(&ctx, true, &no_ranges, None);
+        assert_eq!(texts, vec![("● LIVE".to_owned(), red)]);
+        let (_, _, acts) = render_and_optional_click(&ctx, true, &no_ranges, Some(rect.center()));
+        assert!(acts.is_empty());
+    }
 }
