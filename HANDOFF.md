@@ -2912,3 +2912,28 @@ Manual Windows verification of the second-pass EXE (`dist/windows-d4b1-playback-
 | T10 Miniplayer and PiP seeking intact | PASS |
 
 This supersedes the pending checklist above for the second pass. The documented DVR limitation stands (targets outside mpv-reported seekable ranges remain blocked by design); within-range DVR seeking and Go to Live Edge are user-verified. Secondary deferred predicates (SponsorBlock fetch, ABR, SMTC, resume, `?t=`) remain separate backend follow-ups, unchanged by this verification.
+
+## D4B.2: Stale address bar & interactive Live indicator (2027-01-01)
+
+- **Baseline SHA:** `ec8396ef847bed350d3998f8bd163163cf72fdf2` (`Build, Lint & Test (Windows x64)` = `success`).
+- **Latest code SHA:** `4b0d97248cb5e29f64fd55f730e807aef34f72f0`.
+- **Changed files:** `src/app/state.rs`, `src/app/downloads.rs`, `src/ui/pages.rs`, `src/app/tests.rs`.
+- **Summary:**
+  - Task A: `YtApp::set_watch_address_bar` keeps `search_input` synced to `https://www.youtube.com/watch?v={id}` on `Route::Watch`/`Route::WatchLink` activation (including history back/forward) and in `present_offline_watch`, without triggering search edits or online resolution.
+  - Task B: Replaced the standalone `Go to Live Edge` button with an interactive `Live` indicator (`live_edge_state` + `draw_watch_live_indicator`, `LIVE_EDGE_TOLERANCE_SECS = 3.0`) keyed strictly on `w.streams.is_active_live`, `w.streams.is_live_dvr_enabled`, `status.seekable`, finite `status.time_pos`, and `status.buffered_ranges.last()`. Grey and clickable (dispatches `UiAction::GoLive`, tooltip `"Go to Live Edge"`) when behind; red when at edge, non-DVR, or when live-edge range info is unavailable.
+- **CI status (2/2 failed attempts used — STOPPED for Antigravity):**
+  - Run `53137207049` (`d71aa55e0a2793d56522c49595cbbc7ef3ea17eb`): failed at `Verify formatting` (`src/ui/pages.rs:4797`).
+  - Run `53137453828` (`4b0d97248cb5e29f64fd55f730e807aef34f72f0`): `Verify formatting`, build, and clippy PASSED; tests reported `846 passed; 1 failed`.
+  - **Exact failure for Antigravity:** `app::tests::buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` at `src/app/tests.rs:986` (`assertion failed: !l.contains("https://")`). Root cause: that test collects AccessKit `label()`/`value()` from the whole app (including the top address bar `TextEdit`, which now intentionally shows `https://www.youtube.com/watch?v={id}`) instead of scoping the URL-leak assertion to Stats for Nerds labels (or excluding the canonical `https://www.youtube.com/watch?v=` address bar value). All 3 new D4B.2 tests passed.
+  - Pre-existing failure: `Dependency & License Policy Audit` (`cargo-audit` / `cargo-deny`).
+- **Known live-edge limitation:** `PlaybackStatus` exposes mpv's `demuxer-cache-state` `seekable-ranges` (`buffered_ranges.last().end`), not an HLS/DASH manifest live-edge timestamp. When DVR is disabled, `!seekable`, or `buffered_ranges` is empty/non-finite/inverted, the indicator stays red and non-interactive instead of inventing an unreliable grey state.
+- **Manual Windows verification checklist (PENDING):**
+  - T1: Online video A → downloaded video B → address bar reflects video B.
+  - T2: Switch back to online playback → address bar updates normally.
+  - T3: Downloaded video plays offline without initiating an online request due to address bar update.
+  - T4: Active livestream at live edge displays red `Live` indicator.
+  - T5: Rewind within supported DVR range → `Live` indicator becomes grey.
+  - T6: Click grey `Live` indicator → `UiAction::GoLive` executes; indicator returns red after reaching live edge.
+  - T7: Standalone `Go to Live Edge` button is removed.
+  - T8: Archived broadcasts and ordinary videos do not display `Live`.
+  - T9: Existing livestream playback and DVR restrictions remain intact.

@@ -3336,3 +3336,23 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - Automated bench evidence from the same EXE (launch traces, `BENCH_SETTLED` seek/switch lines, window captures, 3-minute DVR continuity sample, relay-simulated outage recovery) is recorded with this session; the user confirmed the remaining manual items (autoplay-off toggle, Go to Live Edge button, miniplayer/PiP seeking) directly.
 
 **VERDICT: PASS (D4B.1 second pass — automated gates green and manual Windows verification T1–T10 all PASS, user-tested 2027-01-01 at 10% volume)**
+
+## D4B.2: Stale address bar & interactive Live indicator (2027-01-01) — Frontend only
+
+- **Baseline commit:** `ec8396ef847bed350d3998f8bd163163cf72fdf2` (`Build, Lint & Test (Windows x64)` = `success`; pre-existing `Dependency & License Policy Audit` = `failure`).
+- **Latest pushed code commit:** `4b0d97248cb5e29f64fd55f730e807aef34f72f0` (preceded by `d71aa55e0a2793d56522c49595cbbc7ef3ea17eb`).
+- **Modified files:** `src/app/state.rs`, `src/app/downloads.rs`, `src/ui/pages.rs`, `src/app/tests.rs`.
+- **Task A — Stale address bar:** Added `YtApp::set_watch_address_bar(&mut self, video_id: &str)` in `src/app/state.rs` (updates `self.search_input` to `https://www.youtube.com/watch?v={id}` when `is_video_id(video_id)`). Called in `activate_route` for `Route::Watch(_)` / `Route::WatchLink(_)` (before the same-video early return so back/forward and online↔offline switches always sync) and in `present_offline_watch` (`src/app/downloads.rs`) so offline playback updates the bar directly without triggering search edits or online stream resolution.
+- **Task B — Interactive Live indicator:** Removed the standalone `Go to Live Edge` button on the Watch page status row (`src/ui/pages.rs`) and replaced it with `live_edge_state` + `draw_watch_live_indicator` (`LIVE_EDGE_TOLERANCE_SECS = 3.0`). Active DVR streams stay red (`error_fg_color`) at the live edge (`range.end - time_pos <= 3.0`) and turn neutral grey (`weak_text_color()`) when behind `buffered_ranges.last().end` (never full media `duration`). Clicking the grey indicator emits existing `UiAction::GoLive`; tooltip reuses `tr!(phase6_go_live)` (`"Go to Live Edge"`). Red is restored only once reported `time_pos` reaches the live edge again. Non-DVR streams and missing/non-finite/inverted ranges stay red and non-interactive. Archived broadcasts and ordinary videos continue not displaying `Live` (`show_status_row` remains gated on `w.streams.is_active_live`).
+- **Tests added:**
+  - `app::tests::d4b2_download_play_updates_address_bar_without_online_fetch` — **PASS** on Windows CI.
+  - `ui::pages::d4b2_live_indicator_tests::live_edge_state_uses_seekable_range_not_duration` — **PASS** on Windows CI.
+  - `ui::pages::d4b2_live_indicator_tests::live_indicator_color_and_click_follow_live_edge` — **PASS** on Windows CI.
+- **Windows CI results (2/2 failed attempts used — STOPPED per cap):**
+  - Attempt 1 (`d71aa55e0a2793d56522c49595cbbc7ef3ea17eb`, run `53137207049`, job `164546665759`): `Build, Lint & Test (Windows x64)` failed at `Verify formatting` — single `rustfmt` tuple wrap in `src/ui/pages.rs:4797` (`live_edge_state`). Fixed in Attempt 2 (along with replacing `UiAction::GoBack`/`GoForward` with `UiAction::Back`/`Forward` in the new test and dropping a redundant `range.clone()`).
+  - Attempt 2 (`4b0d97248cb5e29f64fd55f730e807aef34f72f0`, run `53137453828`, job `164547435507`): `Verify formatting`, build, and clippy all PASSED. `Unit & integration tests (--locked)` reported **846 passed; 1 failed** (pre-existing test `app::tests::buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` panicked at `src/app/tests.rs:986`: `assertion failed: !l.contains("https://")` because that test scans ALL AccessKit labels across the entire app including the top address bar, which now legitimately displays `https://www.youtube.com/watch?v={id}`).
+  - `Dependency & License Policy Audit` (`cargo-audit` / `cargo-deny`) remains a pre-existing failure.
+- **Manual Windows verification (T1–T9):** **PENDING**.
+- **Scope preserved:** Zero changes to mpv/playback engine, DVR seek algorithms, livestream classification, EOF/autoplay, stream resolution, download engine, authorization policy, quality selection/recovery, miniplayer/PiP, library lists, sidebar, or animations.
+
+**VERDICT: FAIL (D4B.2 CI 2/2 cap reached — all 3 new D4B.2 tests, fmt, and clippy PASS; 1 existing blanket URL assertion in `app::tests::buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` at `src/app/tests.rs:986` needs scoping to Stats for Nerds labels; manual Windows verification T1–T9 PENDING)**
