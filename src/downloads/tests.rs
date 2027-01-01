@@ -1393,6 +1393,133 @@ fn live_stream_source_is_refused() {
 }
 
 #[test]
+fn d4b1_archived_live_broadcast_downloads_like_finite_media() {
+    // D4B.1 (A2/A6/A10, engine level): the archive VOD of a finished broadcast
+    // resolves with historical livestream metadata (`isLiveContent=true`,
+    // `isLive=false` — the reported M7lc1UVf-VE shape). The eligibility gate must
+    // treat it as finite media and the transfer must complete byte-exact through
+    // the real engine, exactly like an ordinary finite video.
+    let root2 = temp_root("d4b1arch");
+    let paths2 = StoragePaths::for_root(&root2);
+    paths2.ensure_dirs().unwrap();
+    let mut worker = StorageWorker::spawn(paths2.clone(), PROFILE, None).unwrap();
+    let video = MediaBytes::of(VIDEO_LEN);
+    let audio = MediaBytes::of(AUDIO_LEN);
+    let video_data = Arc::clone(&video.data);
+    let audio_data = Arc::clone(&audio.data);
+    let server = fixtures::spawn(move |req: &FixtureRequest, base: &str| -> FixtureResponse {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            // Finished broadcast: historical livestream metadata only.
+            let body = fixtures::player_body(base, VIDEO_LEN, AUDIO_LEN).replace(
+                "\"isLive\":false",
+                "\"isLive\":false,\"isLiveContent\":true",
+            );
+            return FixtureResponse::Json(body);
+        }
+        let media = MediaBytes {
+            data: if req.path.ends_with("/media/video") {
+                Arc::clone(&video_data)
+            } else {
+                Arc::clone(&audio_data)
+            },
+        };
+        media.ranged(req)
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let api = InnerTubeSession::with_base_url(format!("http://{}", server.base), None);
+    let manager = DownloadManager::new(DownloadDeps {
+        rt: rt.handle().clone(),
+        http: crate::api::build_http_client(),
+        api: Arc::new(api),
+        ui_ctx: None,
+    });
+    manager.set_storage(Some(worker.cmd_tx()), &paths2);
+    let id = manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            matches!(status_of(&manager, id), Some(DownloadStatus::Completed))
+        }),
+        "an archived broadcast must download like finite media, status: {:?}",
+        status_of(&manager, id)
+    );
+    // Byte-exact files, nothing invented.
+    let vf = managed_file(&root2, PROFILE, ".video.").expect("video file");
+    let af = managed_file(&root2, PROFILE, ".audio.").expect("audio file");
+    assert_eq!(std::fs::read(&vf).unwrap(), *video.data);
+    assert_eq!(std::fs::read(&af).unwrap(), *audio.data);
+    assert!(
+        managed_file(&root2, PROFILE, ".part").is_none(),
+        "no partials left"
+    );
+    rt.shutdown_timeout(Duration::from_secs(5));
+    worker.shutdown_and_flush();
+    let _ = std::fs::remove_dir_all(&root2);
+}
+
+#[test]
+fn d4b1_upcoming_live_source_is_refused() {
+    // D4B.1 (A4, engine level): an upcoming/scheduled broadcast (isUpcoming,
+    // isLiveContent already true) is refused conservatively and never treated as
+    // completed downloadable media.
+    let root2 = temp_root("d4b1up");
+    let paths2 = StoragePaths::for_root(&root2);
+    paths2.ensure_dirs().unwrap();
+    let mut worker = StorageWorker::spawn(paths2.clone(), PROFILE, None).unwrap();
+    let server = fixtures::spawn(|req: &FixtureRequest, base: &str| -> FixtureResponse {
+        if req.path.contains("/youtubei/v1/next") {
+            return FixtureResponse::Json(fixtures::next_body());
+        }
+        if req.path.contains("/youtubei/v1/player") {
+            let body = fixtures::player_body(base, VIDEO_LEN, AUDIO_LEN).replace(
+                "\"isLive\":false",
+                "\"isLive\":false,\"isLiveContent\":true,\"isUpcoming\":true",
+            );
+            return FixtureResponse::Json(body);
+        }
+        FixtureResponse::Status(404)
+    });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let api = InnerTubeSession::with_base_url(format!("http://{}", server.base), None);
+    let manager = DownloadManager::new(DownloadDeps {
+        rt: rt.handle().clone(),
+        http: crate::api::build_http_client(),
+        api: Arc::new(api),
+        ui_ctx: None,
+    });
+    manager.set_storage(Some(worker.cmd_tx()), &paths2);
+    let id = manager
+        .enqueue(PROFILE, request("FIXTUREVID1", "Fixture Video", quality()))
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            matches!(
+                status_of(&manager, id),
+                Some(DownloadStatus::Failed { kind, .. })
+                    if kind == super::model::DownloadFailureKind::LiveStream
+            )
+        }),
+        "an upcoming broadcast must be refused, status: {:?}",
+        status_of(&manager, id)
+    );
+    rt.shutdown_timeout(Duration::from_secs(5));
+    worker.shutdown_and_flush();
+    let _ = std::fs::remove_dir_all(&root2);
+}
+
+#[test]
 fn query_options_lists_qualities_async() {
     let h = Harness::new("qopts", Mode::Proper);
     h.manager.query_options(7, "FIXTUREVID1".to_owned());

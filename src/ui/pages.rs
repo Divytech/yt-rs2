@@ -717,6 +717,7 @@ pub fn mini_player_window(
     video_size_px: &mut [i32; 2],
     status: &PlaybackStatus,
     is_live: bool,
+    dvr_enabled: bool,
     acts: &mut Vec<UiAction>,
 ) {
     const MARGIN: f32 = 16.0;
@@ -810,7 +811,11 @@ pub fn mini_player_window(
             });
     }
 
-    let seekable = status.seekable && status.duration > 0.0 && !is_live;
+    // D4B.1: archived broadcasts seek like finite videos (`is_live` is now
+    // fed only for active broadcasts); DVR seeks need reported ranges.
+    let seekable = status.seekable
+        && status.duration > 0.0
+        && (!is_live || (dvr_enabled && !status.buffered_ranges.is_empty()));
     let card_bg = Color32::from_rgb(20, 22, 27);
     let top_radius = egui::CornerRadius {
         nw: RADIUS,
@@ -1261,6 +1266,7 @@ pub fn audio_mini_player_window(
     reveal: f32,
     status: &PlaybackStatus,
     is_live: bool,
+    dvr_enabled: bool,
     acts: &mut Vec<UiAction>,
 ) {
     const CARD_H: f32 = 82.0;
@@ -1473,7 +1479,9 @@ pub fn audio_mini_player_window(
         }
     };
     let card_bg = Color32::from_rgb(20, 22, 27);
-    let seekable = status.seekable && status.duration > 0.0 && !is_live;
+    let seekable = status.seekable
+        && status.duration > 0.0
+        && (!is_live || (dvr_enabled && !status.buffered_ranges.is_empty()));
     let mut dragged_this_frame = false;
     let mut drag_stopped = false;
 
@@ -2717,7 +2725,10 @@ fn build_watch_controls<'a>(props: &'a WatchPageProps<'a>) -> WatchControls<'a> 
     let chapters = props.watch.map_or(&[][..], |w| &w.details.chapters);
     WatchControls {
         status: props.status,
-        is_live: props.watch.is_some_and(|w| w.streams.is_live),
+        // D4B.1: the LIVE badge/readout key on the *active* broadcast only —
+        // legacy `is_live` stays true forever on archived broadcasts.
+        is_live: props.watch.is_some_and(|w| w.streams.is_active_live),
+        dvr_enabled: props.watch.is_some_and(|w| w.streams.is_live_dvr_enabled),
         quality: props.quality,
         variants: props.video_variants,
         playing_tier: props.playing_tier,
@@ -5362,7 +5373,13 @@ pub fn watch_page(
                     }
                 };
                 let draw_download = |ui: &mut Ui, pop_anchors: &mut [Option<egui::Rect>; 3]| {
-                    let dl_eligible = !w.streams.is_live && !w.streams.is_active_live;
+                    // D4B.1: eligibility keys on the broadcast classification
+                    // (archived broadcasts are finite media); the separate
+                    // authorization/private checks below are unchanged.
+                    let dl_eligible = matches!(
+                        w.streams.broadcast_kind(),
+                        crate::api::BroadcastKind::Finite | crate::api::BroadcastKind::ArchivedLive
+                    ) && (!w.streams.videos.is_empty() || !w.streams.audios.is_empty());
                     let dl_authorized =
                         super::downloads::is_download_source_authorized(props.download_authorized);
                     let dl_enabled = dl_eligible && dl_authorized && !props.download_private;
@@ -5446,15 +5463,17 @@ pub fn watch_page(
                 }
 
                 // Live / Upcoming / Live Chat / Undo Sponsor Skip row (only when applicable).
-                let show_status_row = w.streams.is_live
-                    || d.is_live
+                // D4B.1: the LIVE note + Go to Live Edge key on the *active*
+                // broadcast only (legacy `is_live`/`details.is_live` stay true
+                // on archived broadcasts and must not resurrect them here).
+                let show_status_row = w.streams.is_active_live
                     || d.is_upcoming
                     || props.has_live_chat
                     || props.can_undo_sponsor;
                 if show_status_row {
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        if w.streams.is_live || d.is_live {
+                        if w.streams.is_active_live {
                             ui.colored_label(ui.visuals().error_fg_color, tr!(phase6_live));
                             if props.status.seekable
                                 && !props.status.buffered_ranges.is_empty()

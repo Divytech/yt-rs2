@@ -1101,10 +1101,16 @@ impl YtApp {
             .watch_id()
             .map(str::to_owned)
             .or_else(|| self.watch.as_ref().map(|w| w.streams.video_id.clone()));
+        // D4B.1: PiP LIVE/seek semantics key on the *active* broadcast only
+        // (the SMTC snapshot above keeps its own legacy composition).
         let is_live = self
             .watch
             .as_ref()
-            .is_some_and(|w| w.streams.is_live || w.details.is_live);
+            .is_some_and(|w| w.streams.is_active_live);
+        let dvr_enabled = self
+            .watch
+            .as_ref()
+            .is_some_and(|w| w.streams.is_live_dvr_enabled);
         let captions_available = self
             .watch
             .as_ref()
@@ -1224,6 +1230,7 @@ impl YtApp {
                 retained_size,
                 status: &self.status,
                 is_live,
+                dvr_enabled,
                 volume: self.volume,
                 captions_available,
                 captions_enabled,

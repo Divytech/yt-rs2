@@ -11,7 +11,7 @@ use crate::streams::net::PowerMode;
 use crate::streams::quality::QualityMode;
 use crate::ui::{LibrarySection, UiAction};
 
-use super::state::{Route, YtApp};
+use super::state::{Route, YtApp, seek_kind_allowed, seek_target_allowed};
 
 pub fn parse_initial_route(args: &[String]) -> Route {
     if let Ok(env_route) = std::env::var("YT_ROUTE") {
@@ -799,15 +799,33 @@ impl YtApp {
                     self.status_note = Some(format!("Power profile: {}", pm.label()));
                 }
                 UiAction::Seek(pos) => {
+                    // D4B.1: gate on broadcast kind (+ DVR range validation),
+                    // not legacy `is_live` — archived broadcasts seek like
+                    // finite videos; active DVR seeks only inside mpv's
+                    // reported seekable ranges.
                     if self.status.seekable
-                        && !self.watch.as_ref().is_some_and(|w| w.streams.is_live)
+                        && self.watch.as_ref().is_some_and(|w| {
+                            seek_target_allowed(
+                                &w.streams,
+                                self.status.seekable,
+                                &self.status.buffered_ranges,
+                                pos,
+                            )
+                        })
                     {
                         self.issue_seek_mode(pos, true);
                     }
                 }
                 UiAction::ScrubSeek(pos) => {
                     if self.status.seekable
-                        && !self.watch.as_ref().is_some_and(|w| w.streams.is_live)
+                        && self.watch.as_ref().is_some_and(|w| {
+                            seek_target_allowed(
+                                &w.streams,
+                                self.status.seekable,
+                                &self.status.buffered_ranges,
+                                pos,
+                            )
+                        })
                         && self.last_scrub_seek.elapsed() >= std::time::Duration::from_millis(120)
                     {
                         self.issue_seek_mode(pos, false);
@@ -817,7 +835,14 @@ impl YtApp {
                 UiAction::SeekRelative(delta) => {
                     if self.status.seekable
                         && self.status.duration > 0.0
-                        && !self.watch.as_ref().is_some_and(|w| w.streams.is_live)
+                        && self.watch.as_ref().is_some_and(|w| {
+                            seek_target_allowed(
+                                &w.streams,
+                                self.status.seekable,
+                                &self.status.buffered_ranges,
+                                (self.status.time_pos + delta).max(0.0),
+                            )
+                        })
                     {
                         self.issue_seek_relative(delta);
                     }
@@ -861,7 +886,10 @@ impl YtApp {
                 }
                 UiAction::GoLive => {
                     if self.status.seekable
-                        && self.watch.as_ref().is_some_and(|w| w.streams.is_live)
+                        && self
+                            .watch
+                            .as_ref()
+                            .is_some_and(|w| w.streams.is_active_live)
                         && let Some(range) = self.status.buffered_ranges.last()
                     {
                         let target = (range.end - 0.5).max(range.start);
@@ -1158,7 +1186,10 @@ impl YtApp {
             if self.watch.is_some()
                 && self.status.seekable
                 && self.status.duration > 1.0
-                && !self.watch.as_ref().is_some_and(|w| w.streams.is_live)
+                && self
+                    .watch
+                    .as_ref()
+                    .is_some_and(|w| seek_kind_allowed(&w.streams))
             {
                 for (key, pct) in [
                     (Key::Num0, 0.0),

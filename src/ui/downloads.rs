@@ -2397,6 +2397,8 @@ mod tests {
             author: "Personal".to_owned(),
             is_live: false,
             is_active_live: false,
+            is_upcoming: false,
+            is_live_dvr_enabled: false,
             videos: vec![MediaFormat {
                 itag: 248,
                 is_video: true,

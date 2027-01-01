@@ -15,12 +15,32 @@ fn fraction(time: f64, duration: f64) -> f32 {
     }
 }
 
+/// D4B.1: seekbar interactivity. Finite/archived broadcasts seek normally;
+/// an active broadcast is interactive only with DVR support *and* reported
+/// seekable ranges (mpv's cached seekable regions). The emitted targets are
+/// range-validated again in the app layer before any seek is issued.
+fn timeline_seekable(
+    is_live: bool,
+    dvr_enabled: bool,
+    seekable: bool,
+    duration: f64,
+    has_seekable_ranges: bool,
+) -> bool {
+    seekable && duration > 0.0 && (!is_live || (dvr_enabled && has_seekable_ranges))
+}
+
 /// Renders the Watch player seekbar (`4 px` default / `6 px` hovered, `12–14 px`
 /// handle, `#FF0033` accent, buffered ranges, SponsorBlock segments, chapter ticks).
 /// Returns `true` while the user is actively dragging/scrubbing.
 pub fn timeline(ui: &mut Ui, ctrl: &WatchControls<'_>, acts: &mut Vec<UiAction>) -> bool {
     let duration = ctrl.status.duration;
-    let seekable = !ctrl.is_live && ctrl.status.seekable && duration > 0.0;
+    let seekable = timeline_seekable(
+        ctrl.is_live,
+        ctrl.dvr_enabled,
+        ctrl.status.seekable,
+        duration,
+        !ctrl.status.buffered_ranges.is_empty(),
+    );
     let (rect, response) = ui.allocate_exact_size(
         vec2(ui.available_width(), 24.0),
         if seekable {
@@ -143,6 +163,20 @@ pub fn timeline(ui: &mut Ui, ctrl: &WatchControls<'_>, acts: &mut Vec<UiAction>)
     }
     let _ = Stroke::NONE;
     active_drag
+}
+
+#[test]
+fn timeline_seekable_reflects_broadcast_kind_and_dvr_ranges() {
+    // Ordinary/archived finite: seekable whenever mpv says so.
+    assert!(timeline_seekable(false, false, true, 1344.0, false));
+    assert!(!timeline_seekable(false, false, false, 1344.0, true));
+    assert!(!timeline_seekable(false, false, true, 0.0, true));
+    // Active live without DVR: never interactive.
+    assert!(!timeline_seekable(true, false, true, 3600.0, true));
+    // Active DVR live: interactive only with reported seekable ranges.
+    assert!(timeline_seekable(true, true, true, 3600.0, true));
+    assert!(!timeline_seekable(true, true, true, 3600.0, false));
+    assert!(!timeline_seekable(true, true, false, 3600.0, true));
 }
 
 #[test]

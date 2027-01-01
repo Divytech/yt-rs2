@@ -3216,3 +3216,123 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - **Status (2026-12-31):** **PASS (user-approved)** — pushed to `main`.
 
 **VERDICT: PASS (automated Windows `fmt`/`check`/`clippy`/`823` tests, release build, staged EXE, startup smokes, and user-approved PASS)**
+
+## D4B.1 — Archived livestream classification + responsive library list alignment (2027-01-01, Linux backend phase)
+
+**Baseline `main`:** `b80b9f690ff03c0060141768656a3a80f9e083b0` (fresh clone; D1 + D2A + D2B + D3 + D4A + responsive library lists). Nothing was pushed; the work is delivered as `yt-rs-D4B1-archived-live-and-list-alignment-fix.zip` (16 modified source files + the three updated docs, preserving repository structure).
+
+**The reports.** (A) A livestream that has already ended — reproduction reference `M7lc1UVf-VE` — is incorrectly treated as an active livestream: the Windows agent confirmed active-live indicators, an unavailable Download action, and restricted finite-video seeking on a finite archived broadcast. (B) After the responsive library list redesign, the title/metadata block is vertically centered relative to the thumbnail, and as the window widens and thumbnails grow the title drifts progressively farther down the row instead of staying near the thumbnail's top.
+
+### Task A — archived livestream classification (verified root causes)
+
+1. `src/api/media_parse.rs`: the legacy `PlayerStreams.is_live` keeps the `videoDetails.isLiveContent` fallback — historical livestream metadata that **stays `true` forever on the archive VOD of a finished broadcast**. The strict `is_active_live` flag (WIN-FP4-LIVE-001) exists precisely to separate the two, but downstream consumers conflated them.
+2. `src/downloads/engine.rs::resolve_for_download` and `src/downloads/model.rs::download_options` both gated on `streams.is_active_live || streams.is_live` — an archived broadcast (fallback `is_live == true`, `is_active_live == false`) was refused with `DownloadFailureKind::LiveStream`.
+3. `src/app/runner.rs` computed the watch page's `download_authorized` (Option A stream-eligibility flag) as `!is_live && !is_active_live && formats non-empty` — archived broadcasts failed it.
+4. Watch-page presentation also consumes `w.streams.is_live` (controls `is_live` prop → `● LIVE` badge, live-mode timeline/seek restriction, status row). Those are **frontend conditions handed to AI Studio** (exact predicates and file:line list in `HANDOFF.md`), deliberately not modified here.
+
+### Task A — implementation
+
+- **`src/api/models.rs` — single-source classification.** New `BroadcastKind { Finite, ArchivedLive, ActiveLive, Upcoming, Ambiguous }` and `PlayerStreams::broadcast_kind()` with an explicit rule order: `is_active_live` (strict `videoDetails.isLive`) wins first; `is_upcoming` (`videoDetails.isUpcoming`) second (a scheduled broadcast's `isLiveContent` is already true — it must never classify as completed); the remaining `is_live` is only reachable through the legacy `isLiveContent` fallback, which with finite adaptive formats is a **completed/archived broadcast** (`ArchivedLive`) and without any finite media is **contradictory** (`Ambiguous`, conservative); anything else is an ordinary `Finite` video. New `PlayerStreams.is_upcoming` field (`parse_player`: `videoDetails.isUpcoming`; `parse_yt_dlp_json`: `is_upcoming` or `live_status == "is_upcoming"`).
+- **`src/downloads/engine.rs::resolve_for_download`** — eligibility now gates on the classification: `ActiveLive` → `LiveStream` ("live streams cannot be downloaded while they are live"); `Upcoming` → `LiveStream` ("upcoming live broadcasts cannot be downloaded until they start"); `Ambiguous` falls through to the unchanged formats gate (conservative `SourceUnavailable`); `Finite | ArchivedLive` proceed through the ordinary authorization/formats checks.
+- **`src/downloads/model.rs::download_options`** — the same gate (active/upcoming list no options; an archived broadcast lists the full finite-video option set).
+- **`src/app/runner.rs`** — `download_authorized` now `matches!(broadcast_kind(), Finite | ArchivedLive) && formats non-empty` (Option A semantics preserved: stream eligibility, not a ToS/license flag; private-session and authorization policy untouched).
+- **Playback lifecycle unchanged and verified**: `live_uses_hls` (`is_active_live && hls`), `PlaybackState.live_stream` (set from `is_active_live`), `TransitionOutcome::LiveEof`, `try_schedule_live_recovery`, and the `RecoveredStreams` fresh-resolve completion decision already key on `is_active_live` — an archived broadcast gets the ordinary finite lifecycle (normal seeking, normal EOF completion incl. autoplay, no live recovery), while an active broadcast keeps every WIN-FP4-LIVE-001 guarantee. Stream refresh/recovery re-resolve through the same parser, so the classification follows the broadcast lifecycle consistently (regression-tested).
+- **Fixtures** (`src/app/tests.rs`, `src/app/downloads.rs`, `src/app/library.rs`, `src/streams/{abr,quality,resolver}.rs`, `src/ui/downloads.rs`): `PlayerStreams` literals gained `is_upcoming: false`.
+
+### Task A — regression coverage (A1–A10)
+
+- `api::media_parse::tests::d4b1_broadcast_kind_classifies_the_five_broadcast_states` (A1, A2, A3, A4), `d4b1_contradictory_live_metadata_is_classified_conservatively` (A5), `d4b1_stream_refresh_preserves_broadcast_classification_across_lifecycle` (A10), `d4b1_yt_dlp_upcoming_status_is_not_completed_media` (A4 external-resolver path).
+- `downloads::model::tests::d4b1_live_gates_reflect_broadcast_classification` (A2/A4/A5/A6 options; A7 active).
+- `downloads::tests::d4b1_archived_live_broadcast_downloads_like_finite_media` (A2/A6/A10 engine: fixture injects `isLiveContent=true, isLive=false` — the `M7lc1UVf-VE` shape — resolve succeeds and the transfer completes byte-exact through the real engine), `d4b1_upcoming_live_source_is_refused` (A4 engine).
+- `app::tests::win_fp4_live_tests::d4b1_archived_live_vod_eof_completes_and_autoplays_like_finite_media` (A8: archived EOF at the true end → `Ended` + normal autoplay, no live recovery). A9 remains covered by the existing `live_eof_schedules_recovery_not_autoplay_or_ended` (preserved, green).
+
+### Task B — responsive library list alignment (verified root cause + smallest correction)
+
+- **Root cause (verified in code).** All five redesigned row functions computed the text block's vertical placement as `y = (row_rect.center().y - block_h * 0.5).max(row top)` — the title+metadata block is **vertically centered in the row**, while the thumbnail is centered too; as thumbnails grow (up to `384×216` in `232 px` rows at ≥1500 px) the block sits ever farther from the thumbnail's top. The skeleton placeholder lines centered the same way.
+- **Fix.** `src/ui/design.rs`: `HistoryRowMetrics.top_align_text` (set `true` by `library_list_metrics`, `false` by the untouched `history_row_metrics`), `LIBRARY_LIST_TEXT_TOP_OFFSET = 6.0` px (inside the approved 4–8 px band, constant at every width), and the pure helper `library_text_block_top()` — library rows return `thumb_rect.top() + offset`; legacy rows return the exact previous centered expression. Applied at 7 sites only: `draw_local_history_row`, `draw_account_history_row`, `draw_skeleton_row` (`src/ui/history.rs`), `draw_skeleton_row`, `draw_local_col_row`, `draw_account_wl_row`, `draw_account_liked_row` (`src/ui/collections.rs`). **Untouched:** thumbnails/aspect/`384×216` clamp, row heights, typography, horizontal spacing, duration/progress indicators, context menus, date grouping, infinite scroll, virtualization (existing tests green), animations (none added), Search page (not part of `HistoryRowMetrics`), Local Favorites (still `history_row_metrics` — its centered look is asserted unchanged by test), Home/Search/Channel grids, miniplayer/PiP.
+- **Regression coverage (B1–B8).** `ui::design::tests::d4b1_library_rows_top_align_text_and_legacy_rows_stay_centered` (B1–B3/B6/B8 geometry: offset in `[4,8]` at 6 widths incl. maximized, height-independent, never at the center; legacy expression byte-equal); `ui::history::tests::d4b1_history_rows_top_align_title_and_stack_metadata_below` (B1–B4 rendered: real painted galley vs real thumbnail rect at 500/800/1696 px for Local **and** Account History, metadata strictly stacked below), `d4b1_history_long_title_wraps_below_without_overlap` (B5: 2-line wrap, metadata below the whole block, still top-anchored), `d4b1_history_skeleton_placeholders_top_align_with_thumbnail` (B7 skeleton + legacy centered); `ui::collections::tests::d4b1_collections_rows_top_align_title_and_favorites_stay_centered` (B1–B4 + B8 isolation: Local Watch Later, Account Watch Later, Account Liked at 3 widths; Favorites asserted centered), `d4b1_collections_skeleton_placeholders_top_align_with_thumbnail` (B7). B6 additionally guarded by the existing `responsive_sizing_applies_to_watch_later_and_liked_but_not_favorites` and `library_list_metrics_matches_anchors_interpolation_and_aspect_ratio` (unchanged, green). B8: the Search page shares none of the touched components (no `HistoryRowMetrics` use) — no code path modified; existing search tests green.
+
+**Linux gates (fresh sandbox; rust-lld given the local GTK prefix via env-only `RUSTFLAGS`, `CARGO_BUILD_JOBS=2`, incremental off, debug-info off, `CARGO_PROFILE_RELEASE_LTO=off`):**
+- `cargo fmt --check`: **pass**.
+- `cargo check --locked --all-targets`: **pass** (pre-existing baseline warnings only — `src/ui/mod.rs` unused import + `src/platform/win_shell.rs` dead code, identical to the fresh baseline).
+- `cargo clippy --locked --all-targets -- -D warnings`: fails **only** on the documented pre-existing Linux baseline — **diff-proven identical to pristine `b80b9f6` by a stash comparison (identical diagnostic set); zero newly introduced diagnostics**.
+- `cargo test --locked`: **`835 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (821 Linux baseline + 14 new).
+- `cargo build --release --locked`: **pass** (see `--version` smoke in HANDOFF.md).
+- `git diff --check`: clean.
+
+**Windows manual verification: PENDING** (checklists in `HANDOFF.md`; the watch-page live-indicator/seek/Download-button presentation corrections are handed to AI Studio separately — the backend now provides the exact predicates).
+
+**VERDICT: PASS (five-state broadcast classification with archived broadcasts treated as finite media across parsing, models, download eligibility and the runner's stream-eligibility flag, active/upcoming/ambiguous handled conservatively, WIN-FP4-LIVE-001 live lifecycle preserved; smallest-possible top-alignment correction isolated to the five redesigned lists with favorites/search untouched; 14 new regressions; 835/835; clippy diff-proven clean; release build green; Windows runtime verification pending)**
+
+- **Windows build, test & smoke verification (2027-01-01, uncommitted D4B.1 working tree on top of `b80b9f6` — no code fixes needed, not pushed):**
+  - `cargo fmt --check`: **PASS** (`0` diffs).
+  - `cargo check --locked --all-targets`: **PASS** (`17.72s`, `0` errors).
+  - `cargo clippy --locked --all-targets -- -D warnings`: **PASS** (`16.05s`, `0` warnings).
+  - `cargo test --locked -- --test-threads=1`: **PASS** (`836 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`, `135.37s`).
+  - `cargo build --release --locked`: **PASS** (`4m 04s`, full `fat` LTO).
+  - Staged [dist/windows-d4b1/](dist/windows-d4b1/): `yt-rs.exe` (`20,759,552` B, SHA-256 `BE38F768270B2922FB1ED43860E77148CE35C3F50B286B2DCCE728FECCE50175`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+  - Isolated `--portable-dir --private --new-instance` smokes (`YT_TRACE=1`, `YT_BENCH=close:3`): `home` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=4 route=feed`), `library:downloads` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=2 route=library`), `library:history` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=2 route=library`).
+  - Manual Windows UI/playback verification (and AI Studio watch-page live-indicator frontend update) remains **PENDING**.
+
+**VERDICT: PASS (D4B.1 Windows `fmt`/`check`/`clippy`/`836` tests/release build/staged EXE/startup smokes green with zero code fixes; live manual verification and commit/push pending)**
+
+### T9 Narrow Account Liked Videos Row-Clipping Fix (2027-01-01, uncommitted on top of D4B.1 — not pushed)
+
+- **Scope:** T9 only ([src/ui/collections.rs](src/ui/collections.rs)); T1–T5, other pages, `design.rs`, `history.rs`, and the unrelated narrow top-bar avatar crowding were deliberately left untouched.
+- **Root cause:** On `Account Liked Videos` at narrow widths (`avail_w < 600 px`, e.g., `620×760` window), `6 px` top offset + 2-line title (with tall emoji/Devanagari lines) + `channel` line + `views · age` line (`4` stacked lines) overflowed the `80 px` row height, clipping `14M views · 2 years ago` behind the next row (`t9_acc_liked_narrow.png`).
+- **Minimal fix (`src/ui/collections.rs`):**
+  - Added `account_liked_row_h(&HistoryRowMetrics)` returning `metrics.min_row_h.max(104.0)` when `metrics.compact` is active (else `metrics.min_row_h`), used for both `draw_account_liked_page`'s scroll `stride` and `draw_account_liked_row`'s `row_h`.
+  - Top-aligned `thumb_rect` to `row_rect.top() + metrics.pad` inside `draw_account_liked_row` when `metrics.compact` is active (unchanged centered vertical position at `>= 600 px`).
+  - Added regression test `ui::collections::tests::t9_account_liked_narrow_row_fits_four_lines_without_clipping`.
+- **Verification gates (Windows host):**
+  - `cargo fmt --check`: **PASS** (`0` diffs).
+  - `cargo check --locked --all-targets`: **PASS** (`22.40s`, `0` errors).
+  - `cargo clippy --locked --all-targets -- -D warnings`: **PASS** (`10.15s`, `0` warnings).
+  - `cargo test --locked ui::collections::tests -- --test-threads=1`: **PASS** (`7 passed; 0 failed; 830 filtered out`, `0.04s`).
+  - `cargo test --locked -- --test-threads=1`: **PASS** (`837 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`, `138.91s`).
+  - `cargo build --release --locked`: **PASS** (`5m 52s`, full `fat` LTO).
+  - Staged [dist/windows-d4b1-t9/](dist/windows-d4b1-t9/): `yt-rs.exe` (`20,759,552` B, SHA-256 `2E070EB6BF15E4C33B81DC80C00F55488B84B50FBDCEDD59F6FE787A886FD300`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0`.
+  - Live visual retest (`google-session.yt-rs`, read-only inside isolated `--portable-dir`, `STDERR_BYTES=0`): at `620×760` (`t9_fixed_narrow.png`), rows 1–6 (including emoji + Devanagari 2-line titles, `Tanshi Vlogs`, `14M views · 2 years ago`, and hovered row 3) show zero clipping and clean top alignment; at `1936×1168` (`t9_fixed_max.png`), wide layout and thumbnails remain unchanged.
+
+**VERDICT: PASS (T9 fixed cleanly in `src/ui/collections.rs`, `837/837` tests, release EXE built & visually verified at narrow + maximized widths; not committed/pushed)**
+
+## D4B.1 second pass — remaining archived-livestream predicates + DVR seeking (2027-01-01, uncommitted on top of D4B.1+T9 — not pushed)
+
+**Reported failures (Windows manual testing of the first D4B.1 EXE).** (A) `M7lc1UVf-VE` (`lengthSeconds=1344`, `isLive` absent, `isLiveContent=true`) still showed LIVE/Go-to-Live-Edge, disabled Download, bypassed `ytchunk://`, and silently ignored seeks (400 s from 24.90 s, 120 s from 34.90 s, 1336 s from 44.93 s all stuck). (B) DVR broadcast `gCNeDWCI0vo` (`isLive=true`, `isLiveDvrEnabled=true`) played continuously but a backward seek 3617.50 s → 3000 s was ignored.
+
+**Confirmed root causes (diagnostic checkpoint).** Parsing/classification already handles absent `isLive` (`media_parse.rs`: `isLive.as_bool()` → `None` → `isLiveContent` fallback for legacy `is_live`; `is_active_live=false`; `broadcast_kind()` → `ArchivedLive` with finite formats) — the first pass only migrated the download gates. Every other consumer still keyed on legacy `is_live`: seek guards (`app/actions.rs` Seek/ScrubSeek/SeekRelative, keyboard percent keys, `step_chapter`), timeline/mini/PiP seekability feeds, the load-plan transport flag (`app/state.rs` passed `s.is_live` into `MpvPlayer::load` → raw URL, no `ytchunk://`), live badge/status-row/Download-button predicates in `ui/pages.rs`. For DVR, `isLiveDvrEnabled` was parsed nowhere and all live seeks were blocked unconditionally. Per the [official mpv manual](https://mpv.io/manual/stable/), `demuxer-cache-state/seekable-ranges` are "regions in the demuxer cache that can be seeked to" and `seekable` only says seeking is generally possible — `[0, duration]` is therefore **not** treated as the DVR window.
+
+**Implementation (approved scope only):**
+- `src/api/models.rs` + `src/api/media_parse.rs`: new `PlayerStreams.is_live_dvr_enabled` (`videoDetails.isLiveDvrEnabled`; yt-dlp path accepts `is_live_dvr_enabled`/`isLiveDvrEnabled`, else conservative `false`). `broadcast_kind()` unchanged — DVR never reclassifies an active broadcast.
+- `src/app/state.rs`: `chunk_bypassed()` (only `ActiveLive|Upcoming` bypass `ytchunk://` for progressive formats; archived takes the finite chunked path), `seek_kind_allowed()` (Finite/Archived always; Active only with DVR; Upcoming/Ambiguous never), `seek_target_allowed()` (finite kinds need mpv `seekable`; active DVR additionally requires the target inside mpv's reported seekable ranges — no manifest parsing, no transport change). Load plan now uses `chunk_bypassed(s)`; `step_chapter` uses the same helpers.
+- `src/app/actions.rs`: Seek/ScrubSeek/SeekRelative validate via `seek_target_allowed` (relative targets computed from current position); keyboard percent-seek collection via `seek_kind_allowed`; `GoLive` requires `is_active_live`.
+- UI predicates (no layout/design changes): `build_watch_controls` feeds `is_live = is_active_live` + new `WatchControls.dvr_enabled` (`ui/helpers.rs`); `timeline_seekable()` and `pip_can_seek()` pure helpers gate interactivity on kind+DVR+ranges; mini/audio-mini gain a `dvr_enabled` parameter (fed `is_active_live`/`is_live_dvr_enabled` from `app/runner.rs`); PiP props likewise (`app/desktop.rs` PiP builder only); Download button eligibility keys on `Finite|ArchivedLive` + formats (`ui/pages.rs`, authorization/private checks untouched); status row LIVE note + Go to Live Edge key on `is_active_live` only.
+- **Deliberately not modified (separate pending issues):** SponsorBlock fetch gating, ABR `is_live` input, SMTC/MediaSnapshot live composition, resume read/write gating, `?t=` start-time filtering — all still consume legacy `is_live` and are documented in `KNOWN_ISSUES.md`/`HANDOFF.md`.
+- Fixtures updated for the new field/parameters (`PlayerStreams` literals, `WatchControls`/`PipRenderProps` test literals, mini-player test calls). Live EOF/autoplay (`PlaybackState.live_stream`), quality selection, buffering and recovery algorithms untouched; D4B.1 library-list alignment + T9 Liked Videos fix preserved.
+
+**Regression tests (+7):** `api::media_parse::d4b1_archived_broadcast_with_absent_is_live_classifies_finite_and_dvr_parses` (exact reported shape incl. `lengthSeconds`, DVR parse matrix), `app::tests::win_fp4_live_tests::d4b1_seek_and_transport_gates_follow_broadcast_kind` (kind/range/transport matrix incl. upcoming+ambiguous), `d4b1_archived_broadcast_seek_actions_reach_the_player` (Seek 400 s + SeekRelative −10 s issued on the archived shape), `d4b1_dvr_seek_actions_are_range_gated_and_non_dvr_stays_blocked` (in-range issued, out-of-range + non-DVR blocked), `downloads::model::d4b1_dvr_active_broadcast_stays_non_downloadable`, `ui::timeline::timeline_seekable_reflects_broadcast_kind_and_dvr_ranges`, `ui::pip::pip_can_seek_reflects_broadcast_kind_and_dvr_ranges`.
+
+**Windows gates (2027-01-01, this tree):** `cargo fmt --check` PASS; `cargo check --locked --all-targets` PASS; `cargo clippy --locked --all-targets -- -D warnings` PASS (0 warnings); `cargo test --locked` **844 passed; 0 failed** (one transient parallel-load failure in `guest_pagination_subs_cached_rows_then_channel_advance` on the first full run — passes alone and passed in the full rerun; no test expectations changed); `cargo build --release --locked` PASS (`4m 23s`). Staged `dist/windows-d4b1-playback-dvr-fix/yt-rs.exe` (`20,759,552` B, SHA-256 `1323F9E1C44D85F2874AB052E70397047140D3F5A81659CC0427D43A6A2F90A2`) + pinned `libmpv-2.dll`. `--version` exit 0; isolated `--portable-dir --private --new-instance` smokes (`YT_TRACE=1`, `YT_BENCH=close:3`): home exit 0/`stderr_bytes=0`, `YT_ROUTE=library:downloads` exit 0 (`TRACE_FIRST_UI elapsed_ms=3 route=library`, `stderr_bytes=0`).
+
+**Manual Windows verification PENDING:** archived `M7lc1UVf-VE` (no LIVE badge, seeks land, EOF/autoplay, Download enabled + completes), DVR `gCNeDWCI0vo` (backward seek within reported ranges lands, Go to Live Edge returns, continuous playback; a target mpv has not cached/reported stays blocked by design), non-DVR live restrictions, 1080p/4K60 + quality-switch + rapid-seek spot checks. Checklist in `HANDOFF.md`.
+
+**VERDICT: PASS (automated gates green; archived finite behavior restored across transport/seek/UI predicates via `broadcast_kind()`, DVR seeking enabled only within mpv-reported seekable ranges, live EOF/autoplay and download authorization preserved; manual Windows playback verification pending)**
+
+### D4B.1 second pass — manual Windows verification (2027-01-01, user-tested at 10% volume)
+
+- **Status: manual verification COMPLETE — all user tests PASS, tested by the user on the staged release EXE** `dist/windows-d4b1-playback-dvr-fix/yt-rs.exe` (20,759,552 B, SHA-256 `1323F9E1C44D85F2874AB052E70397047140D3F5A81659CC0427D43A6A2F90A2`) with system volume set to 10% for the test session (restored after). This supersedes the "manual verification pending" note above for this pass.
+- **T1 PASS** — archived broadcast opens with normal playback, no Live badge and no Go to Live Edge button (finite time readout).
+- **T2 PASS** — seek to 6:40 then backwards to 2:00 both work.
+- **T3 PASS** — with autoplay disabled, seeking near the end ends the video normally (clean Ended, no switch).
+- **T4 PASS** — Download button eligibility on archived media correct under the existing authorization rules.
+- **T5 PASS** — active livestream plays 2–3 minutes continuously with no unexpected pauses or video switching.
+- **T6 PASS** — backward seek within the buffered DVR range works and Go to Live Edge returns to the live edge.
+- **T7 PASS** — normal 4K60 playback unaffected; switching between 1080p and 4K works.
+- **T8 PASS** — rapid seeking through a normal video recovers normally.
+- **T9 PASS** — Wi-Fi disconnect/reconnect with a seek issued during the interruption recovers normally.
+- **T10 PASS** — seeking in miniplayer and PiP works; existing functionality intact.
+- Automated bench evidence from the same EXE (launch traces, `BENCH_SETTLED` seek/switch lines, window captures, 3-minute DVR continuity sample, relay-simulated outage recovery) is recorded with this session; the user confirmed the remaining manual items (autoplay-off toggle, Go to Live Edge button, miniplayer/PiP seeking) directly.
+
+**VERDICT: PASS (D4B.1 second pass — automated gates green and manual Windows verification T1–T10 all PASS, user-tested 2027-01-01 at 10% volume)**

@@ -1103,6 +1103,8 @@ mod tests {
             hls_manifest_url: None,
             is_live: false,
             is_active_live: false,
+            is_upcoming: false,
+            is_live_dvr_enabled: false,
             playback_ua: VISIONOS_UA.into(),
             captions: Vec::new(),
             translation_languages: Vec::new(),

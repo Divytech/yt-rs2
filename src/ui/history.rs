@@ -1496,7 +1496,10 @@ fn draw_local_history_row(
     let block_h = title_g.size().y
         + ch_g.as_ref().map_or(0.0, |g| 5.0 + g.size().y)
         + detail_g.as_ref().map_or(0.0, |g| 5.0 + g.size().y);
-    let mut y = (row_rect.center().y - block_h * 0.5).max(text_rect.top());
+    // D4B.1: top-anchor the block to the thumbnail for the responsive library
+    // list geometry instead of vertically centering it in the row (the title
+    // must stay near the top of the thumbnail at every window width).
+    let mut y = design::library_text_block_top(&metrics, row_rect, thumb_rect, block_h);
     let title_h = title_g.size().y;
     p.galley(pos2(text_rect.left(), y), title_g, pal.text);
     y += title_h;
@@ -2023,12 +2026,16 @@ fn draw_skeleton_row(ui: &mut Ui, row_w: f32, metrics: HistoryRowMetrics, pal: &
     );
     let tx = thumb_rect.right() + metrics.text_gap;
     let avail = (row_rect.right() - tx - metrics.dots_size - metrics.pad * 2.0).max(40.0);
-    let line1 = Rect::from_min_size(
-        pos2(tx, row_rect.center().y - 16.0),
-        vec2(avail.min(360.0), 12.0),
-    );
+    let line1_y = if metrics.top_align_text {
+        // D4B.1: keep the placeholder text lines top-anchored to the thumbnail,
+        // matching the rows they stand in for.
+        thumb_rect.top() + design::LIBRARY_LIST_TEXT_TOP_OFFSET
+    } else {
+        row_rect.center().y - 16.0
+    };
+    let line1 = Rect::from_min_size(pos2(tx, line1_y), vec2(avail.min(360.0), 12.0));
     let line2 = Rect::from_min_size(
-        pos2(tx, row_rect.center().y + 6.0),
+        pos2(tx, line1_y + 22.0),
         vec2((avail * 0.55).min(170.0), 10.0),
     );
     p.rect_filled(line1, CornerRadius::same(6), pal.thumb_bg);
@@ -2193,7 +2200,7 @@ fn draw_account_history_row(
     let block_h = title_g.size().y
         + ch_g.as_ref().map_or(0.0, |g| 5.0 + g.size().y)
         + meta_g.as_ref().map_or(0.0, |g| 5.0 + g.size().y);
-    let mut y = (row_rect.center().y - block_h * 0.5).max(text_rect.top());
+    let mut y = design::library_text_block_top(&metrics, row_rect, thumb_rect, block_h);
     let th = title_g.size().y;
     p.galley(pos2(text_rect.left(), y), title_g, pal.text);
     y += th;
@@ -2808,5 +2815,426 @@ mod tests {
                 "Account History missing {tw}x{th} at width {w}"
             );
         }
+    }
+
+    /// D4B.1 test helper: the largest 16:9 `Rect` shape in the output is the row
+    /// thumbnail (no other element in these lists paints a 16:9 rect this tall).
+    fn d4b1_first_thumbnail(out: &egui::FullOutput) -> Option<Rect> {
+        out.shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r) => {
+                    let w = r.rect.width();
+                    let h = r.rect.height();
+                    if h >= 45.0 && (w / h - 16.0 / 9.0).abs() < 0.02 {
+                        Some(r.rect)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.height().partial_cmp(&b.height()).unwrap())
+    }
+
+    /// D4B.1 test helper: `(y, height)` of every text galley painted in the row's
+    /// text column below the given thumbnail, sorted top to bottom.
+    fn d4b1_row_text_block(out: &egui::FullOutput, thumb: &Rect) -> Vec<(f32, f32)> {
+        let mut texts: Vec<(f32, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t)
+                    if t.pos.x > thumb.right() + 2.0
+                        && t.pos.y >= thumb.top() - 1.0
+                        && t.pos.y <= thumb.top() + 130.0 =>
+                {
+                    Some((t.pos.y, t.galley.size().y))
+                }
+                _ => None,
+            })
+            .collect();
+        texts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        texts
+    }
+
+    #[test]
+    fn d4b1_history_rows_top_align_title_and_stack_metadata_below() {
+        // D4B.1 (B1–B4): Local History and Account History titles stay top-aligned
+        // with their thumbnail (4–8 px offset) at narrow, intermediate and
+        // maximized window widths, with metadata stacked below the title.
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let watched = HashSet::new();
+        let now = days_from_civil(2026, 12, 24) * 86_400 + 12 * 3600;
+        let items = vec![sample_entry(
+            "vid00000001",
+            "Local Entry",
+            now,
+            10.0,
+            120.0,
+            false,
+        )];
+        let props = LibraryPageProps {
+            section: LibrarySection::History,
+            downloads: None,
+            active_profile_id: 1,
+            profiles: &[],
+            private_mode: false,
+            record_watch_history: true,
+            record_search_history: true,
+            auto_resume: true,
+            ready: true,
+            storage_failed: false,
+            history_retention_days: None,
+            search_history_limit: 50,
+            background_playback: true,
+            default_video_quality: crate::streams::quality::QualityMode::Auto,
+            default_shorts_quality: crate::streams::quality::QualityMode::Auto,
+            ryd_enabled: false,
+            dearrow_enabled: false,
+            persist_queue: true,
+            autoplay_policy: AutoplayPolicy::QueueOrPlaylist,
+            hide_shorts: false,
+            hide_watched: false,
+            hide_upcoming: false,
+            blocked_channels: &[],
+            blocked_keywords: &[],
+            watched_ids: &watched,
+            global_cfg: &cfg,
+            history_items: &items,
+            history_has_next: false,
+            history_loading: false,
+            history_load_failed: false,
+            history_next_offset: 1,
+            search_history: &[],
+            subscriptions: &[],
+            sub_feed: &[],
+            sub_refreshing: false,
+            collections: &[],
+            active_collection_id: None,
+            collection_items: &[],
+            collection_has_next: false,
+            collection_loading: false,
+            collection_load_failed: false,
+            collection_next_offset: 0,
+            stats: &stats,
+            thumb_hit_stats: (0, 0, 0, 0),
+            backups: &[],
+            exports_dir: None,
+            storage_notice: None,
+            desktop_caps: PlatformCapabilities::detect(),
+            shortcuts: &[],
+            shortcut_conflicts: &[],
+            rebinding_action_id: None,
+            audio_devices: &[],
+            selected_audio_device: "",
+            always_on_top: false,
+            audio_only: false,
+            startup_os_enabled: false,
+            protocol_os_registered: false,
+            safe_mode: false,
+            portable_status: &portable,
+            update_status: None,
+            checking_updates: false,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let mut form = LibraryFormState::default();
+        let mut acts = Vec::new();
+
+        let cards = vec![VideoCard {
+            id: "acc00000001".into(),
+            title: "Account Entry".into(),
+            channel: "Channel".into(),
+            duration: "03:00".into(),
+            ..Default::default()
+        }];
+        let card_ctx = CardViewCtx {
+            watched_ids: &watched,
+            signed_in: true,
+            ..Default::default()
+        };
+        let mut scroll_y = 0.0;
+
+        for w in [500.0, 800.0, 1696.0] {
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(w, 3000.0));
+            let mut out_loc = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_local_history_section(ui, &props, &mut form, &mut thumbs, &mut acts);
+                },
+            );
+            out_loc.textures_delta.clear();
+            let thumb = d4b1_first_thumbnail(&out_loc)
+                .unwrap_or_else(|| panic!("Local History thumbnail missing at width {w}"));
+            let texts = d4b1_row_text_block(&out_loc, &thumb);
+            assert!(
+                texts.len() >= 3,
+                "expected title+channel+detail at width {w}"
+            );
+            let off = texts[0].0 - thumb.top();
+            assert!(
+                (4.0..=8.0).contains(&off),
+                "Local History title offset {off} px at width {w}"
+            );
+            // Metadata is stacked below the title without overlap.
+            for pair in texts.windows(2) {
+                assert!(
+                    pair[1].0 >= pair[0].0 + pair[0].1 - 1.0,
+                    "metadata must start below the line above it at width {w}"
+                );
+            }
+
+            let mut out_acc = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_account_history_page(
+                        ui,
+                        true,
+                        false,
+                        None,
+                        false,
+                        &cards,
+                        &[],
+                        None,
+                        false,
+                        false,
+                        &card_ctx,
+                        &mut scroll_y,
+                        None,
+                        &mut thumbs,
+                        &mut acts,
+                    );
+                },
+            );
+            out_acc.textures_delta.clear();
+            let thumb = d4b1_first_thumbnail(&out_acc)
+                .unwrap_or_else(|| panic!("Account History thumbnail missing at width {w}"));
+            let texts = d4b1_row_text_block(&out_acc, &thumb);
+            assert!(texts.len() >= 2, "expected title+channel at width {w}");
+            let off = texts[0].0 - thumb.top();
+            assert!(
+                (4.0..=8.0).contains(&off),
+                "Account History title offset {off} px at width {w}"
+            );
+            for pair in texts.windows(2) {
+                assert!(
+                    pair[1].0 >= pair[0].0 + pair[0].1 - 1.0,
+                    "metadata must start below the title at width {w}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn d4b1_history_long_title_wraps_below_without_overlap() {
+        // D4B.1 (B5): a long title wraps to its second line and the metadata stays
+        // below the wrapped block — no clipping into the thumbnail column and no
+        // overlap between the wrapped lines and the metadata.
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let watched = HashSet::new();
+        let now = days_from_civil(2026, 12, 24) * 86_400 + 12 * 3600;
+        let items = vec![sample_entry(
+            "vid00000002",
+            "A very long local history entry title that definitely wraps across two lines",
+            now,
+            10.0,
+            120.0,
+            false,
+        )];
+        let props = LibraryPageProps {
+            section: LibrarySection::History,
+            downloads: None,
+            active_profile_id: 1,
+            profiles: &[],
+            private_mode: false,
+            record_watch_history: true,
+            record_search_history: true,
+            auto_resume: true,
+            ready: true,
+            storage_failed: false,
+            history_retention_days: None,
+            search_history_limit: 50,
+            background_playback: true,
+            default_video_quality: crate::streams::quality::QualityMode::Auto,
+            default_shorts_quality: crate::streams::quality::QualityMode::Auto,
+            ryd_enabled: false,
+            dearrow_enabled: false,
+            persist_queue: true,
+            autoplay_policy: AutoplayPolicy::QueueOrPlaylist,
+            hide_shorts: false,
+            hide_watched: false,
+            hide_upcoming: false,
+            blocked_channels: &[],
+            blocked_keywords: &[],
+            watched_ids: &watched,
+            global_cfg: &cfg,
+            history_items: &items,
+            history_has_next: false,
+            history_loading: false,
+            history_load_failed: false,
+            history_next_offset: 1,
+            search_history: &[],
+            subscriptions: &[],
+            sub_feed: &[],
+            sub_refreshing: false,
+            collections: &[],
+            active_collection_id: None,
+            collection_items: &[],
+            collection_has_next: false,
+            collection_loading: false,
+            collection_load_failed: false,
+            collection_next_offset: 0,
+            stats: &stats,
+            thumb_hit_stats: (0, 0, 0, 0),
+            backups: &[],
+            exports_dir: None,
+            storage_notice: None,
+            desktop_caps: PlatformCapabilities::detect(),
+            shortcuts: &[],
+            shortcut_conflicts: &[],
+            rebinding_action_id: None,
+            audio_devices: &[],
+            selected_audio_device: "",
+            always_on_top: false,
+            audio_only: false,
+            startup_os_enabled: false,
+            protocol_os_registered: false,
+            safe_mode: false,
+            portable_status: &portable,
+            update_status: None,
+            checking_updates: false,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let mut form = LibraryFormState::default();
+        let mut acts = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 3000.0))),
+                ..Default::default()
+            },
+            |ui| {
+                draw_local_history_section(ui, &props, &mut form, &mut thumbs, &mut acts);
+            },
+        );
+        out.textures_delta.clear();
+        let thumb = d4b1_first_thumbnail(&out).expect("thumbnail");
+        let texts = d4b1_row_text_block(&out, &thumb);
+        assert!(texts.len() >= 3);
+        let (title_y, title_h) = texts[0];
+        // The title wrapped onto its second line (two text rows tall).
+        assert!(
+            title_h > 30.0,
+            "long title must wrap to two lines, height {title_h}"
+        );
+        // Still top-anchored to the thumbnail.
+        let off = title_y - thumb.top();
+        assert!((4.0..=8.0).contains(&off), "wrapped title offset {off} px");
+        // The metadata starts below the whole wrapped block.
+        assert!(
+            texts[1].0 >= title_y + title_h + 4.0,
+            "metadata must sit below the wrapped title"
+        );
+    }
+
+    #[test]
+    fn d4b1_history_skeleton_placeholders_top_align_with_thumbnail() {
+        // D4B.1 (B7): the skeleton placeholder lines of the redesigned history
+        // lists top-anchor to the thumbnail like the rows they stand in for;
+        // the legacy (favorites) geometry keeps its centered placeholder.
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        for w in [500.0, 800.0, 1696.0] {
+            let metrics = design::library_list_metrics(w);
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 400.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let pal = history_palette(ui);
+                    draw_skeleton_row(ui, w - 12.0, metrics, &pal);
+                },
+            );
+            out.textures_delta.clear();
+            let thumb = d4b1_first_thumbnail(&out)
+                .unwrap_or_else(|| panic!("skeleton thumbnail missing at width {w}"));
+            // The 12px placeholder line next to the thumbnail.
+            let line = out
+                .shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Rect(r)
+                        if (r.rect.height() - 12.0).abs() < 0.5
+                            && r.rect.left() > thumb.right() + 2.0 =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.top().partial_cmp(&b.top()).unwrap())
+                .expect("skeleton title line");
+            let off = line.top() - thumb.top();
+            assert!(
+                (4.0..=8.0).contains(&off),
+                "skeleton line offset {off} px at width {w}"
+            );
+        }
+        // Legacy geometry (favorites and other pre-redesign views) stays centered.
+        let legacy = design::history_row_metrics(1000.0);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1012.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let pal = history_palette(ui);
+                draw_skeleton_row(ui, 1000.0, legacy, &pal);
+            },
+        );
+        out.textures_delta.clear();
+        let thumb = d4b1_first_thumbnail(&out).expect("legacy skeleton thumbnail");
+        let line = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.height() - 12.0).abs() < 0.5
+                        && r.rect.left() > thumb.right() + 2.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.top().partial_cmp(&b.top()).unwrap())
+            .expect("legacy skeleton title line");
+        assert!(
+            line.top() - thumb.top() > 8.5,
+            "legacy skeleton keeps its centered placement"
+        );
     }
 }

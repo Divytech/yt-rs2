@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
-use crate::api::PlayerStreams;
+use crate::api::{BroadcastKind, PlayerStreams};
 use crate::streams::chunked::alternate_cdn_host;
 use crate::streams::resolver::{
     fetch_watch_with_player_base, refresh_player_streams_from_base, url_expires_at,
@@ -1917,11 +1917,30 @@ pub(crate) async fn resolve_for_download(
         .await
         .map_err(|e| classify_resolve_error(&e))?;
     let streams = load.streams;
-    if streams.is_active_live || streams.is_live {
-        return Err((
-            DownloadFailureKind::LiveStream,
-            "live streams cannot be downloaded while they are live".to_owned(),
-        ));
+    // D4B.1: gate on the broadcast classification, not the legacy `is_live`
+    // (which stays `true` forever on the archive VOD of a finished broadcast
+    // through its `isLiveContent` fallback). Only an *active* or *upcoming*
+    // broadcast is refused; a completed/archived broadcast is finite media
+    // and proceeds through the ordinary eligibility checks below.
+    match streams.broadcast_kind() {
+        BroadcastKind::ActiveLive => {
+            return Err((
+                DownloadFailureKind::LiveStream,
+                "live streams cannot be downloaded while they are live".to_owned(),
+            ));
+        }
+        BroadcastKind::Upcoming => {
+            return Err((
+                DownloadFailureKind::LiveStream,
+                "upcoming live broadcasts cannot be downloaded until they start".to_owned(),
+            ));
+        }
+        // Conservative contradictory metadata (historical livestream claims
+        // without finite media) falls through to the formats gate below,
+        // which refuses it honestly as source-unavailable.
+        BroadcastKind::Ambiguous => {}
+        // Confirmed finite media (ordinary or archived broadcast).
+        BroadcastKind::Finite | BroadcastKind::ArchivedLive => {}
     }
     if streams.videos.is_empty() && streams.audios.is_empty() {
         return Err((

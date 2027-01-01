@@ -247,6 +247,7 @@ mod tests {
                 video_size,
                 &status,
                 false,
+                false,
                 acts,
             )
         };
@@ -346,6 +347,7 @@ mod tests {
                 &mut video_size,
                 &status,
                 false,
+                false,
                 &mut acts,
             )
         };
@@ -403,6 +405,7 @@ mod tests {
                     1.0,
                     video_size,
                     &status,
+                    false,
                     false,
                     acts,
                 );
@@ -535,6 +538,7 @@ mod tests {
                         video_size,
                         &status,
                         false,
+                        false,
                         acts,
                     );
                 });
@@ -651,6 +655,7 @@ mod tests {
                 &mut video_size,
                 &status,
                 false,
+                false,
                 &mut acts,
             );
         });
@@ -666,6 +671,7 @@ mod tests {
                 1.0,
                 &mut video_size,
                 &status,
+                false,
                 false,
                 &mut acts,
             );
@@ -694,6 +700,7 @@ mod tests {
                 1.0,
                 &mut video_size,
                 &status,
+                false,
                 false,
                 &mut acts,
             );
@@ -748,6 +755,7 @@ mod tests {
                         thumbs,
                         1.0,
                         &status,
+                        false,
                         false,
                         acts,
                     );
@@ -1044,6 +1052,7 @@ mod tests {
         let ctrl = WatchControls {
             status: &status,
             is_live: false,
+            dvr_enabled: false,
             quality: QualityMode::Auto,
             variants: &[(2160, vec![60, 30]), (1080, vec![30])],
             playing_tier: 0,
@@ -1177,6 +1186,7 @@ mod tests {
         let make_ctrl = |fullscreen| WatchControls {
             status: &status,
             is_live: false,
+            dvr_enabled: false,
             quality: QualityMode::Auto,
             variants: &variants,
             playing_tier: 0,
@@ -1311,6 +1321,7 @@ mod tests {
         let ctrl = WatchControls {
             status: &status,
             is_live: false,
+            dvr_enabled: false,
             quality: QualityMode::Auto,
             variants: &[(2160, vec![60, 30]), (1080, vec![30])],
             playing_tier: 0,
@@ -1948,6 +1959,7 @@ mod tests {
         let ctrl = WatchControls {
             status: &status,
             is_live: false,
+            dvr_enabled: false,
             quality: QualityMode::Auto,
             variants: &[],
             playing_tier: 0,

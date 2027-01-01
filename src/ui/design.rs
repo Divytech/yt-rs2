@@ -1,6 +1,6 @@
 //! Shared palette, type scale, focus treatment and motion policy.
 use crate::storage::global::Scheme;
-use eframe::egui::{self, Color32, FontId, Response, Stroke, TextStyle, Theme, Ui, vec2};
+use eframe::egui::{self, Color32, FontId, Rect, Response, Stroke, TextStyle, Theme, Ui, vec2};
 
 pub const GAP: f32 = 14.0;
 pub const CARD_META: f32 = 80.0;
@@ -134,6 +134,12 @@ pub const HISTORY_MAX_WIDTH: f32 = 1496.0;
 pub const HISTORY_MENU_W: f32 = 236.0;
 pub const HISTORY_MENU_RADIUS: f32 = 11.0;
 
+/// D4B.1 responsive library list alignment: the title block is top-anchored to
+/// its thumbnail with this fixed offset (logical px, inside the approved
+/// 4–8 px band), instead of drifting toward the row's vertical center as
+/// thumbnails grow.
+pub const LIBRARY_LIST_TEXT_TOP_OFFSET: f32 = 6.0;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HistoryRowMetrics {
     pub thumb_w: f32,
@@ -145,6 +151,12 @@ pub struct HistoryRowMetrics {
     pub pad: f32,
     pub dots_size: f32,
     pub compact: bool,
+    /// D4B.1: `true` for the responsive library list geometry
+    /// ([`library_list_metrics`]) — the text block top-anchors to the
+    /// thumbnail (see [`library_text_block_top`]). `false` keeps the legacy
+    /// vertically-centered text block for views that were not part of the
+    /// responsive redesign (e.g. Local Favorites on `history_row_metrics`).
+    pub top_align_text: bool,
 }
 
 /// Responsive row geometry for local and account history based on available list width.
@@ -160,6 +172,7 @@ pub fn history_row_metrics(avail_w: f32) -> HistoryRowMetrics {
             pad: 8.0,
             dots_size: 32.0,
             compact: false,
+            top_align_text: false,
         }
     } else if avail_w >= 600.0 {
         HistoryRowMetrics {
@@ -172,6 +185,7 @@ pub fn history_row_metrics(avail_w: f32) -> HistoryRowMetrics {
             pad: 8.0,
             dots_size: 32.0,
             compact: false,
+            top_align_text: false,
         }
     } else if avail_w >= 296.0 {
         HistoryRowMetrics {
@@ -184,6 +198,7 @@ pub fn history_row_metrics(avail_w: f32) -> HistoryRowMetrics {
             pad: 8.0,
             dots_size: 32.0,
             compact: true,
+            top_align_text: false,
         }
     } else {
         HistoryRowMetrics {
@@ -196,6 +211,7 @@ pub fn history_row_metrics(avail_w: f32) -> HistoryRowMetrics {
             pad: 5.0,
             dots_size: 26.0,
             compact: true,
+            top_align_text: false,
         }
     }
 }
@@ -224,6 +240,7 @@ pub fn library_list_metrics(avail_w: f32) -> HistoryRowMetrics {
             pad: 5.0,
             dots_size: 26.0,
             compact: true,
+            top_align_text: true,
         };
     }
     if avail_w < 600.0 {
@@ -237,6 +254,7 @@ pub fn library_list_metrics(avail_w: f32) -> HistoryRowMetrics {
             pad: 8.0,
             dots_size: 32.0,
             compact: true,
+            top_align_text: true,
         };
     }
 
@@ -272,6 +290,29 @@ pub fn library_list_metrics(avail_w: f32) -> HistoryRowMetrics {
         pad: vals[4],
         dots_size: vals[5],
         compact: false,
+        top_align_text: true,
+    }
+}
+
+/// D4B.1: vertical top of a row's text block for these metrics.
+///
+/// Rows drawn with the responsive library list geometry
+/// (`HistoryRowMetrics::top_align_text`) anchor their title to the top of
+/// the thumbnail plus [`LIBRARY_LIST_TEXT_TOP_OFFSET`] — the offset stays
+/// constant at every window width and the block never drifts toward the
+/// row's vertical center as thumbnails grow. Legacy geometry (views that
+/// were not part of the responsive redesign, e.g. Local Favorites) keeps
+/// its approved vertically-centered placement.
+pub fn library_text_block_top(
+    metrics: &HistoryRowMetrics,
+    row_rect: Rect,
+    thumb_rect: Rect,
+    block_h: f32,
+) -> f32 {
+    if metrics.top_align_text {
+        thumb_rect.top() + LIBRARY_LIST_TEXT_TOP_OFFSET
+    } else {
+        (row_rect.center().y - block_h * 0.5).max(row_rect.top() + 4.0)
     }
 }
 
@@ -714,5 +755,65 @@ mod tests {
             (legacy.thumb_w, legacy.thumb_h, legacy.min_row_h),
             (192.0, 108.0, 124.0)
         );
+    }
+
+    #[test]
+    fn d4b1_library_rows_top_align_text_and_legacy_rows_stay_centered() {
+        // D4B.1 (B1–B3, B6, B8): the redesigned library list geometry top-anchors
+        // its text block to the thumbnail (constant 4–8 px offset, independent of
+        // thumbnail height) at every width, while the pre-redesign geometry keeps
+        // its approved vertically-centered placement.
+        let geometry = |m: &super::HistoryRowMetrics| -> (eframe::egui::Rect, eframe::egui::Rect) {
+            let row_rect = eframe::egui::Rect::from_min_size(
+                eframe::egui::Pos2::ZERO,
+                eframe::egui::vec2(1000.0, m.min_row_h),
+            );
+            let thumb_rect = eframe::egui::Rect::from_min_size(
+                eframe::egui::pos2(
+                    row_rect.left() + m.pad,
+                    row_rect.center().y - m.thumb_h * 0.5,
+                ),
+                eframe::egui::vec2(m.thumb_w, m.thumb_h),
+            );
+            (row_rect, thumb_rect)
+        };
+
+        for w in [280.0, 500.0, 750.0, 1050.0, 1350.0, 1700.0] {
+            let m = super::library_list_metrics(w);
+            assert!(m.top_align_text, "library metrics at {w} must top-align");
+            let (row_rect, thumb_rect) = geometry(&m);
+            // The title offset from the thumbnail top stays inside the approved
+            // 4–8 px band and does not grow with the text block or the thumbnail.
+            for block_h in [24.0, 60.0, 120.0] {
+                let y = super::library_text_block_top(&m, row_rect, thumb_rect, block_h);
+                let off = y - thumb_rect.top();
+                assert!(
+                    (4.0..=8.0).contains(&off),
+                    "title offset {off} px at width {w} (block {block_h})"
+                );
+            }
+            // With tall rows (the wider-window scenario) the block must sit
+            // near the top, never at the center.
+            if m.min_row_h >= 100.0 {
+                let y = super::library_text_block_top(&m, row_rect, thumb_rect, 100.0);
+                assert!(
+                    (y - row_rect.center().y).abs() > 20.0,
+                    "text block drifted toward the vertical center at width {w}"
+                );
+            }
+        }
+
+        for w in [280.0, 500.0, 700.0, 1000.0, 1600.0] {
+            let m = super::history_row_metrics(w);
+            assert!(!m.top_align_text, "legacy metrics at {w} stay centered");
+            let (row_rect, thumb_rect) = geometry(&m);
+            let block_h = 40.0;
+            let y = super::library_text_block_top(&m, row_rect, thumb_rect, block_h);
+            let legacy_y = (row_rect.center().y - block_h * 0.5).max(row_rect.top() + 4.0);
+            assert!(
+                (y - legacy_y).abs() < 1e-6,
+                "legacy centered placement must be preserved exactly"
+            );
+        }
     }
 }

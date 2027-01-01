@@ -621,7 +621,12 @@ impl UiAction {
 
 pub struct WatchControls<'a> {
     pub status: &'a PlaybackStatus,
+    /// True only for an *active* broadcast (LIVE badge / live readout).
+    /// Archived broadcasts and ordinary videos are false.
     pub is_live: bool,
+    /// D4B.1 (DVR pass): the active broadcast supports DVR-window seeking.
+    /// Seeking itself is still range-validated in the app layer.
+    pub dvr_enabled: bool,
     pub quality: QualityMode,
     pub variants: &'a [(u64, Vec<u64>)],
     /// FP4.7: advertised quality tier of the currently playing stream

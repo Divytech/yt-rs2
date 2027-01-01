@@ -433,6 +433,8 @@ mod tests {
             author: "Auth".into(),
             is_live: false,
             is_active_live: false,
+            is_upcoming: false,
+            is_live_dvr_enabled: false,
             videos: vec![
                 vfmt(701, "av01", 2160, 60, 22_000_000, DynamicRange::Hdr10),
                 vfmt(313, "vp9", 2160, 30, 15_000_000, DynamicRange::Sdr),

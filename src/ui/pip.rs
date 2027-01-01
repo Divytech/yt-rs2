@@ -415,7 +415,10 @@ pub struct PipRenderProps<'a> {
     pub tex_id: Option<egui::TextureId>,
     pub retained_size: Option<(i64, i64)>,
     pub status: &'a PlaybackStatus,
+    /// True only for an *active* broadcast (LIVE label).
     pub is_live: bool,
+    /// D4B.1 (DVR pass): active broadcast supports DVR-window seeking.
+    pub dvr_enabled: bool,
     pub volume: f64,
     pub captions_available: bool,
     pub captions_enabled: bool,
@@ -1048,6 +1051,19 @@ fn paint_pip_caption(ui: &Ui, rect: Rect, text: &str, font_scale: f32, controls_
     ui.painter().galley(bg.min + pad, galley, Color32::WHITE);
 }
 
+/// D4B.1: PiP seek enablement. Finite/archived broadcasts seek normally;
+/// an active broadcast seeks only with DVR support and reported seekable
+/// ranges. Emitted targets are range-validated again in the app layer.
+fn pip_can_seek(
+    is_live: bool,
+    dvr_enabled: bool,
+    seekable: bool,
+    duration: f64,
+    has_seekable_ranges: bool,
+) -> bool {
+    seekable && duration > 1.0 && (!is_live || (dvr_enabled && has_seekable_ranges))
+}
+
 /// Paint the full FP4.5D.10 PiP viewport contents inside `ui`.
 ///
 /// Returns `(video_px_size, want_minimize)`. Caller executes `Minimize` on the
@@ -1115,7 +1131,13 @@ pub fn draw_pip_ui(
         state.keyboard_mode = false;
     }
 
-    let can_seek = !props.is_live && props.status.seekable && props.status.duration > 1.0;
+    let can_seek = pip_can_seek(
+        props.is_live,
+        props.dvr_enabled,
+        props.status.seekable,
+        props.status.duration,
+        !props.status.buffered_ranges.is_empty(),
+    );
 
     // Keyboard shortcuts inside PiP (when no text input holds focus).
     if !pip_ctx.egui_wants_keyboard_input() {
@@ -2018,6 +2040,7 @@ mod tests {
             retained_size: None,
             status: &status,
             is_live: false,
+            dvr_enabled: false,
             volume: 80.0,
             captions_available: true,
             captions_enabled: false,
@@ -2130,6 +2153,20 @@ mod tests {
     }
 
     #[test]
+    fn pip_can_seek_reflects_broadcast_kind_and_dvr_ranges() {
+        // Finite/archived: seekable whenever mpv says so.
+        assert!(pip_can_seek(false, false, true, 1344.0, false));
+        assert!(!pip_can_seek(false, false, false, 1344.0, true));
+        assert!(!pip_can_seek(false, false, true, 1.0, true));
+        // Active live without DVR: never seekable.
+        assert!(!pip_can_seek(true, false, true, 3600.0, true));
+        // Active DVR live: seekable only with reported seekable ranges.
+        assert!(pip_can_seek(true, true, true, 3600.0, true));
+        assert!(!pip_can_seek(true, true, true, 3600.0, false));
+        assert!(!pip_can_seek(true, true, false, 3600.0, true));
+    }
+
+    #[test]
     fn pip_respects_live_unseekable_and_unavailable_captions() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -2153,6 +2190,7 @@ mod tests {
             retained_size: None,
             status: &live_status,
             is_live: true,
+            dvr_enabled: false,
             volume: 50.0,
             captions_available: false,
             captions_enabled: false,
@@ -2258,6 +2296,7 @@ mod tests {
             retained_size: None,
             status: &status,
             is_live: false,
+            dvr_enabled: false,
             volume: 80.0,
             captions_available: true,
             captions_enabled: true,

@@ -736,19 +736,20 @@ fn draw_skeleton_row(ui: &mut Ui, row_w: f32, metrics: HistoryRowMetrics, pal: &
     );
     let tx = thumb_rect.right() + metrics.text_gap;
     let max_w = (row_rect.right() - tx - 48.0).max(40.0);
+    let line1_y = if metrics.top_align_text {
+        // D4B.1: keep the placeholder text lines top-anchored to the thumbnail,
+        // matching the rows they stand in for.
+        thumb_rect.top() + design::LIBRARY_LIST_TEXT_TOP_OFFSET
+    } else {
+        row_rect.center().y - 16.0
+    };
     p.rect_filled(
-        Rect::from_min_size(
-            pos2(tx, row_rect.center().y - 16.0),
-            vec2(340.0_f32.min(max_w), 12.0),
-        ),
+        Rect::from_min_size(pos2(tx, line1_y), vec2(340.0_f32.min(max_w), 12.0)),
         CornerRadius::same(6),
         pal.thumb_bg,
     );
     p.rect_filled(
-        Rect::from_min_size(
-            pos2(tx, row_rect.center().y + 6.0),
-            vec2(170.0_f32.min(max_w), 10.0),
-        ),
+        Rect::from_min_size(pos2(tx, line1_y + 22.0), vec2(170.0_f32.min(max_w), 10.0)),
         CornerRadius::same(5),
         pal.thumb_bg,
     );
@@ -1432,7 +1433,10 @@ fn draw_local_col_row(
             ui.painter().layout_job(job)
         });
         let block_h = title_g.size().y + meta_g.as_ref().map_or(0.0, |g| 5.0 + g.size().y);
-        let top_y = (row_rect.center().y - block_h * 0.5).max(row_rect.top() + 4.0);
+        // D4B.1: top-anchor the block to the thumbnail for the responsive library
+        // list geometry (Local Watch Later); Local Favorites keeps its approved
+        // vertically-centered placement through the legacy metrics flag.
+        let top_y = design::library_text_block_top(&metrics, row_rect, thumb_rect, block_h);
         let title_h = title_g.size().y;
         ui.painter()
             .galley(pos2(text_rect.left(), top_y), title_g, pal.text);
@@ -2291,7 +2295,10 @@ fn draw_account_wl_row(
     let block_h = title_g.size().y
         + m1.as_ref().map_or(0.0, |g| 5.0 + g.size().y)
         + m2.as_ref().map_or(0.0, |g| 3.0 + g.size().y);
-    let mut y = (row_rect.center().y - block_h * 0.5).max(row_rect.top() + 4.0);
+    // D4B.1: top-anchor the block to the thumbnail for the responsive library
+    // list geometry instead of vertically centering it in the row (the title
+    // must stay near the top of the thumbnail at every window width).
+    let mut y = design::library_text_block_top(&metrics, row_rect, thumb_rect, block_h);
     let th = title_g.size().y;
     ui.painter()
         .galley(pos2(text_rect.left(), y), title_g, pal.text);
@@ -2469,7 +2476,7 @@ pub(super) fn draw_account_liked_page(
             return;
         }
 
-        let stride = metrics.min_row_h + design::COLLECTION_ROW_GAP;
+        let stride = account_liked_row_h(&metrics) + design::COLLECTION_ROW_GAP;
         let scroll = ScrollArea::vertical()
             .id_salt("account-liked-scroll")
             .auto_shrink([false, false]);
@@ -2581,6 +2588,17 @@ fn draw_account_liked_footer(
     );
 }
 
+/// Extra compact row height on Account Liked Videos so top-aligned 2-line
+/// titles (including tall emoji/Devanagari lines) plus two stacked metadata
+/// lines never clip behind the next row when `metrics.compact` is active.
+fn account_liked_row_h(metrics: &HistoryRowMetrics) -> f32 {
+    if metrics.compact {
+        metrics.min_row_h.max(104.0)
+    } else {
+        metrics.min_row_h
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_account_liked_row(
     ui: &mut Ui,
@@ -2592,7 +2610,7 @@ fn draw_account_liked_row(
     pal: &CollectionPalette,
     acts: &mut Vec<UiAction>,
 ) {
-    let row_h = metrics.min_row_h;
+    let row_h = account_liked_row_h(&metrics);
     let (row_rect, row_resp) = ui.allocate_exact_size(vec2(row_w, row_h), Sense::hover());
     if !ui.is_rect_visible(row_rect) {
         return;
@@ -2613,11 +2631,13 @@ fn draw_account_liked_row(
         );
     }
 
+    let thumb_y = if metrics.compact {
+        row_rect.top() + metrics.pad
+    } else {
+        row_rect.center().y - metrics.thumb_h * 0.5
+    };
     let thumb_rect = Rect::from_min_size(
-        pos2(
-            row_rect.left() + metrics.pad,
-            row_rect.center().y - metrics.thumb_h * 0.5,
-        ),
+        pos2(row_rect.left() + metrics.pad, thumb_y),
         vec2(metrics.thumb_w, metrics.thumb_h),
     );
     let dots_rect = Rect::from_center_size(
@@ -2724,7 +2744,10 @@ fn draw_account_liked_row(
     let block_h = title_g.size().y
         + m1.as_ref().map_or(0.0, |g| 5.0 + g.size().y)
         + m2.as_ref().map_or(0.0, |g| 3.0 + g.size().y);
-    let mut y = (row_rect.center().y - block_h * 0.5).max(row_rect.top() + 4.0);
+    // D4B.1: top-anchor the block to the thumbnail for the responsive library
+    // list geometry instead of vertically centering it in the row (the title
+    // must stay near the top of the thumbnail at every window width).
+    let mut y = design::library_text_block_top(&metrics, row_rect, thumb_rect, block_h);
     let th = title_g.size().y;
     ui.painter()
         .galley(pos2(text_rect.left(), y), title_g, pal.text);
@@ -3279,5 +3302,435 @@ mod tests {
         );
         out_lk.textures_delta.clear();
         assert!(has_rect_of_size(&out_lk, 384.0, 216.0));
+    }
+
+    /// D4B.1 test helper: the largest 16:9 `Rect` shape in the output is the row
+    /// thumbnail (no other element in these lists paints a 16:9 rect this tall).
+    fn d4b1_first_thumbnail(out: &egui::FullOutput) -> Option<Rect> {
+        out.shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r) => {
+                    let w = r.rect.width();
+                    let h = r.rect.height();
+                    if h >= 45.0 && (w / h - 16.0 / 9.0).abs() < 0.02 {
+                        Some(r.rect)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.height().partial_cmp(&b.height()).unwrap())
+    }
+
+    /// D4B.1 test helper: `(y, height)` of every text galley painted in the row's
+    /// text column below the given thumbnail, sorted top to bottom.
+    fn d4b1_row_text_block(out: &egui::FullOutput, thumb: &Rect) -> Vec<(f32, f32)> {
+        let mut texts: Vec<(f32, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t)
+                    if t.pos.x > thumb.right() + 2.0
+                        && t.pos.y >= thumb.top() - 1.0
+                        && t.pos.y <= thumb.top() + 130.0 =>
+                {
+                    Some((t.pos.y, t.galley.size().y))
+                }
+                _ => None,
+            })
+            .collect();
+        texts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        texts
+    }
+
+    fn d4b1_assert_top_aligned(label: &str, out: &egui::FullOutput, w: f32, min_texts: usize) {
+        let thumb = d4b1_first_thumbnail(out)
+            .unwrap_or_else(|| panic!("{label} thumbnail missing at width {w}"));
+        let texts = d4b1_row_text_block(out, &thumb);
+        assert!(texts.len() >= min_texts, "{label} texts at width {w}");
+        let off = texts[0].0 - thumb.top();
+        assert!(
+            (4.0..=8.0).contains(&off),
+            "{label} title offset {off} px at width {w}"
+        );
+        for pair in texts.windows(2) {
+            assert!(
+                pair[1].0 >= pair[0].0 + pair[0].1 - 1.0,
+                "{label} metadata must start below the line above it at width {w}"
+            );
+        }
+    }
+
+    #[test]
+    fn d4b1_collections_rows_top_align_title_and_favorites_stay_centered() {
+        // D4B.1 (B1–B4, B8 isolation): Local Watch Later, Account Watch Later and
+        // Account Liked Videos titles stay top-aligned with their thumbnail
+        // (4–8 px offset) at narrow, intermediate and maximized widths with
+        // metadata stacked below; Local Favorites (legacy geometry, not part of
+        // the redesign) keeps its approved vertically-centered placement.
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let portable = PortableStatus::Standard;
+        let watched = HashSet::new();
+        let card_ctx = CardViewCtx {
+            watched_ids: &watched,
+            ..Default::default()
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let mut acts = Vec::new();
+        let mut scroll_y = 0.0;
+        let cols = vec![
+            CollectionSummary {
+                id: 10,
+                kind: CollectionKind::Favorites,
+                name: "Favorites".into(),
+                item_count: 1,
+                updated_at: 100,
+                cover_thumb_url: String::new(),
+            },
+            CollectionSummary {
+                id: 11,
+                kind: CollectionKind::WatchLater,
+                name: "Watch Later".into(),
+                item_count: 1,
+                updated_at: 100,
+                cover_thumb_url: String::new(),
+            },
+        ];
+        let items = vec![CollectionItem {
+            id: 1,
+            collection_id: 11,
+            video_id: "vid00000001".into(),
+            position: 0,
+            title: "Sample Video".into(),
+            channel_name: "Studio".into(),
+            duration: "04:00".into(),
+            thumb_url: String::new(),
+            added_at: 100,
+        }];
+        let cards = vec![VideoCard {
+            id: "acc00000001".into(),
+            title: "Account Saved Video".into(),
+            channel: "Channel".into(),
+            duration: "06:00".into(),
+            ..Default::default()
+        }];
+        let mut form = LibraryFormState::default();
+
+        for w in [500.0, 800.0, 1696.0] {
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 3000.0));
+
+            let wl_props = base_props(
+                LibrarySection::WatchLater,
+                &cfg,
+                &stats,
+                &portable,
+                &watched,
+                &cols,
+                Some(11),
+                &items,
+                false,
+            );
+            let mut out_wl = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_local_collection_section(ui, &wl_props, &mut form, &mut thumbs, &mut acts);
+                },
+            );
+            out_wl.textures_delta.clear();
+            d4b1_assert_top_aligned("Local Watch Later", &out_wl, w, 2);
+
+            let mut out_awl = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_account_watch_later_page(
+                        ui,
+                        true,
+                        false,
+                        None,
+                        false,
+                        &cards,
+                        &[],
+                        &[],
+                        None,
+                        false,
+                        false,
+                        &card_ctx,
+                        &mut scroll_y,
+                        None,
+                        &mut thumbs,
+                        &mut acts,
+                    );
+                },
+            );
+            out_awl.textures_delta.clear();
+            d4b1_assert_top_aligned("Account Watch Later", &out_awl, w, 2);
+
+            let mut out_lk = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_account_liked_page(
+                        ui,
+                        true,
+                        false,
+                        false,
+                        false,
+                        false,
+                        true,
+                        false,
+                        false,
+                        &cards,
+                        None,
+                        &card_ctx,
+                        &mut thumbs,
+                        &mut acts,
+                    );
+                },
+            );
+            out_lk.textures_delta.clear();
+            d4b1_assert_top_aligned("Account Liked", &out_lk, w, 2);
+
+            // Local Favorites keeps the legacy (pre-redesign) centered placement.
+            let fav_items = vec![CollectionItem {
+                collection_id: 10,
+                ..items[0].clone()
+            }];
+            let fav_props = base_props(
+                LibrarySection::Favorites,
+                &cfg,
+                &stats,
+                &portable,
+                &watched,
+                &cols,
+                Some(10),
+                &fav_items,
+                false,
+            );
+            let mut out_fav = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_local_collection_section(
+                        ui,
+                        &fav_props,
+                        &mut form,
+                        &mut thumbs,
+                        &mut acts,
+                    );
+                },
+            );
+            out_fav.textures_delta.clear();
+            let thumb = d4b1_first_thumbnail(&out_fav)
+                .unwrap_or_else(|| panic!("Favorites thumbnail missing at width {w}"));
+            let texts = d4b1_row_text_block(&out_fav, &thumb);
+            assert!(!texts.is_empty(), "Favorites title missing at width {w}");
+            let off = texts[0].0 - thumb.top();
+            assert!(
+                off > 8.5,
+                "Favorites must keep its legacy centered placement, got {off} px at width {w}"
+            );
+        }
+    }
+
+    #[test]
+    fn d4b1_collections_skeleton_placeholders_top_align_with_thumbnail() {
+        // D4B.1 (B7): the skeleton placeholder lines of the redesigned collection
+        // lists top-anchor to the thumbnail; the legacy (favorites) geometry keeps
+        // its centered placeholder.
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        for w in [500.0, 800.0, 1696.0] {
+            let metrics = design::library_list_metrics(w);
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 400.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let pal = collection_palette(ui);
+                    draw_skeleton_row(ui, w - 12.0, metrics, &pal);
+                },
+            );
+            out.textures_delta.clear();
+            let thumb = d4b1_first_thumbnail(&out)
+                .unwrap_or_else(|| panic!("skeleton thumbnail missing at width {w}"));
+            let line = out
+                .shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::Shape::Rect(r)
+                        if (r.rect.height() - 12.0).abs() < 0.5
+                            && r.rect.left() > thumb.right() + 2.0 =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| a.top().partial_cmp(&b.top()).unwrap())
+                .expect("skeleton title line");
+            let off = line.top() - thumb.top();
+            assert!(
+                (4.0..=8.0).contains(&off),
+                "skeleton line offset {off} px at width {w}"
+            );
+        }
+        let legacy = design::history_row_metrics(1000.0);
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1012.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let pal = collection_palette(ui);
+                draw_skeleton_row(ui, 1000.0, legacy, &pal);
+            },
+        );
+        out.textures_delta.clear();
+        let thumb = d4b1_first_thumbnail(&out).expect("legacy skeleton thumbnail");
+        let line = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if (r.rect.height() - 12.0).abs() < 0.5
+                        && r.rect.left() > thumb.right() + 2.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.top().partial_cmp(&b.top()).unwrap())
+            .expect("legacy skeleton title line");
+        assert!(
+            line.top() - thumb.top() > 8.5,
+            "legacy skeleton keeps its centered placement"
+        );
+    }
+
+    #[test]
+    fn t9_account_liked_narrow_row_fits_four_lines_without_clipping() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let watched = HashSet::new();
+        let card_ctx = CardViewCtx {
+            watched_ids: &watched,
+            ..Default::default()
+        };
+        let mut acts = Vec::new();
+        let cards = vec![
+            VideoCard {
+                id: "liked000001".into(),
+                title: "I died in my Wife's Dream last night 😂 #couplegoals #tanshi #love #viral #ytshorts #shorts".into(),
+                channel: "Tanshi Vlogs".into(),
+                meta: "14M views · 2 years ago".into(),
+                duration: "0:50".into(),
+                ..Default::default()
+            },
+            VideoCard {
+                id: "liked000002".into(),
+                title: "Second row immediately below to verify spacing and no overlap".into(),
+                channel: "Channel Two".into(),
+                meta: "290K views · 2 weeks ago".into(),
+                duration: "2:45".into(),
+                ..Default::default()
+            },
+        ];
+        // Matches the narrow ~620px window content area (collapsed 56px sidebar).
+        let w = 520.0;
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 600.0));
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                draw_account_liked_page(
+                    ui,
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    true,
+                    false,
+                    false,
+                    &cards,
+                    None,
+                    &card_ctx,
+                    &mut thumbs,
+                    &mut acts,
+                );
+            },
+        );
+        out.textures_delta.clear();
+
+        let mut thumbs_rects: Vec<Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.height() >= 45.0
+                        && (r.rect.width() / r.rect.height() - 16.0 / 9.0).abs() < 0.02 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        thumbs_rects.sort_by(|a, b| a.top().partial_cmp(&b.top()).unwrap());
+        thumbs_rects.dedup_by(|a, b| (a.top() - b.top()).abs() < 1.0);
+        assert!(thumbs_rects.len() >= 2, "expected two liked rows");
+        let (t1, t2) = (thumbs_rects[0], thumbs_rects[1]);
+        assert!((t1.width() - 112.0).abs() < 0.5);
+        assert!((t1.height() - 63.0).abs() < 0.5);
+
+        let metrics = design::library_list_metrics(w);
+        let row1_top = t1.top() - metrics.pad;
+        let row1_bottom = row1_top + account_liked_row_h(&metrics);
+        let row2_top = t2.top() - metrics.pad;
+        assert!(
+            row2_top >= row1_bottom + design::COLLECTION_ROW_GAP - 0.5,
+            "row 2 ({row2_top}) overlaps row 1 ({row1_bottom})"
+        );
+        let row1_texts: Vec<(f32, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Text(t)
+                    if t.pos.x > t1.right() + 2.0 && t.pos.y >= row1_top && t.pos.y < row2_top =>
+                {
+                    Some((t.pos.y, t.galley.size().y))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(row1_texts.len() >= 3, "expected title + channel + meta");
+        for &(ty, th) in &row1_texts {
+            assert!(
+                ty + th <= row1_bottom + 0.5,
+                "row 1 text [{ty}..{}] clipped past row bottom {row1_bottom}",
+                ty + th
+            );
+        }
     }
 }

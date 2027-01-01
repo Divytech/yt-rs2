@@ -1311,7 +1311,8 @@ impl YtApp {
         let Some(w) = &self.watch else {
             return;
         };
-        if w.details.chapters.is_empty() || !self.status.seekable || w.streams.is_live {
+        if w.details.chapters.is_empty() || !self.status.seekable || !seek_kind_allowed(&w.streams)
+        {
             return;
         }
         let pos = self.status.time_pos;
@@ -1328,7 +1329,14 @@ impl YtApp {
         } else {
             cur_idx.saturating_sub(1)
         };
-        if let Some(ch) = w.details.chapters.get(target_idx) {
+        if let Some(ch) = w.details.chapters.get(target_idx)
+            && seek_target_allowed(
+                &w.streams,
+                self.status.seekable,
+                &self.status.buffered_ranges,
+                ch.secs,
+            )
+        {
             self.issue_seek_mode(ch.secs, true);
         }
     }
@@ -1669,7 +1677,11 @@ impl YtApp {
         } else {
             HwProfile::SoftwareOnly
         };
-        let is_live = s.is_live;
+        // D4B.1 (playbook/DVR pass): transport selection keys on the
+        // broadcast classification, not legacy `is_live` — an archived
+        // broadcast (isLiveContent history only) takes the finite
+        // `ytchunk://` path like an ordinary video.
+        let is_live = chunk_bypassed(s);
         let audio = pick_audio_for_policy(s, mode, self.audio_lang.as_deref());
         let audio_bps = audio.map_or(0, |a| a.bitrate);
 
@@ -3907,6 +3919,58 @@ pub(super) fn should_sync_playback(
 /// would fail or land at a wrong offset. A recovery reload always reopens at the live edge
 /// (`None`); a quality switch keeps its position only while it is still inside the currently
 /// buffered window.
+/// D4B.1 (playbook/DVR pass): whether a resolved stream may use the
+/// `ytchunk://` transport for its progressive formats. Only an *active* or
+/// *upcoming* broadcast bypasses chunking (its progressive URLs are
+/// resolve-time snapshots, and active live plans use the HLS manifest
+/// anyway). A completed/archived broadcast is finite media and takes the
+/// ordinary chunked path — the legacy `is_live` must not be used here.
+pub(super) fn chunk_bypassed(streams: &crate::api::PlayerStreams) -> bool {
+    matches!(
+        streams.broadcast_kind(),
+        crate::api::BroadcastKind::ActiveLive | crate::api::BroadcastKind::Upcoming
+    )
+}
+
+/// D4B.1 (playbook/DVR pass): whether seeking is permitted at all for this
+/// broadcast kind (target-independent). Finite and archived broadcasts seek
+/// normally; an active broadcast seeks only with confirmed DVR support;
+/// upcoming/ambiguous metadata never seeks.
+pub(super) fn seek_kind_allowed(streams: &crate::api::PlayerStreams) -> bool {
+    use crate::api::BroadcastKind;
+    matches!(
+        streams.broadcast_kind(),
+        BroadcastKind::Finite | BroadcastKind::ArchivedLive
+    ) || (streams.broadcast_kind() == BroadcastKind::ActiveLive && streams.is_live_dvr_enabled)
+}
+
+/// D4B.1 (playbook/DVR pass): whether one concrete seek target may be
+/// issued. Finite/archived targets need only mpv's `seekable` flag. An
+/// active DVR broadcast additionally requires the target to fall inside
+/// mpv's reported `demuxer-cache-state` seekable ranges (the ranges mpv
+/// documents as regions that can be seeked to) — `[0, duration]` is NOT
+/// treated as the DVR window, and no manifest parsing is attempted.
+pub(super) fn seek_target_allowed(
+    streams: &crate::api::PlayerStreams,
+    seekable: bool,
+    ranges: &[crate::mpv::state::BufferedRange],
+    target: f64,
+) -> bool {
+    if !target.is_finite() || target < 0.0 {
+        return false;
+    }
+    use crate::api::BroadcastKind;
+    match streams.broadcast_kind() {
+        BroadcastKind::Finite | BroadcastKind::ArchivedLive => seekable,
+        BroadcastKind::ActiveLive => {
+            streams.is_live_dvr_enabled
+                && seekable
+                && ranges.iter().any(|r| target >= r.start && target <= r.end)
+        }
+        BroadcastKind::Upcoming | BroadcastKind::Ambiguous => false,
+    }
+}
+
 pub(super) fn live_window_seek(
     requested: Option<f64>,
     ranges: &[crate::mpv::state::BufferedRange],

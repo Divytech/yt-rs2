@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use eframe::glow;
 
-use crate::api::VideoCard;
+use crate::api::{BroadcastKind, VideoCard};
 use crate::diagnostics;
 use crate::ui::{
     CardViewCtx, HomeFeedProps, LibraryPageProps, LibrarySection, NavBarProps, QueuePageProps,
@@ -431,7 +431,8 @@ impl YtApp {
                     &mut self.thumbs,
                     mini_reveal,
                     &self.status,
-                    w.streams.is_live,
+                    w.streams.is_active_live,
+                    w.streams.is_live_dvr_enabled,
                     &mut acts,
                 );
             } else {
@@ -444,7 +445,8 @@ impl YtApp {
                     mini_reveal,
                     &mut self.video_size_px,
                     &self.status,
-                    w.streams.is_live,
+                    w.streams.is_active_live,
+                    w.streams.is_live_dvr_enabled,
                     &mut acts,
                 );
             }
@@ -626,12 +628,22 @@ impl YtApp {
             account_playlists: account_pl_ctx.as_ref(),
             download_private,
             // Option A (user-approved): gate on the backend's existing stream eligibility
-            // (non-live with playable formats; not a YouTube license/ToS authorization flag).
-            download_authorized: self.watch.as_ref().map(|w| {
-                !w.streams.is_live
-                    && !w.streams.is_active_live
-                    && (!w.streams.videos.is_empty() || !w.streams.audios.is_empty())
-            }),
+            // (confirmed-finite with playable formats; not a YouTube license/ToS
+            // authorization flag). D4B.1: this is the broadcast classification, not the
+            // legacy `is_live` — a completed/archived broadcast (historical
+            // `isLiveContent` metadata) is finite media and eligible, while an
+            // active or upcoming broadcast stays ineligible.
+            download_authorized: self
+                .watch
+                .as_ref()
+                .map(|w| match w.streams.broadcast_kind() {
+                    BroadcastKind::Finite | BroadcastKind::ArchivedLive => {
+                        !w.streams.videos.is_empty() || !w.streams.audios.is_empty()
+                    }
+                    BroadcastKind::ActiveLive
+                    | BroadcastKind::Upcoming
+                    | BroadcastKind::Ambiguous => false,
+                }),
             downloads_external_dir: self.lib.downloads_external_dir.clone(),
             offline_notice: self.lib.offline_notice.as_deref(),
             queue_pos: self.lib.queue_idx,

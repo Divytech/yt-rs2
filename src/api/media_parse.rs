@@ -427,6 +427,16 @@ pub fn parse_player(video_id: &str, resp: &Value) -> Result<PlayerStreams, Strin
         // WIN-FP4-LIVE-001: no `isLiveContent` fallback here — the archive VOD of a finished
         // broadcast is a normal finite video and must complete on EOF like any VOD.
         is_active_live: resp["videoDetails"]["isLive"].as_bool().unwrap_or(false),
+        // D4B.1: `isUpcoming` separates a scheduled broadcast (whose `isLiveContent`
+        // is already `true`) from a completed/archived one.
+        is_upcoming: resp["videoDetails"]["isUpcoming"]
+            .as_bool()
+            .unwrap_or(false),
+        // D4B.1 (DVR pass): `isLiveDvrEnabled` marks an active broadcast whose
+        // DVR window may be seeked within; absent means false (conservative).
+        is_live_dvr_enabled: resp["videoDetails"]["isLiveDvrEnabled"]
+            .as_bool()
+            .unwrap_or(false),
         videos,
         audios,
         hls_manifest_url,
@@ -539,6 +549,14 @@ pub fn parse_yt_dlp_json(
         author: json["uploader"].as_str().unwrap_or("(unknown)").to_owned(),
         is_live: json["is_live"].as_bool().unwrap_or(false),
         is_active_live: json["is_live"].as_bool().unwrap_or(false),
+        // D4B.1: yt-dlp reports scheduled broadcasts via `live_status: "is_upcoming"`
+        // (and/or `is_upcoming`) — never classify those as completed media.
+        is_upcoming: json["is_upcoming"].as_bool().unwrap_or(false)
+            || json["live_status"].as_str() == Some("is_upcoming"),
+        // D4B.1 (DVR pass): yt-dlp does not reliably expose the DVR flag;
+        // accept the two known spellings if present, else conservative false.
+        is_live_dvr_enabled: json["is_live_dvr_enabled"].as_bool().unwrap_or(false)
+            || json["isLiveDvrEnabled"].as_bool().unwrap_or(false),
         videos,
         audios,
         hls_manifest_url,
@@ -554,6 +572,7 @@ mod tests {
 
     use super::*;
     use crate::api::browse_parse::parse_cards;
+    use crate::api::models::BroadcastKind;
     use crate::streams::resolver::{available_tiers, pick_audio, pick_video};
 
     #[test]
@@ -623,6 +642,209 @@ mod tests {
             !archive.is_active_live,
             "a finished broadcast is a finite VOD"
         );
+    }
+
+    #[test]
+    fn d4b1_broadcast_kind_classifies_the_five_broadcast_states() {
+        // D4B.1: the resolved broadcast classification distinguishes ordinary finite
+        // media, a completed/archived broadcast, an active broadcast and an upcoming
+        // one. Reproduction reference: an archived broadcast (isLiveContent=true,
+        // isLive=false) must behave like finite media, not like an active livestream.
+        let base_formats = json!([
+            {"itag": 137, "mimeType": "video/mp4; codecs=\"avc1.640028\"", "width": 1920, "height": 1080, "fps": 60, "bitrate": 3_500_000, "url": "https://example.invalid/137"},
+            {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128_000, "url": "https://example.invalid/140"}
+        ]);
+        let player = |details: Value| {
+            parse_player(
+                "vid12345678",
+                &json!({
+                    "playabilityStatus": {"status": "OK"},
+                    "videoDetails": details,
+                    "streamingData": {"adaptiveFormats": base_formats}
+                }),
+            )
+            .unwrap()
+        };
+
+        // A1: ordinary finite video — no livestream metadata at all.
+        let finite = player(json!({"title": "Ordinary", "author": "A"}));
+        assert!(!finite.is_live && !finite.is_active_live && !finite.is_upcoming);
+        assert_eq!(finite.broadcast_kind(), BroadcastKind::Finite);
+
+        // A2: completed/archived broadcast — isLiveContent stays true forever on the
+        // archive VOD of a finished stream; with finite media present it is finite.
+        let archived = player(json!({"title": "Was Live", "author": "A", "isLiveContent": true}));
+        assert!(archived.is_live, "legacy is_live keeps the fallback");
+        assert!(!archived.is_active_live);
+        assert!(!archived.is_upcoming);
+        assert_eq!(archived.broadcast_kind(), BroadcastKind::ArchivedLive);
+
+        // A3: a genuinely active broadcast stays classified live.
+        let active =
+            player(json!({"title": "Now", "author": "A", "isLive": true, "isLiveContent": true}));
+        assert!(active.is_live && active.is_active_live);
+        assert_eq!(active.broadcast_kind(), BroadcastKind::ActiveLive);
+
+        // A4: an upcoming/scheduled broadcast (isUpcoming) must never be mistaken
+        // for a completed broadcast even though isLiveContent is already true.
+        let upcoming = player(
+            json!({"title": "Soon", "author": "A", "isLiveContent": true, "isUpcoming": true}),
+        );
+        assert!(upcoming.is_upcoming);
+        assert_eq!(upcoming.broadcast_kind(), BroadcastKind::Upcoming);
+    }
+
+    #[test]
+    fn d4b1_archived_broadcast_with_absent_is_live_classifies_finite_and_dvr_parses() {
+        // D4B.1 (reported Windows shape for M7lc1UVf-VE): `isLive` is ABSENT
+        // (None, not false), `isLiveContent=true`, finite length + adaptive
+        // formats. The absent field must not mean "active livestream": the
+        // legacy fallback yields ArchivedLive exactly like `isLive=false`.
+        let base_formats = json!([
+            {"itag": 137, "mimeType": "video/mp4; codecs=\"avc1.640028\"", "width": 1920, "height": 1080, "fps": 60, "bitrate": 3_500_000, "url": "https://example.invalid/137"},
+            {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128_000, "url": "https://example.invalid/140"}
+        ]);
+        let player = |details: Value| {
+            parse_player(
+                "vid12345678",
+                &json!({
+                    "playabilityStatus": {"status": "OK"},
+                    "videoDetails": details,
+                    "streamingData": {"adaptiveFormats": base_formats}
+                }),
+            )
+            .unwrap()
+        };
+
+        let archived = player(json!({
+            "title": "Was Live", "author": "A", "lengthSeconds": "1344", "isLiveContent": true
+        }));
+        assert!(archived.is_live, "isLiveContent fallback still applies");
+        assert!(
+            !archived.is_active_live,
+            "absent isLive must not mean active"
+        );
+        assert!(!archived.is_upcoming);
+        assert!(!archived.is_live_dvr_enabled);
+        assert_eq!(archived.broadcast_kind(), BroadcastKind::ArchivedLive);
+
+        // Active DVR broadcast: DVR flag parses, kind stays ActiveLive.
+        let dvr = player(json!({
+            "title": "Now", "author": "A", "isLive": true, "isLiveContent": true,
+            "isLiveDvrEnabled": true
+        }));
+        assert!(dvr.is_active_live && dvr.is_live_dvr_enabled);
+        assert_eq!(dvr.broadcast_kind(), BroadcastKind::ActiveLive);
+
+        // Active broadcast without the DVR field: conservative false.
+        let plain = player(json!({
+            "title": "Now", "author": "A", "isLive": true, "isLiveContent": true
+        }));
+        assert!(plain.is_active_live && !plain.is_live_dvr_enabled);
+
+        // A stale DVR flag on a finished broadcast changes nothing.
+        let archived_dvr_flag = player(json!({
+            "title": "Was Live", "author": "A", "isLiveContent": true,
+            "isLiveDvrEnabled": true
+        }));
+        assert_eq!(
+            archived_dvr_flag.broadcast_kind(),
+            BroadcastKind::ArchivedLive
+        );
+    }
+
+    #[test]
+    fn d4b1_contradictory_live_metadata_is_classified_conservatively() {
+        // A5: historical livestream metadata without any finite media cannot
+        // confirm a completed broadcast — the classification stays conservative
+        // and download eligibility keeps refusing it through the formats gate.
+        let hls_only = parse_player(
+            "vid12345678",
+            &json!({
+                "playabilityStatus": {"status": "OK"},
+                "videoDetails": {"title": "Odd", "author": "A", "isLiveContent": true},
+                "streamingData": {
+                    "hlsManifestUrl": "https://example.invalid/live/master.m3u8"
+                }
+            }),
+        )
+        .unwrap();
+        assert!(hls_only.is_live, "legacy fallback preserved");
+        assert!(!hls_only.is_active_live);
+        assert_eq!(hls_only.broadcast_kind(), BroadcastKind::Ambiguous);
+    }
+
+    #[test]
+    fn d4b1_stream_refresh_preserves_broadcast_classification_across_lifecycle() {
+        // A10: a stream refresh/recovery resolve is an ordinary `parse_player` of
+        // the same video — the classification follows the broadcast's lifecycle
+        // consistently (upcoming before start, active during, archived after it
+        // ends) instead of being latched from stale metadata.
+        let base_formats = json!([
+            {"itag": 137, "mimeType": "video/mp4; codecs=\"avc1.640028\"", "width": 1920, "height": 1080, "fps": 60, "bitrate": 3_500_000, "url": "https://example.invalid/137"}
+        ]);
+        let resolve = |details: Value| {
+            parse_player(
+                "vid12345678",
+                &json!({
+                    "playabilityStatus": {"status": "OK"},
+                    "videoDetails": details,
+                    "streamingData": {"adaptiveFormats": base_formats}
+                }),
+            )
+            .unwrap()
+        };
+        let before = resolve(
+            json!({"title": "Scheduled", "author": "A", "isLiveContent": true, "isUpcoming": true}),
+        );
+        assert_eq!(before.broadcast_kind(), BroadcastKind::Upcoming);
+        let during = resolve(
+            json!({"title": "On Air", "author": "A", "isLive": true, "isLiveContent": true}),
+        );
+        assert_eq!(during.broadcast_kind(), BroadcastKind::ActiveLive);
+        let after = resolve(json!({"title": "Replay", "author": "A", "isLiveContent": true}));
+        assert_eq!(after.broadcast_kind(), BroadcastKind::ArchivedLive);
+    }
+
+    #[test]
+    fn d4b1_yt_dlp_upcoming_status_is_not_completed_media() {
+        // A4 (external resolver path): yt-dlp reports scheduled broadcasts via
+        // `live_status: "is_upcoming"` — those must not classify as completed media.
+        let upcoming = parse_yt_dlp_json(
+            "vid12345678",
+            &json!({
+                "title": "Premiere Soon",
+                "uploader": "C",
+                "is_live": false,
+                "live_status": "is_upcoming",
+                "formats": [
+                    {"format_id": "399", "vcodec": "av01.0", "acodec": "none", "width": 1920, "height": 1080, "fps": 30.0, "tbr": 1200.0, "filesize": 12345, "url": "https://example.invalid/v"}
+                ]
+            }),
+            "Mozilla/5.0",
+        )
+        .unwrap();
+        assert!(upcoming.is_upcoming);
+        assert_eq!(upcoming.broadcast_kind(), BroadcastKind::Upcoming);
+
+        // An archived broadcast resolved through the external resolver is finite
+        // media as well (no active-live flag, no upcoming status).
+        let archived = parse_yt_dlp_json(
+            "vid12345678",
+            &json!({
+                "title": "Was Live Once",
+                "uploader": "C",
+                "is_live": false,
+                "live_status": "post_live",
+                "formats": [
+                    {"format_id": "399", "vcodec": "av01.0", "acodec": "none", "width": 1920, "height": 1080, "fps": 30.0, "tbr": 1200.0, "filesize": 12345, "url": "https://example.invalid/v"}
+                ]
+            }),
+            "Mozilla/5.0",
+        )
+        .unwrap();
+        assert!(!archived.is_upcoming && !archived.is_active_live);
+        assert_eq!(archived.broadcast_kind(), BroadcastKind::Finite);
     }
 
     #[test]

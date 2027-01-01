@@ -133,6 +133,8 @@ fn e2e_navigation_history_miniplayer_fullscreen_and_sponsorblock_state() {
             author: "Fireship".into(),
             is_live: false,
             is_active_live: false,
+            is_upcoming: false,
+            is_live_dvr_enabled: false,
             videos: vec![MediaFormat {
                 itag: 401,
                 is_video: true,
@@ -498,6 +500,8 @@ fn mock_watch(video_id: &str, title: &str) -> WatchLoad {
             author: "Channel".into(),
             is_live: false,
             is_active_live: false,
+            is_upcoming: false,
+            is_live_dvr_enabled: false,
             videos: Vec::new(),
             audios: Vec::new(),
             hls_manifest_url: None,
@@ -7259,7 +7263,9 @@ mod win_fp4_live_tests {
     use crate::mpv::{MpvSignal, PendingRestore};
     use crate::ui::UiAction;
 
-    use super::super::state::{Route, YtApp, live_window_seek};
+    use super::super::state::{
+        Route, YtApp, chunk_bypassed, live_window_seek, seek_kind_allowed, seek_target_allowed,
+    };
     use super::mock_watch;
 
     const VID: &str = "LIVE00000001";
@@ -7272,6 +7278,8 @@ mod win_fp4_live_tests {
             author: "Channel".into(),
             is_live: true,
             is_active_live,
+            is_upcoming: false,
+            is_live_dvr_enabled: false,
             videos: vec![MediaFormat {
                 itag: 299,
                 is_video: true,
@@ -7458,6 +7466,82 @@ mod win_fp4_live_tests {
     }
 
     #[test]
+    fn d4b1_archived_live_vod_eof_completes_and_autoplays_like_finite_media() {
+        // D4B.1 (A8): the archive VOD of a finished broadcast (is_live stays true
+        // through the isLiveContent fallback, is_active_live false) is finite
+        // media — EOF at the true end of the object is a normal completion with the
+        // ordinary autoplay flow, never a live interruption/recovery.
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Watch(VID.into()), &ctx);
+        let mut load = WatchLoad {
+            streams: mock_live_streams(VID, false),
+            details: mock_watch(VID, "Was Live").details,
+        };
+        load.details.related.push(VideoCard {
+            id: "NEXTVIDEO01".into(),
+            title: "Next Up".into(),
+            channel: "Channel".into(),
+            ..Default::default()
+        });
+        app.apply_actions(vec![UiAction::ToggleAutoplay], &ctx);
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            sub_seq: 0,
+            res: Ok(Box::new(load)),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            !app.playback.live_stream,
+            "an archived broadcast is classified as finite media"
+        );
+
+        // The archived VOD plays its finite progressive format.
+        app.playback.begin_load(
+            "https://example.invalid/299".into(),
+            3,
+            PendingRestore {
+                seek_pos: None,
+                paused: false,
+            },
+            false,
+            false,
+        );
+        app.handle_mpv_signals(&[
+            MpvSignal::StartFile {
+                playlist_entry_id: 3,
+                path: "https://example.invalid/299".into(),
+            },
+            MpvSignal::FileLoaded {
+                path: "https://example.invalid/299".into(),
+            },
+            MpvSignal::PlaybackRestart,
+        ]);
+        assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+
+        // EOF at the true end of the finite object: normal completion + autoplay.
+        app.status.duration = 300.0;
+        app.status.time_pos = 299.0;
+        app.status.eof_reached = true;
+        app.handle_mpv_signals(&[MpvSignal::EofReached(true)]);
+        app.status.eof_reached = false;
+
+        assert_eq!(app.playback.phase, PlaybackPhase::Ended);
+        assert_eq!(
+            app.pending_autoplay.as_deref(),
+            Some("NEXTVIDEO01"),
+            "archived broadcast completion runs the normal autoplay flow"
+        );
+        assert!(
+            app.playback.recovery_due.is_none(),
+            "no live recovery is scheduled for finite media"
+        );
+        assert!(app.error.is_none());
+    }
+
+    #[test]
     fn live_recovery_exhaustion_shows_honest_error_and_allows_retry_route() {
         // WIN-FP4-LIVE-001: bounded retries. A broadcast that keeps hitting EOF without
         // recovering exhausts the quick-retry budget and surfaces an honest error (with
@@ -7519,6 +7603,178 @@ mod win_fp4_live_tests {
             "no known window -> live edge"
         );
         assert_eq!(live_window_seek(None, &ranges, false), None);
+    }
+
+    #[test]
+    fn d4b1_seek_and_transport_gates_follow_broadcast_kind() {
+        // D4B.1 failure paths: archived broadcasts (legacy `is_live` true via
+        // the isLiveContent fallback, `is_active_live` false) must take the
+        // finite transport and seek paths; only active/upcoming bypass chunking.
+        let finite = {
+            let mut s = mock_live_streams(VID, false);
+            s.is_live = false;
+            s
+        };
+        let archived = mock_live_streams(VID, false);
+        let active_dvr = {
+            let mut s = mock_live_streams(VID, true);
+            s.is_live_dvr_enabled = true;
+            s
+        };
+        let active_plain = mock_live_streams(VID, true);
+        let upcoming = {
+            let mut s = mock_live_streams(VID, false);
+            s.is_upcoming = true;
+            s
+        };
+        let ambiguous = {
+            let mut s = mock_live_streams(VID, false);
+            s.videos.clear();
+            s.audios.clear();
+            s
+        };
+
+        assert!(!chunk_bypassed(&finite));
+        assert!(!chunk_bypassed(&archived), "archived uses ytchunk://");
+        assert!(chunk_bypassed(&active_dvr));
+        assert!(chunk_bypassed(&active_plain));
+        assert!(chunk_bypassed(&upcoming));
+
+        let ranges = [BufferedRange {
+            start: 3000.0,
+            end: 3600.0,
+        }];
+        // Finite/archived: any non-negative target while mpv seekable.
+        for s in [&finite, &archived] {
+            assert!(seek_kind_allowed(s));
+            assert!(seek_target_allowed(s, true, &ranges, 400.0));
+            assert!(seek_target_allowed(s, true, &[], 1336.0));
+            assert!(!seek_target_allowed(s, false, &ranges, 400.0));
+            assert!(!seek_target_allowed(s, true, &ranges, -1.0));
+        }
+        // Active DVR: only targets inside mpv's reported seekable ranges.
+        assert!(seek_kind_allowed(&active_dvr));
+        assert!(seek_target_allowed(&active_dvr, true, &ranges, 3000.0));
+        assert!(seek_target_allowed(&active_dvr, true, &ranges, 3300.0));
+        assert!(!seek_target_allowed(&active_dvr, true, &ranges, 100.0));
+        assert!(!seek_target_allowed(&active_dvr, true, &ranges, 3617.5));
+        assert!(!seek_target_allowed(&active_dvr, true, &[], 3300.0));
+        assert!(!seek_target_allowed(&active_dvr, false, &ranges, 3300.0));
+        // Active without DVR, upcoming, ambiguous: never seek.
+        for s in [&active_plain, &upcoming, &ambiguous] {
+            assert!(!seek_kind_allowed(s));
+            assert!(!seek_target_allowed(s, true, &ranges, 3300.0));
+            assert!(!seek_target_allowed(s, true, &ranges, 400.0));
+        }
+    }
+
+    fn seek_test_app(streams: PlayerStreams) -> (YtApp, egui::Context) {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Watch(VID.into()), &ctx);
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            sub_seq: 0,
+            res: Ok(Box::new(WatchLoad {
+                streams,
+                details: mock_watch(VID, "Seek Test").details,
+            })),
+        });
+        app.drain_messages(&ctx);
+        (app, ctx)
+    }
+
+    #[test]
+    fn d4b1_archived_broadcast_seek_actions_reach_the_player() {
+        // Reported Windows failure: seeks on the archived broadcast were
+        // silently ignored (position stuck at 24.90s/34.90s/44.93s).
+        let (mut app, ctx) = seek_test_app(mock_live_streams(VID, false));
+        assert!(
+            app.watch
+                .as_ref()
+                .is_some_and(|w| w.streams.is_live && !w.streams.is_active_live),
+            "archived shape: legacy is_live true, active false"
+        );
+        app.status.seekable = true;
+        app.status.duration = 1344.0;
+        app.status.time_pos = 24.9;
+        app.status.buffered_ranges = vec![BufferedRange {
+            start: 0.0,
+            end: 1344.0,
+        }];
+
+        app.apply_actions(vec![UiAction::Seek(400.0)], &ctx);
+        assert_eq!(
+            app.playback.pending_seek.map(|p| p.target),
+            Some(400.0),
+            "forward seek on an archived broadcast must be issued"
+        );
+
+        app.status.time_pos = 400.0;
+        app.apply_actions(vec![UiAction::SeekRelative(-10.0)], &ctx);
+        assert_eq!(
+            app.playback.pending_seek.map(|p| p.target),
+            Some(390.0),
+            "backward relative seek on an archived broadcast must be issued"
+        );
+    }
+
+    #[test]
+    fn d4b1_dvr_seek_actions_are_range_gated_and_non_dvr_stays_blocked() {
+        // Reported Windows failure: DVR backward seek 3617.50s -> 3000s was
+        // ignored because every live seek was blocked. With DVR confirmed and
+        // the target inside mpv's seekable ranges the seek is issued; outside
+        // the ranges (or without DVR) it stays blocked.
+        let mut dvr_streams = mock_live_streams(VID, true);
+        dvr_streams.is_live_dvr_enabled = true;
+        let (mut app, ctx) = seek_test_app(dvr_streams);
+        app.status.seekable = true;
+        app.status.duration = 3617.5;
+        app.status.time_pos = 3500.0;
+        app.status.buffered_ranges = vec![BufferedRange {
+            start: 3000.0,
+            end: 3600.0,
+        }];
+
+        app.apply_actions(vec![UiAction::Seek(3000.0)], &ctx);
+        assert_eq!(
+            app.playback.pending_seek.map(|p| p.target),
+            Some(3000.0),
+            "in-range DVR backward seek must be issued"
+        );
+
+        app.playback.pending_seek = None;
+        app.apply_actions(vec![UiAction::Seek(100.0)], &ctx);
+        assert_eq!(
+            app.playback.pending_seek.map(|p| p.target),
+            None,
+            "a DVR target outside the reported seekable ranges stays blocked"
+        );
+
+        app.apply_actions(vec![UiAction::SeekRelative(-10.0)], &ctx);
+        assert_eq!(
+            app.playback.pending_seek.map(|p| p.target),
+            Some(3490.0),
+            "in-range DVR relative seek must be issued"
+        );
+
+        // Same ranges, no DVR flag: seeking remains blocked entirely.
+        let (mut app, ctx) = seek_test_app(mock_live_streams(VID, true));
+        app.status.seekable = true;
+        app.status.duration = 3617.5;
+        app.status.time_pos = 3500.0;
+        app.status.buffered_ranges = vec![BufferedRange {
+            start: 3000.0,
+            end: 3600.0,
+        }];
+        app.apply_actions(vec![UiAction::Seek(3300.0)], &ctx);
+        assert_eq!(
+            app.playback.pending_seek.map(|p| p.target),
+            None,
+            "non-DVR active live seeking stays blocked"
+        );
     }
 }
 
@@ -17133,6 +17389,8 @@ fn online_watch_supersedes_offline_playback_ownership() {
                 author: "Net Channel".to_owned(),
                 is_live: false,
                 is_active_live: false,
+                is_upcoming: false,
+                is_live_dvr_enabled: false,
                 videos: vec![MediaFormat {
                     itag: 247,
                     is_video: true,

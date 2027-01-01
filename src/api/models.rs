@@ -233,6 +233,45 @@ pub struct SkipSegment {
     pub end: f64,
 }
 
+/// D4B.1: how a resolved video's broadcast metadata classifies it.
+///
+/// Distinguishes the five broadcast states the backend must tell apart so
+/// consumers do not misread *historical* livestream metadata (`videoDetails
+/// .isLiveContent`, which stays `true` forever on the archive VOD of a
+/// finished broadcast) as an *active* broadcast:
+///
+/// * [`BroadcastKind::Finite`] and [`BroadcastKind::ArchivedLive`] are both
+///   confirmed finite media — they play and download through the ordinary
+///   finite-video lifecycle (normal seeking, normal EOF/completion, normal
+///   download eligibility subject to authorization and format
+///   availability). `ArchivedLive` additionally records that the video has
+///   livestream history, which stays useful for display ("was live").
+/// * [`BroadcastKind::ActiveLive`] keeps the WIN-FP4-LIVE-001 live
+///   lifecycle (live-edge reload, `LiveEof` as an interruption, live
+///   recovery instead of autoplay, live download restrictions).
+/// * [`BroadcastKind::Upcoming`] and [`BroadcastKind::Ambiguous`] are the
+///   conservative buckets: an upcoming or scheduled broadcast, and
+///   contradictory/missing metadata that cannot confirm a completed finite
+///   object, are never treated as completed downloadable media.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BroadcastKind {
+    /// Ordinary finite video (no livestream metadata at all).
+    #[default]
+    Finite,
+    /// Completed/archived broadcast: historical `isLiveContent` metadata,
+    /// not currently live, not upcoming, and finite media is available.
+    /// Behaves exactly like [`BroadcastKind::Finite`] everywhere.
+    ArchivedLive,
+    /// Currently active broadcast (`videoDetails.isLive`).
+    ActiveLive,
+    /// Upcoming or scheduled broadcast (`videoDetails.isUpcoming`).
+    Upcoming,
+    /// Contradictory broadcast metadata: historical livestream metadata is
+    /// present but no finite media confirms a completed broadcast. Handled
+    /// conservatively (not eligible as completed media).
+    Ambiguous,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PlayerStreams {
     pub video_id: String,
@@ -244,12 +283,56 @@ pub struct PlayerStreams {
     /// VOD of a finished stream). Only an active broadcast may treat EOF as a temporary
     /// interruption; a past-live VOD completes like any normal video.
     pub is_active_live: bool,
+    /// D4B.1: `videoDetails.isUpcoming` (or yt-dlp `live_status == "is_upcoming"`).
+    /// An upcoming or scheduled broadcast must never be classified as a
+    /// completed/archived one even though its `isLiveContent` is already `true`.
+    pub is_upcoming: bool,
+    /// D4B.1 (DVR pass): `videoDetails.isLiveDvrEnabled` — the broadcast
+    /// supports DVR-window seeking while active. Only meaningful together
+    /// with `is_active_live`; it never changes `broadcast_kind()` (an active
+    /// DVR broadcast stays `ActiveLive` for EOF/downloads) and on its own it
+    /// grants no seek: the app additionally requires the target to fall
+    /// inside mpv's reported seekable ranges.
+    pub is_live_dvr_enabled: bool,
     pub videos: Vec<MediaFormat>,
     pub audios: Vec<MediaFormat>,
     pub hls_manifest_url: Option<String>,
     pub captions: Vec<CaptionTrack>,
     pub translation_languages: Vec<CaptionTranslationLang>,
     pub playback_ua: String,
+}
+
+impl PlayerStreams {
+    /// D4B.1: classify the broadcast state of this resolved video from its
+    /// own metadata (see [`BroadcastKind`]).
+    ///
+    /// The rules, in order:
+    ///
+    /// 1. `is_active_live` (strict `videoDetails.isLive`) wins first — an
+    ///    active broadcast always follows the live lifecycle.
+    /// 2. `is_upcoming` (`videoDetails.isUpcoming`) is next — a scheduled
+    ///    broadcast has `isLiveContent == true` but is not completed media.
+    /// 3. `is_live` without the two above is only reachable through the
+    ///    legacy `isLiveContent` fallback (historical livestream metadata).
+    ///    With finite media (adaptive video or audio formats) backing it,
+    ///    that is a completed/archived broadcast; without finite media the
+    ///    metadata is contradictory and classified conservatively.
+    /// 4. Anything else is an ordinary finite video.
+    pub fn broadcast_kind(&self) -> BroadcastKind {
+        if self.is_active_live {
+            return BroadcastKind::ActiveLive;
+        }
+        if self.is_upcoming {
+            return BroadcastKind::Upcoming;
+        }
+        if self.is_live {
+            if !self.videos.is_empty() || !self.audios.is_empty() {
+                return BroadcastKind::ArchivedLive;
+            }
+            return BroadcastKind::Ambiguous;
+        }
+        BroadcastKind::Finite
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
