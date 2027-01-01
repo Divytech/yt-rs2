@@ -4797,7 +4797,10 @@ fn live_edge_state(dvr_enabled: bool, status: &PlaybackStatus) -> (bool, bool) {
     if !range.start.is_finite() || !range.end.is_finite() || range.end < range.start {
         return (false, false);
     }
-    (true, (range.end - status.time_pos) > LIVE_EDGE_TOLERANCE_SECS)
+    (
+        true,
+        (range.end - status.time_pos) > LIVE_EDGE_TOLERANCE_SECS,
+    )
 }
 
 fn draw_watch_live_indicator(
@@ -7679,7 +7682,7 @@ mod d4b2_live_indicator_tests {
         assert!(acts.is_empty());
 
         // T5/T6: Behind live edge -> grey Live, click emits GoLive.
-        let behind = dvr_status(3500.0, range.clone(), true);
+        let behind = dvr_status(3500.0, range, true);
         let (rect, texts, acts) = render_and_optional_click(&ctx, true, &behind, None);
         assert_eq!(texts, vec![("Live".to_owned(), grey)]);
         assert!(acts.is_empty());

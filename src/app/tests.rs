@@ -17116,13 +17116,13 @@ fn d4b2_download_play_updates_address_bar_without_online_fetch() {
     );
 
     // History navigation preserves address bar sync too.
-    app.apply_actions(vec![UiAction::GoBack], &ctx);
+    app.apply_actions(vec![UiAction::Back], &ctx);
     assert!(matches!(app.current_route(), Route::Watch(v) if v == "d1Vid000001"));
     assert_eq!(
         app.search_input,
         "https://www.youtube.com/watch?v=d1Vid000001"
     );
-    app.apply_actions(vec![UiAction::GoForward], &ctx);
+    app.apply_actions(vec![UiAction::Forward], &ctx);
     assert_eq!(
         app.search_input,
         "https://www.youtube.com/watch?v=onlineVid01"
