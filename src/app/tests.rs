@@ -8392,6 +8392,599 @@ mod d4b3_archived_consumers_tests {
 }
 
 #[cfg(test)]
+mod d4d_playback_recovery_tests {
+    use eframe::egui;
+
+    use crate::api::{DynamicRange, MediaFormat, WatchLoad};
+    use crate::backend::BgMessage;
+    use crate::mpv::state::PlaybackPhase;
+    use crate::mpv::{MpvSignal, PendingRestore};
+    use crate::streams::quality::QualityMode;
+
+    use super::super::state::{Route, YtApp};
+    use super::mock_watch;
+
+    const VID: &str = "5C_HPTJg5ek";
+    /// The reported `M7lc1UVf-VE` shape: duration ~1343.6 s.
+    const DURATION: f64 = 1343.6;
+
+    fn media_format(itag: u64, tier: u64, fps: u64) -> MediaFormat {
+        let (w, h) = match tier {
+            2160 => (3840, 2160),
+            1080 => (1920, 1080),
+            480 => (854, 480),
+            _ => (1280, 720),
+        };
+        MediaFormat {
+            itag,
+            is_video: true,
+            codec: "av01".into(),
+            width: w,
+            height: h,
+            quality_tier: tier,
+            fps,
+            bitrate: 5_000_000,
+            content_length: Some(50_000_000),
+            dynamic_range: DynamicRange::Sdr,
+            bit_depth: 8,
+            audio_lang: None,
+            audio_label: None,
+            is_default_audio: false,
+            url: format!("https://example.invalid/v/{itag}"),
+        }
+    }
+
+    /// The primary VISIONOS-shaped ladder: 2160p + 1080p + 480p.
+    fn full_load() -> WatchLoad {
+        let mut load = mock_watch(VID, "D4D Full Ladder");
+        load.streams.videos = vec![
+            media_format(401, 2160, 60),
+            media_format(399, 1080, 60),
+            media_format(397, 480, 30),
+        ];
+        load
+    }
+
+    /// The IOS_PRODUCER-shaped capped ladder the recovery can answer with: 1080p max.
+    fn capped_load() -> WatchLoad {
+        let mut load = mock_watch(VID, "D4D Capped Ladder");
+        load.streams.videos = vec![media_format(399, 1080, 60), media_format(397, 480, 30)];
+        load
+    }
+
+    fn watch_app(load: WatchLoad) -> (YtApp, egui::Context) {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Watch(VID.into()), &ctx);
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            sub_seq: 0,
+            res: Ok(Box::new(load)),
+        });
+        app.drain_messages(&ctx);
+        app.status.duration = DURATION;
+        app.status.seekable = true;
+        (app, ctx)
+    }
+
+    /// Drive a completed load at `start` through the state machine: FileLoaded consumes
+    /// the restore (skip-confirm arms the pending seek when the load opened at the
+    /// target, otherwise the confirm seek is issued), the first restart settles it at
+    /// the open position, and playback then advances to `settled_pos` — the state the
+    /// player is in right before a transient mid-playback failure.
+    fn drive_load_settled(app: &mut YtApp, uri: &str, entry: i64, start: f64, settled_pos: f64) {
+        app.playback.begin_load(
+            uri.into(),
+            entry as u64,
+            PendingRestore {
+                seek_pos: Some(start),
+                paused: false,
+            },
+            false,
+            false,
+        );
+        app.status.time_pos = start;
+        app.handle_mpv_signals(&[
+            MpvSignal::StartFile {
+                playlist_entry_id: entry,
+                path: uri.into(),
+            },
+            MpvSignal::FileLoaded { path: uri.into() },
+        ]);
+        app.handle_mpv_signals(&[MpvSignal::PlaybackRestart]);
+        assert!(
+            !app.playback.has_unsettled_seek(),
+            "the load must settle at the open position {start}"
+        );
+        app.status.time_pos = settled_pos;
+    }
+
+    // ---------------------------------------------------------------- Task A ---
+
+    #[test]
+    fn d4d_a1_timestamp_link_start_survives_transient_recovery() {
+        // Repro of the D4B.3 Windows T5 Run 1: `?t=120` on a 1343.6 s video, an HTTP
+        // 403 during playback, and the recovery landing at the 1343.6 s end instead
+        // of 120 s. The read error made libmpv latch EOF and jump `time-pos` to the
+        // duration; that overshoot sample must never become the recovery position.
+        let (mut app, ctx) = watch_app(full_load());
+
+        // The `?t=120` open (D4B.3 keeps the timestamp reaching the load).
+        assert!(app.load_stream_quality(QualityMode::BestAvailable, Some(120.0), false, false));
+        assert_eq!(app.stream_loaded_at, Some(120.0));
+
+        // The load settles at ~120.47 s (pending seek armed by the skip-confirm path,
+        // then settled by the first restart — both consumed exactly as at runtime).
+        drive_load_settled(&mut app, "ytchunk://d4d-a1", 1, 120.0, 120.47);
+        assert_eq!(app.playback.phase, PlaybackPhase::Playing);
+
+        // The transient 403: mpv latches EOF and jumps time-pos to the file end. The
+        // player would have mirrored the last in-file sample (~120.47 s).
+        app.last_sane_time_pos = Some(120.47);
+        app.status.eof_reached = true;
+        app.status.time_pos = DURATION;
+        app.try_schedule_recovery("stream URL expired (HTTP 403)".into());
+
+        // D4D Task A: the scheduled recovery restores the last in-file position, not
+        // the EOF overshoot sample (previously captured as Some(1343.6)).
+        assert_eq!(app.playback.phase, PlaybackPhase::Recovering);
+        assert_eq!(app.playback.recovery_pos, Some(120.47));
+
+        // The recovery resolve lands; the reload opens at the sanitized position.
+        app.playback.recovery_in_flight = true;
+        app.backend.send_test(BgMessage::RecoveredStreams {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            res: Ok(Box::new(full_load().streams)),
+        });
+        app.drain_messages(&ctx);
+        assert_eq!(
+            app.stream_loaded_at,
+            Some(120.47),
+            "the recovery reload opens at the preserved position, not the file end"
+        );
+        // A non-degraded recovery (full ladder again) schedules no recheck.
+        assert!(app.quality_recheck_due.is_none());
+    }
+
+    #[test]
+    fn d4d_a2_midplayback_recovery_preserves_position_without_pending_seek() {
+        // The same contamination without any timestamp: playing at 300.5 s, EOF
+        // overshoot sample, no pending seek / restore left to protect the position.
+        let (mut app, _ctx) = watch_app(full_load());
+        drive_load_settled(&mut app, "ytchunk://d4d-a2", 1, 0.0, 300.5);
+
+        app.last_sane_time_pos = Some(300.5);
+        app.status.eof_reached = true;
+        app.status.time_pos = DURATION;
+        app.try_schedule_recovery("stream connection interrupted".into());
+        assert_eq!(app.playback.recovery_pos, Some(300.5));
+
+        // Without any sane history (the failure happened before a single in-file
+        // sample), the raw sample is kept — the documented, unchanged fallback.
+        let (mut app2, _ctx2) = watch_app(full_load());
+        drive_load_settled(&mut app2, "ytchunk://d4d-a2b", 1, 0.0, 300.5);
+        app2.last_sane_time_pos = None;
+        app2.status.eof_reached = true;
+        app2.status.time_pos = DURATION;
+        app2.try_schedule_recovery("stream connection interrupted".into());
+        assert_eq!(app2.playback.recovery_pos, Some(DURATION));
+    }
+
+    #[test]
+    fn d4d_a3_latest_valid_user_seek_wins_for_recoveries_and_switches() {
+        // A3 + the D4B.3 T8 transient: a quality switch issued while a seek to 120 s
+        // is still converging must open at the pending target, not the stale captured
+        // `status.time_pos` (the 634.57 s flash before the supervisor re-asserted
+        // 120.03 s). Recovery keeps the same latest-target-wins policy (WIN-FP1-001).
+        let (mut app, _ctx) = watch_app(full_load());
+        drive_load_settled(&mut app, "ytchunk://d4d-a3", 1, 0.0, 634.57);
+
+        // Two seeks during the failure window: the latest (120 s) wins over both the
+        // older 48 s seek and the stale scheduled recovery position.
+        app.playback.note_seek_requested(48.0, 634.57, true);
+        app.playback.note_seek_requested(120.0, 634.57, true);
+        assert_eq!(app.playback.effective_recovery_pos(634.57), 120.0);
+        app.playback.recovery_pos = Some(48.05);
+        assert_eq!(
+            app.playback.effective_recovery_pos(634.57),
+            120.0,
+            "the pending-seek target outranks the older scheduled recovery position"
+        );
+
+        // The quality switch: the UI captured keep_pos = the stale pre-seek sample
+        // (634.57); the load must open at the pending target instead.
+        assert!(app.load_stream_quality(
+            QualityMode::Manual {
+                height: 1080,
+                fps: None
+            },
+            Some(634.57),
+            true,
+            false
+        ));
+        assert_eq!(
+            app.stream_loaded_at,
+            Some(120.0),
+            "a switch mid-seek opens at the pending target, not the stale capture"
+        );
+
+        // Without any pending seek the captured switch position is kept unchanged
+        // (the pre-D4D behavior for settled playback).
+        let (mut app2, _ctx2) = watch_app(full_load());
+        drive_load_settled(&mut app2, "ytchunk://d4d-a3b", 1, 0.0, 35.0);
+        assert!(app2.load_stream_quality(
+            QualityMode::Manual {
+                height: 1080,
+                fps: None
+            },
+            Some(35.0),
+            true,
+            false
+        ));
+        assert_eq!(app2.stream_loaded_at, Some(35.0));
+    }
+
+    #[test]
+    fn d4d_a4_stale_eof_overshoot_does_not_substitute_eof_for_a_seek_target() {
+        // "Do not substitute EOF for an unavailable or invalid seek target": the EOF
+        // overshoot event with an unsettled pending seek is classified as the stream
+        // being interrupted before the target — never a completion — and the target
+        // survives for the recovery reload.
+        let (mut app, _ctx) = watch_app(full_load());
+        drive_load_settled(&mut app, "ytchunk://d4d-a4", 1, 0.0, 120.47);
+
+        app.playback.note_seek_requested(120.0, 120.47, true);
+        app.status.eof_reached = true;
+        app.status.time_pos = DURATION;
+        app.handle_mpv_signals(&[MpvSignal::EofReached(true)]);
+        assert_eq!(
+            app.playback.phase,
+            PlaybackPhase::Recovering,
+            "an EOF with an unsettled seek is premature, never a completion"
+        );
+        assert!(
+            app.playback.has_unsettled_seek(),
+            "the pending target survives the EOF event for the recovery reload"
+        );
+        assert_eq!(
+            app.playback.effective_recovery_pos(DURATION),
+            120.0,
+            "the recovery restores to the pending target, not the EOF sample"
+        );
+    }
+
+    #[test]
+    fn d4d_a5_genuine_near_end_playback_and_eof_remain_functional() {
+        // A5: a genuine seek into the final 1.5 s is satisfied by reaching the end
+        // (completion, not a recovery loop), and a genuine near-end failure keeps its
+        // near-end sample (a restore a few seconds back is harmless; the point is
+        // that legitimate near-end behavior is not "fixed" into something else).
+        let (mut app, _ctx) = watch_app(full_load());
+        drive_load_settled(&mut app, "ytchunk://d4d-a5", 1, 0.0, 1330.0);
+
+        // A pending tail seek settles at genuine EOF and completes.
+        app.playback
+            .note_seek_requested(DURATION - 0.5, 1330.0, true);
+        app.status.eof_reached = true;
+        app.status.time_pos = DURATION - 0.2;
+        app.handle_mpv_signals(&[MpvSignal::EofReached(true)]);
+        assert_eq!(app.playback.phase, PlaybackPhase::Ended);
+        assert!(!app.playback.has_unsettled_seek());
+
+        // A genuine near-end failure keeps the near-end sample (the last observation
+        // sits inside the 5 s end gap, so the current sample is trusted).
+        let (mut app2, _ctx2) = watch_app(full_load());
+        drive_load_settled(&mut app2, "ytchunk://d4d-a5b", 1, 0.0, 1339.5);
+        app2.last_sane_time_pos = Some(1339.5);
+        app2.status.eof_reached = true;
+        app2.status.time_pos = DURATION;
+        app2.try_schedule_recovery("stream URL expired (HTTP 403)".into());
+        assert_eq!(
+            app2.playback.recovery_pos,
+            Some(DURATION),
+            "genuine near-end samples are preserved, not second-guessed"
+        );
+    }
+
+    #[test]
+    fn d4d_a6_seek_recovery_position_purity_gates_on_the_mirror_only() {
+        // The capture is a pure sanitizer over (current sample, duration, mirror):
+        // mid-file samples and a mirror newer than the sample pass through untouched
+        // (rapid seeking keeps its latest position; the mirror only ever replaces a
+        // sample sitting in the EOF tail zone).
+        let (mut app, _ctx) = watch_app(full_load());
+        drive_load_settled(&mut app, "ytchunk://d4d-a6", 1, 0.0, 600.0);
+        app.last_sane_time_pos = Some(600.0);
+        app.status.time_pos = 600.0;
+        assert!((app.sanitize_current_position_sample() - 600.0).abs() < f64::EPSILON);
+        // An in-file sample outranks an older mirror (no "rewind" on ordinary samples).
+        app.status.time_pos = 700.0;
+        assert!((app.sanitize_current_position_sample() - 700.0).abs() < f64::EPSILON);
+        // Only the EOF tail zone consults the mirror.
+        app.status.time_pos = DURATION;
+        assert!((app.sanitize_current_position_sample() - 600.0).abs() < f64::EPSILON);
+    }
+
+    // ---------------------------------------------------------------- Task B ---
+
+    /// The D4B.1-second-pass report shape: 2160p playback, recovery answers with the
+    /// 1080p-capped fallback client set, playback continues at 1080p.
+    fn degraded_recovery_state() -> (YtApp, egui::Context) {
+        let (mut app, ctx) = watch_app(full_load());
+        // Playing 2160p with a manual 2160p preference (the user's chosen quality).
+        app.quality = QualityMode::Manual {
+            height: 2160,
+            fps: None,
+        };
+        app.effective_quality = app.quality;
+        assert!(app.load_stream_quality(app.quality, Some(0.0), false, false));
+        assert_eq!(app.current_quality_tier, 2160);
+        drive_load_settled(&mut app, "ytchunk://d4d-b0", 1, 0.0, 100.0);
+
+        // The transient failure schedules the recovery at the current position.
+        app.playback.recovery_in_flight = true;
+        app.playback.recovery_pos = Some(100.0);
+        app.backend.send_test(BgMessage::RecoveredStreams {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            res: Ok(Box::new(capped_load().streams)),
+        });
+        app.drain_messages(&ctx);
+        (app, ctx)
+    }
+
+    #[test]
+    fn d4d_b1_b2_degraded_recovery_plays_safely_and_preserves_the_preference() {
+        let (app, _ctx) = degraded_recovery_state();
+
+        // B1: the reload continued playback safely from the capped set at the
+        // preserved position (the HTTP 403 recovery behavior is untouched).
+        assert_eq!(app.stream_loaded_at, Some(100.0));
+        assert_eq!(app.current_quality_tier, 1080);
+        assert!(
+            app.status_note
+                .as_deref()
+                .is_some_and(|n| n.contains("2160p") && n.contains("1080p")),
+            "the honest fallback note keeps surfacing the actual selection"
+        );
+
+        // B2: the preferred quality is preserved independently — the preference
+        // field keeps the user's 2160p while the *effective* selection downgraded,
+        // and the capped inventory is what the menu accurately shows.
+        assert_eq!(
+            app.quality,
+            QualityMode::Manual {
+                height: 2160,
+                fps: None
+            }
+        );
+        assert!(app.cached_variants.iter().all(|(h, _)| *h <= 1080));
+        assert!(
+            app.quality_recheck_due.is_some(),
+            "a bounded recheck is scheduled"
+        );
+    }
+
+    #[test]
+    fn d4d_b3_recheck_restores_the_full_inventory_without_reloading() {
+        let (mut app, ctx) = degraded_recovery_state();
+        let loaded_at_before = app.stream_loaded_at;
+        let phase_before = app.playback.phase;
+
+        // The poll fired at due time and dispatched the recheck resolve (its result
+        // is injected below); the due is consumed by the fire, never re-armed.
+        app.quality_recheck_due = None;
+        app.backend.send_test(BgMessage::QualityRecheck {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            res: Ok(Box::new(full_load().streams)),
+        });
+        app.drain_messages(&ctx);
+
+        // The menu lists 2160p again (valid fresh URLs back the advertised tier).
+        assert!(app.cached_variants.iter().any(|(h, _)| *h == 2160));
+        assert!(
+            app.watch.as_ref().is_some_and(|w| w
+                .streams
+                .videos
+                .iter()
+                .any(|v| v.quality_tier == 2160))
+        );
+
+        // No reload: the playing stream (1080p at the preserved position) is
+        // untouched — only the inventory became accurate again.
+        assert_eq!(app.stream_loaded_at, loaded_at_before);
+        assert_eq!(app.current_quality_tier, 1080);
+        assert_eq!(app.playback.phase, phase_before);
+
+        // The recheck never re-arms itself.
+        assert!(app.quality_recheck_due.is_none());
+
+        // B5 (manual selection): with the restored inventory the user can switch back
+        // to the preferred quality — the exact flow a fresh-profile run could do.
+        assert!(app.load_stream_quality(
+            QualityMode::Manual {
+                height: 2160,
+                fps: None
+            },
+            None,
+            true,
+            false
+        ));
+        assert_eq!(app.current_quality_tier, 2160);
+        assert!(app.status_note.is_none());
+    }
+
+    #[test]
+    fn d4d_b4_genuinely_unavailable_tiers_stay_accurately_unadvertised() {
+        let (mut app, ctx) = degraded_recovery_state();
+        let loaded_at_before = app.stream_loaded_at;
+
+        // The poll fired and dispatched the recheck resolve (result injected below).
+        app.quality_recheck_due = None;
+        app.backend.send_test(BgMessage::QualityRecheck {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            res: Ok(Box::new(capped_load().streams)),
+        });
+        app.drain_messages(&ctx);
+
+        // The inventory stays honestly capped: nothing unplayable is advertised.
+        assert!(app.cached_variants.iter().all(|(h, _)| *h <= 1080));
+        assert_eq!(app.stream_loaded_at, loaded_at_before, "no reload happened");
+        assert!(app.quality_recheck_due.is_none(), "no re-arm, no loop");
+
+        // B5 (strict manual policy): selecting a tier the fresh resolve genuinely
+        // lacks still fails honestly for an explicit in-video request.
+        app.playback.phase = PlaybackPhase::Playing;
+        let acts_ctx = egui::Context::default();
+        app.apply_actions(
+            vec![crate::ui::UiAction::SelectQuality(QualityMode::Manual {
+                height: 4320,
+                fps: None,
+            })],
+            &acts_ctx,
+        );
+        assert!(
+            app.status_note
+                .as_deref()
+                .is_some_and(|n| n.contains("4320p") && n.contains("unavailable"))
+        );
+    }
+
+    #[test]
+    fn d4d_b6_recheck_is_strictly_bounded() {
+        let (mut app, ctx) = degraded_recovery_state();
+
+        // The armed due is in the future: polling neither fires nor clears it.
+        let due_at = app
+            .quality_recheck_due
+            .expect("armed by the degraded recovery")
+            .1;
+        app.poll_quality_recheck(&ctx);
+        let due = app.quality_recheck_due.expect("future due kept");
+        assert_eq!(due.0, app.watch_gen, "the future due is not consumed early");
+        assert_eq!(due.1, due_at);
+
+        // A second degraded recovery while a recheck is pending does not stack a
+        // second one (the earliest due stands).
+        app.playback.recovery_in_flight = true;
+        app.playback.recovery_pos = Some(150.0);
+        app.backend.send_test(BgMessage::RecoveredStreams {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            res: Ok(Box::new(capped_load().streams)),
+        });
+        app.drain_messages(&ctx);
+        assert_eq!(
+            app.quality_recheck_due
+                .expect("still the single pending recheck")
+                .1,
+            due_at,
+            "a second degraded recovery does not stack another recheck"
+        );
+
+        // When the due has elapsed, firing clears it exactly once (the generation
+        // mismatch keeps the fire hermetic — no network resolve is dispatched —
+        // while the due is still consumed).
+        app.quality_recheck_due = Some((
+            app.watch_gen.wrapping_add(1),
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+        ));
+        app.poll_quality_recheck(&ctx);
+        assert!(
+            app.quality_recheck_due.is_none(),
+            "fired exactly once, cleared"
+        );
+
+        // A recovery in flight at fire time drops the due instead of deferring it.
+        app.quality_recheck_due = Some((app.watch_gen, std::time::Instant::now()));
+        app.playback.recovery_in_flight = true;
+        app.poll_quality_recheck(&ctx);
+        assert!(app.quality_recheck_due.is_none());
+
+        // The result of a recheck never re-arms itself (B4 pins the capped answer);
+        // only a genuinely degraded recovery event arms a fresh one — which needs
+        // the inventory to have recovered in between (a capped answer to a capped
+        // inventory is no further degradation).
+        app.playback.recovery_in_flight = false;
+        app.backend.send_test(BgMessage::RecoveredStreams {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            res: Ok(Box::new(full_load().streams)),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            app.quality_recheck_due.is_none(),
+            "a restored recovery arms nothing"
+        );
+        app.backend.send_test(BgMessage::RecoveredStreams {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            res: Ok(Box::new(capped_load().streams)),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            app.quality_recheck_due.is_some(),
+            "a new degradation event re-arms"
+        );
+    }
+
+    #[test]
+    fn d4d_c2_active_live_recovery_never_schedules_a_recheck() {
+        // C2: an active broadcast keeps the WIN-FP4-LIVE-001 live policies — live
+        // recovery reopens at the live edge and never arms the finite-inventory
+        // revalidation (the live HLS policy owns the format choice).
+        let mut load = full_load();
+        load.streams.is_live = true;
+        load.streams.is_active_live = true;
+        load.streams.hls_manifest_url = Some("https://example.invalid/live/master.m3u8".into());
+        let (mut app, ctx) = watch_app(load);
+        app.playback.begin_load(
+            "https://example.invalid/live/master.m3u8".into(),
+            1,
+            PendingRestore {
+                seek_pos: None,
+                paused: false,
+            },
+            false,
+            false,
+        );
+        app.handle_mpv_signals(&[MpvSignal::StartFile {
+            playlist_entry_id: 1,
+            path: "https://example.invalid/live/master.m3u8".into(),
+        }]);
+        assert!(
+            app.playback.live_stream
+                || app.watch.as_ref().is_some_and(|w| w.streams.is_active_live)
+        );
+
+        app.playback.recovery_in_flight = true;
+        app.backend.send_test(BgMessage::RecoveredStreams {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            res: Ok(Box::new(capped_load().streams)),
+        });
+        app.drain_messages(&ctx);
+        assert!(
+            app.quality_recheck_due.is_none(),
+            "live recoveries never schedule the finite-inventory recheck"
+        );
+    }
+}
+
+#[cfg(test)]
 mod fp45d9_shorts_tests {
     use super::*;
 

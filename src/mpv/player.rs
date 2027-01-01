@@ -178,6 +178,16 @@ pub struct MpvPlayer {
     hold_saw_restart: bool,
     /// FP4.1: when the hold was armed, for the bounded safety release.
     hold_armed_at: Instant,
+    /// D4D Task A: last `time-pos` sample observed strictly inside the file while EOF was
+    /// not latched — the trustworthy "where playback actually was" reference for
+    /// `sanitize_recovery_position` when a stream read error makes libmpv latch EOF and
+    /// jump `time-pos` to the file end.
+    last_sane_time_pos: Option<f64>,
+    /// D4D Task A: a replacement `loadfile` has been issued and the new file has not reached
+    /// `FILE_LOADED` yet — observed timeline/EOF property updates in this window belong to
+    /// the outgoing file (its trailing `time-pos` samples or the read-error EOF overshoot)
+    /// and must not overwrite the timeline the reload just retained.
+    replacement_pending: bool,
     pub last_render_ms: f32,
 }
 
@@ -395,6 +405,8 @@ impl MpvPlayer {
             presentation_hold: false,
             hold_saw_restart: false,
             hold_armed_at: Instant::now(),
+            last_sane_time_pos: None,
+            replacement_pending: false,
             last_render_ms: 0.0,
         })
     }
@@ -461,6 +473,14 @@ impl MpvPlayer {
         // A new stream supersedes any pending seek; the restore path re-arms the tracker with
         // its own position once the file loads.
         self.clear_pending_seek();
+        // D4D Task A: from here until the replacement's `FILE_LOADED`, observed timeline and
+        // EOF property updates belong to the outgoing file (trailing `time-pos` samples, or
+        // the read-error EOF overshoot that jumps `time-pos` to the duration) — they must not
+        // overwrite the timeline this reload just retained. `last_sane_time_pos` is reset with
+        // it: the new file's own in-file samples rebuild the reference, and a mid-load
+        // failure recovers through the armed restore/pending-seek targets instead.
+        self.replacement_pending = true;
+        self.last_sane_time_pos = None;
         // FP4.1: arm the presentation hold — no frame from the newly loaded file may reach the
         // FBO until playback is initialized at the intended position (see
         // `presentation_hold_released`). Bounded by `PRESENTATION_HOLD_TIMEOUT`.
@@ -612,6 +632,12 @@ impl MpvPlayer {
             self.retained_video_size = (0, 0);
         }
         self.clear_pending_seek();
+        // D4D Task A: same replacement window as `load` — the outgoing file's trailing
+        // timeline/EOF samples must not overwrite the retained timeline while the
+        // audio-only replacement opens, and the sane-position reference restarts with
+        // the new file's own samples.
+        self.replacement_pending = true;
+        self.last_sane_time_pos = None;
         self.observed.buffered_ranges.clear();
         // FP4.5A.1: keep the intended timeline during same-video mode toggles and recovery
         // reloads instead of flashing 00:00 while the audio stream opens.
@@ -809,6 +835,13 @@ impl MpvPlayer {
         self.pending_seek.is_some()
     }
 
+    /// D4D Task A: the last `time-pos` sample observed strictly inside the file while EOF
+    /// was not latched — `None` until the loaded file reports an in-file position. Used by
+    /// the app's recovery-position capture to reject the read-error EOF overshoot sample.
+    pub fn last_sane_time_pos(&self) -> Option<f64> {
+        self.last_sane_time_pos
+    }
+
     pub fn sync_pending_seek(&self) -> Option<PendingSeek> {
         self.pending_seek
     }
@@ -895,6 +928,10 @@ impl MpvPlayer {
         self.streams.set_paused(true);
         self.has_video_frame = false;
         self.retained_video_size = (0, 0);
+        // D4D Task A: an explicit stop leaves no replacement in flight and no
+        // sane-position history for a file that is no longer loaded.
+        self.replacement_pending = false;
+        self.last_sane_time_pos = None;
         // FP4.1: stopping presents nothing further; drop any armed presentation hold.
         self.presentation_hold = false;
         self.hold_saw_restart = false;
@@ -1202,6 +1239,15 @@ impl MpvPlayer {
         };
 
         match id {
+            // D4D Task A: while a replacement `loadfile` is in flight (up to the new file's
+            // `FILE_LOADED`), the outgoing file still emits observed updates. Its timeline
+            // samples (a late `time-pos` or the read-error EOF overshoot to the duration)
+            // must not overwrite the timeline the reload retained, and its EOF latch must
+            // not fabricate an end-state for the replacement. All other observed properties
+            // are stateless flags/counters and keep applying.
+            OBS_TIME_POS if self.replacement_pending => {}
+            OBS_DURATION if self.replacement_pending => {}
+            OBS_EOF_REACHED if self.replacement_pending => {}
             OBS_PAUSE => {
                 if let Some(v) = flag() {
                     self.observed.paused = v;
@@ -1232,7 +1278,20 @@ impl MpvPlayer {
             OBS_TIME_POS => {
                 // FP4.3: `time-pos` becomes unavailable (null payload) while a file reloads;
                 // keep the last known position instead of resetting the timeline to 0.
-                self.observed.time_pos = observed_timeline_value(self.observed.time_pos, f64_val());
+                let next = observed_timeline_value(self.observed.time_pos, f64_val());
+                // D4D Task A: remember the last sample strictly inside the file observed
+                // while EOF was not latched. When a stream read error later makes libmpv
+                // latch EOF and jump `time-pos` to the file end, this reference is what
+                // `sanitize_recovery_position` restores instead of the overshoot sample.
+                if !self.observed.eof_reached
+                    && next.is_finite()
+                    && next >= 0.0
+                    && (self.observed.duration <= 0.0
+                        || next < self.observed.duration - crate::mpv::state::EOF_SEEK_TAIL_SECS)
+                {
+                    self.last_sane_time_pos = Some(next);
+                }
+                self.observed.time_pos = next;
             }
             OBS_DURATION => {
                 // FP4.3: same policy for `duration` — an unavailable update keeps the last
@@ -1369,6 +1428,9 @@ impl MpvPlayer {
                     });
                 }
                 MPV_EVENT_FILE_LOADED => {
+                    // D4D Task A: the new file now owns the observed timeline — the
+                    // outgoing-file gate ends here, before any further property events.
+                    self.replacement_pending = false;
                     let path = self.get_string(c"path");
                     signals.push(MpvSignal::FileLoaded { path });
                 }

@@ -1707,6 +1707,9 @@ impl eframe::App for YtApp {
             mpv.set_visibility(!hidden_or_min || mode.shows_pip_video(), video_visible);
             signals = mpv.drain_events();
             mpv.sync_status_into(&mut self.status);
+            // D4D Task A: mirror the player's last in-file position sample so the
+            // recovery-position capture can reject the read-error EOF overshoot.
+            self.last_sane_time_pos = mpv.last_sane_time_pos();
             self.ui_window_frames += 1;
             if video_visible && let Some(gl) = frame.gl() {
                 let gl = gl.clone();
@@ -1799,6 +1802,10 @@ impl eframe::App for YtApp {
                 ctx.request_repaint_after(due - now);
             }
         }
+
+        // D4D Task B: fire the one-shot quality-inventory revalidation scheduled by a
+        // degraded recovery (see `poll_quality_recheck`).
+        self.poll_quality_recheck(&ctx);
 
         if self.mpv.is_some()
             && self.sponsor_skip

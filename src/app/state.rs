@@ -39,6 +39,13 @@ use super::guest_home::GuestHomeState;
 use super::library::LibraryState;
 use super::shorts_feed::ShortsFeedState;
 
+/// D4D Task B: delay before the one-shot quality-inventory revalidation fires after a
+/// degraded recovery — comfortably past the recovery reload settling (the reload itself
+/// re-buffers and restarts playback), late enough not to race the CDN while the same
+/// throttling that degraded the recovery may still linger, and a single bounded request
+/// (one `/next` + one `/player` + the recovery refresh's standard reachability probes).
+pub(super) const D4D_QUALITY_RECHECK_DELAY: Duration = Duration::from_secs(45);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Feed(BrowseTab),
@@ -366,6 +373,18 @@ pub struct YtApp {
     pub(super) url_refresh_count: u32,
     pub(super) quick_recoveries: u32,
     pub(super) last_recovery_at: Option<Instant>,
+    /// D4D Task A: app-level mirror of the player's last `time-pos` sample observed
+    /// strictly inside the file while EOF was not latched (updated every frame from
+    /// `MpvPlayer::last_sane_time_pos`; headless tests drive it directly). The recovery
+    /// position capture uses it to reject the read-error EOF overshoot sample — see
+    /// `sanitize_current_position_sample`.
+    pub(super) last_sane_time_pos: Option<f64>,
+    /// D4D Task B: a one-shot quality-inventory revalidation is scheduled for `(watch_gen,
+    /// due_at)` after a recovery answered with a narrower format set than the video was
+    /// playing with (the fallback-client cap that hid 2160p after a transient probe
+    /// failure). Strictly bounded: armed at most once per degradation event, never
+    /// re-armed by its own outcome, cleared when the watch changes.
+    pub(super) quality_recheck_due: Option<(u64, Instant)>,
     pub(super) streams_clock_sane: bool,
     /// FP4.4: the `loadfile` `start=` position the current stream was asked to open at
     /// (`None` when the current stream opened without a start position, e.g. audio-only or
@@ -617,6 +636,8 @@ impl YtApp {
             url_refresh_count: 0,
             quick_recoveries: 0,
             last_recovery_at: None,
+            last_sane_time_pos: None,
+            quality_recheck_due: None,
             streams_clock_sane: false,
             stream_loaded_at: None,
             neutral_video_load: false,
@@ -851,6 +872,8 @@ impl YtApp {
             url_refresh_count: 0,
             quick_recoveries: 0,
             last_recovery_at: None,
+            last_sane_time_pos: None,
+            quality_recheck_due: None,
             streams_clock_sane: false,
             stream_loaded_at: None,
             neutral_video_load: false,
@@ -1136,6 +1159,10 @@ impl YtApp {
                 self.url_refresh_count = 0;
                 self.quick_recoveries = 0;
                 self.last_recovery_at = None;
+                self.last_sane_time_pos = None;
+                // D4D Task B: a new watch never inherits the previous video's pending
+                // quality-inventory revalidation.
+                self.quality_recheck_due = None;
                 self.streams_clock_sane = false;
                 self.neutral_video_load = false;
                 self.playback.begin_resolving();
@@ -1577,6 +1604,10 @@ impl YtApp {
     ) -> bool {
         let prev_quality = self.quality;
         self.status_note = None;
+        // D4D Task A: every load invalidates the previous file's sane-position history —
+        // the replacement stream rebuilds it with its own in-file samples (the player
+        // resets `MpvPlayer::last_sane_time_pos` in `load` the same way).
+        self.last_sane_time_pos = None;
         if self.watch.is_none() {
             self.quality = mode;
             self.effective_quality = mode;
@@ -1595,9 +1626,14 @@ impl YtApp {
         // currently buffered window.
         let seek_pos = if live_play {
             live_window_seek(seek_pos, &self.status.buffered_ranges, is_recovery)
-        } else if is_recovery {
-            // WIN-FP1-001: a recovery reload must not clobber a newer pending user seek with
-            // the stale position captured when the failure was scheduled (pending target wins).
+        } else if is_recovery || is_quality_switch {
+            // WIN-FP1-001 / D4D Task A: a recovery reload must not clobber a newer pending
+            // user seek with the stale position captured when the failure was scheduled
+            // (pending target wins) — and neither may a quality switch. A switch issued
+            // while a seek is still converging (the D4D evidence: 4K60 `aqz-KE-bpKQ`, seek
+            // to 120 s in flight, quality switch mid-seek) must open at the pending
+            // target, not the stale pre-seek `status.time_pos` capture that previously
+            // flashed the wrong position until the supervisor re-asserted the target.
             crate::mpv::state::recovery_restore_position(
                 self.mpv
                     .as_ref()
@@ -1624,9 +1660,12 @@ impl YtApp {
             let resume_pos = if live_play {
                 0.0
             } else {
+                // D4D Task A: the last fallback is mpv's current position sample, which a
+                // read error may have jumped to the file end — sanitize it with the
+                // player's last observed in-file position before it is recorded.
                 seek_pos
                     .or(self.playback.recovery_pos)
-                    .unwrap_or(self.status.time_pos)
+                    .unwrap_or_else(|| self.sanitize_current_position_sample())
             };
             if self.playback.begin_recovery(resume_pos).is_some() {
                 self.playback.recovery_due = Some(Instant::now());
@@ -2035,6 +2074,50 @@ impl YtApp {
         self.error = Some(err);
     }
 
+    /// D4D Task A: the current mpv position sample, sanitized against the read-error EOF
+    /// overshoot. A stream read error can make libmpv latch `eof-reached` and jump
+    /// `time-pos` to the file end; when the last observed in-file position proves playback
+    /// was far from the end, that last position is the truthful sample.
+    pub(super) fn sanitize_current_position_sample(&self) -> f64 {
+        crate::mpv::state::sanitize_recovery_position(
+            self.status.time_pos,
+            self.status.duration,
+            self.last_sane_time_pos,
+        )
+    }
+
+    /// D4D Task B: fire the one-shot quality-inventory revalidation scheduled by a degraded
+    /// recovery (a fallback client's capped format set replaced the full inventory).
+    /// Strictly bounded: the due is cleared here whatever happens, never re-armed by the
+    /// recheck's own outcome, and cleared (not deferred) when a genuine recovery is in
+    /// flight — that recovery's own fresh inventory supersedes the recheck, and if it lands
+    /// degraded again it arms a fresh recheck itself. Called from the frame update.
+    pub(super) fn poll_quality_recheck(&mut self, ctx: &egui::Context) {
+        let Some((recheck_gen, due)) = self.quality_recheck_due else {
+            return;
+        };
+        if self.playback.recovery_in_flight {
+            // A recovery resolve is already in flight for this video: its answer
+            // supersedes the recheck either way (full set restored, or a degraded
+            // answer re-arms a fresh recheck). Drop the due — bounded, no loops.
+            self.quality_recheck_due = None;
+            return;
+        }
+        let now = Instant::now();
+        if now < due {
+            ctx.request_repaint_after(due - now);
+            return;
+        }
+        self.quality_recheck_due = None;
+        if self.watch_gen == recheck_gen
+            && let Some(w) = &self.watch
+        {
+            self.url_refresh_count = self.url_refresh_count.saturating_add(1);
+            let video_id = w.streams.video_id.clone();
+            self.backend.recheck_streams(self.watch_gen, video_id, ctx);
+        }
+    }
+
     pub(super) fn try_schedule_recovery(&mut self, reason: String) {
         // D1 offline playback fix: a local-file playback failure is never
         // recovered by re-resolving online streams — the offline session
@@ -2056,7 +2139,13 @@ impl YtApp {
         self.last_recovery_at = Some(now);
         self.quick_recoveries = self.quick_recoveries.saturating_add(1);
         // WIN-FP1-001: pending seek (active target) wins over stale recovery_pos or time_pos.
-        let resume_pos = self.playback.effective_recovery_pos(self.status.time_pos);
+        // D4D Task A: the final fallback (`status.time_pos`) is sanitized — a stream read
+        // error (the HTTP 403 family on `M7lc1UVf-VE` with `?t=120`) can make libmpv latch
+        // EOF and jump `time-pos` to the duration, and that overshoot sample must never
+        // become the recorded recovery position (the observed 1343.6 s end landing).
+        let resume_pos = self
+            .playback
+            .effective_recovery_pos(self.sanitize_current_position_sample());
         if self.quick_recoveries > crate::mpv::state::MAX_RECOVERIES
             || self.watch.is_none()
             || self.playback.begin_recovery(resume_pos).is_none()
@@ -3046,6 +3135,20 @@ impl YtApp {
                             .is_some_and(|w| w.streams.video_id == video_id)
                     {
                         self.playback.recovery_in_flight = false;
+                        // D4D Task B: detect the fallback-client degradation *before* the
+                        // fresh inventory replaces the current one — a recovery that
+                        // answers with a narrower advertised tier set (e.g. IOS_PRODUCER's
+                        // 1080p cap after a transient CDN probe failure on one primary
+                        // format) must not permanently erase the higher tiers the video
+                        // was playing with. The reload below still plays safely from the
+                        // recovered set; one bounded revalidation is scheduled to
+                        // reconfirm the lost tiers once the recovery has settled.
+                        let inventory_degraded = res.as_ref().is_ok_and(|fresh| {
+                            self.watch.as_ref().is_some_and(|w| {
+                                !crate::streams::quality::inventory_lost_tiers(&w.streams, fresh)
+                                    .is_empty()
+                            })
+                        });
                         match res {
                             Ok(streams) => {
                                 self.streams_clock_sane = crate::streams::resolver::now_unix_secs()
@@ -3090,6 +3193,22 @@ impl YtApp {
                                     };
                                     self.load_stream_quality(self.quality, pos, false, true);
                                 }
+                                // D4D Task B: arm the single bounded revalidation when the
+                                // recovery degraded the inventory. Deferred past the reload
+                                // so the recovery itself is never raced; if a recheck is
+                                // already pending (a second degraded recovery), the
+                                // earliest due time stands. Never scheduled for live
+                                // reloads (the live HLS policy owns their format choice)
+                                // and never for a confirmed-ended broadcast.
+                                if inventory_degraded
+                                    && !self.playback.live_stream
+                                    && self.quality_recheck_due.is_none()
+                                {
+                                    self.quality_recheck_due = Some((
+                                        self.watch_gen,
+                                        Instant::now() + D4D_QUALITY_RECHECK_DELAY,
+                                    ));
+                                }
                             }
                             Err(e @ AppError::Unavailable(_)) => {
                                 self.playback.mark_error();
@@ -3119,6 +3238,47 @@ impl YtApp {
                                     self.record_error(e);
                                 }
                             }
+                        }
+                    }
+                }
+                BgMessage::QualityRecheck {
+                    epoch,
+                    gen_id,
+                    video_id,
+                    res,
+                } => {
+                    // D4D Task B: the one-shot inventory revalidation after a degraded
+                    // recovery. Guards mirror `RecoveredStreams` (account epoch, watch
+                    // generation, same video), plus: a recovery or quality switch must
+                    // not be in flight — a genuine recovery landing its own inventory
+                    // supersedes the recheck, and the answer is dropped (never retried;
+                    // the recheck fired once per degradation event by construction).
+                    if epoch == self.account_epoch
+                        && gen_id == self.watch_gen
+                        && self
+                            .watch
+                            .as_ref()
+                            .is_some_and(|w| w.streams.video_id == video_id)
+                        && !self.playback.recovery_in_flight
+                        && !self.playback.recovering
+                        && let Ok(streams) = res
+                    {
+                        // Only a confirmed restoration is adopted: the fresh inventory
+                        // must keep every tier the current (capped) one advertises and
+                        // bring back at least one the degradation lost. Playback is
+                        // never reloaded — the currently playing URLs stay untouched;
+                        // the quality menu, manual selection and ABR simply see the
+                        // accurate full inventory again. Anything narrower or equal
+                        // is left alone (a genuinely unavailable tier stays
+                        // unadvertised; no format is ever claimed playable without a
+                        // valid fresh URL).
+                        if self.watch.as_ref().is_some_and(|w| {
+                            crate::streams::quality::inventory_restores_tiers(&w.streams, &streams)
+                        }) {
+                            if let Some(w) = &mut self.watch {
+                                w.streams = *streams;
+                            }
+                            self.sync_watch_caches();
                         }
                     }
                 }

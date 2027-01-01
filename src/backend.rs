@@ -224,6 +224,17 @@ pub enum BgMessage {
         video_id: String,
         res: Result<Box<PlayerStreams>, AppError>,
     },
+    /// D4D Task B: the one-shot quality-inventory revalidation after a recovery answered
+    /// with a narrower format set than the video was playing with (the fallback-client
+    /// cap). Same resolve as `RecoveredStreams`, but the handler only ever adopts a
+    /// strictly fuller inventory — it never reloads playback and never schedules itself
+    /// again, so the recheck is bounded per degradation event.
+    QualityRecheck {
+        epoch: u64,
+        gen_id: u64,
+        video_id: String,
+        res: Result<Box<PlayerStreams>, AppError>,
+    },
     Comments {
         epoch: u64,
         reply_to: Option<String>,
@@ -380,6 +391,9 @@ struct TaskSlots {
     shorts_feed: Option<AbortHandle>,
     account_playlists: Option<AbortHandle>,
     account_liked: Option<AbortHandle>,
+    /// D4D Task B: the single in-flight quality-inventory revalidation (separate slot so a
+    /// recheck can never cancel or be cancelled by a real recovery resolve).
+    quality_recheck: Option<AbortHandle>,
 }
 
 fn replace_slot(slot: &mut Option<AbortHandle>, handle: JoinHandle<()>) {
@@ -1342,6 +1356,35 @@ impl Backend {
         });
         let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
         replace_slot(&mut slots.watch, h);
+    }
+
+    /// D4D Task B: one-shot quality-inventory revalidation for a video whose recovery
+    /// answered with a capped fallback format set. Reuses the recovery refresh resolve
+    /// (same bounded client chain and CDN probing) but reports through
+    /// [`BgMessage::QualityRecheck`] so the app only ever adopts a strictly fuller
+    /// inventory — never a reload — and never repeats itself (the caller fires this at most
+    /// once per degradation event; no retry loop).
+    pub fn recheck_streams(&self, gen_id: u64, video_id: String, ctx: &egui::Context) {
+        let epoch = self.api.epoch();
+        let api = Arc::clone(&self.api);
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        let h = self.rt.spawn(async move {
+            let res = resolver::refresh_player_streams(&api, &video_id)
+                .await
+                .map(Box::new);
+            if api.epoch() == epoch {
+                let _ = tx.send(BgMessage::QualityRecheck {
+                    epoch,
+                    gen_id,
+                    video_id,
+                    res,
+                });
+                ctx.request_repaint();
+            }
+        });
+        let mut slots = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        replace_slot(&mut slots.quality_recheck, h);
     }
 
     /// Signed-out Home Feed Part B1: fetches the personalized guest Home's

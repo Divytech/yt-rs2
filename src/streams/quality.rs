@@ -122,6 +122,46 @@ pub fn available_quality_variants(streams: &PlayerStreams) -> Vec<(u64, Vec<u64>
         .collect()
 }
 
+/// D4D Task B: the advertised tier set of an inventory (the height dimension the quality
+/// menu lists; tier 0 = unknown is never advertised, matching
+/// [`available_quality_variants`]). fps variants within a tier are deliberately not
+/// compared: a recovery that answers with the same heights at different frame rates is an
+/// equivalent ladder, not a lost quality.
+pub fn advertised_tier_set(streams: &PlayerStreams) -> BTreeSet<u64> {
+    streams
+        .videos
+        .iter()
+        .map(|v| v.quality_tier)
+        .filter(|&t| t >= 144)
+        .collect()
+}
+
+/// D4D Task B: the advertised tiers `prev` offers that `next` is missing — the signature of
+/// a recovery that answered from a fallback client whose itag set is capped (e.g.
+/// IOS_PRODUCER answers at most 1080p H.264 SDR, dropping the 2160p the video was playing
+/// from the primary VISIONOS inventory). Empty means `next` loses nothing the user could
+/// previously select.
+pub fn inventory_lost_tiers(prev: &PlayerStreams, next: &PlayerStreams) -> Vec<u64> {
+    let next_tiers = advertised_tier_set(next);
+    advertised_tier_set(prev)
+        .into_iter()
+        .filter(|t| !next_tiers.contains(t))
+        .collect()
+}
+
+/// D4D Task B: a fresh inventory is a *confirmed restoration* when it keeps every tier the
+/// current inventory advertises and adds at least one the current one lacks — valid
+/// availability of the previously lost quality is reconfirmed, so the quality menu may
+/// list it again. An equal or narrower answer is not a restoration (a genuinely
+/// unavailable tier stays unadvertised; a narrower one is never adopted mid-playback).
+pub fn inventory_restores_tiers(prev: &PlayerStreams, next: &PlayerStreams) -> bool {
+    let prev_tiers = advertised_tier_set(prev);
+    let next_tiers = advertised_tier_set(next);
+    !prev_tiers.is_empty()
+        && next_tiers.len() > prev_tiers.len()
+        && next_tiers.is_superset(&prev_tiers)
+}
+
 pub fn available_audio_languages(streams: &PlayerStreams) -> Vec<AudioTrackChoice> {
     let mut out = Vec::<AudioTrackChoice>::new();
     for a in &streams.audios {
@@ -424,6 +464,96 @@ mod tests {
         // Ordinary VOD: unchanged.
         s.is_active_live = false;
         assert!(!live_uses_hls(&s));
+    }
+
+    /// D4D Task B: the IOS_PRODUCER-shaped capped ladder — the fallback client answers with
+    /// at most 1080p H.264 SDR, dropping the 2160p tier the primary VISIONOS inventory
+    /// carries (the D4B.1-second-pass report: 2160p playback lost 2160p after recovery).
+    fn capped_recovery_inventory() -> PlayerStreams {
+        let mut s = sample_streams();
+        s.videos = vec![
+            vfmt(299, "avc1", 1080, 60, 4_500_000, DynamicRange::Sdr),
+            vfmt(137, "avc1", 1080, 30, 2_800_000, DynamicRange::Sdr),
+            vfmt(135, "avc1", 480, 30, 900_000, DynamicRange::Sdr),
+        ];
+        s
+    }
+
+    #[test]
+    fn d4d_inventory_lost_tiers_detects_the_fallback_cap() {
+        // B1: the recovery's capped ladder loses exactly the 2160p tier the video was
+        // playing with; nothing else is affected.
+        let lost = inventory_lost_tiers(&sample_streams(), &capped_recovery_inventory());
+        assert_eq!(lost, vec![2160]);
+
+        // The reverse direction (recovering back to the full ladder) loses nothing.
+        assert!(inventory_lost_tiers(&capped_recovery_inventory(), &sample_streams()).is_empty());
+
+        // An equal ladder (same tiers, different fps/codec mix) loses nothing: heights
+        // are the advertised dimension.
+        let mut equal = capped_recovery_inventory();
+        equal.videos = vec![vfmt(299, "avc1", 1080, 60, 4_500_000, DynamicRange::Sdr)];
+        let mut capped_one = capped_recovery_inventory();
+        capped_one.videos = vec![vfmt(137, "avc1", 1080, 30, 2_800_000, DynamicRange::Sdr)];
+        assert!(inventory_lost_tiers(&capped_one, &equal).is_empty());
+
+        // Tier 0 (unknown) formats are never advertised and never count as a loss.
+        let mut with_unknown = capped_recovery_inventory();
+        with_unknown
+            .videos
+            .push(vfmt(0, "av01", 0, 30, 100_000, DynamicRange::Sdr));
+        assert!(inventory_lost_tiers(&equal, &with_unknown).is_empty());
+
+        // An empty fresh inventory loses every previously advertised tier (the set
+        // iterates in ascending order).
+        let mut empty = sample_streams();
+        empty.videos.clear();
+        assert_eq!(
+            inventory_lost_tiers(&sample_streams(), &empty),
+            vec![480, 1080, 2160]
+        );
+    }
+
+    #[test]
+    fn d4d_inventory_restores_tiers_requires_a_strictly_fuller_set() {
+        // B3: a recheck that brings back 2160p (and keeps 1080p/480p) is a confirmed
+        // restoration.
+        assert!(inventory_restores_tiers(
+            &capped_recovery_inventory(),
+            &sample_streams()
+        ));
+
+        // B4: the same capped ladder again (the restriction is genuine right now) is
+        // not a restoration.
+        assert!(!inventory_restores_tiers(
+            &capped_recovery_inventory(),
+            &capped_recovery_inventory()
+        ));
+
+        // A strictly narrower answer is never adopted mid-playback.
+        let mut narrower = capped_recovery_inventory();
+        narrower.videos = vec![vfmt(137, "avc1", 1080, 30, 2_800_000, DynamicRange::Sdr)];
+        assert!(!inventory_restores_tiers(
+            &capped_recovery_inventory(),
+            &narrower
+        ));
+
+        // A lateral swap that drops one tier and adds another is not a restoration
+        // (720p does not bring back 2160p while 480p vanished).
+        let mut lateral = capped_recovery_inventory();
+        lateral.videos = vec![
+            vfmt(299, "avc1", 1080, 60, 4_500_000, DynamicRange::Sdr),
+            vfmt(247, "vp9", 720, 30, 1_800_000, DynamicRange::Sdr),
+        ];
+        assert!(!inventory_restores_tiers(
+            &capped_recovery_inventory(),
+            &lateral
+        ));
+
+        // An empty current inventory has nothing to restore against.
+        let mut empty = sample_streams();
+        empty.videos.clear();
+        assert!(!inventory_restores_tiers(&empty, &sample_streams()));
     }
 
     fn sample_streams() -> PlayerStreams {

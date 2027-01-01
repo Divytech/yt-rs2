@@ -2989,3 +2989,49 @@ Live test results (isolated `--portable-dir`, `volume=10.0`, `"browsing_identity
 | **T6** (Private resume) | **PASS** | Played `296.07s → 314.03s` with `--private`; `watch_history`, `playback_resume`, and `search_history` remained empty. |
 | **T7** (Active live regression) | **PASS (partial)** | `gCNeDWCI0vo` ran `~132s` post-first-frame (`185s` total; `rebuf=0`, `retries=0`, `refreshes=0`, Download disabled); `ArrowLeft`×3 sought `3687.80s → 3675.37s` and turned overlay `● LIVE` grey. *(Click-to-live-edge not re-clicked in script; user-verified in D4B.2.)* |
 | **T8** (4K60 regression) | **PASS** | `aqz-KE-bpKQ` started `3840x2160 av01 2160p60`, sought to `120s`, switched to `avc1 1080p60` (`d3d11va-copy`, `aac`), settled at `120.03s` *(transient `634.57s` mid-reload, RTT `1053 ms`)*. |
+
+## D4D handoff: playback recovery consistency — position preservation + quality availability (2027-01-02)
+
+**Baseline `main`:** `e5cb75b07a27c9861363698cc2926836dbedb0a4` (fresh clone). Nothing was pushed; the work is delivered as `yt-rs-D4D-playback-recovery-fix.zip` (7 modified source files + the three updated docs, preserving repository structure).
+
+### What the backend now guarantees
+
+**Task A — playback position through recovery.**
+
+1. **EOF-overshoot rejection:** a stream read error can make libmpv latch `eof-reached` and jump `time-pos` to the file end. The recovery-position capture (`try_schedule_recovery`, the expiring-soon pre-refresh) now sanitizes the current sample with the player's last observed in-file position (`sanitize_recovery_position`, `RECOVERY_EOF_GAP_SECS = 5.0` aligned with the premature-EOF rule), so a mid-video failure (e.g. the `?t=120` HTTP 403 on `M7lc1UVf-VE`) restores to ~120.5 s instead of the 1343.6 s end. Genuine near-end samples and missing history are preserved unchanged; the existing pending-seek/restore priorities, EOF/autoplay classification and recovery cadence are untouched.
+2. **Outgoing-file event rejection:** while a replacement `loadfile` is in flight (until the new file's `FILE_LOADED`), the outgoing file's `time-pos`/`duration`/`eof-reached` observed updates no longer overwrite the retained timeline — the late trailing sample or the read-error EOF overshoot (the 634.57 s flash during the D4B.3 T8 quality switch) cannot paint the wrong position or fabricate an end-state for the replacement.
+3. **Latest user seek wins on switches too:** a quality switch (manual, ABR or mode-driven) issued while a seek is still converging opens at the pending seek target — the same `recovery_restore_position` priority recoveries use — instead of the stale pre-seek `status.time_pos` capture.
+
+**Task B — quality availability after recovery.**
+
+4. **Degradation detection:** a recovery answering with a narrower advertised tier set (the fallback-client 1080p cap after a transient probe failure on one primary format) is detected *before* it replaces the current inventory. Playback still continues safely from the recovered set at the preserved position, with the existing fallback note and manual policies untouched, and the user's preferred quality (`self.quality`) is preserved independently of the effective selection.
+5. **One bounded revalidation:** exactly one inventory recheck is scheduled 45 s after a degraded recovery (one `/next` + `/player` + the recovery refresh's standard probes). It is adopted only as a *confirmed restoration* — a strictly fuller inventory that keeps every currently advertised tier — without reloading, seeking or disturbing the playing stream and its URLs; the quality menu, manual selection and ABR then see the accurate full inventory again. A still-capped or narrower answer changes nothing (nothing unplayable is advertised, no expired URLs reused, no retry loops); the recheck never re-arms itself, never stacks, is dropped when a genuine recovery supersedes it, is cleared on watch change, and never fires for live reloads. A later natural refresh (another recovery, an expiring-URL pre-switch refresh, reopening the video) restores the full inventory through the existing replacement path.
+
+### Files modified
+
+| File | Change |
+| --- | --- |
+| `src/mpv/state.rs` | `sanitize_recovery_position` + `RECOVERY_EOF_GAP_SECS` (pure, unit-tested) |
+| `src/mpv/player.rs` | `last_sane_time_pos` tracker, `replacement_pending` outgoing-file gate (cleared at `FILE_LOADED`), `last_sane_time_pos()` getter, resets in `load`/`load_audio_only`/`stop` |
+| `src/app/state.rs` | `sanitize_current_position_sample` + sanitized capture sites; switch pending-seek priority; degradation detection + `quality_recheck_due` arming; `QualityRecheck` handler (restoration-only adoption); `poll_quality_recheck`; `last_sane_time_pos` mirror + field resets |
+| `src/app/runner.rs` | per-frame mirror sync from the player, `poll_quality_recheck` call in the frame update |
+| `src/backend.rs` | `BgMessage::QualityRecheck` variant, `recheck_streams` (separate task slot) |
+| `src/streams/quality.rs` | `advertised_tier_set`, `inventory_lost_tiers`, `inventory_restores_tiers` (pure, unit-tested) |
+| `src/app/tests.rs` | `d4d_playback_recovery_tests` (11 tests) + 5 pure tests in the touched modules |
+
+### Gates (Linux sandbox, exact results)
+
+`cargo fmt --check` clean; `cargo check --locked --all-targets` exit 0 (warnings identical to the documented pre-existing baseline); `cargo clippy --locked --all-targets -- -D warnings` fails only on the documented pre-existing Linux baseline diagnostics (stash-diffed against pristine `e5cb75b`: **identical, zero new**); `cargo test --locked` **870 passed; 0 failed** (854 baseline + 16 new); `cargo build --release --locked` exit 0 (`8m 12s`, `CARGO_PROFILE_RELEASE_LTO=off` sandbox override, binary 23,169,456 B, SHA-256 `8e0544d26f0b828350528d52a2b95ba11b88738c7226cfd01c3099508a7adadd`); `git diff --check` clean; `--version` + `--export-diagnostics` smokes exit 0. No GUI launch is possible on the headless Linux sandbox. Negative verification: each core fix reverted in turn fails its focused tests (sanitize → A1/A2; switch priority → A3; arming → B1/B2/B6; restoration → B3 + predicate test), then all 16 pass again.
+
+### Windows manual verification checklist (PENDING — no runtime claim is made from the Linux sandbox)
+
+1. **W1 (`?t=` + recovery, Task A core):** open a long archived/finite video with `?t=120`, throttle the network until a mid-playback HTTP 403/recovery fires, and verify playback returns to ~120.x s (never the file end); `TRACE_RECOVERY` should log `target≈120.x` and `TRACE_SEEK action=reached target≈120.x`. Repeat mid-video without a timestamp (any position stays put through recovery).
+2. **W2 (quality switch mid-seek, Task A):** on a 4K60 video, issue a seek and switch quality while it converges — the clock must hold the pending target (no flash of the pre-seek position or the file end), and the post-switch position must be the seek target.
+3. **W3 (stale-event rejection, Task A):** during a slow recovery/switch reload the timeline must not briefly show the outgoing file's trailing position or the video duration while the replacement loads.
+4. **W4 (degraded recovery + recheck, Task B):** reproduce a recovery that answers from the capped fallback client (2160p session, transient 403); confirm playback continues at 1080p with the honest fallback note, and that after the one-shot revalidation (≈45 s) 2160p becomes selectable again when the primary client's inventory is back. With the restriction still genuine, 2160p must stay absent from the menu and the strict manual selection error must appear for an unavailable tier.
+5. **W5 (boundedness, Task B):** no repeated resolve bursts in `--export-diagnostics`/network telemetry after a degraded recovery (one recovery resolve + at most one recheck resolve per degradation event).
+6. **W6 (regressions):** normal 1080p and 4K60 playback, active + archived livestream behavior, rapid seeking, disconnect/reconnect recovery, autoplay and download eligibility — all unchanged (C1–C4).
+
+### Notes for AI Studio (frontend)
+
+No frontend rendering change is required and none was made. The D4B.3 T8 "transient 634.57 s flash" is fixed at the backend (the outgoing file's stale `time-pos` no longer overwrites the retained timeline during a replacement); any purely cosmetic seek-bar repaint artifact that might remain on top of correct backend data would be an AI Studio item, but none was identified. Full DVR seeking beyond mpv's cached ranges remains deferred to the future roadmap (unchanged).

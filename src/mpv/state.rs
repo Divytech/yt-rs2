@@ -418,6 +418,35 @@ pub fn recovery_restore_position(
         .or((current_pos.is_finite() && current_pos > 0.5).then_some(current_pos))
 }
 
+/// D4D Task A: how far the "last observed in-file position" may sit from the end and still be
+/// trusted as the real playback position when the current sample sits in the EOF tail zone.
+/// Aligned with the premature-EOF rule in `PlaybackState::on_signal`
+/// (`st.time_pos < st.duration - 5.0`): a last sample within this gap of the end is
+/// indistinguishable from genuine near-end playback, so the current sample is kept.
+pub const RECOVERY_EOF_GAP_SECS: f64 = 5.0;
+
+/// D4D Task A: sanitize a possibly contaminated mpv position sample before it is captured as
+/// a recovery restore position. A stream read error (the HTTP 403 family) can make libmpv
+/// latch `eof-reached` and jump `time-pos` to the file end — the documented "jump to video
+/// duration during read error" that `seek_reached` already guards the pending seek against.
+/// When the current sample sits in the EOF tail zone while the last position observed before
+/// the latch was far from the end, the sample is that overshoot, not where playback actually
+/// was (the `?t=120` recovery on `M7lc1UVf-VE` landing at the 1343.6 s end); the recovery must
+/// restore the last observed in-file position instead. Genuine near-end samples (the last
+/// observation is also close to the end) and missing history are returned unchanged so
+/// legitimate near-end playback and seeking keep working.
+pub fn sanitize_recovery_position(current_pos: f64, duration: f64, last_sane: Option<f64>) -> f64 {
+    if duration > 0.0
+        && current_pos.is_finite()
+        && current_pos >= duration - EOF_SEEK_TAIL_SECS
+        && let Some(sane) = last_sane
+            .filter(|p| p.is_finite() && *p >= 0.0 && *p < duration - RECOVERY_EOF_GAP_SECS)
+    {
+        return sane;
+    }
+    current_pos
+}
+
 /// FP4.3: timeline values `MpvPlayer::load` should keep while a reload is in flight so the
 /// seek bar does not reset during buffering, recovery or quality switching. A same-video
 /// reload (`retain_frame`) holds the intended position — the restore/seek target
@@ -1292,6 +1321,80 @@ mod tests {
         // Fresh start / near-zero position -> no restore seek at all.
         assert_eq!(recovery_restore_position(None, None, 0.0), None);
         assert_eq!(recovery_restore_position(None, None, f64::NAN), None);
+    }
+
+    #[test]
+    fn d4d_eof_overshoot_sample_is_replaced_by_last_sane_position() {
+        // D4D Task A repro (M7lc1UVf-VE, duration 1343.6 s): the stream read error
+        // makes libmpv latch EOF and report time-pos at the file end. The capture
+        // must not trust that sample when the last in-file position (120.5 s,
+        // right where the `?t=120` open was playing) was far from the end.
+        assert_eq!(
+            sanitize_recovery_position(1343.6, 1343.6, Some(120.5)),
+            120.5
+        );
+        // Exact duration, slightly past it, and just inside the EOF tail zone all
+        // count as the overshoot sample.
+        assert_eq!(
+            sanitize_recovery_position(1344.0, 1343.6, Some(120.5)),
+            120.5
+        );
+        assert_eq!(
+            sanitize_recovery_position(1342.2, 1343.6, Some(120.5)),
+            120.5
+        );
+    }
+
+    #[test]
+    fn d4d_genuine_near_end_samples_are_preserved() {
+        // A5: genuine near-end playback keeps its sample — the last observation
+        // also sits close to the end (inside the 5 s gap), so the current
+        // near-end sample is trusted exactly as before.
+        assert_eq!(
+            sanitize_recovery_position(1343.6, 1343.6, Some(1339.5)),
+            1343.6
+        );
+        assert_eq!(
+            sanitize_recovery_position(1343.0, 1343.6, Some(1339.0)),
+            1343.0
+        );
+        // A last sample just below the gap boundary still counts as far from the
+        // end (1338.0 < 1343.6 - 5.0), so the overshoot is replaced by it.
+        assert_eq!(
+            sanitize_recovery_position(1343.0, 1343.6, Some(1338.0)),
+            1338.0
+        );
+        // Missing history (no sane sample observed): keep the sample unchanged.
+        assert_eq!(sanitize_recovery_position(1343.6, 1343.6, None), 1343.6);
+        // A last sample at/past the end itself is not a usable fallback.
+        assert_eq!(
+            sanitize_recovery_position(1343.6, 1343.6, Some(1343.6)),
+            1343.6
+        );
+        // Negative/NaN samples never leak through the fallback.
+        assert_eq!(
+            sanitize_recovery_position(1343.6, 1343.6, Some(-4.0)),
+            1343.6
+        );
+        assert_eq!(
+            sanitize_recovery_position(1343.6, 1343.6, Some(f64::NAN)),
+            1343.6
+        );
+        // Degenerate duration knowledge: nothing to compare against, keep the sample.
+        assert_eq!(sanitize_recovery_position(120.5, 0.0, Some(120.5)), 120.5);
+        // A NaN current sample is returned unchanged (callers treat NaN via the
+        // existing `is_finite()` gates downstream).
+        assert!(sanitize_recovery_position(f64::NAN, 1343.6, Some(120.5)).is_nan());
+    }
+
+    #[test]
+    fn d4d_in_file_samples_pass_through_unchanged() {
+        // Samples outside the EOF tail zone are genuine mid-file positions.
+        assert_eq!(
+            sanitize_recovery_position(120.5, 1343.6, Some(300.0)),
+            120.5
+        );
+        assert_eq!(sanitize_recovery_position(600.0, 1343.6, None), 600.0);
     }
 
     #[test]
