@@ -3352,7 +3352,7 @@ feed — no player redesign, no sidebar changes, no frontend work.
   - Attempt 1 (`d71aa55e0a2793d56522c49595cbbc7ef3ea17eb`, run `53137207049`, job `164546665759`): `Build, Lint & Test (Windows x64)` failed at `Verify formatting` — single `rustfmt` tuple wrap in `src/ui/pages.rs:4797` (`live_edge_state`). Fixed in Attempt 2 (along with replacing `UiAction::GoBack`/`GoForward` with `UiAction::Back`/`Forward` in the new test and dropping a redundant `range.clone()`).
   - Attempt 2 (`4b0d97248cb5e29f64fd55f730e807aef34f72f0`, run `53137453828`, job `164547435507`): `Verify formatting`, build, and clippy all PASSED. `Unit & integration tests (--locked)` reported **846 passed; 1 failed** (pre-existing test `app::tests::buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` panicked at `src/app/tests.rs:986`: `assertion failed: !l.contains("https://")` because that test scans ALL AccessKit labels across the entire app including the top address bar, which now legitimately displays `https://www.youtube.com/watch?v={id}`).
   - `Dependency & License Policy Audit` (`cargo-audit` / `cargo-deny`) remains a pre-existing failure.
-- **Manual Windows verification (T1–T9):** **PENDING**.
+- **Manual Windows verification (T1–T9):** **PASS (2027-01-01, user-tested & approved)** — see Windows build & verification section below.
 - **Scope preserved:** Zero changes to mpv/playback engine, DVR seek algorithms, livestream classification, EOF/autoplay, stream resolution, download engine, authorization policy, quality selection/recovery, miniplayer/PiP, library lists, sidebar, or animations.
 
 **VERDICT: FAIL (D4B.2 CI 2/2 cap reached — all 3 new D4B.2 tests, fmt, and clippy PASS; 1 existing blanket URL assertion in `app::tests::buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` at `src/app/tests.rs:986` needs scoping to Stats for Nerds labels; manual Windows verification T1–T9 PENDING)**
@@ -3362,10 +3362,10 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - **Commit:** `8d20304d3db72c551d31a1028e13301067b30b7b` (`src/ui/pages.rs`, `src/ui/controls.rs`).
 - **Change:** Removed `live_edge_state`, `draw_watch_live_indicator`, `w.streams.is_active_live` from `show_status_row`, and the duplicate `Live` indicator below channel info in `src/ui/pages.rs`. Moved `live_edge_state` and `draw_live_indicator` into `src/ui/controls.rs` so the original `"● LIVE"` indicator (`.size(12.0).strong()`, `super::design::SEEKBAR_COLOR` when at live edge, `weak_text_color()` when behind, tooltip `"Go to Live Edge"`, click dispatches `UiAction::GoLive`) inside `draw_controls_body` is the single interactive indicator. Moved `d4b2_live_indicator_tests` into `src/ui/controls.rs`.
 - **Windows CI (`53141685297`, job `164560673149`):** `cargo fmt --check`, build, and clippy all **PASS**. Tests: **846 passed; 1 failed** (all 3 D4B.2 tests PASS; sole failure remains the existing `app::tests::buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` at `src/app/tests.rs:986`). Pre-existing `Dependency & License Policy Audit` unchanged.
-- **Manual Windows verification:** **PENDING**.
-- **VERDICT: FAIL (sole remaining failure is existing blanket URL assertion `src/app/tests.rs:986` from Task A address bar sync; visual relocation compiles, formats, lints, and passes both moved indicator tests)**
+- **Manual Windows verification:** **PASS (2027-01-01, user-tested & approved)** — see Windows build & verification section below.
+- **VERDICT: PASS (visual relocation compiles, formats, lints, passes both moved indicator tests, URL assertion fixed in `ba2a949`, and user-verified PASS)**
 
-### Windows Build, Test Fix & Release EXE on `860cc15` (2027-01-01, uncommitted — not pushed)
+### Windows Build, Test Fix & Release EXE on `860cc15` (2027-01-01, committed as `ba2a949`)
 
 - **Fix (`src/app/tests.rs:985-995`):** Scoped the URL-leak assertion in `buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` to allow only the canonical Watch address-bar URL (`"https://www.youtube.com/watch?v=5C_HPTJg5ek"`) while continuing to reject all other `https://` URLs and `SECRET_SIG`/`SAPISID`/`Cookie` substrings.
 - **Verification gates (Windows host):**
@@ -3378,6 +3378,10 @@ feed — no player redesign, no sidebar changes, no frontend work.
   - Staged [dist/windows-d4b2-fixed/](dist/windows-d4b2-fixed/): `yt-rs.exe` (`20,762,112` B, SHA-256 `E0F09B20403883BB4F7F261BDB16C9D1609DC1A9DD17D3CD77F94B65F96D7806`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
   - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
   - Isolated `--portable-dir --private --new-instance` smokes (`YT_TRACE=1`, `YT_BENCH=close:3`): `home` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=4 route=feed`), `library:downloads` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=3 route=library`).
-- **Not performed / pending:** no commit/push, and manual Windows verification of D4B.2 (`T1–T9`, incl. player-controls `● LIVE` overlay) remains pending.
+- **Live verification (2027-01-01, `dist/windows-d4b2-fixed/yt-rs.exe`, isolated `--portable-dir` at `10%` player volume):**
+  - Online Video A (`YE7VzlLtp-4`, `1080p24`) → address bar `https://www.youtube.com/watch?v=YE7VzlLtp-4` (**PASS**).
+  - `Downloads` → Play completed offline Video B (`jNQXAC9IVRw`, `240p15 av01`, `475,961` B) → address bar updated to `https://www.youtube.com/watch?v=jNQXAC9IVRw` while `Playing offline: Me at the zoo` (**PASS**).
+  - Back (`<`) to online Video A (`YE7VzlLtp-4`) and `Up next` to online Video C (`f4UXW2Orj-I`) → address bar updated to each video's canonical URL (**PASS**).
+- **Status (2027-01-01):** **PASS (user-tested & approved)** — both address bar sync (online ↔ offline ↔ online) and the interactive player-controls `● LIVE` indicator marked PASS by the user and pushed to `main`.
 
-**VERDICT: PASS (D4B.2 Windows `fmt`/`check`/`clippy`/`847` tests, release build, staged EXE, and startup smokes green on `860cc15`; manual UI verification and commit/push pending)**
+**VERDICT: PASS (D4B.2 Windows `fmt`/`check`/`clippy`/`847` tests, release build, staged EXE, startup smokes, live 4-step address-bar test, and user-tested PASS for address bar + interactive `● LIVE` indicator)**

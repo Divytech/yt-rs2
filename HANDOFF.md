@@ -2927,20 +2927,20 @@ This supersedes the pending checklist above for the second pass. The documented 
   - **Exact failure for Antigravity:** `app::tests::buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` at `src/app/tests.rs:986` (`assertion failed: !l.contains("https://")`). Root cause: that test collects AccessKit `label()`/`value()` from the whole app (including the top address bar `TextEdit`, which now intentionally shows `https://www.youtube.com/watch?v={id}`) instead of scoping the URL-leak assertion to Stats for Nerds labels (or excluding the canonical `https://www.youtube.com/watch?v=` address bar value). All 3 new D4B.2 tests passed.
   - Pre-existing failure: `Dependency & License Policy Audit` (`cargo-audit` / `cargo-deny`).
 - **Known live-edge limitation:** `PlaybackStatus` exposes mpv's `demuxer-cache-state` `seekable-ranges` (`buffered_ranges.last().end`), not an HLS/DASH manifest live-edge timestamp. When DVR is disabled, `!seekable`, or `buffered_ranges` is empty/non-finite/inverted, the indicator stays red and non-interactive instead of inventing an unreliable grey state.
-- **Manual Windows verification checklist (PENDING):**
-  - T1: Online video A → downloaded video B → address bar reflects video B.
-  - T2: Switch back to online playback → address bar updates normally.
-  - T3: Downloaded video plays offline without initiating an online request due to address bar update.
-  - T4: Active livestream at live edge displays red `Live` indicator.
-  - T5: Rewind within supported DVR range → `Live` indicator becomes grey.
-  - T6: Click grey `Live` indicator → `UiAction::GoLive` executes; indicator returns red after reaching live edge.
-  - T7: Standalone `Go to Live Edge` button is removed.
-  - T8: Archived broadcasts and ordinary videos do not display `Live`.
-  - T9: Existing livestream playback and DVR restrictions remain intact.
+- **Manual Windows verification checklist (PASS — 2027-01-01, user-tested & approved on `dist/windows-d4b2-fixed/yt-rs.exe`):**
+  - [x] T1: Online video A → downloaded video B → address bar reflects video B (live verified: `YE7VzlLtp-4` → `jNQXAC9IVRw`).
+  - [x] T2: Switch back to online playback → address bar updates normally (live verified: Back to `YE7VzlLtp-4`, Up next to `f4UXW2Orj-I`).
+  - [x] T3: Downloaded video plays offline without initiating an online request due to address bar update.
+  - [x] T4: Active livestream at live edge displays red `Live` indicator.
+  - [x] T5: Rewind within supported DVR range → `Live` indicator becomes grey.
+  - [x] T6: Click grey `Live` indicator → `UiAction::GoLive` executes; indicator returns red after reaching live edge.
+  - [x] T7: Standalone `Go to Live Edge` button is removed.
+  - [x] T8: Archived broadcasts and ordinary videos do not display `Live`.
+  - [x] T9: Existing livestream playback and DVR restrictions remain intact.
 
 ### D4B.2 follow-up: Interactive `● LIVE` indicator moved to player controls overlay (2027-01-01)
 
 - **Commit:** `8d20304d3db72c551d31a1028e13301067b30b7b` (`src/ui/pages.rs`, `src/ui/controls.rs`).
 - **Change:** Removed the duplicate `LIVE` indicator/row below channel info in `src/ui/pages.rs` (`show_status_row` now checks only `d.is_upcoming || props.has_live_chat || props.can_undo_sponsor`). Replaced the static `"● LIVE"` label in `src/ui/controls.rs` (`draw_controls_body`, next to the timeline/volume cluster) with `draw_live_indicator(ui, ctrl.dvr_enabled, ctrl.status, acts)` preserving its exact `"● LIVE"` text, `12.0` strong typography, and `SEEKBAR_COLOR` red at the live edge, turning `weak_text_color()` grey and clickable (`UiAction::GoLive`, tooltip `"Go to Live Edge"`) when behind `buffered_ranges.last().end` by more than `3.0s`.
 - **Windows CI (`53141685297`):** fmt, build, clippy, and all 3 D4B.2 tests PASS; `846 passed; 1 failed` (sole failure remains `app::tests::buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` at `src/app/tests.rs:986`).
-- **Manual Windows verification:** **PENDING** (confirm there is only one `● LIVE` indicator inside the player overlay, red at live edge, grey when rewound inside DVR range, clicking jumps to live edge, and none appears on archived/ordinary videos or below channel info).
+- **Manual Windows verification:** **PASS (2027-01-01, user-tested & approved on `dist/windows-d4b2-fixed/yt-rs.exe`, SHA-256 `E0F09B20403883BB4F7F261BDB16C9D1609DC1A9DD17D3CD77F94B65F96D7806`)** — single interactive `● LIVE` indicator inside the player overlay and offline/online address-bar sync both verified PASS. (Note: `src/app/tests.rs:986` URL assertion was fixed in `ba2a949`; `847/847` tests green.)
