@@ -3364,3 +3364,20 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - **Windows CI (`53141685297`, job `164560673149`):** `cargo fmt --check`, build, and clippy all **PASS**. Tests: **846 passed; 1 failed** (all 3 D4B.2 tests PASS; sole failure remains the existing `app::tests::buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` at `src/app/tests.rs:986`). Pre-existing `Dependency & License Policy Audit` unchanged.
 - **Manual Windows verification:** **PENDING**.
 - **VERDICT: FAIL (sole remaining failure is existing blanket URL assertion `src/app/tests.rs:986` from Task A address bar sync; visual relocation compiles, formats, lints, and passes both moved indicator tests)**
+
+### Windows Build, Test Fix & Release EXE on `860cc15` (2027-01-01, uncommitted — not pushed)
+
+- **Fix (`src/app/tests.rs:985-995`):** Scoped the URL-leak assertion in `buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` to allow only the canonical Watch address-bar URL (`"https://www.youtube.com/watch?v=5C_HPTJg5ek"`) while continuing to reject all other `https://` URLs and `SECRET_SIG`/`SAPISID`/`Cookie` substrings.
+- **Verification gates (Windows host):**
+  - `cargo fmt --check`: **PASS** (`0` diffs).
+  - `cargo check --locked --all-targets`: **PASS** (`7.63s`, `0` errors).
+  - `cargo clippy --locked --all-targets -- -D warnings`: **PASS** (`9.13s`, `0` warnings).
+  - `cargo test --locked buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly -- --test-threads=1`: **PASS** (`1 passed; 0 failed; 846 filtered out`, `0.09s`).
+  - `cargo test --locked -- --test-threads=1`: **PASS** (`847 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`, `138.39s`).
+  - `cargo build --release --locked`: **PASS** (`5m 31s`, full `fat` LTO).
+  - Staged [dist/windows-d4b2-fixed/](dist/windows-d4b2-fixed/): `yt-rs.exe` (`20,762,112` B, SHA-256 `E0F09B20403883BB4F7F261BDB16C9D1609DC1A9DD17D3CD77F94B65F96D7806`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+  - Isolated `--portable-dir --private --new-instance` smokes (`YT_TRACE=1`, `YT_BENCH=close:3`): `home` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=4 route=feed`), `library:downloads` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=3 route=library`).
+- **Not performed / pending:** no commit/push, and manual Windows verification of D4B.2 (`T1–T9`, incl. player-controls `● LIVE` overlay) remains pending.
+
+**VERDICT: PASS (D4B.2 Windows `fmt`/`check`/`clippy`/`847` tests, release build, staged EXE, and startup smokes green on `860cc15`; manual UI verification and commit/push pending)**

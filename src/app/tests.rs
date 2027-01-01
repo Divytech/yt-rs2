@@ -982,8 +982,13 @@ fn buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly() {
     );
     assert!(labels.iter().any(|l| l.contains("Buffers:")));
     assert!(labels.iter().any(|l| l.contains("Cache Hit/Miss:")));
+    // The D4B.2 Watch address bar intentionally shows the canonical watch URL;
+    // reject every other https:// URL and all credential/signature substrings.
+    let watch_bar_url = "https://www.youtube.com/watch?v=5C_HPTJg5ek";
     for l in &labels {
-        assert!(!l.contains("https://"));
+        if l != watch_bar_url {
+            assert!(!l.contains("https://"), "unexpected URL leak in {l:?}");
+        }
         assert!(!l.contains("SECRET_SIG"));
         assert!(!l.contains("SAPISID"));
         assert!(!l.contains("Cookie"));
