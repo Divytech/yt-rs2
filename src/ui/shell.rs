@@ -2753,9 +2753,10 @@ mod tests {
         for query in ["", "rust videos"] {
             let mut input = query.to_owned();
             let mut acts = Vec::new();
-            let out = ctx.run_ui(RawInput::default(), |ui| {
+            let mut out = ctx.run_ui(RawInput::default(), |ui| {
                 nav_bar(ui, &props, &mut input, &mut acts);
             });
+            out.textures_delta.clear();
             assert!(center_for_label(&out, "Search or paste a link").is_some());
             assert_eq!(input, query);
         }

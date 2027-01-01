@@ -3466,3 +3466,9 @@ Branch `frontend-integration` from `e5cb75b`. Keep GLM recovery changes separate
 - **F-B** — Copy, Copy at current time and Open in browser format the active Short as `/shorts/{id}` with optional `?t=Ns`. Other videos retain Watch URLs. No changes to playback routing.
 - **F-C** — Rewound LIVE stays light grey on the dark player overlay in Light mode. Live-edge red and click behavior are unchanged. Downloads was already pinned. Added signed-in 1240×760 coverage for the expanded device section, footer bounds, row separation and opening Downloads.
 - **Verification** — Reviewed the five source diffs. Four new tests cover search naming, share URLs, LIVE contrast and footer geometry. Windows build/test results belong to the branch CI run. Manual Windows checks remain pending for icon appearance, UIA/Narrator, clipboard/browser, LIVE contrast and the expanded footer. See KNOWN_ISSUES.md.
+
+### F-A to F-C CI follow-up (2027-01-01)
+
+- Windows CI [53170826873](https://github.com/Divytech/yt-rs2/actions/runs/53170826873) on `12734a5` passed fmt, check and strict Clippy. Tests returned 858 passed and 1 failed. The new Search test dropped an unapplied egui texture delta. Clear the headless output after each frame, retaining the label and input assertions.
+- The audit also failed on the parent. Updated the Linux-only keyring dependency to 4.2.0 (Secret Service with crypto-rust) to remove the old secret-service/zbus 4 chain. Cargo resolved zbus 5.19.3 and zvariant 5.15.3. The Windows and macOS keyring declarations, audit policy, CI and runtime source are unchanged in this follow-up.
+- Compared locked Windows MSVC normal/build dependency names, versions and features. The 245 unique rows are identical. Windows CI will rerun on this change. Manual desktop verification and a real Linux keyring session are pending.
