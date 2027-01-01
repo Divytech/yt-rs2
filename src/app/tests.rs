@@ -7783,6 +7783,614 @@ mod win_fp4_live_tests {
     }
 }
 
+/// D4B.3: the five deferred backend consumers of legacy livestream
+/// metadata — SponsorBlock eligibility, ABR participation, the SMTC/taskbar
+/// media-control snapshot, resume-position persistence and `?t=` timestamp
+/// links — must treat a confirmed archived broadcast exactly like an
+/// ordinary finite video, while active, upcoming and ambiguous broadcasts
+/// keep their restricted behavior.
+#[cfg(test)]
+mod d4b3_archived_consumers_tests {
+    use eframe::egui;
+
+    use crate::api::{DynamicRange, MediaFormat, WatchLoad};
+    use crate::backend::BgMessage;
+    use crate::mpv::state::{BufferedRange, PlaybackPhase};
+    use crate::mpv::{MpvSignal, PendingRestore};
+    use crate::streams::quality::QualityMode;
+
+    use super::super::state::{Route, YtApp, is_finite_media, sponsor_block_fetch_eligible};
+    use super::{TestStorageDir, mock_watch, wait_snapshot_ready};
+
+    const VID: &str = "5C_HPTJg5ek";
+
+    fn media_format(itag: u64, tier: u64, bitrate: u64) -> MediaFormat {
+        let (w, h) = match tier {
+            2160 => (3840, 2160),
+            1080 => (1920, 1080),
+            _ => (1280, 720),
+        };
+        MediaFormat {
+            itag,
+            is_video: true,
+            codec: "av01".into(),
+            width: w,
+            height: h,
+            quality_tier: tier,
+            fps: 60,
+            bitrate,
+            content_length: Some(50_000_000),
+            dynamic_range: DynamicRange::Sdr,
+            bit_depth: 8,
+            audio_lang: None,
+            audio_label: None,
+            is_default_audio: false,
+            url: "https://example.invalid/v".into(),
+        }
+    }
+
+    /// The reported `M7lc1UVf-VE` archived shape: historical `isLiveContent`
+    /// keeps the legacy `is_live` `true` forever, `is_active_live` false,
+    /// `is_upcoming` false, finite adaptive formats present.
+    fn archived_load() -> WatchLoad {
+        let mut load = mock_watch(VID, "Archived Broadcast");
+        load.streams.is_live = true;
+        load.streams.videos = vec![
+            media_format(401, 2160, 18_000_000),
+            media_format(399, 1080, 4_500_000),
+        ];
+        load
+    }
+
+    /// An ordinary finite video with the same format ladder (equivalence
+    /// control for the archived assertions).
+    fn finite_load() -> WatchLoad {
+        let mut load = mock_watch(VID, "Finite Video");
+        load.streams.videos = vec![
+            media_format(401, 2160, 18_000_000),
+            media_format(399, 1080, 4_500_000),
+        ];
+        load
+    }
+
+    fn active_live_load() -> WatchLoad {
+        let mut load = mock_watch(VID, "Active Broadcast");
+        load.streams.is_live = true;
+        load.streams.is_active_live = true;
+        load.streams.hls_manifest_url = Some("https://example.invalid/live/master.m3u8".into());
+        load.streams.videos = vec![
+            media_format(401, 2160, 18_000_000),
+            media_format(399, 1080, 4_500_000),
+        ];
+        // A live-now watch page agrees with the active broadcast.
+        load.details.is_live = true;
+        load
+    }
+
+    fn upcoming_load() -> WatchLoad {
+        let mut load = mock_watch(VID, "Scheduled Broadcast");
+        load.streams.is_live = true;
+        load.streams.is_upcoming = true;
+        load.details.is_upcoming = true;
+        load
+    }
+
+    fn ambiguous_load() -> WatchLoad {
+        let mut load = mock_watch(VID, "Ambiguous Broadcast");
+        load.streams.is_live = true;
+        load
+    }
+
+    fn watch_app(load: WatchLoad) -> (YtApp, egui::Context) {
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(Route::Watch(VID.into()), &ctx);
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            sub_seq: 0,
+            res: Ok(Box::new(load)),
+        });
+        app.drain_messages(&ctx);
+        (app, ctx)
+    }
+
+    #[test]
+    fn d4b3_finite_media_predicate_covers_all_five_broadcast_kinds() {
+        // T11 (core): only confirmed finite media passes the new predicate.
+        let finite = mock_watch(VID, "Finite").streams;
+        let archived = archived_load().streams;
+        let active = active_live_load().streams;
+        let upcoming = upcoming_load().streams;
+        let ambiguous = ambiguous_load().streams;
+
+        assert!(is_finite_media(&finite));
+        assert!(
+            is_finite_media(&archived),
+            "archived broadcasts (legacy is_live true, active false, formats present) are finite media"
+        );
+        assert!(!is_finite_media(&active));
+        assert!(!is_finite_media(&upcoming));
+        assert!(!is_finite_media(&ambiguous));
+    }
+
+    #[test]
+    fn d4b3_sponsorblock_eligibility_admits_archived_and_keeps_live_restricted() {
+        // T1: archived is admitted exactly like an ordinary finite video.
+        for streams in [archived_load().streams, finite_load().streams] {
+            assert!(sponsor_block_fetch_eligible(
+                true, true, false, false, &streams
+            ));
+        }
+        // The other historical gates are unchanged.
+        assert!(!sponsor_block_fetch_eligible(
+            false,
+            true,
+            false,
+            false,
+            &archived_load().streams
+        ));
+        assert!(!sponsor_block_fetch_eligible(
+            true,
+            false,
+            false,
+            false,
+            &archived_load().streams
+        ));
+        assert!(!sponsor_block_fetch_eligible(
+            true,
+            true,
+            true,
+            false,
+            &archived_load().streams
+        ));
+        assert!(!sponsor_block_fetch_eligible(
+            true,
+            true,
+            false,
+            true,
+            &archived_load().streams
+        ));
+        // T2/T11: active, upcoming and ambiguous broadcasts stay restricted.
+        for streams in [
+            active_live_load().streams,
+            upcoming_load().streams,
+            ambiguous_load().streams,
+        ] {
+            assert!(
+                !sponsor_block_fetch_eligible(true, true, false, false, &streams),
+                "non-finite broadcasts must not trigger SponsorBlock retrieval"
+            );
+        }
+    }
+
+    #[test]
+    fn d4b3_abr_participates_for_archived_and_stays_off_for_live_and_manual() {
+        // T3: sustained starvation downgrades an archived broadcast exactly
+        // like the equivalent ordinary finite video (the legacy `is_live`
+        // used to suppress adaptation for the whole finite lifetime of the
+        // archived VOD).
+        let t0 = std::time::Instant::now();
+        for build_load in [archived_load, finite_load] {
+            let (mut app, _ctx) = watch_app(build_load());
+            app.current_quality_tier = 2160;
+            app.video_bitrate = 18_000_000;
+            app.audio_bitrate = 128_000;
+            app.status.cache_secs = 2.0;
+            app.status.paused = false;
+            app.playback.user_paused = false;
+            app.playback.phase = PlaybackPhase::Playing;
+            app.net_telemetry.est_bps = 7_000_000.0;
+            app.net_telemetry.downloaded_bytes = 2_000_000;
+            app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
+            app.evaluate_abr(t0);
+            assert_eq!(app.abr_max_height, None, "starvation window arms first");
+            app.last_abr_eval = t0 - std::time::Duration::from_secs(2);
+            app.evaluate_abr(t0 + std::time::Duration::from_millis(2100));
+            assert_eq!(
+                app.abr_max_height,
+                Some(1080),
+                "archived broadcasts participate in automatic quality adaptation"
+            );
+            assert!(app.abr_note.as_deref().is_some_and(|n| n.contains("2160p")));
+        }
+
+        // T4: manual quality selection stays a hard lock (no auto switch).
+        let (mut app, _ctx) = watch_app(archived_load());
+        app.quality = QualityMode::Manual {
+            height: 2160,
+            fps: None,
+        };
+        app.current_quality_tier = 2160;
+        app.video_bitrate = 18_000_000;
+        app.audio_bitrate = 128_000;
+        app.status.cache_secs = 2.0;
+        app.status.paused = false;
+        app.playback.user_paused = false;
+        app.playback.phase = PlaybackPhase::Playing;
+        app.net_telemetry.est_bps = 1_000_000.0;
+        app.net_telemetry.downloaded_bytes = 300_000;
+        app.last_abr_eval = t0 - std::time::Duration::from_secs(10);
+        app.evaluate_abr(t0);
+        app.last_abr_eval = t0 - std::time::Duration::from_secs(10);
+        app.evaluate_abr(t0 + std::time::Duration::from_millis(2100));
+        assert_eq!(
+            app.abr_max_height, None,
+            "manual quality selection is never overridden by ABR"
+        );
+
+        // T4/T11: active live stays ineligible even under sustained starvation.
+        let (mut app, _ctx) = watch_app(active_live_load());
+        app.current_quality_tier = 2160;
+        app.video_bitrate = 18_000_000;
+        app.audio_bitrate = 128_000;
+        app.status.cache_secs = 2.0;
+        app.status.paused = false;
+        app.playback.user_paused = false;
+        app.playback.phase = PlaybackPhase::Playing;
+        app.net_telemetry.est_bps = 1_000_000.0;
+        app.net_telemetry.downloaded_bytes = 300_000;
+        app.last_abr_eval = t0 - std::time::Duration::from_secs(10);
+        app.evaluate_abr(t0);
+        app.last_abr_eval = t0 - std::time::Duration::from_secs(10);
+        app.evaluate_abr(t0 + std::time::Duration::from_millis(2100));
+        assert_eq!(
+            app.abr_max_height, None,
+            "active livestreams never adapt quality automatically"
+        );
+    }
+
+    #[test]
+    fn d4b3_smtc_snapshot_presents_archived_as_finite_and_live_stays_live() {
+        use crate::platform::win_shell::{
+            TASKBAR_NO_PROGRESS, TASKBAR_NORMAL, compute_taskbar_state,
+        };
+
+        let applied = |app: &YtApp| {
+            app.desktop
+                .bridge
+                .taskbar_last_media()
+                .map(|s| {
+                    let t = compute_taskbar_state(true, s);
+                    (s.is_live, t.state, t.permille)
+                })
+                .expect("taskbar snapshot delivered")
+        };
+
+        // T5: archived broadcast -> finite SMTC timeline: the existing
+        // duration/position feed a determinate taskbar progress bar (the
+        // legacy `is_live` used to pin it to the live presentation for the
+        // whole finite lifetime of the VOD).
+        let (mut app, ctx) = watch_app(archived_load());
+        app.playback.phase = PlaybackPhase::Playing;
+        app.status.duration = 634.57;
+        app.status.time_pos = 80.0;
+        app.sync_desktop_outputs(&ctx, false);
+        assert_eq!(applied(&app), (false, TASKBAR_NORMAL, 126)); // 80.0 / 634.57s
+
+        // Equivalence control: the ordinary finite video renders identically.
+        let (mut app, ctx) = watch_app(finite_load());
+        app.playback.phase = PlaybackPhase::Playing;
+        app.status.duration = 634.57;
+        app.status.time_pos = 80.0;
+        app.sync_desktop_outputs(&ctx, false);
+        assert_eq!(applied(&app), (false, TASKBAR_NORMAL, 126));
+
+        // T6: an active livestream (watch page agrees it is live now) keeps
+        // the live presentation — no finite timeline.
+        let (mut app, ctx) = watch_app(active_live_load());
+        app.playback.phase = PlaybackPhase::Playing;
+        app.status.duration = 0.0;
+        app.status.time_pos = 3617.5;
+        app.sync_desktop_outputs(&ctx, false);
+        assert_eq!(applied(&app), (true, TASKBAR_NO_PROGRESS, 0));
+
+        // T11: upcoming and ambiguous broadcasts keep the live (restricted)
+        // presentation too.
+        for load in [upcoming_load(), ambiguous_load()] {
+            let (mut app, ctx) = watch_app(load);
+            app.playback.phase = PlaybackPhase::Playing;
+            app.sync_desktop_outputs(&ctx, false);
+            let (is_live, state, _) = applied(&app);
+            assert!(is_live, "non-finite broadcasts present as live");
+            assert_eq!(state, TASKBAR_NO_PROGRESS);
+        }
+
+        // Conservative detail fallback preserved: a watch page that claims
+        // live-now over finite streams still presents as live (historical
+        // `details.is_live` OR semantics).
+        let (mut app, ctx) = watch_app(finite_load());
+        if let Some(w) = app.watch.as_mut() {
+            w.details.is_live = true;
+        }
+        app.playback.phase = PlaybackPhase::Playing;
+        app.sync_desktop_outputs(&ctx, false);
+        let (is_live, _, _) = applied(&app);
+        assert!(
+            is_live,
+            "contradicting watch-page live-now stays conservative"
+        );
+    }
+
+    #[test]
+    fn d4b3_archived_resume_position_round_trips_through_storage() {
+        // T7: an archived broadcast saves and restores its resume position
+        // exactly like an ordinary finite video (the legacy `is_live` used
+        // to exclude archived broadcasts from both operations).
+        let dir = TestStorageDir::new("d4b3-resume");
+        {
+            let mut app = YtApp::new_headless_with_storage(&dir.0);
+            wait_snapshot_ready(&mut app);
+            let ctx = egui::Context::default();
+            app.navigate(Route::Watch(VID.into()), &ctx);
+            app.backend.send_test(BgMessage::Watch {
+                epoch: app.account_epoch,
+                gen_id: app.watch_gen,
+                video_id: VID.into(),
+                sub_seq: 0,
+                res: Ok(Box::new(archived_load())),
+            });
+            app.drain_messages(&ctx);
+            app.playback.phase = PlaybackPhase::Playing;
+            app.status.duration = 200.0;
+            app.status.seekable = true;
+            app.status.time_pos = 45.0;
+            app.flush_playback_progress(true);
+            app.flush_and_shutdown_storage();
+        }
+
+        let mut app2 = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app2);
+        let ctx = egui::Context::default();
+        app2.navigate(Route::Watch(VID.into()), &ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            app2.drain_storage_for_test();
+            if app2.lib.pending_resume_seek.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            app2.lib
+                .pending_resume_seek
+                .as_ref()
+                .is_some_and(|(id, pos, done)| id == VID && (*pos - 45.0).abs() < 0.1 && !*done),
+            "archived resume position must be restored after restart"
+        );
+
+        // The restored position is actually applied to the player.
+        app2.backend.send_test(BgMessage::Watch {
+            epoch: app2.account_epoch,
+            gen_id: app2.watch_gen,
+            video_id: VID.into(),
+            sub_seq: 0,
+            res: Ok(Box::new(archived_load())),
+        });
+        app2.drain_messages(&ctx);
+        app2.status.duration = 200.0;
+        app2.status.time_pos = 0.0;
+        app2.maybe_apply_pending_resume();
+        assert_eq!(
+            app2.playback.pending_seek.map(|p| p.target),
+            Some(45.0),
+            "the restored archived position is issued as the opening seek"
+        );
+        assert!(app2.lib.pending_resume_seek.is_none());
+        app2.flush_and_shutdown_storage();
+    }
+
+    #[test]
+    fn d4b3_resume_gates_keep_private_sessions_and_nonfinite_broadcasts_restricted() {
+        // T8: private sessions persist nothing for archived broadcasts.
+        let dir = TestStorageDir::new("d4b3-resume-private");
+        {
+            let mut app = YtApp::new_headless_with_storage(&dir.0);
+            wait_snapshot_ready(&mut app);
+            let ctx = egui::Context::default();
+            app.navigate(Route::Watch(VID.into()), &ctx);
+            app.backend.send_test(BgMessage::Watch {
+                epoch: app.account_epoch,
+                gen_id: app.watch_gen,
+                video_id: VID.into(),
+                sub_seq: 0,
+                res: Ok(Box::new(archived_load())),
+            });
+            app.drain_messages(&ctx);
+            app.lib.private_mode = true;
+            app.playback.phase = PlaybackPhase::Playing;
+            app.status.duration = 200.0;
+            app.status.seekable = true;
+            app.status.time_pos = 45.0;
+            app.flush_playback_progress(true);
+            app.flush_and_shutdown_storage();
+        }
+        let mut app2 = YtApp::new_headless_with_storage(&dir.0);
+        wait_snapshot_ready(&mut app2);
+        let ctx = egui::Context::default();
+        app2.navigate(Route::Watch(VID.into()), &ctx);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            app2.drain_storage_for_test();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            app2.lib.pending_resume_seek.is_none(),
+            "private sessions persist no resume position"
+        );
+        assert!(
+            app2.lib.history_items.iter().all(|h| h.video_id != VID),
+            "private sessions persist no watch history"
+        );
+        app2.flush_and_shutdown_storage();
+
+        // T11: active, upcoming and ambiguous broadcasts discard a pending
+        // resume seek instead of applying it.
+        for load in [active_live_load(), upcoming_load(), ambiguous_load()] {
+            let (mut app, _ctx) = watch_app(load);
+            app.status.duration = 200.0;
+            app.status.time_pos = 0.0;
+            app.lib.pending_resume_seek = Some((VID.to_owned(), 45.0, false));
+            app.maybe_apply_pending_resume();
+            assert!(
+                app.lib.pending_resume_seek.is_none(),
+                "non-finite broadcasts discard the pending resume seek"
+            );
+            assert_eq!(
+                app.playback.pending_seek.map(|p| p.target),
+                None,
+                "no resume seek is issued for non-finite broadcasts"
+            );
+        }
+
+        // Completed videos still never resume (unchanged completed rule).
+        let (mut app, _ctx) = watch_app(archived_load());
+        app.status.duration = 200.0;
+        app.status.time_pos = 0.0;
+        app.lib.pending_resume_seek = Some((VID.to_owned(), 45.0, true));
+        app.maybe_apply_pending_resume();
+        assert!(app.lib.pending_resume_seek.is_none());
+        assert_eq!(app.playback.pending_seek.map(|p| p.target), None);
+    }
+
+    #[test]
+    fn d4b3_timestamp_link_starts_archived_watch_at_the_position() {
+        // T9: `?t=120` opens a confirmed archived broadcast at 120 s (the
+        // legacy `is_live` used to drop the parameter for archived VODs).
+        let ctx = egui::Context::default();
+        let mut app = YtApp::new_headless();
+        app.navigate(
+            Route::WatchLink(crate::api::VideoLink {
+                id: VID.into(),
+                start: Some(120),
+                playlist: None,
+                is_short: false,
+            }),
+            &ctx,
+        );
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            sub_seq: 0,
+            res: Ok(Box::new(archived_load())),
+        });
+        app.drain_messages(&ctx);
+        // Headless (no player): the load records the `loadfile start=`
+        // position it was asked to open at (`stream_loaded_at`).
+        assert_eq!(
+            app.stream_loaded_at,
+            Some(120.0),
+            "the timestamp must be passed to the opening load of an archived broadcast"
+        );
+    }
+
+    #[test]
+    fn d4b3_timestamp_boundaries_live_and_invalid_handling_unchanged() {
+        let ctx = egui::Context::default();
+        let open_with_start = |load: WatchLoad, start: Option<u64>| {
+            let mut app = YtApp::new_headless();
+            app.navigate(
+                Route::WatchLink(crate::api::VideoLink {
+                    id: VID.into(),
+                    start,
+                    playlist: None,
+                    is_short: false,
+                }),
+                &ctx,
+            );
+            app.backend.send_test(BgMessage::Watch {
+                epoch: app.account_epoch,
+                gen_id: app.watch_gen,
+                video_id: VID.into(),
+                sub_seq: 0,
+                res: Ok(Box::new(load)),
+            });
+            app.drain_messages(&ctx);
+            app
+        };
+
+        // Ordinary finite videos keep using the timestamp.
+        let app = open_with_start(finite_load(), Some(120));
+        assert_eq!(app.stream_loaded_at, Some(120.0));
+
+        // Active livestreams keep dropping it — even when a DVR window
+        // covers the target (the eligibility filter fires before the
+        // live-window clamp, so the timestamp can never start a live seek).
+        let mut app = YtApp::new_headless();
+        app.navigate(
+            Route::WatchLink(crate::api::VideoLink {
+                id: VID.into(),
+                start: Some(120),
+                playlist: None,
+                is_short: false,
+            }),
+            &ctx,
+        );
+        app.status.buffered_ranges = vec![BufferedRange {
+            start: 0.0,
+            end: 600.0,
+        }];
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.into(),
+            sub_seq: 0,
+            res: Ok(Box::new(active_live_load())),
+        });
+        app.drain_messages(&ctx);
+        assert_eq!(
+            app.stream_loaded_at, None,
+            "active livestreams never open at a timestamp"
+        );
+
+        // An invalid/absent timestamp never starts anywhere special
+        // (parsing of `t=` values is covered by the links tests).
+        let app = open_with_start(archived_load(), None);
+        assert_eq!(app.stream_loaded_at, None);
+
+        // T10: an out-of-range timestamp reaches the load unclamped and is
+        // then clamped to the actual duration when the restore is applied
+        // (the ordinary finite-video semantics, now shared by archived).
+        let mut app = open_with_start(archived_load(), Some(999_999));
+        assert_eq!(
+            app.stream_loaded_at,
+            Some(999_999.0),
+            "the raw timestamp is passed to the load"
+        );
+        // Simulate the player load the real (non-headless) path performs:
+        // the restore target the load opened at, then the restart signals.
+        app.status.duration = 600.0;
+        app.status.time_pos = 0.0;
+        app.playback.begin_load(
+            "ytchunk://d4b3-clamp".into(),
+            1,
+            PendingRestore {
+                seek_pos: Some(999_999.0),
+                paused: false,
+            },
+            false,
+            false,
+        );
+        app.handle_mpv_signals(&[
+            MpvSignal::StartFile {
+                playlist_entry_id: 1,
+                path: "ytchunk://d4b3-clamp".into(),
+            },
+            MpvSignal::FileLoaded {
+                path: "ytchunk://d4b3-clamp".into(),
+            },
+            MpvSignal::PlaybackRestart,
+        ]);
+        assert_eq!(
+            app.playback.pending_seek.map(|p| p.target),
+            Some(600.0),
+            "out-of-range timestamps clamp to the real duration"
+        );
+    }
+}
+
 #[cfg(test)]
 mod fp45d9_shorts_tests {
     use super::*;

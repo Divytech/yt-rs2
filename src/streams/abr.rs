@@ -16,6 +16,14 @@ const DROP_BURST_THRESHOLD: u64 = 12;
 #[derive(Debug, Clone, PartialEq)]
 pub struct AbrInputs {
     pub mode: QualityMode,
+    /// Ineligible for ABR decisions: the caller reports a broadcast that is
+    /// NOT confirmed finite media (active, upcoming or ambiguous). The
+    /// historical name is kept; since D4B.3 the production composition site
+    /// (`YtApp::evaluate_abr`) passes `!is_finite_media(&streams)` so a
+    /// completed/archived broadcast participates in adaptation like an
+    /// ordinary finite video, while an active livestream stays excluded.
+    /// This field is an eligibility flag only — the decision algorithm,
+    /// thresholds, cooldowns and windows below are unchanged by it.
     pub is_live: bool,
     pub paused: bool,
     /// FP4.4: true while a same-video recovery reload is in flight (phase `Recovering`).

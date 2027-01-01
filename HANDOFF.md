@@ -2944,3 +2944,48 @@ This supersedes the pending checklist above for the second pass. The documented 
 - **Change:** Removed the duplicate `LIVE` indicator/row below channel info in `src/ui/pages.rs` (`show_status_row` now checks only `d.is_upcoming || props.has_live_chat || props.can_undo_sponsor`). Replaced the static `"● LIVE"` label in `src/ui/controls.rs` (`draw_controls_body`, next to the timeline/volume cluster) with `draw_live_indicator(ui, ctrl.dvr_enabled, ctrl.status, acts)` preserving its exact `"● LIVE"` text, `12.0` strong typography, and `SEEKBAR_COLOR` red at the live edge, turning `weak_text_color()` grey and clickable (`UiAction::GoLive`, tooltip `"Go to Live Edge"`) when behind `buffered_ranges.last().end` by more than `3.0s`.
 - **Windows CI (`53141685297`):** fmt, build, clippy, and all 3 D4B.2 tests PASS; `846 passed; 1 failed` (sole failure remains `app::tests::buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly` at `src/app/tests.rs:986`).
 - **Manual Windows verification:** **PASS (2027-01-01, user-tested & approved on `dist/windows-d4b2-fixed/yt-rs.exe`, SHA-256 `E0F09B20403883BB4F7F261BDB16C9D1609DC1A9DD17D3CD77F94B65F96D7806`)** — single interactive `● LIVE` indicator inside the player overlay and offline/online address-bar sync both verified PASS. (Note: `src/app/tests.rs:986` URL assertion was fixed in `ba2a949`; `847/847` tests green.)
+
+## D4B.3 handoff: archived-video compatibility across the five deferred backend consumers (2027-01-01)
+
+**Baseline `main`:** `e534c6585329d087350de12fb120c409e9959757` (fresh clone). Nothing was pushed; the work is delivered as `yt-rs-D4B3-archived-video-compatibility-fix.zip` (5 modified source files + the three updated docs, preserving repository structure).
+
+### What the backend now guarantees
+
+All five statements below are enforced by `is_finite_media` (`src/app/state.rs`) — a thin `matches!(broadcast_kind(), Finite | ArchivedLive)` over the unchanged D4B.1 classification. No new classification system exists; active, upcoming and ambiguous broadcasts never become finite media through any of these sites.
+
+1. **SponsorBlock** (`src/app/state.rs`): a confirmed archived broadcast retrieves segments exactly like an ordinary finite video (same preference/snapshot/privacy/channel-exclusion gates, same `fetch_sponsor_segments_cfg` protocol, same UI). Active, upcoming and ambiguous broadcasts are still never fetched for.
+2. **ABR** (`src/app/state.rs` composition; `src/streams/abr.rs` algorithm untouched): archived broadcasts participate in automatic quality adaptation (downgrade under sustained starvation, upgrade with headroom, cooldowns) identically to finite videos. Manual quality selection and active-livestream ineligibility are unchanged.
+3. **SMTC/taskbar/Discord media controls** (`src/app/desktop.rs`): the `MediaSnapshot` presents archived broadcasts as finite media — the existing duration/position feed the determinate taskbar progress, the SMTC update key's progress bucket, and Discord's remaining-time/Playing state. Active (and upcoming/ambiguous) broadcasts keep the live presentation; a contradicting watch-page `details.is_live` still wins conservatively.
+4. **Resume persistence** (`src/app/library.rs`): archived broadcasts save and restore resume positions through the existing profile-scoped storage, with private sessions, `browsing_as_account`, history rules and completed-video behavior unchanged. No migrations, no new storage.
+5. **Timestamp links** (`src/app/state.rs`): `?t=120`/`#t=120` opens an archived broadcast at that position through the ordinary finite load path; parsing, bounds (out-of-range clamps to the real duration at restore-apply) and active-livestream exclusion (even with DVR coverage) are unchanged.
+
+### Files modified
+
+| File | Change |
+| --- | --- |
+| `src/app/state.rs` | `is_finite_media` + `sponsor_block_fetch_eligible` predicates; SponsorBlock gate, ABR input composition and timestamp filter now consume them |
+| `src/app/library.rs` | resume write gate (`flush_playback_progress`) and restore-apply gate (`maybe_apply_pending_resume`) key on `is_finite_media` |
+| `src/app/desktop.rs` | `MediaSnapshot.is_live` composition keys on `!is_finite_media(&w.streams) || w.details.is_live` |
+| `src/streams/abr.rs` | doc comment on `AbrInputs.is_live` only (no logic change) |
+| `src/app/tests.rs` | new `d4b3_archived_consumers_tests` module (8 focused regressions; 6 of 8 fail when the five gates are reverted to legacy `is_live`) |
+
+### Gates (Linux sandbox, exact results)
+
+`cargo fmt --check` clean; `cargo check --locked --all-targets` exit 0 with warnings diff-proven identical to the pristine baseline; `cargo clippy --locked --all-targets -- -D warnings` fails only on the documented pre-existing Linux baseline diagnostics (stash-diffed against pristine `e534c65`: identical, zero new); `cargo test --locked` **854 passed; 0 failed** (846 baseline + 8 new); `cargo build --release --locked` exit 0 (`6m 55s`, `CARGO_PROFILE_RELEASE_LTO=off`/`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` sandbox overrides, binary 27,957,808 B, SHA-256 `304b469793b3d9eae54bcf0298a22982b9972cf6fd6998d6d3874c4ae8ce8565`); `--version` + `--export-diagnostics` smokes exit 0; `git diff --check` clean. No GUI launch is possible on the headless Linux sandbox.
+
+### Windows build, tests & live verification (2027-01-01, pushed to `main`)
+
+Built and verified on Windows from this tree (`dist/windows-d4b3/yt-rs.exe`, `20,762,112` B, SHA-256 `DB8D9F836C0D1CA334BE428E219E94CC4FADA1D5D2860844BA8DDA9AD8B45340` + pinned `libmpv-2.dll`, `123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`; zero code changes needed). Windows gates: `cargo fmt --check` clean, `cargo check --locked --all-targets` (`10.28s`), `cargo clippy --locked --all-targets -- -D warnings` (`11.00s`, `0` warnings), `cargo test --locked -- --test-threads=1` **`855 passed; 0 failed`**, `cargo build --release --locked` (`4m 51s`, full `fat` LTO); startup smokes (`--version`, `home`, `library:downloads`) all exit `0` with `stderr_bytes=0`.
+
+Live test results (isolated `--portable-dir`, `volume=10.0`, `"browsing_identity": "local"` for T4–T6):
+
+| ID | Result | Observed |
+| --- | --- | --- |
+| **T1** (SponsorBlock) | **PASS** | `M7lc1UVf-VE` returned `HTTP 404` (no SB segments); verified archived broadcast `wYSncx9zLIU` (`96` segments), auto-skipped `filler` `[975.34, 988.08]` to `988.12s` and rendered `Skipped filler (975s -> 988s)`. |
+| **T2** (ABR) | **UNTESTED live** | Network not artificially throttled (`est_kbps=1.0–8.9 Mbps`, `abr=off`); covered by `d4b3_abr_participates_for_archived_and_stays_off_for_live_and_manual`. |
+| **T3** (SMTC/taskbar) | **PASS (user-approved 2027-01-01)** | With `ytm-rs.exe` stopped (`SMTC_SESSION_COUNT=1`, `yt-rs.Desktop`), Quick Settings displayed title, `Google for Developers`, thumbnail, and working Prev/Pause/Play/Next controls (`TryPauseAsync()` → `Paused`, `TryPlayAsync()` → `Playing`). Taskbar finite progress verified (`TRACE_TASKBAR state=2 permille=40..45` at `01:08 / 22:24`, `220..232` at `~5:00`, `89..91` at `120s`, `state=0` on close). Pre-existing gaps logged separately in `KNOWN_ISSUES.md`: SMTC timeline reports `start=0s end=0s pos=0s seek=False` (`src/platform/win_shell.rs:2084-2092` does not call `UpdateTimelineProperties`), and Quick Settings shows `Unknown app`. |
+| **T4** (Resume) | **PASS** | Saved `playback_resume=(1, 'M7lc1UVf-VE', 309.57, 1343.6, 0)` and `watch_history=309.57s`; reopen hit `TRACE_SEEK action=reached target=309.57 pos=309.60 dur=1343.60` (`av01 720p30`, `avsync=+0.0ms`, `rebuf=0`). |
+| **T5** (`?t=120s`) | **PASS** | Run 2 opened directly at `120.47s` (`permille=89..91`, chapter `1:56 Docs` active). *(Run 1 jumped to `1343.6s` during HTTP 403 recovery.)* |
+| **T6** (Private resume) | **PASS** | Played `296.07s → 314.03s` with `--private`; `watch_history`, `playback_resume`, and `search_history` remained empty. |
+| **T7** (Active live regression) | **PASS (partial)** | `gCNeDWCI0vo` ran `~132s` post-first-frame (`185s` total; `rebuf=0`, `retries=0`, `refreshes=0`, Download disabled); `ArrowLeft`×3 sought `3687.80s → 3675.37s` and turned overlay `● LIVE` grey. *(Click-to-live-edge not re-clicked in script; user-verified in D4B.2.)* |
+| **T8** (4K60 regression) | **PASS** | `aqz-KE-bpKQ` started `3840x2160 av01 2160p60`, sought to `120s`, switched to `avc1 1080p60` (`d3d11va-copy`, `aac`), settled at `120.03s` *(transient `634.57s` mid-reload, RTT `1053 ms`)*. |

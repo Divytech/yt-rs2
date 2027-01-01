@@ -17,7 +17,7 @@ use crate::storage::{
 };
 use crate::ui::{LibraryFormState, LibrarySection, UiAction};
 
-use super::state::{Route, YtApp};
+use super::state::{Route, YtApp, is_finite_media};
 
 pub(super) struct LibraryState {
     pub active_profile_id: i64,
@@ -624,8 +624,17 @@ impl YtApp {
         let watched_enough_for_history =
             pos >= 3.0 || (dur > 0.0 && dur < 5.0 && pos >= (dur - 0.5).max(0.5));
         let write_history = save_history && watched_enough_for_history;
-        let write_resume =
-            save_resume && self.status.seekable && !w.streams.is_live && dur > 15.0 && pos >= 5.0;
+        // D4B.3: resume persistence applies to confirmed finite media (an
+        // archived broadcast saves/restores its position like an ordinary
+        // finite video); active/upcoming/ambiguous broadcasts keep the
+        // exclusion. The legacy `streams.is_live` (historical `isLiveContent`,
+        // permanently `true` on the archive VOD) must not gate this. Profile,
+        // private-session and completed-video rules are unchanged.
+        let write_resume = save_resume
+            && self.status.seekable
+            && is_finite_media(&w.streams)
+            && dur > 15.0
+            && pos >= 5.0;
         if !write_history && !write_resume {
             return;
         }
@@ -696,7 +705,13 @@ impl YtApp {
         let Some(w) = &self.watch else {
             return;
         };
-        if w.streams.video_id != vid || w.streams.is_live {
+        // D4B.3: a persisted resume position may be applied to confirmed
+        // finite media only — an archived broadcast resumes like an ordinary
+        // finite video; an active/upcoming/ambiguous broadcast discards the
+        // pending seek (live media has no stable absolute position). The
+        // completed-video and duration validation in `valid_resume_position`
+        // are unchanged.
+        if w.streams.video_id != vid || !is_finite_media(&w.streams) {
             self.lib.pending_resume_seek = None;
             return;
         }

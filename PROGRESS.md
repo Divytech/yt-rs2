@@ -3385,3 +3385,75 @@ feed — no player redesign, no sidebar changes, no frontend work.
 - **Status (2027-01-01):** **PASS (user-tested & approved)** — both address bar sync (online ↔ offline ↔ online) and the interactive player-controls `● LIVE` indicator marked PASS by the user and pushed to `main`.
 
 **VERDICT: PASS (D4B.2 Windows `fmt`/`check`/`clippy`/`847` tests, release build, staged EXE, startup smokes, live 4-step address-bar test, and user-tested PASS for address bar + interactive `● LIVE` indicator)**
+
+## D4B.3 — Archived-video compatibility: the five deferred backend consumers (2027-01-01, Linux backend phase)
+
+**Baseline `main`:** `e534c6585329d087350de12fb120c409e9959757` (fresh clone; includes the user-verified and pushed D4B.1 + D4B.2). Nothing was pushed; the work is delivered as `yt-rs-D4B3-archived-video-compatibility-fix.zip` (5 modified source files + the three updated docs, preserving repository structure).
+
+**The task.** D4B.1 fixed archived-broadcast classification, finite playback/seeking, normal EOF/autoplay, cached DVR seeking and live indicators/download eligibility. Five secondary backend consumers still keyed on the legacy `PlayerStreams.is_live` (historical `videoDetails.isLiveContent`, which stays `true` forever on the archive VOD of a finished broadcast) and were deliberately deferred. D4B.3 resolves exactly those five:
+
+### Verified root causes (at baseline `e534c65`)
+
+- **A. SponsorBlock** — `src/app/state.rs:1292` (`fetch_sponsor_for_current`): `&& !watch.streams.is_live` suppressed segment retrieval for archived broadcasts.
+- **B. ABR** — `src/app/state.rs:2233` (`evaluate_abr`): `is_live: w.streams.is_live` fed historical metadata into `AbrInputs`, so `src/streams/abr.rs:86` (`|| inputs.is_live`) suppressed automatic quality adaptation for the whole finite lifetime of an archived VOD.
+- **C. SMTC/taskbar media controls** — `src/app/desktop.rs:921` (`sync_desktop_outputs`): the `MediaSnapshot` was composed as `is_live: w.streams.is_live || w.details.is_live`, presenting every archived broadcast to the taskbar progress bar, the SMTC update key and Discord presence as live (no finite timeline).
+- **D. Resume persistence** — `src/app/library.rs:628` (`flush_playback_progress`): `!w.streams.is_live` excluded archived broadcasts from resume saves; `src/app/library.rs:699` (`maybe_apply_pending_resume`): `w.streams.is_live` discarded the pending restore seek.
+- **E. Timestamp links** — `src/app/state.rs:2874` (resolved-watch load): `.filter(|_| !w.streams.is_live)` dropped `?t=`/`#t=` start positions for archived broadcasts.
+
+### The fix (single predicate, no new classification)
+
+`src/app/state.rs` gains `pub(super) fn is_finite_media(&PlayerStreams) -> bool` — a thin `matches!(streams.broadcast_kind(), BroadcastKind::Finite | BroadcastKind::ArchivedLive)` directly over the D4B.1 classification, used at exactly the five consumer sites:
+
+- **A:** the watch-independent conditions of the SponsorBlock gate were extracted into `sponsor_block_fetch_eligible(sponsor_skip, snapshot_ready, private_mode, private_route, &streams)` (identical to the historical chain except the classification), which `fetch_sponsor_for_current` now calls before dispatching the unchanged `fetch_sponsor_segments_cfg`. Segment fetching, skip preferences and the SponsorBlock UI are untouched.
+- **B:** `AbrInputs.is_live` now receives `!is_finite_media(&w.streams)` (ineligible = active/upcoming/ambiguous). `src/streams/abr.rs` is unchanged except a doc comment on the field clarifying the D4B.3 contract — the algorithm, thresholds, cooldowns, quality tiers, manual selection and recovery strategies are byte-identical.
+- **C:** the SMTC/taskbar snapshot is composed as `is_live: !is_finite_media(&w.streams) || w.details.is_live`. The watch page's `details.is_live` (live-now signals: `isLiveNow`, view-count `isLive`) stays ORed in, so a contradicting watch page still presents as live (conservative, historical semantics). The finite `duration_secs`/`position_secs`/`can_next`/`can_prev` composition is unchanged and now reaches `compute_taskbar_state`, the `MediaSyncKey` progress bucket and Discord presence as a finite timeline for archived broadcasts.
+- **D:** `write_resume` and the restore-apply gate key on `is_finite_media`; profile, private-session, history and completed-video rules are unchanged; no schema or storage changes.
+- **E:** the timestamp filter keys on `is_finite_media`, so an archived broadcast opens at `?t=` exactly like an ordinary finite video; active/upcoming/ambiguous broadcasts keep the parameter dropped (the filter fires before `live_window_seek`, so a live broadcast never opens at a timestamp even when a DVR window covers it).
+
+**Modified files:** `src/app/state.rs` (predicate + SponsorBlock gate + ABR composition + timestamp filter), `src/app/library.rs` (resume save/apply gates), `src/app/desktop.rs` (SMTC snapshot composition), `src/streams/abr.rs` (doc comment only), `src/app/tests.rs` (new `d4b3_archived_consumers_tests` module).
+
+### Regression tests (`src/app/tests.rs::d4b3_archived_consumers_tests`, 8 tests)
+
+| Test | Covers |
+| --- | --- |
+| `d4b3_finite_media_predicate_covers_all_five_broadcast_kinds` | T11 core — the predicate over all five `BroadcastKind`s |
+| `d4b3_sponsorblock_eligibility_admits_archived_and_keeps_live_restricted` | T1, T2, T11 — archived admitted like finite; preference/snapshot/privacy gates unchanged; active/upcoming/ambiguous restricted |
+| `d4b3_abr_participates_for_archived_and_stays_off_for_live_and_manual` | T3, T4, T11 — archived downgrades 2160p→1080p under sustained starvation identically to the finite control; manual `QualityMode::Manual` lock and active-live ABR unchanged |
+| `d4b3_smtc_snapshot_presents_archived_as_finite_and_live_stays_live` | T5, T6, T11 — archived snapshot `is_live == false` + determinate taskbar progress `(TASKBAR_NORMAL, 126)` (identical to the finite control); active/upcoming/ambiguous keep `(TASKBAR_NO_PROGRESS, 0)`; contradicting `details.is_live` stays conservative |
+| `d4b3_archived_resume_position_round_trips_through_storage` | T7 — archived position 45 s saved through the real storage worker and restored after restart, then issued as the opening seek via `maybe_apply_pending_resume` |
+| `d4b3_resume_gates_keep_private_sessions_and_nonfinite_broadcasts_restricted` | T8, T11 — private session persists nothing (no resume row, no history row); active/upcoming/ambiguous discard the pending seek; completed videos never resume |
+| `d4b3_timestamp_link_starts_archived_watch_at_the_position` | T9 — `?t=120` on an archived broadcast reaches the opening load (`stream_loaded_at == Some(120.0)`) |
+| `d4b3_timestamp_boundaries_live_and_invalid_handling_unchanged` | T10 — finite keeps using `?t=`; active live drops it even with a DVR range covering the target; invalid/absent stays `None`; out-of-range `?t=999999` clamps to the real duration at restore-apply |
+
+T12 (existing archived seeking/DVR/EOF/autoplay tests) and T13 (download eligibility + normal playback) are the pre-existing suites re-run green in the full gate below (846 baseline tests all still pass).
+
+**Negative verification:** the five production gates were temporarily reverted to their legacy `is_live` expressions (helpers kept) — 6 of the 8 tests fail (ABR, SMTC, SponsorBlock, both timestamp tests, resume round-trip; the predicate test and the restrictions test pass by design) — then the fixes were restored and all 8 pass again. The tests genuinely pin the fixed behavior.
+
+**Linux gates (exact results on the final code):** `cargo fmt --check` pass; `cargo check --locked --all-targets` pass (warnings diff-proven identical to the pristine baseline); `cargo clippy --locked --all-targets -- -D warnings` fails only on the documented pre-existing Linux baseline (`win_shell.rs` dead code + `ui/mod.rs` unused import — diff-proven identical to pristine `e534c65` via a stash comparison, zero new diagnostics); `cargo test --locked` **`854 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`** (846 Linux baseline + 8 new); `cargo build --release --locked` pass (`6m 55s` with the documented sandbox memory-fallback overrides `CARGO_PROFILE_RELEASE_LTO=off`/`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`; Linux binary `27,957,808` B, SHA-256 `304b469793b3d9eae54bcf0298a22982b9972cf6fd6998d6d3874c4ae8ce8565`); `--version` smoke `yt-rs 0.1.0 (alpha, commit e534c6585329, release, x86_64-unknown-linux-gnu)` `exit=0`; `--export-diagnostics` smoke `exit=0`; `git diff --check` clean. A full GUI launch is impossible on this headless sandbox (no `DISPLAY`/`WAYLAND_DISPLAY`, same as every prior Linux phase).
+
+**Windows manual verification: PENDING — no Windows SMTC/runtime claim is made from the Linux sandbox** (see the checklist in `HANDOFF.md`).
+
+**VERDICT: PASS on Linux (all six gates green, zero new diagnostics, 8 focused regressions negative-verified; Windows runtime verification pending)**
+
+- **Windows build, tests, smokes & `dist/` cleanup (2027-01-01, D4B.3 on top of `e534c65` — no code fixes needed):**
+  - `cargo fmt --check`: **PASS** (`0` diffs).
+  - `cargo check --locked --all-targets`: **PASS** (`10.28s`, `0` errors).
+  - `cargo clippy --locked --all-targets -- -D warnings`: **PASS** (`11.00s`, `0` warnings).
+  - `cargo test --locked -- --test-threads=1`: **PASS** (`855 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`, `141.53s`).
+  - `cargo build --release --locked`: **PASS** (`4m 51s`, full `fat` LTO).
+  - Staged [dist/windows-d4b3/](dist/windows-d4b3/): `yt-rs.exe` (`20,762,112` B, SHA-256 `DB8D9F836C0D1CA334BE428E219E94CC4FADA1D5D2860844BA8DDA9AD8B45340`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`).
+  - Cleaned `dist/`: removed `43` older entries (42 old `windows-*` folders + `fp3-1-windows-reverify-audit-fb76b8bf67a6.zip`), retaining only `windows-d4b2-fixed` (previous build) and `windows-d4b3` (new build).
+  - `--version` smoke: exit `0` (`yt-rs 0.1.0 (alpha, commit d633aefe9427, release, x86_64-pc-windows-msvc)` — cached `build.rs` SHA).
+  - Isolated `--portable-dir --private --new-instance` smokes (`YT_TRACE=1`, `YT_BENCH=close:3`): `home` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=6 route=feed`), `library:downloads` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=5 route=library`).
+- **Windows live verification (2027-01-01, `dist/windows-d4b3/yt-rs.exe`, isolated `--portable-dir`, `volume=10.0`, `"browsing_identity": "local"` for T4–T6):**
+  - **T1 (SponsorBlock on archived broadcast) — PASS:** `M7lc1UVf-VE` has no SponsorBlock segments (`HTTP 404`), so verified archived broadcast `wYSncx9zLIU` (*Google I/O '26 Keynote*, `lengthSeconds=6675`, `isLive=None`, `isLiveContent=true`, `96` segments). With `filler` enabled in local `sb_categories`, crossed `974.37s`, auto-skipped `[975.34, 988.08]` to `988.12s`, and rendered `Skipped filler (975s -> 988s)` (`t1_sb_r2.png`).
+  - **T2 (ABR on archived broadcast) — UNTESTED live:** network was not artificially throttled (`est_kbps=1.0–8.9 Mbps` stayed above stream bitrates so `abr=off`); covered by `d4b3_abr_participates_for_archived_and_stays_off_for_live_and_manual` (`855/855`).
+  - **T3 (SMTC / taskbar on `M7lc1UVf-VE`) — PASS (user-approved 2027-01-01):** with `ytm-rs.exe` stopped (`SMTC_SESSION_COUNT=1`, `yt-rs.Desktop`), Quick Settings (`t3_smtc_clean.png`) showed title, channel (`Google for Developers`; WinRT `artist=''`), thumbnail, and Prev/Pause/Play/Next controls (`TryPauseAsync()` → `Paused`, `TryPlayAsync()` → `Playing`). Taskbar finite progress verified: `TRACE_TASKBAR state=2 permille=40..45` at `01:08 / 22:24` (also `220..232` at `~5:00`, `89..91` at `120s`, `state=0` on close). *(Pre-existing gaps outside D4B.3, tracked in `KNOWN_ISSUES.md`: SMTC timeline reports `start=0s end=0s pos=0s seek=False` because `src/platform/win_shell.rs:2084-2092` does not call `UpdateTimelineProperties`, and Quick Settings app header displays `Unknown app`.)*
+  - **T4 (Resume on `M7lc1UVf-VE`) — PASS:** local profile 1 saved `playback_resume=(1, 'M7lc1UVf-VE', 309.57, 1343.6, 0)` and `watch_history=309.57s`; reopening hit `TRACE_SEEK action=reached target=309.57 pos=309.60 dur=1343.60` and played cleanly at `310–312s` (`av01 720p30`, `avsync=+0.0ms`, `rebuf=0`).
+  - **T5 (`?t=120s` on `M7lc1UVf-VE`) — PASS:** with resume rows cleared, Run 2 opened directly at `120.47s` (`permille=89..91`, chapter `1:56 Docs` active, `t5_ts120_r2.png`). *(Run 1 jumped to `1343.6s` during HTTP 403 recovery; Run 2 succeeded with `retries=0`.)*
+  - **T6 (Private session resume isolation) — PASS:** played `M7lc1UVf-VE` `296.07s → 314.03s` with `--private`; `watch_history`, `playback_resume`, and `search_history` all remained empty.
+  - **T7 (Active livestream `gCNeDWCI0vo` 2 min + cached DVR seek + `● LIVE`) — PASS (partial):** after `52.8s` HLS startup, ran `~132s` post-first-frame (`185s` total; `rebuf=0`, `retries=0`, `refreshes=0`, `avsync=+0.0ms`, Download disabled). `ArrowLeft`×3 sought `3687.80s → 3675.37s` and turned the single overlay `● LIVE` indicator grey (`t7_behind_live.png`). *(Click-to-live-edge not re-clicked in this automated script; previously user-verified PASS in D4B.2.)*
+  - **T8 (Normal 4K60 `aqz-KE-bpKQ`, seek + quality switch) — PASS:** `3840x2160 av01 2160p60` (`d3d11va-copy`, `opus`, `ytchunk://`, `60.0 vf_fps`), sought to `120s`, switched `2160p → 1080p60` (`avc1 1080p60`, `d3d11va-copy`, `aac`), settled at `time_pos=120.03s` *(transient `634.57s` flashed mid-reload; RTT `1053 ms`)*.
+- **Status (2027-01-01):** D4B.3 approved (T3 marked **PASS** by user) and pushed to `main`.
+
+**VERDICT: PASS (D4B.3 Windows `fmt`/`check`/`clippy`/`855` tests, release build, staged EXE, `dist/` cleanup, startup smokes, and live verification T1/T3/T4/T5/T6/T7-partial/T8 PASS; T2 ABR live throttling untested; pre-existing `win_shell.rs` SMTC timeline & `Unknown app` gaps tracked in `KNOWN_ISSUES.md`)**

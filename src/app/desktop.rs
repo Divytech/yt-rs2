@@ -22,7 +22,7 @@ use crate::ui::{
 };
 
 use super::shortcuts::{KeyCombo, REBINDABLE_KEYS, ShortcutAction, ShortcutMap};
-use super::state::{Route, YtApp};
+use super::state::{Route, YtApp, is_finite_media};
 
 /// Authoritative playback presentation mode guaranteeing a single video surface at any moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -918,7 +918,18 @@ impl YtApp {
                 can_next: self.can_go_next_video(),
                 can_prev: self.can_go_prev_video(),
                 has_media: true,
-                is_live: w.streams.is_live || w.details.is_live,
+                // D4B.3: the taskbar/SMTC/Discord media-control state presents
+                // confirmed finite media (an ordinary or archived broadcast) as
+                // finite — the existing duration/position feed the determinate
+                // timeline and progress bucket, so an archived broadcast no
+                // longer masquerades as live. Only an active/upcoming/ambiguous
+                // broadcast keeps the live (no finite timeline) presentation.
+                // The legacy `streams.is_live` (historical `isLiveContent`,
+                // permanently `true` on the archive VOD) must not be consumed
+                // here; the watch page's `details.is_live` is a live-now signal
+                // (`isLiveNow` / view-count "isLive") and stays ORed in, so a
+                // contradicting watch page still presents as live (conservative).
+                is_live: !is_finite_media(&w.streams) || w.details.is_live,
                 private_mode: self.lib.private_mode,
                 pip_active: self.desktop.pip_open,
                 always_on_top: self.desktop.always_on_top,

@@ -1283,13 +1283,18 @@ impl YtApp {
     }
 
     pub(super) fn fetch_sponsor_for_current(&self, ctx: &egui::Context) {
-        if self.sponsor_skip
-            && self.lib.snapshot_ready
-            && !self.lib.private_mode
-            && !self.lib.private_route
-            && let Some(id) = self.current_route().watch_id()
+        // D4B.3: the eligibility gate is extracted (below) so the exact
+        // condition the dispatch consumes is unit-testable; segment
+        // fetching, skip preferences and the SponsorBlock UI are unchanged.
+        if let Some(id) = self.current_route().watch_id()
             && let Some(watch) = self.watch.as_ref()
-            && !watch.streams.is_live
+            && sponsor_block_fetch_eligible(
+                self.sponsor_skip,
+                self.lib.snapshot_ready,
+                self.lib.private_mode,
+                self.lib.private_route,
+                &watch.streams,
+            )
             && !self
                 .lib
                 .sb_excluded_channels
@@ -2230,7 +2235,15 @@ impl YtApp {
         let recovery_hold = phase == PlaybackPhase::Recovering;
         let inputs = AbrInputs {
             mode: self.quality,
-            is_live: w.streams.is_live,
+            // D4B.3: ABR eligibility keys on confirmed finite media (an
+            // archived broadcast participates like an ordinary finite video);
+            // an active/upcoming/ambiguous broadcast stays ineligible. The
+            // legacy `streams.is_live` (historical `isLiveContent`) must not
+            // be passed here — it suppresses adaptation for the whole finite
+            // lifetime of an archived VOD. The ABR algorithm, thresholds,
+            // quality tiers, manual selection and recovery strategies in
+            // `streams::abr` are unchanged.
+            is_live: !is_finite_media(&w.streams),
             paused: self.playback.user_paused
                 || self.status.paused
                 || !matches!(
@@ -2867,11 +2880,20 @@ impl YtApp {
                                 self.sync_watch_caches();
                                 self.fetch_sponsor_for_current(ctx);
                                 self.fetch_enrichments_for_current(ctx);
+                                // D4B.3: a `?t=` / `#t=` timestamp applies to
+                                // confirmed finite media (an archived broadcast
+                                // starts at the timestamp like an ordinary
+                                // finite video); active/upcoming/ambiguous
+                                // broadcasts keep it dropped (live media has no
+                                // absolute position to start at). Timestamp
+                                // parsing and bounds handling are unchanged.
                                 let start = self
                                     .current_route()
                                     .start_time()
                                     .filter(|_| {
-                                        self.watch.as_ref().is_some_and(|w| !w.streams.is_live)
+                                        self.watch
+                                            .as_ref()
+                                            .is_some_and(|w| is_finite_media(&w.streams))
                                     })
                                     .map(|seconds| seconds as f64);
                                 let default_q = self.default_quality_for_current_route();
@@ -3942,6 +3964,42 @@ pub(super) fn chunk_bypassed(streams: &crate::api::PlayerStreams) -> bool {
         streams.broadcast_kind(),
         crate::api::BroadcastKind::ActiveLive | crate::api::BroadcastKind::Upcoming
     )
+}
+
+/// D4B.3: whether a resolved stream is *confirmed finite media* — an
+/// ordinary finite video or a completed/archived broadcast — and therefore
+/// participates in the ordinary finite-video consumer lifecycle:
+/// SponsorBlock retrieval, ABR eligibility, the SMTC/taskbar finite
+/// timeline, resume-position persistence and `?t=` timestamp links.
+/// An active, upcoming or ambiguous broadcast is not finite media and must
+/// keep its restricted behavior. This replaces the legacy `is_live`
+/// (historical `isLiveContent`, which stays `true` forever on the archive
+/// VOD of a finished broadcast) at exactly those consumer sites; it is not
+/// a new classification — it is a thin predicate over the existing
+/// [`crate::api::PlayerStreams::broadcast_kind`].
+pub(super) fn is_finite_media(streams: &crate::api::PlayerStreams) -> bool {
+    matches!(
+        streams.broadcast_kind(),
+        crate::api::BroadcastKind::Finite | crate::api::BroadcastKind::ArchivedLive
+    )
+}
+
+/// D4B.3: the watch-independent conditions of the SponsorBlock retrieval
+/// gate, with the stream classification keyed on confirmed finite media —
+/// an archived broadcast is eligible exactly like an ordinary finite
+/// video, while active, upcoming and ambiguous broadcasts keep the
+/// restriction (the legacy `is_live` stays `true` forever on the archive
+/// VOD of a finished broadcast and must not be consumed here). Extracted
+/// so the exact predicate the dispatch consumes is regression-testable;
+/// every condition except the classification is the historical one.
+pub(super) fn sponsor_block_fetch_eligible(
+    sponsor_skip: bool,
+    snapshot_ready: bool,
+    private_mode: bool,
+    private_route: bool,
+    streams: &crate::api::PlayerStreams,
+) -> bool {
+    sponsor_skip && snapshot_ready && !private_mode && !private_route && is_finite_media(streams)
 }
 
 /// D4B.1 (playbook/DVR pass): whether seeking is permitted at all for this
