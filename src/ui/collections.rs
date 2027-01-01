@@ -135,6 +135,7 @@ fn collection_palette(ui: &Ui) -> CollectionPalette {
 enum CGlyph {
     None,
     Heart,
+    Liked,
     Clock,
     Play,
     Queue,
@@ -159,6 +160,7 @@ fn paint_glyph(p: &egui::Painter, glyph: CGlyph, c: Pos2, sz: f32, col: Color32)
     let st = Stroke::new(sw, col);
     match glyph {
         CGlyph::None => {}
+        CGlyph::Liked => super::sidebar::paint_liked_icon(p, c, sz, col),
         CGlyph::Heart => {
             let pts = [
                 pos2(c.x, c.y + s * 0.78),
@@ -603,7 +605,7 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 
 fn draw_title_block(
     ui: &mut Ui,
-    is_fav: bool,
+    glyph: CGlyph,
     title: &str,
     subtitle: &str,
     avail_w: f32,
@@ -620,10 +622,10 @@ fn draw_title_block(
     } else {
         design::COLLECTION_SECTION_ICON_RADIUS as u8
     };
-    let (bg, stroke, fg, glyph) = if is_fav {
-        (pal.fav_bg, pal.fav_stroke, pal.fav_fg, CGlyph::Heart)
+    let (bg, stroke, fg) = if glyph == CGlyph::Clock {
+        (pal.later_bg, pal.later_stroke, pal.later_fg)
     } else {
-        (pal.later_bg, pal.later_stroke, pal.later_fg, CGlyph::Clock)
+        (pal.fav_bg, pal.fav_stroke, pal.fav_fg)
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = if narrow { 10.0 } else { 15.0 };
@@ -918,7 +920,8 @@ pub(super) fn draw_local_collection_section(
             ),
             None => base_sub.to_owned(),
         };
-        draw_title_block(ui, is_fav, heading, &subtitle, col_w, &pal);
+        let glyph = if is_fav { CGlyph::Heart } else { CGlyph::Clock };
+        draw_title_block(ui, glyph, heading, &subtitle, col_w, &pal);
 
         if props.private_mode {
             draw_notice_banner(ui, "Private session active", &pal);
@@ -1993,7 +1996,7 @@ pub(super) fn draw_account_watch_later_page(
 
         draw_title_block(
             ui,
-            false,
+            CGlyph::Clock,
             "Watch Later",
             "Videos saved to Watch Later on your Google account",
             col_w,
@@ -2401,7 +2404,7 @@ pub(super) fn draw_account_liked_page(
 
         draw_title_block(
             ui,
-            true,
+            CGlyph::Liked,
             "Liked videos",
             "Videos liked on your Google account",
             col_w,
@@ -2452,7 +2455,7 @@ pub(super) fn draw_account_liked_page(
         if failed && !loaded {
             if draw_empty_state(
                 ui,
-                CGlyph::Heart,
+                CGlyph::Liked,
                 "Unable to load Liked videos",
                 "Check your connection and try again.",
                 Some(("Retry", true)),
@@ -2466,7 +2469,7 @@ pub(super) fn draw_account_liked_page(
         if cards.is_empty() {
             draw_empty_state(
                 ui,
-                CGlyph::Heart,
+                CGlyph::Liked,
                 "No liked videos yet",
                 "Videos you like on your Google account will appear here.",
                 None,

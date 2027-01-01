@@ -3457,3 +3457,12 @@ T12 (existing archived seeking/DVR/EOF/autoplay tests) and T13 (download eligibi
 - **Status (2027-01-01):** D4B.3 approved (T3 marked **PASS** by user) and pushed to `main`.
 
 **VERDICT: PASS (D4B.3 Windows `fmt`/`check`/`clippy`/`855` tests, release build, staged EXE, `dist/` cleanup, startup smokes, and live verification T1/T3/T4/T5/T6/T7-partial/T8 PASS; T2 ABR live throttling untested; pre-existing `win_shell.rs` SMTC timeline & `Unknown app` gaps tracked in `KNOWN_ISSUES.md`)**
+
+## Frontend integration F-A, F-B and F-C (2027-01-01)
+
+Branch `frontend-integration` from `e5cb75b`. Keep GLM recovery changes separate until integration review.
+
+- **F-A** — Account Liked videos now shares the sidebar thumbs-up for the header and empty/error states. Local Favorites keeps the heart. Search exposes “Search or paste a link” through AccessKit with empty and populated input (WIN-FP4-002).
+- **F-B** — Copy, Copy at current time and Open in browser format the active Short as `/shorts/{id}` with optional `?t=Ns`. Other videos retain Watch URLs. No changes to playback routing.
+- **F-C** — Rewound LIVE stays light grey on the dark player overlay in Light mode. Live-edge red and click behavior are unchanged. Downloads was already pinned. Added signed-in 1240×760 coverage for the expanded device section, footer bounds, row separation and opening Downloads.
+- **Verification** — Reviewed the five source diffs. Four new tests cover search naming, share URLs, LIVE contrast and footer geometry. Windows build/test results belong to the branch CI run. Manual Windows checks remain pending for icon appearance, UIA/Narrator, clipboard/browser, LIVE contrast and the expanded footer. See KNOWN_ISSUES.md.

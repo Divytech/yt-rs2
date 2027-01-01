@@ -86,6 +86,16 @@ fn link_route(link: YouTubeLink) -> Route {
     }
 }
 
+fn video_share_url(route: &Route, id: &str, start: Option<u64>) -> String {
+    let short = matches!(route, Route::Shorts(active) if active == id);
+    match (short, start) {
+        (true, Some(t)) => format!("https://www.youtube.com/shorts/{id}?t={t}s"),
+        (true, None) => format!("https://www.youtube.com/shorts/{id}"),
+        (false, Some(t)) => format!("https://www.youtube.com/watch?v={id}&t={t}s"),
+        (false, None) => format!("https://www.youtube.com/watch?v={id}"),
+    }
+}
+
 fn url_like(input: &str) -> bool {
     input.contains("://")
 }
@@ -495,10 +505,7 @@ impl YtApp {
                 }
                 UiAction::CopyVideoLink { video_id, start } => {
                     if is_video_id(&video_id) {
-                        let mut url = format!("https://www.youtube.com/watch?v={video_id}");
-                        if let Some(seconds) = start {
-                            url.push_str(&format!("&t={seconds}s"));
-                        }
+                        let url = video_share_url(self.current_route(), &video_id, start);
                         if crate::platform::write_clipboard_text(&url) {
                             self.status_note = Some(if start.is_some() {
                                 "Copied link at current time.".into()
@@ -513,7 +520,7 @@ impl YtApp {
                 }
                 UiAction::OpenVideoInBrowser(id) => {
                     if is_video_id(&id) {
-                        let url = format!("https://www.youtube.com/watch?v={id}");
+                        let url = video_share_url(self.current_route(), &id, None);
                         if !crate::platform::open_url_in_browser(&url) {
                             ctx.open_url(egui::OpenUrl::new_tab(url));
                             self.status_note = Some("Could not open browser.".into());
@@ -1232,5 +1239,37 @@ impl YtApp {
         if let Some(pct) = seek_pct {
             acts.push(UiAction::Seek(self.status.duration * pct));
         }
+    }
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    #[test]
+    fn share_links_preserve_the_active_short_and_watch_urls() {
+        let id = "abcdefghijk";
+        let shorts = Route::Shorts(id.to_owned());
+        let watch = Route::Watch(id.to_owned());
+        assert_eq!(
+            video_share_url(&shorts, id, None),
+            "https://www.youtube.com/shorts/abcdefghijk"
+        );
+        assert_eq!(
+            video_share_url(&shorts, id, Some(42)),
+            "https://www.youtube.com/shorts/abcdefghijk?t=42s"
+        );
+        assert_eq!(
+            video_share_url(&watch, id, None),
+            "https://www.youtube.com/watch?v=abcdefghijk"
+        );
+        assert_eq!(
+            video_share_url(&watch, id, Some(42)),
+            "https://www.youtube.com/watch?v=abcdefghijk&t=42s"
+        );
+        assert_eq!(
+            video_share_url(&shorts, "other123456", None),
+            "https://www.youtube.com/watch?v=other123456"
+        );
     }
 }

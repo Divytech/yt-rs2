@@ -110,6 +110,10 @@ enum SidebarIcon {
     Explore,
 }
 
+pub(super) fn paint_liked_icon(p: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+    SidebarIcon::Liked.paint(p, center, size, color);
+}
+
 impl SidebarIcon {
     fn paint(self, p: &egui::Painter, center: Pos2, size: f32, color: Color32) {
         let s = size / 24.0;
@@ -1114,6 +1118,35 @@ mod tests {
             }
         }
         out.shapes.iter().any(|cs| visit(&cs.shape, area))
+    }
+
+    #[test]
+    fn signed_in_expanded_footer_fits_at_1240_by_760() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        design::install(&ctx, Scheme::Dark, true);
+        let profiles = test_profiles();
+        let props = base_props(&profiles, true);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1240.0, 760.0));
+        let mut acts = Vec::new();
+        let mut t = 0.0;
+        let (out, _) = run_nav(&ctx, screen, t, Vec::new(), &props, &mut acts);
+        let (pos, _, _) = node_by_label(&out, "On this device").unwrap();
+        let open = click_point(&ctx, screen, pos, &mut t, &props, &mut acts);
+        assert!(node_by_label(&open, "Local History · On this device").is_some());
+        let (target, downloads, disabled) =
+            node_by_label(&open, "Downloads · On this device").unwrap();
+        let (_, storage, _) = node_by_label(&open, "Storage & privacy").unwrap();
+        let (_, settings, _) = node_by_label(&open, "Settings").unwrap();
+        for row in [downloads, storage, settings] {
+            assert!(screen.contains_rect(row));
+            assert!(row.height() >= design::NAV_ITEM_HEIGHT - 0.5);
+        }
+        assert!(downloads.bottom() <= storage.top());
+        assert!(storage.bottom() <= settings.top());
+        assert!(!disabled);
+        let _ = click_point(&ctx, screen, target, &mut t, &props, &mut acts);
+        assert_eq!(acts, vec![UiAction::OpenLibrary(LibrarySection::Downloads)]);
     }
 
     #[test]

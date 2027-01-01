@@ -2518,7 +2518,8 @@ fn draw_live_indicator(
 ) -> egui::Response {
     let (can_jump, behind) = live_edge_state(dvr_enabled, status);
     let color = if behind {
-        ui.visuals().weak_text_color()
+        // The video controls sit on a dark scrim even in the light theme.
+        Color32::from_gray(220)
     } else {
         super::design::SEEKBAR_COLOR
     };
@@ -2673,10 +2674,24 @@ mod d4b2_live_indicator_tests {
     }
 
     #[test]
+    fn live_indicator_uses_light_grey_on_the_dark_scrim_in_light_mode() {
+        let ctx = egui::Context::default();
+        ctx.set_theme(egui::ThemePreference::Light);
+        let range = vec![BufferedRange {
+            start: 3000.0,
+            end: 3600.0,
+        }];
+        let behind = dvr_status(3500.0, range, true);
+        let (_, texts, _) = render_and_optional_click(&ctx, true, &behind, None);
+        let grey = Color32::from_gray(220);
+        assert_eq!(texts, vec![("● LIVE".to_owned(), grey)]);
+    }
+
+    #[test]
     fn live_indicator_color_and_click_follow_live_edge() {
         let ctx = egui::Context::default();
         let red = crate::ui::design::SEEKBAR_COLOR;
-        let grey = ctx.global_style().visuals.weak_text_color();
+        let grey = Color32::from_gray(220);
         let range = vec![BufferedRange {
             start: 3000.0,
             end: 3600.0,

@@ -2362,6 +2362,10 @@ fn search_box_in_rects(
             .hint_text("Search or paste a link")
             .id_salt("main-search"),
     );
+    // The placeholder disappears when the field contains text. Keep its accessible name.
+    ui.ctx().accesskit_node_builder(edit.id, |node| {
+        node.set_label("Search or paste a link");
+    });
     if p.focus_search {
         edit.request_focus();
         ui.ctx().data_mut(|d| {
@@ -2738,6 +2742,23 @@ mod tests {
             design::shell_popup_bg(),
             Color32::from_rgba_unmultiplied(8, 8, 8, 240)
         );
+    }
+
+    #[test]
+    fn search_field_keeps_its_accessible_name_after_typing() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let profiles = sample_profiles();
+        let props = sample_props(&profiles, &[], &[]);
+        for query in ["", "rust videos"] {
+            let mut input = query.to_owned();
+            let mut acts = Vec::new();
+            let out = ctx.run_ui(RawInput::default(), |ui| {
+                nav_bar(ui, &props, &mut input, &mut acts);
+            });
+            assert!(center_for_label(&out, "Search or paste a link").is_some());
+            assert_eq!(input, query);
+        }
     }
 
     #[test]
