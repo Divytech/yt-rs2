@@ -957,7 +957,7 @@ impl YtApp {
             self.stop_shorts_playback_when_leaving(&destination);
             self.hist_idx -= 1;
             let route = self.current_route().clone();
-            // FP4.5C: Watch -> original video card (260 ms smoothstep), resolved
+            // FP4.5C: Watch -> original video card (280 ms smoothstep), resolved
             // against the actual visible card rect on the destination browse frame.
             if let Some(vid) = leaving_watch_id
                 && route.watch_id().is_none()
@@ -965,15 +965,14 @@ impl YtApp {
                 && let Some((origin_vid, thumb_url, origin_idx)) = self.last_origin_card.clone()
                 && origin_vid == vid
                 && origin_idx == self.hist_idx
-                && let Some(from) = ctx
-                    .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("last-watch-stage-rect")))
+                && let Some((from, start_radius)) = crate::ui::motion::last_surface(ctx)
             {
                 self.morph_seed = None;
                 self.exit_morph = Some(ExitMorph {
                     from,
                     target: ExitMorphTarget::Card { video_id: vid },
                     thumb_url,
-                    start_radius: 0.0,
+                    start_radius,
                     end_radius: 8.0,
                     top_corners_only: false,
                     started: Instant::now(),

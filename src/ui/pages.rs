@@ -55,7 +55,7 @@ pub struct ViewportFx<'a> {
     pub morph_square_crop: bool,
     /// When true, hide the destination stage media while the morph flies in.
     pub hide_media: bool,
-    /// Controls/metadata opacity fade-in over the final 80 ms of the morph.
+    /// Controls opacity fade-in over the final 80 ms of the morph.
     pub controls_alpha: f32,
     /// Thumbnail -> decoded frame crossfade progress (`0.0..=1.0`, `1.0` when done).
     pub thumb_xfade_t: f32,
@@ -80,10 +80,6 @@ pub fn square_crop_uv(size: Vec2) -> egui::Rect {
         egui::pos2(0.5 - half_u, 0.5 - half_v),
         egui::pos2(0.5 + half_u, 0.5 + half_v),
     )
-}
-
-fn lerp_point(a: egui::Pos2, b: egui::Pos2, t: f32) -> egui::Pos2 {
-    egui::pos2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
 }
 
 pub struct WatchPageProps<'a> {
@@ -302,8 +298,24 @@ pub fn video_viewport(
     ui.ctx()
         .data_mut(|d| d.insert_temp(egui::Id::unique("last-watch-stage-rect"), stage_rect));
     let rect = egui::Rect::from_center_size(stage_rect.center(), draw_size);
-    ui.painter().rect_filled(stage_rect, 0.0, Color32::BLACK);
-    let hide_media = fx.is_some_and(|f| f.hide_media);
+    let hide_media = fx.is_some_and(|f| f.hide_media) && !pip_open;
+    if !hide_media {
+        super::motion::record_surface(ui.ctx(), if audio_only { stage_rect } else { rect }, 0.0);
+    }
+    let backdrop = if hide_media {
+        fx.map_or(1.0, |f| f.morph_t)
+    } else {
+        1.0
+    };
+    ui.painter()
+        .rect_filled(stage_rect, 0.0, Color32::BLACK.gamma_multiply(backdrop));
+    // ponytail: native PiP owns the only texture immediately; interpolate the handoff message until cross-window composition is available.
+    let pip_t = super::design::smoothstep(super::motion::phase(
+        ui,
+        egui::Id::unique("watch-pip-handoff"),
+        pip_open,
+        super::design::MORPH_SECS,
+    ));
     let suppress_thumb = fx.is_some_and(|f| f.suppress_thumb);
     let thumb_xfade_t = fx.map_or(1.0, |f| f.thumb_xfade_t);
     if hide_media {
@@ -317,13 +329,7 @@ pub fn video_viewport(
             Color32::from_gray(200),
         );
     } else if pip_open {
-        ui.painter().text(
-            stage_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "Playing in Picture-in-Picture window (click to return)",
-            egui::FontId::proportional(15.0),
-            Color32::from_gray(200),
-        );
+        // Native viewport presents the frame. Only paint the handoff below.
     } else if let Some(id) = tex_id {
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         // When a newly opened video transitions from its cached thumbnail to its
@@ -376,6 +382,19 @@ pub fn video_viewport(
             );
         }
     }
+    if pip_t > 0.0 && !audio_only && !hide_media {
+        if !pip_open {
+            ui.painter()
+                .rect_filled(stage_rect, 0., Color32::BLACK.gamma_multiply(pip_t));
+        }
+        ui.painter().text(
+            stage_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Playing in Picture-in-Picture window (click to return)",
+            egui::FontId::proportional(15.0),
+            Color32::from_gray(200).gamma_multiply(pip_t),
+        );
+    }
     // Single shared-element morph surface (card -> watch, mini -> watch, audio mini -> watch):
     // interpolates position, size and corner radius with smoothstep using the same clock
     // as destination controls fade-in.
@@ -386,12 +405,13 @@ pub fn video_viewport(
     {
         let t = fx.morph_t;
         let target = if audio_only { stage_rect } else { rect };
-        let m_rect = egui::Rect::from_min_max(
-            lerp_point(from.min, target.min, t),
-            lerp_point(from.max, target.max, t),
-        );
+        let m_rect = super::motion::rect(from, target, t);
         if t < 1.0 {
-            let r_px = (fx.morph_start_radius * (1.0 - t)).max(0.0).round() as u8;
+            let radius = fx.morph_start_radius * (1.0 - t);
+            super::motion::record_surface(ui.ctx(), m_rect, radius);
+            let r_px = radius.max(0.0).round() as u8;
+            let mut overlay = super::motion::surface_ui(ui, m_rect);
+            let ui = &mut overlay;
             let rounding = if fx.morph_top_corners_only {
                 egui::CornerRadius {
                     nw: r_px,
@@ -403,26 +423,27 @@ pub fn video_viewport(
                 egui::CornerRadius::same(r_px)
             };
             if !audio_only && let Some(id) = tex_id {
+                if thumb_xfade_t < 1.0
+                    && let (Some(cache), Some(url)) = (thumbs.as_mut(), fx.placeholder_url)
+                {
+                    cache.paint_cover(ui, m_rect, url, radius);
+                }
                 egui::Image::new(egui::load::SizedTexture::new(id, m_rect.size()))
+                    .uv(super::shorts::cover_uv(draw_size, m_rect.size()))
+                    .tint(Color32::WHITE.gamma_multiply(thumb_xfade_t))
                     .corner_radius(rounding)
                     .paint_at(ui, m_rect);
             } else if let (Some(cache), Some(url)) = (
                 thumbs.as_mut(),
                 fx.placeholder_url.filter(|u| !u.is_empty()),
             ) {
-                if fx.morph_square_crop {
-                    if let Some((tid, sz)) = cache.texture(ui, m_rect, url) {
-                        egui::Image::new(egui::load::SizedTexture::new(tid, m_rect.size()))
-                            .uv(square_crop_uv(sz))
-                            .corner_radius(rounding)
-                            .paint_at(ui, m_rect);
-                    } else {
-                        ui.painter()
-                            .rect_filled(m_rect, rounding, ui.visuals().faint_bg_color);
-                    }
-                } else if let Some((tid, sz)) = cache.texture(ui, m_rect, url) {
+                if let Some((tid, sz)) = cache.texture(ui, m_rect, url) {
                     egui::Image::new(egui::load::SizedTexture::new(tid, m_rect.size()))
-                        .uv(super::shorts::cover_uv(sz, m_rect.size()))
+                        .uv(if fx.morph_square_crop && t == 0.0 {
+                            square_crop_uv(sz)
+                        } else {
+                            super::shorts::cover_uv(sz, m_rect.size())
+                        })
                         .corner_radius(rounding)
                         .paint_at(ui, m_rect);
                 } else {
@@ -436,6 +457,7 @@ pub fn video_viewport(
         }
     }
     if !audio_only
+        && !hide_media
         && !pip_open
         && !caption_cues.is_empty()
         && let Some(sub) = active_caption(caption_cues, (time_pos.max(0.0) * 1000.0) as u64)
@@ -2663,6 +2685,10 @@ pub fn search_page(
         }
     }
     ui.add_space(8.0);
+    let appearance = egui::Id::unique("search-content-appear");
+    if props.entries.is_empty() {
+        ui.data_mut(|d| d.remove::<(egui::Id, f64)>(appearance));
+    }
     if props.loading && props.entries.is_empty() {
         skeleton_search(ui);
     } else if props.entries.is_empty() {
@@ -2677,15 +2703,8 @@ pub fn search_page(
                 ui.weak("Try another phrase or clear your filters.");
             });
     } else {
-        // Fade the first results in over 180ms; instant under reduced motion.
-        let a = super::design::timed_appear(
-            ui,
-            egui::Id::unique("search-content-appear"),
-            CONTENT_FADE_SECS,
-        );
-        if a < 1.0 {
-            ui.set_opacity(a);
-        }
+        let u = super::motion::enter(ui, appearance, egui::Id::unique(props.query), 0.20);
+        let start = super::motion::PaintStart::here(ui);
         let scroll = search_entries_scrolled(
             ui,
             "search-grid",
@@ -2698,6 +2717,13 @@ pub fn search_page(
             Some(thumbs),
             acts,
         );
+        if u < 1.0 {
+            start.effect(
+                ui.ctx(),
+                vec2(0., 14.0 * (1.0 - super::design::smoothstep(u))),
+                super::motion::metadata(u),
+            );
+        }
         maybe_auto_load_search_more(
             ui,
             props.query,
@@ -4810,7 +4836,13 @@ pub fn watch_page(
         .unwrap_or_default();
     // Theater & responsive-width transition: morph the player width, divider,
     // right-hand Up Next rail, and below-comments grid on one shared 280 ms clock.
-    let theater_t = super::design::motion(ui, theater_id.with("theater-anim"), theater);
+    let theater_phase = super::motion::phase(
+        ui,
+        theater_id.with("theater-anim"),
+        theater,
+        super::design::MORPH_SECS,
+    );
+    let theater_t = super::design::smoothstep(theater_phase);
     let metrics = watch_layout_metrics(full.width());
     let now = ui.input(|i| i.time);
     let reduced_motion = ui.style().animation_time == 0.0;
@@ -4906,7 +4938,8 @@ pub fn watch_page(
     let layout_factor = (1.0 - theater_t) * wide_t;
     let wide_geom = layout_factor > 0.01;
     let wide = layout_factor > 0.5;
-    let rail_alpha = super::design::smoothstep(((layout_factor - 0.15) / 0.85).clamp(0.0, 1.0));
+    let rail_alpha = super::design::smoothstep(((wide_t - 0.15) / 0.85).clamp(0.0, 1.0))
+        * (1.0 - super::motion::metadata(theater_phase));
     let below_alpha = super::design::smoothstep(((0.70 - layout_factor) / 0.70).clamp(0.0, 1.0));
     let below_slide_y = (1.0 - below_alpha) * 20.0;
 
@@ -4989,7 +5022,7 @@ pub fn watch_page(
         .id_salt("watch-main-scroll")
         .show(&mut main_ui, |ui| {
             let avail_w = (ui.available_width() - WATCH_MAIN_PAD_R).max(160.0);
-            let player_w = if wide && !theater {
+            let player_w = if layout_factor >= 1.0 {
                 metrics.player_w.min(avail_w)
             } else {
                 avail_w
@@ -5002,12 +5035,12 @@ pub fn watch_page(
             } else {
                 (props.status.width, props.status.height)
             };
-            let player_h = if theater {
-                let max_h = (ui.ctx().content_rect().height() - 210.0).clamp(320.0, 760.0);
-                watch_stage_height(player_w, max_h, aspect_w, aspect_h)
-            } else {
-                watch_stage_height(player_w, f32::MAX, aspect_w, aspect_h)
-            };
+            // The cap must move with the rail, including on reversal when the
+            // destination mode has changed but the panel is still in flight.
+            let max_h=(ui.ctx().content_rect().height()-210.0).clamp(320.0,760.0);
+            let regular_h=watch_stage_height(player_w,f32::MAX,aspect_w,aspect_h);
+            let theater_h=watch_stage_height(player_w,max_h,aspect_w,aspect_h);
+            let player_h=egui::lerp(regular_h..=theater_h,theater_t);
             let bar_h = if player_w < 760.0 { 112.0 } else { 78.0 };
             let prev_alpha = ui
                 .ctx()
@@ -5055,9 +5088,7 @@ pub fn watch_page(
             }
             ui.add_space(6.0);
 
-            if controls_alpha < 1.0 {
-                ui.multiply_opacity(controls_alpha);
-            }
+            super::motion::mark_metadata(ui);
 
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -6030,10 +6061,8 @@ pub fn watch_page(
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         right_ui.set_clip_rect(right.intersect(full));
-        let controls_alpha = props.fx.as_ref().map_or(1.0, |f| f.controls_alpha);
-        let combined = rail_alpha * controls_alpha;
-        if combined < 1.0 {
-            right_ui.set_opacity(combined);
+        if rail_alpha < 1.0 {
+            right_ui.set_opacity(rail_alpha);
         }
         egui::Frame::NONE
             .inner_margin(egui::Margin {

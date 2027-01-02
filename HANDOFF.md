@@ -2989,3 +2989,29 @@ Live test results (isolated `--portable-dir`, `volume=10.0`, `"browsing_identity
 | **T6** (Private resume) | **PASS** | Played `296.07s → 314.03s` with `--private`; `watch_history`, `playback_resume`, and `search_history` remained empty. |
 | **T7** (Active live regression) | **PASS (partial)** | `gCNeDWCI0vo` ran `~132s` post-first-frame (`185s` total; `rebuf=0`, `retries=0`, `refreshes=0`, Download disabled); `ArrowLeft`×3 sought `3687.80s → 3675.37s` and turned overlay `● LIVE` grey. *(Click-to-live-edge not re-clicked in script; user-verified in D4B.2.)* |
 | **T8** (4K60 regression) | **PASS** | `aqz-KE-bpKQ` started `3840x2160 av01 2160p60`, sought to `120s`, switched to `avc1 1080p60` (`d3d11va-copy`, `aac`), settled at `120.03s` *(transient `634.57s` mid-reload, RTT `1053 ms`)*. |
+
+## Native motion handoff (2027-01-02)
+
+Local Windows build on a9bf859. Launch `dist/windows-motion/yt-rs.exe` beside the pinned `libmpv-2.dll`. For a separate data directory, extract the portable ZIP into a fresh folder and launch the copy there. Automated results and measurements are in [PROGRESS.md](PROGRESS.md). See [KNOWN_ISSUES.md](KNOWN_ISSUES.md) for native-window and coverage limits.
+
+### Manual checks passed (15/15, user confirmed 2027-01-02)
+
+Repeat with reduced motion enabled. Try reversing mid-transition and resizing the main window. Check for duplicated imagery, black frames, late jumps, stuck focus and playback resets. Test both paused and playing video where applicable.
+
+| # | Transition | Time | What to check | Result |
+|---|---|---|---|---|
+| 1 | Card ↔ Watch | 280 ms | Open a visible card and go Back. Check thumbnail alignment, title and recommendations. | PASS |
+| 2 | Watch ↔ video mini | 280 ms | Press I twice, then repeat after resizing, dragging and snapping the mini. Check hover hold, seekbar and position. | PASS |
+| 3 | Watch ↔ theater | 280 ms | Toggle twice at wide and narrow widths. Check video aspect and rail movement. | PASS |
+| 4 | Watch drawer | 220 ms | Toggle the hamburger, click outside and press Escape. Check the cross and unchanged player width. | PASS |
+| 5 | Player settings | 180 ms | Open the gear, choose a submenu and dismiss it. Try clicking during entry. | PASS |
+| 6 | Sidebar width | 220 ms | Collapse, expand and cross the responsive breakpoint. Check destinations and footer. | PASS |
+| 7 | Suggestions | 180 ms | Type, use arrows, submit with Enter and dismiss with Escape. Check recent searches in private mode. | PASS |
+| 8 | Search results | 200 ms | Submit two different searches. Check the fixed header, first results and pagination. | PASS |
+| 9 | Shorts slide | 260 ms | Use Next and Previous. Check the card and dock travel together with one audio session. | PASS |
+| 10 | Shorts comments | 240 ms | Toggle and close with Escape. Check inline and narrow overlay layouts, scrolling and player controls. | PASS |
+| 11 | Account menu | 180 ms | Click the avatar, switch profiles and click outside. Check the menu stays attached and private content clears. | PASS |
+| 12 | Settings tabs | 200 ms | Switch several times quickly, including in a narrow window. Check the moving highlight, form values and scroll offsets. | PASS |
+| 13 | Watch ↔ fullscreen | 280 ms | With a decoded frame, enter and leave using the button and Escape. Check overlay, aspect and playback time. | PASS |
+| 14 | Watch ↔ audio mini | 280 ms | Test both docks, artwork rounding, rotation, pause, timestamp and popover actions. | PASS |
+| 15 | Native PiP handoff | 280 ms in Watch | Open, move and close PiP. Check the Watch message fade and a single video owner. Window placement remains native. | PASS |

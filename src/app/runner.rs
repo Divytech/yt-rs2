@@ -6,6 +6,7 @@ use eframe::glow;
 
 use crate::api::{BroadcastKind, VideoCard};
 use crate::diagnostics;
+use crate::ui::motion;
 use crate::ui::{
     CardViewCtx, HomeFeedProps, LibraryPageProps, LibrarySection, NavBarProps, QueuePageProps,
     SearchPageProps, ShortsPageProps, UiAction, WatchPageProps, account_history_page,
@@ -283,6 +284,7 @@ impl YtApp {
         } else {
             None
         };
+        let header = motion::PaintStart::here(ui);
         if !self.fullscreen {
             let nav = NavBarProps {
                 recent: if self.lib.private_mode || self.lib.private_route {
@@ -325,6 +327,7 @@ impl YtApp {
             };
             nav_bar(ui, &nav, &mut self.search_input, &mut acts);
         }
+        let header_end = motion::PaintStart::here(ui);
         #[cfg(windows)]
         {
             let mut hit_map = ctx
@@ -359,9 +362,8 @@ impl YtApp {
         {
             let elapsed = em.started.elapsed().as_secs_f32();
             if elapsed < em.duration {
-                let (_, t) = crate::ui::morph_progress(elapsed, em.duration);
-                let ctrl_a = crate::ui::morph_controls_alpha(elapsed, em.duration);
-                Some((t, ctrl_a))
+                let (u, t) = crate::ui::morph_progress(elapsed, em.duration);
+                Some((t, motion::metadata(u)))
             } else {
                 None
             }
@@ -406,7 +408,10 @@ impl YtApp {
         // mini-player for Audio-Only browsing, and legacy bottom bar for PiP.
         let mini_visible =
             !self.fullscreen && self.current_route().watch_id().is_none() && self.watch.is_some();
-        if mini_visible && let Some(w) = &self.watch {
+        if mini_visible
+            && (exit_morph_info.is_none() || hiding_mini_media || self.desktop.pip_open)
+            && let Some(w) = &self.watch
+        {
             let mini_reveal = if hiding_mini_media {
                 exit_morph_info.map_or(1.0, |(_, ctrl_a)| ctrl_a)
             } else {
@@ -558,9 +563,9 @@ impl YtApp {
                     let elapsed = m.started.elapsed().as_secs_f32();
                     if elapsed < m.duration {
                         ctx.request_repaint();
-                        let (_, t) = crate::ui::morph_progress(elapsed, m.duration);
+                        let (u, t) = crate::ui::morph_progress(elapsed, m.duration);
                         let ctrl_a = crate::ui::morph_controls_alpha(elapsed, m.duration);
-                        Some((m, t, ctrl_a))
+                        Some((m, t, ctrl_a, motion::metadata(u)))
                     } else {
                         None
                     }
@@ -568,6 +573,7 @@ impl YtApp {
             };
             (placeholder, morph)
         };
+        let metadata_alpha = viewport_fx.1.map(|(_, _, _, a)| a);
         let viewport_fx = if viewport_fx.0.is_some()
             || viewport_fx.1.is_some()
             || suppress_thumb
@@ -575,7 +581,7 @@ impl YtApp {
             || thumb_xfade_t < 1.0
         {
             let (from, t, start_r, top_only, sq_crop, hide_m, ctrl_a) = match viewport_fx.1 {
-                Some((m, t, ctrl_a)) => (
+                Some((m, t, ctrl_a, _)) => (
                     Some(m.from),
                     t,
                     m.start_radius,
@@ -721,15 +727,7 @@ impl YtApp {
             scroll_wheel_volume: self.global_cfg.desktop.scroll_wheel_volume,
         };
 
-        // Fade the fullscreen enter/exit transition (keyed on every toggle).
-        let fullscreen_fade = crate::ui::appear_on_change(
-            ui,
-            egui::Id::unique("fullscreen-fade"),
-            self.fullscreen_seq,
-        );
-        if fullscreen_fade < 1.0 {
-            ui.set_opacity(fullscreen_fade);
-        }
+        let was_fullscreen = self.fullscreen;
         if self.fullscreen && route.watch_id().is_some() {
             fullscreen_watch_page(
                 ui,
@@ -808,13 +806,8 @@ impl YtApp {
                     }),
             );
             panel.show(ui, |ui| {
-                // Bypass the separate 150 ms route fade when a shared-element morph
-                // drives the transition, on Shorts vertical slides, and keep a stable
-                // key across same-channel tab switches so chrome never blinks.
-                let route_fade = if incoming_morph_active || exit_morph_info.is_some() || on_shorts
-                {
-                    1.0
-                } else {
+                // Always advance the route key during shared motion to avoid a second fade on landing.
+                let route_fade = {
                     use std::hash::{Hash, Hasher};
                     let mut h = std::collections::hash_map::DefaultHasher::new();
                     match &route {
@@ -829,7 +822,14 @@ impl YtApp {
                     }
                     crate::ui::appear_on_change(ui, egui::Id::unique("route-fade"), h.finish())
                 };
-                if route_fade < 1.0 {
+                if let Some((t, _)) = exit_morph_info {
+                    ui.multiply_opacity(t);
+                } else if !incoming_morph_active
+                    && !on_shorts
+                    && !(route.watch_id().is_some() && tex_id.is_some())
+                    && !matches!(route, Route::Search(_))
+                    && route_fade < 1.0
+                {
                     ui.multiply_opacity(route_fade);
                 }
                 if show_offline {
@@ -1508,10 +1508,18 @@ impl YtApp {
         // and Watch -> original video card morphs. Resolved against measured live
         // geometry after the destination page renders; cancels immediately if the
         // original visible card is unavailable.
-        if let (Some((t, _)), Some(em)) = (exit_morph_info, self.exit_morph.clone()) {
+        if let (Some((t, _)), Some(em)) = (exit_morph_info, self.exit_morph.as_ref()) {
             let dest = match &em.target {
-                super::state::ExitMorphTarget::VideoMini { stage } => Some((*stage, false)),
-                super::state::ExitMorphTarget::AudioMini { cd } => Some((*cd, true)),
+                super::state::ExitMorphTarget::VideoMini { stage } => Some((
+                    ctx.data(|d| d.get_temp(egui::Id::unique("mini-player-last-stage-rect")))
+                        .unwrap_or(*stage),
+                    false,
+                )),
+                super::state::ExitMorphTarget::AudioMini { cd } => Some((
+                    ctx.data(|d| d.get_temp(egui::Id::unique("audio-mini-last-cd-rect")))
+                        .unwrap_or(*cd),
+                    true,
+                )),
                 super::state::ExitMorphTarget::Card { video_id } => ctx
                     .data(|d| {
                         d.get_temp::<std::collections::HashMap<String, egui::Rect>>(
@@ -1522,12 +1530,10 @@ impl YtApp {
                     .map(|rect| (rect, false)),
             };
             if let Some((to, square_crop)) = dest {
-                let lerp = |a: f32, b: f32| a + (b - a) * t;
-                let m_rect = egui::Rect::from_min_max(
-                    egui::pos2(lerp(em.from.min.x, to.min.x), lerp(em.from.min.y, to.min.y)),
-                    egui::pos2(lerp(em.from.max.x, to.max.x), lerp(em.from.max.y, to.max.y)),
-                );
-                let r_px = lerp(em.start_radius, em.end_radius).max(0.0).round() as u8;
+                let m_rect = motion::rect(em.from, to, t);
+                let radius = egui::lerp(em.start_radius..=em.end_radius, t);
+                motion::record_surface(&ctx, m_rect, radius);
+                let r_px = radius.max(0.0).round() as u8;
                 let rounding = if em.top_corners_only {
                     egui::CornerRadius {
                         nw: r_px,
@@ -1538,41 +1544,20 @@ impl YtApp {
                 } else {
                     egui::CornerRadius::same(r_px)
                 };
-                egui::Area::new(egui::Id::unique("mini-exit-morph"))
-                    .order(egui::Order::Tooltip)
-                    .interactable(false)
-                    .fixed_pos(m_rect.min)
-                    .show(&ctx, |ui| {
-                        let (r, _) = ui.allocate_exact_size(m_rect.size(), egui::Sense::hover());
-                        if !square_crop && let Some(id) = tex_id {
-                            egui::Image::new(egui::load::SizedTexture::new(id, r.size()))
-                                .corner_radius(rounding)
-                                .paint_at(ui, r);
-                        } else if !em.thumb_url.is_empty() {
-                            if square_crop {
-                                if let Some((tid, sz)) = self.thumbs.texture(ui, r, &em.thumb_url) {
-                                    egui::Image::new(egui::load::SizedTexture::new(tid, r.size()))
-                                        .uv(crate::ui::square_crop_uv(sz))
-                                        .corner_radius(rounding)
-                                        .paint_at(ui, r);
-                                } else {
-                                    ui.painter().rect_filled(
-                                        r,
-                                        rounding,
-                                        egui::Color32::from_rgb(20, 22, 27),
-                                    );
-                                }
-                            } else {
-                                self.thumbs.paint(ui, r, &em.thumb_url, f32::from(r_px));
-                            }
-                        } else {
-                            ui.painter().rect_filled(
-                                r,
-                                rounding,
-                                egui::Color32::from_rgb(20, 22, 27),
-                            );
-                        }
-                    });
+                let mut overlay = motion::surface_ui(ui, m_rect);
+                let ui = &mut overlay;
+                if !square_crop
+                    && !self.desktop.pip_open
+                    && let Some(id) = tex_id
+                {
+                    let size = egui::vec2(self.status.width as f32, self.status.height as f32);
+                    egui::Image::new(egui::load::SizedTexture::new(id, m_rect.size()))
+                        .uv(crate::ui::cover_uv(size, m_rect.size()))
+                        .corner_radius(rounding)
+                        .paint_at(ui, m_rect);
+                } else if !em.thumb_url.is_empty() {
+                    self.thumbs.paint_cover(ui, m_rect, &em.thumb_url, radius);
+                }
                 ctx.request_repaint();
             } else {
                 // Original card not visible or invalid destination: immediate transition.
@@ -1593,6 +1578,46 @@ impl YtApp {
         crate::ui::draw_download_notice_toast(&ctx, self.downloads.last_notice.as_ref());
         self.draw_close_dialog(&ctx, &mut acts);
         self.apply_actions(acts, &ctx);
+        let normal_watch = matches!(route, Route::Watch(_) | Route::WatchLink(_));
+        let fullscreen_change =
+            normal_watch && was_fullscreen != self.fullscreen && self.current_route() == &route;
+        if fullscreen_change
+            && !reduced_motion
+            && !self.desktop.pip_open
+            && !self.desktop.audio_only
+            && tex_id.is_some()
+            && let Some((from, start_radius)) = motion::last_surface(&ctx)
+            && let Some(vid) = route.watch_id()
+        {
+            self.morph_seed = Some(super::state::MorphSeed {
+                video_id: vid.to_owned(),
+                thumb_url: String::new(),
+                from,
+                start_radius,
+                top_corners_only: false,
+                is_audio_mini: false,
+                started: Instant::now(),
+                duration: crate::ui::MORPH_SECS,
+            });
+        }
+        let leaving = normal_watch
+            && !was_fullscreen
+            && !reduced_motion
+            && (self.exit_morph.is_some() || (fullscreen_change && self.morph_seed.is_some()));
+        let outgoing = if was_fullscreen {
+            metadata_alpha
+        } else {
+            exit_morph_info.map(|(_, a)| a)
+        };
+        motion::fullscreen_header(
+            ui,
+            header,
+            header_end,
+            fullscreen_change && leaving,
+            was_fullscreen,
+            metadata_alpha,
+        );
+        motion::finish_metadata(ui, leaving, metadata_alpha, outgoing);
     }
 }
 

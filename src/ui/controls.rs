@@ -749,16 +749,20 @@ fn draw_active_popup(
     now: f64,
     acts: &mut Vec<UiAction>,
 ) {
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        popup.open = None;
+    }
+    let settings = popup.open == Some(WatchPopupKind::Settings);
+    let motion = super::motion::Popover::begin(
+        ctx,
+        egui::Id::unique("watch-settings-popup"),
+        gear_rect.unwrap_or(stage).center(),
+        settings,
+    );
     let Some(kind) = popup.open else {
         return;
     };
-    let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    if esc_pressed {
-        popup.open = None;
-        return;
-    }
-
-    let reduced = ctx.global_style().animation_time == 0.0;
+    let reduced = settings || ctx.global_style().animation_time == 0.0;
     let enter_t = if reduced {
         1.0
     } else {
@@ -812,7 +816,8 @@ fn draw_active_popup(
 
     let mut popup_rect = Rect::NOTHING;
     let mut close_now = false;
-    let area_resp = egui::Area::new(egui::Id::unique(area_id))
+    egui::Area::new(egui::Id::unique(area_id))
+        .fade_in(!settings)
         .order(egui::Order::Tooltip)
         .fixed_pos(egui::pos2(pos_x, top_y))
         .show(ctx, |ui| {
@@ -890,7 +895,9 @@ fn draw_active_popup(
                 });
             popup_rect = frame_resp.response.rect;
         });
-    let _ = area_resp;
+    if settings {
+        popup_rect = motion.finish(ctx, popup_rect, egui::Id::unique(popup.page as u8));
+    }
 
     // Close on outside click (ignore clicks on the toggle button itself).
     let outside_click = ctx.input(|i| {

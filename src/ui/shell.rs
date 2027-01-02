@@ -17,7 +17,7 @@ pub const UNIFIED_HEADER_HEIGHT: f32 = 56.0;
 const CAPTION_HOVER_SECS: f32 = 0.12;
 /// Watch-only overlay drawer width (logical px) and hamburger-to-cross morph duration.
 pub const WATCH_DRAWER_W: f32 = 224.0;
-pub const WATCH_MENU_MORPH_SECS: f32 = 0.18;
+pub const WATCH_MENU_MORPH_SECS: f32 = design::SIDEBAR_ANIM_SECS;
 /// Embedded repository application icon (`packaging/windows/yt-rs.ico`).
 const YT_RS_ICO: &[u8] = include_bytes!("../../packaging/windows/yt-rs.ico");
 
@@ -973,20 +973,6 @@ fn handle_header_drag_region(ui: &mut Ui, rect: Rect, id_salt: &str, acts: &mut 
     }
 }
 
-fn popup_enter_progress(ctx: &egui::Context, opened_at: f64) -> f32 {
-    if ctx.global_style().animation_time == 0.0 {
-        return 1.0;
-    }
-    let elapsed = (ctx.input(|i| i.time) - opened_at).max(0.0) as f32;
-    if elapsed < design::SHELL_POPUP_ANIM_SECS {
-        let remaining = (design::SHELL_POPUP_ANIM_SECS - elapsed).max(0.001);
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining as f64));
-        design::ease_out_cubic(elapsed / design::SHELL_POPUP_ANIM_SECS)
-    } else {
-        1.0
-    }
-}
-
 fn account_popup_id() -> egui::Id {
     egui::Id::unique("fp45d4-account-popup-open")
 }
@@ -1058,7 +1044,12 @@ fn watch_menu_btn_sized(ui: &mut Ui, rect: Rect, open: bool, pal: ShellPalette) 
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, true, open, "Toggle navigation")
     });
-    let morph_t = design::timed_bool(ui, id.with("watch-menu-morph"), open, WATCH_MENU_MORPH_SECS);
+    let morph_t = design::smoothstep(super::motion::phase(
+        ui,
+        watch_nav_drawer_id().with("slide"),
+        open ^ resp.clicked(),
+        WATCH_MENU_MORPH_SECS,
+    ));
     if ui.is_rect_visible(rect) {
         let hover_t = design::timed_bool(
             ui,
@@ -1592,12 +1583,12 @@ pub fn nav_bar(ui: &mut Ui, p: &NavBarProps<'_>, input: &mut String, acts: &mut 
     }
 
     // Sidebar with smooth 220ms width animation (56px collapsed -> 224px expanded).
-    let t = design::timed_bool(
+    let t = design::smoothstep(super::motion::phase(
         ui,
         egui::Id::unique("rail-open"),
         wide && p.expanded,
         design::SIDEBAR_ANIM_SECS,
-    );
+    ));
     let rail_w = design::SIDEBAR_COLLAPSED_W
         + (design::SIDEBAR_EXPANDED_W - design::SIDEBAR_COLLAPSED_W) * t;
     let pad_x = 6.0 + 2.0 * t;
@@ -1656,13 +1647,13 @@ fn draw_watch_overlay_drawer(
     pal: ShellPalette,
     acts: &mut Vec<UiAction>,
 ) {
-    let drawer_t = design::timed_bool(
+    let drawer_t = design::smoothstep(super::motion::phase(
         ui,
         drawer_id.with("slide"),
         drawer_open,
         design::SIDEBAR_ANIM_SECS,
-    );
-    if drawer_t <= 0.005 {
+    ));
+    if drawer_t <= 0.0 && !drawer_open {
         return;
     }
     let ctx = ui.ctx();
@@ -1699,7 +1690,10 @@ fn draw_watch_overlay_drawer(
     let mut picked_nav = false;
     egui::Area::new(egui::Id::unique("watch-overlay-nav-drawer"))
         .order(egui::Order::Tooltip)
-        .interactable(true)
+        .interactable(drawer_open)
+        .enabled(drawer_open)
+        .constrain(false)
+        .fade_in(false)
         .fixed_pos(pos2(drawer_x, top))
         .show(ctx, |ui| {
             ui.set_width(drawer_w);
@@ -1844,21 +1838,25 @@ fn paint_account_avatar_button(ui: &mut Ui, p: &NavBarProps<'_>, pal: ShellPalet
 }
 
 fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &mut Vec<UiAction>) {
-    let Some(opened_at) = ctx.data(|d| d.get_temp::<f64>(account_popup_id())) else {
-        return;
-    };
     if ctx.input(|i| i.key_pressed(Key::Escape)) {
         ctx.data_mut(|d| d.remove::<f64>(account_popup_id()));
+    }
+    let open = ctx.data(|d| d.get_temp::<f64>(account_popup_id()).is_some());
+    let id = egui::Id::unique("fp45d4-account-popup-area");
+    super::motion::Popover::identity(
+        ctx,
+        id,
+        id.with((
+            p.active_profile_id,
+            p.signed_in,
+            p.private_mode,
+            p.account_browsing,
+        )),
+    );
+    let motion = super::motion::Popover::begin(ctx, id, anchor.center(), open);
+    if !open {
         return;
     }
-    let enter_t = popup_enter_progress(ctx, opened_at);
-    let fade = |c: Color32| {
-        if enter_t >= 1.0 {
-            c
-        } else {
-            c.gamma_multiply(enter_t)
-        }
-    };
     let screen = ctx.content_rect();
     let popup_w = 288.0_f32.min((screen.width() - 20.0).max(190.0));
     let raw_x = anchor.right() - popup_w;
@@ -1866,28 +1864,26 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
     let min_x = screen.left() + 8.0;
     let max_x = (screen.right() - popup_w - 8.0).max(min_x);
     let pos_x = raw_x.clamp(min_x, max_x);
-    let pos_y = raw_y.max(screen.top() + 8.0) + (1.0 - enter_t) * 5.0;
+    let pos_y = raw_y.max(screen.top() + 8.0);
     let max_h = (screen.bottom() - pos_y - 12.0).max(140.0);
 
     let mut close_now = false;
     let mut popup_rect = Rect::NOTHING;
-    egui::Area::new(egui::Id::unique("fp45d4-account-popup-area"))
+    egui::Area::new(id)
+        .fade_in(false)
         .order(egui::Order::Tooltip)
         .fixed_pos(pos2(pos_x, pos_y))
         .show(ctx, |ui| {
             ui.set_width(popup_w);
-            if enter_t < 1.0 {
-                ui.multiply_opacity(enter_t);
-            }
             let frame = egui::Frame::NONE
-                .fill(fade(design::shell_popup_bg()))
-                .stroke(Stroke::new(1.0, fade(POPUP_BORDER)))
+                .fill(design::shell_popup_bg())
+                .stroke(Stroke::new(1.0, POPUP_BORDER))
                 .corner_radius(CornerRadius::same(design::SHELL_POPUP_RADIUS as u8))
                 .shadow(Shadow {
                     offset: [0, 12],
                     blur: 32,
                     spread: 0,
-                    color: fade(Color32::from_black_alpha(150)),
+                    color: Color32::from_black_alpha(150),
                 })
                 .inner_margin(Margin::same(7))
                 .show(ui, |ui| {
@@ -2070,7 +2066,11 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                             }
                         });
                 });
-            popup_rect = frame.response.rect;
+            popup_rect = motion.finish(
+                ctx,
+                frame.response.rect,
+                egui::Id::unique((p.active_profile_id, p.signed_in, p.private_mode)),
+            );
         });
 
     let outside = ctx.input(|i| {
@@ -2428,7 +2428,7 @@ fn search_box_in_rects(
 
     // Suggestion state & keyboard handling (no nested ui.input / ui.data_mut).
     let choice_id = edit.id.with("choice");
-    let open_at_id = edit.id.with("sug-opened-at");
+
     let rect_id = edit.id.with("sug-rect");
     let mut pick = ui.ctx().data(|d| d.get_temp::<usize>(choice_id));
     let mut dismissed = ui
@@ -2484,6 +2484,19 @@ fn search_box_in_rects(
     let show_popup =
         !dismissed && !choices.is_empty() && (edit.has_focus() || edit.lost_focus() || ptr_in_prev);
 
+    let area_id = egui::Id::unique("fp45d4-suggestions-area");
+    super::motion::Popover::identity(
+        ui.ctx(),
+        area_id,
+        area_id.with((
+            p.active_profile_id,
+            p.signed_in,
+            p.private_mode,
+            p.account_browsing,
+        )),
+    );
+    let motion =
+        super::motion::Popover::begin(ui.ctx(), area_id, field_rect.center_bottom(), show_popup);
     if show_popup {
         if key_down {
             pick = Some(pick.map_or(0, |v| (v + 1) % choices.len()));
@@ -2491,18 +2504,6 @@ fn search_box_in_rects(
         if key_up {
             pick = Some((pick.unwrap_or(0) + choices.len() - 1) % choices.len());
         }
-        let now = ui.input(|i| i.time);
-        let opened_at = ui
-            .ctx()
-            .data_mut(|d| *d.get_temp_mut_or_insert_with(open_at_id, || now));
-        let enter_t = popup_enter_progress(ui.ctx(), opened_at);
-        let fade = |c: Color32| {
-            if enter_t >= 1.0 {
-                c
-            } else {
-                c.gamma_multiply(enter_t)
-            }
-        };
         let screen = ui.ctx().content_rect();
         let max_pop_w = (screen.width() - 16.0).max(160.0);
         let min_pop_w = 220.0_f32.min(max_pop_w);
@@ -2510,27 +2511,25 @@ fn search_box_in_rects(
         let min_x = screen.left() + 8.0;
         let max_x = (screen.right() - pop_w - 8.0).max(min_x);
         let pop_x = field_rect.left().clamp(min_x, max_x);
-        let pop_y = field_rect.bottom() + 7.0 + (1.0 - enter_t) * 5.0;
+        let pop_y = field_rect.bottom() + 7.0;
         let max_h = 340.0_f32.min((screen.bottom() - pop_y - 12.0).max(120.0));
         let mut drawn_rect = Rect::NOTHING;
 
-        egui::Area::new(egui::Id::unique("fp45d4-suggestions-area"))
+        egui::Area::new(area_id)
+            .fade_in(false)
             .order(egui::Order::Tooltip)
             .fixed_pos(pos2(pop_x, pop_y))
             .show(ui.ctx(), |ui| {
                 ui.set_width(pop_w);
-                if enter_t < 1.0 {
-                    ui.multiply_opacity(enter_t);
-                }
                 let frame = egui::Frame::NONE
-                    .fill(fade(design::shell_popup_bg()))
-                    .stroke(Stroke::new(1.0, fade(POPUP_BORDER)))
+                    .fill(design::shell_popup_bg())
+                    .stroke(Stroke::new(1.0, POPUP_BORDER))
                     .corner_radius(CornerRadius::same(design::SHELL_POPUP_RADIUS as u8))
                     .shadow(Shadow {
                         offset: [0, 12],
                         blur: 32,
                         spread: 0,
-                        color: fade(Color32::from_black_alpha(150)),
+                        color: Color32::from_black_alpha(150),
                     })
                     .inner_margin(Margin::same(7))
                     .show(ui, |ui| {
@@ -2599,12 +2598,12 @@ fn search_box_in_rects(
                                 }
                             });
                     });
-                drawn_rect = frame.response.rect;
+                drawn_rect =
+                    motion.finish(ui.ctx(), frame.response.rect, egui::Id::unique(&choices));
             });
         ui.ctx().data_mut(|d| d.insert_temp(rect_id, drawn_rect));
     } else {
         ui.ctx().data_mut(|d| {
-            d.remove::<f64>(open_at_id);
             d.remove::<Rect>(rect_id);
         });
     }
@@ -2735,6 +2734,7 @@ mod tests {
         assert_eq!(design::ACCOUNT_AVATAR_SIZE, 36.0);
         assert_eq!(design::SHELL_POPUP_RADIUS, 12.0);
         assert_eq!(design::SHELL_POPUP_ANIM_SECS, 0.15);
+        assert_eq!(design::ANCHORED_MENU_SECS, 0.18);
         assert_eq!(design::SHELL_HOVER_SECS, 0.14);
         assert_eq!(design::NAV_ACCENT_STRIP_W, 3.0);
         assert_eq!(design::SEEKBAR_COLOR, Color32::from_rgb(0xFF, 0x00, 0x33));
@@ -3145,7 +3145,7 @@ mod tests {
     fn fp45d11a2d_watch_drawer_matches_gear_bg_and_reserves_no_space() {
         assert_eq!(design::menu_bg(), super::super::controls::menu_bg_color());
         assert_eq!(WATCH_DRAWER_W, 224.0);
-        assert!((WATCH_MENU_MORPH_SECS - 0.18).abs() < 0.001);
+        assert!((WATCH_MENU_MORPH_SECS - 0.22).abs() < 0.001);
 
         let ctx = egui::Context::default();
         ctx.enable_accesskit();

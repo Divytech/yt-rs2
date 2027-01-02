@@ -335,34 +335,9 @@ impl YtApp {
         }
         if self.current_route().watch_id().is_some() {
             if !self.global_cfg.desktop.reduced_motion && !self.desktop.pip_open {
-                // If interrupting an incoming morph mid-flight, start from its live rect/radius.
-                let interrupted = self.morph_seed.take().and_then(|m| {
-                    let elapsed = m.started.elapsed().as_secs_f32();
-                    if elapsed >= m.duration {
-                        return None;
-                    }
-                    let (_, t) = crate::ui::morph_progress(elapsed, m.duration);
-                    let watch_rect = ctx.data(|d| {
-                        d.get_temp::<egui::Rect>(egui::Id::unique("last-watch-stage-rect"))
-                    })?;
-                    let cur = egui::Rect::from_min_max(
-                        egui::pos2(
-                            m.from.min.x + (watch_rect.min.x - m.from.min.x) * t,
-                            m.from.min.y + (watch_rect.min.y - m.from.min.y) * t,
-                        ),
-                        egui::pos2(
-                            m.from.max.x + (watch_rect.max.x - m.from.max.x) * t,
-                            m.from.max.y + (watch_rect.max.y - m.from.max.y) * t,
-                        ),
-                    );
-                    Some((cur, m.start_radius * (1.0 - t)))
-                });
-                let from_pair = interrupted.or_else(|| {
-                    ctx.data(|d| {
-                        d.get_temp::<egui::Rect>(egui::Id::unique("last-watch-stage-rect"))
-                    })
-                    .map(|r| (r, 0.0))
-                });
+                // Use the last painted (aspect-fitted) frame even during reversal.
+                let from_pair = crate::ui::motion::last_surface(ctx);
+                self.morph_seed = None;
                 let browse_bounds =
                     ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("last-browse-bounds")));
                 let dest = browse_bounds.and_then(|bounds| {
@@ -425,35 +400,14 @@ impl YtApp {
             {
                 let bounds =
                     ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("last-browse-bounds")));
-                // Interrupt an active Watch -> Mini morph seamlessly from its current rect.
                 let interrupted = self.exit_morph.take().and_then(|em| {
-                    let elapsed = em.started.elapsed().as_secs_f32();
-                    if elapsed >= em.duration {
-                        return None;
-                    }
-                    let (_, t) = crate::ui::morph_progress(elapsed, em.duration);
-                    let to = match &em.target {
-                        super::state::ExitMorphTarget::VideoMini { stage } => *stage,
-                        super::state::ExitMorphTarget::AudioMini { cd } => *cd,
-                        super::state::ExitMorphTarget::Card { .. } => return None,
+                    let audio = match em.target {
+                        super::state::ExitMorphTarget::AudioMini { .. } => true,
+                        super::state::ExitMorphTarget::VideoMini { .. } => false,
+                        _ => return None,
                     };
-                    let cur = egui::Rect::from_min_max(
-                        egui::pos2(
-                            em.from.min.x + (to.min.x - em.from.min.x) * t,
-                            em.from.min.y + (to.min.y - em.from.min.y) * t,
-                        ),
-                        egui::pos2(
-                            em.from.max.x + (to.max.x - em.from.max.x) * t,
-                            em.from.max.y + (to.max.y - em.from.max.y) * t,
-                        ),
-                    );
-                    let cur_r = em.start_radius + (em.end_radius - em.start_radius) * t;
-                    Some((
-                        cur,
-                        cur_r,
-                        em.top_corners_only,
-                        matches!(em.target, super::state::ExitMorphTarget::AudioMini { .. }),
-                    ))
+                    crate::ui::motion::last_surface(ctx)
+                        .map(|(rect, r)| (rect, r, em.top_corners_only, audio))
                 });
                 let start = interrupted.or_else(|| {
                     if self.desktop.audio_only {
@@ -1327,12 +1281,16 @@ impl YtApp {
                     } else {
                         String::new()
                     };
-                    self.exit_morph = None;
+                    let (from, start_radius) = self
+                        .exit_morph
+                        .take()
+                        .and_then(|_| crate::ui::motion::last_surface(ctx))
+                        .unwrap_or((*from, if is_audio { 32.0 } else { 12.0 }));
                     self.morph_seed = Some(super::state::MorphSeed {
                         video_id: vid,
                         thumb_url,
-                        from: *from,
-                        start_radius: if is_audio { 32.0 } else { 12.0 },
+                        from,
+                        start_radius,
                         top_corners_only: !is_audio,
                         is_audio_mini: is_audio,
                         started: std::time::Instant::now(),

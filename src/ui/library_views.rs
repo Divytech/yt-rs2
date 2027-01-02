@@ -2746,6 +2746,14 @@ pub(super) const SETTINGS_SEARCH_RADIUS: u8 = 19;
 const SETTINGS_MENU_RADIUS: u8 = 11;
 const SETTINGS_TOGGLE_SECS: f32 = 0.16;
 pub(super) const SETTINGS_APPEAR_SECS: f32 = 0.18;
+const SETTINGS_SWITCH_SECS: f32 = 0.20;
+
+#[derive(Clone)]
+struct TabMotion {
+    started: f64,
+    from: Rect,
+    outgoing: super::motion::Snapshot,
+}
 const SETTINGS_SHORTCUT_ROW_MIN_H: f32 = 52.0;
 const SETTINGS_KEYCAP_MIN_H: f32 = 28.0;
 const SETTINGS_KEYCAP_RADIUS: u8 = 6;
@@ -2943,7 +2951,7 @@ fn settings_nav_row(
     selected: bool,
     pal: &SettingsPalette,
     width: Option<f32>,
-) -> bool {
+) -> (Rect, bool) {
     let font = FontId::proportional(13.0);
     let text_w = ui
         .painter()
@@ -2963,19 +2971,7 @@ fn settings_nav_row(
             resp.hovered() || resp.has_focus(),
             design::SHELL_HOVER_SECS,
         );
-        if selected {
-            p.rect_filled(
-                rect,
-                CornerRadius::same(SETTINGS_NAV_ROW_RADIUS),
-                pal.selected,
-            );
-            p.rect_stroke(
-                rect,
-                CornerRadius::same(SETTINGS_NAV_ROW_RADIUS),
-                Stroke::new(1.0, pal.selected_border),
-                egui::StrokeKind::Inside,
-            );
-        } else if hover_t > 0.01 {
+        if !selected && hover_t > 0.01 {
             p.rect_filled(
                 rect,
                 CornerRadius::same(SETTINGS_NAV_ROW_RADIUS),
@@ -3035,7 +3031,7 @@ fn settings_nav_row(
     if resp.hovered() {
         resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
     }
-    resp.clicked()
+    (rect, resp.clicked())
 }
 
 fn draw_settings_search(ui: &mut Ui, search: &mut String, pal: &SettingsPalette, width: f32) {
@@ -4689,35 +4685,103 @@ fn draw_desktop_section(
     let visible = settings_visible_indices(&query_owned);
     let (nav_w, stacked, gap) = settings_layout_metrics(avail_w);
 
-    if stacked {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            for &i in &visible {
-                if settings_nav_row(ui, i, SETTINGS[i].0, section == i, &pal, None) {
-                    section = i;
-                }
+    let now = ui.input(|i| i.time);
+    let animate = ui.style().animation_time > 0.0;
+    let key = id.with(("switch", props.active_profile_id, props.private_mode));
+    let motion = ui.data(|d| d.get_temp::<TabMotion>(key));
+    let t = motion.as_ref().filter(|_| animate).map_or(1., |m| {
+        design::morph_progress((now - m.started) as f32, SETTINGS_SWITCH_SECS).1
+    });
+    let nav = |ui: &mut Ui| {
+        // Reserve the background before drawing labels so it can travel under every row.
+        let bg = ui.painter().add(egui::Shape::Noop);
+        let mut selected = Rect::NOTHING;
+        let mut next = resolved;
+        for &i in &visible {
+            let (row, clicked) = settings_nav_row(
+                ui,
+                i,
+                SETTINGS[i].0,
+                resolved == i,
+                &pal,
+                (!stacked).then_some(nav_w),
+            );
+            if clicked {
+                next = i;
             }
-        });
-        ui.data_mut(|d| d.insert_temp(id, section));
-        ui.add_space(16.0);
-        settings_scroll_content(ui, props, section, acts);
+            if resolved == i {
+                selected = row;
+            }
+        }
+        let indicator = motion
+            .as_ref()
+            .filter(|_| t < 1.)
+            .map_or(selected, |m| super::motion::rect(m.from, selected, t));
+        ui.painter().set(
+            bg,
+            egui::epaint::RectShape::new(
+                indicator,
+                CornerRadius::same(SETTINGS_NAV_ROW_RADIUS),
+                pal.selected,
+                Stroke::new(1., pal.selected_border),
+                egui::StrokeKind::Inside,
+            ),
+        );
+        (next, indicator)
+    };
+    let mut content = |ui: &mut Ui, (next, indicator): (usize, Rect)| {
+        let start = super::motion::PaintStart::here(ui);
+        if let Some(m) = &motion
+            && t < 1.
+        {
+            m.outgoing
+                .paint(ui.ctx(), ui.layer_id(), egui::Vec2::ZERO, 1. - t);
+            ui.ctx().request_repaint();
+        }
+        let incoming = super::motion::PaintStart::here(ui);
+        settings_scroll_content(ui, props, if animate { resolved } else { next }, acts);
+        if t < 1. {
+            incoming.effect(ui.ctx(), egui::Vec2::ZERO, t);
+        }
+        if animate && next != resolved {
+            let outgoing = start.capture(ui.ctx(), usize::MAX);
+            ui.data_mut(|d| {
+                d.insert_temp(
+                    key,
+                    TabMotion {
+                        started: now,
+                        from: indicator,
+                        outgoing,
+                    },
+                )
+            });
+            ui.ctx().request_repaint();
+        } else if t >= 1. && motion.is_some() {
+            ui.data_mut(|d| d.remove::<TabMotion>(key));
+        }
+        ui.data_mut(|d| d.insert_temp(id, next));
+    };
+    if stacked {
+        let choice = ui
+            .horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6., 6.);
+                nav(ui)
+            })
+            .inner;
+        ui.add_space(16.);
+        content(ui, choice);
     } else {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            ui.vertical(|ui| {
-                ui.set_width(nav_w);
-                ui.spacing_mut().item_spacing.y = 5.0;
-                for &i in &visible {
-                    if settings_nav_row(ui, i, SETTINGS[i].0, section == i, &pal, Some(nav_w)) {
-                        section = i;
-                    }
-                }
-            });
-            ui.vertical(|ui| {
-                settings_scroll_content(ui, props, section, acts);
-            });
+            let choice = ui
+                .vertical(|ui| {
+                    ui.set_width(nav_w);
+                    ui.spacing_mut().item_spacing.y = 5.;
+                    nav(ui)
+                })
+                .inner;
+            ui.vertical(|ui| content(ui, choice));
         });
-        ui.data_mut(|d| d.insert_temp(id, section));
     }
 }
 
@@ -4743,7 +4807,7 @@ fn settings_scroll_content(
             ui.set_max_width(max_w);
             let t = design::timed_appear(
                 ui,
-                egui::Id::unique(("fp45d8a-settings-appear", section)),
+                egui::Id::unique("fp45d8a-settings-appear"),
                 SETTINGS_APPEAR_SECS,
             );
             ui.scope(|ui| {
@@ -5973,6 +6037,49 @@ mod settings_tests {
         assert_eq!(settings_audio_device_at(&devices, 1), "speakers-id");
         assert_eq!(settings_audio_device_at(&devices, 2), "headphones-id");
         assert_eq!(settings_audio_device_at(&devices, 9), "auto");
+    }
+
+    #[test]
+    fn animated_tab_switch_preserves_scroll_and_retargets_the_indicator() {
+        let ctx = setup_ctx();
+        design::install(&ctx, Scheme::Dark, false);
+        let (_rt, mut thumbs) = make_thumbs();
+        let cfg = GlobalConfig::default();
+        let stats = StorageStats::default();
+        let props = settings_props(
+            &cfg,
+            &stats,
+            &PortableStatus::Standard,
+            &[],
+            "auto",
+            full_caps(),
+        );
+        let mut form = LibraryFormState::default();
+        let mut acts = Vec::new();
+        let out = run_frame(&ctx, &props, &mut form, &mut thumbs, &mut acts, vec![]);
+        let key =
+            settings_section_id().with(("switch", props.active_profile_id, props.private_mode));
+        let first = find_label_center(&out, SETTINGS[0].0).unwrap();
+        let third = find_label_center(&out, SETTINGS[2].0).unwrap();
+        let second = find_label_center(&out, SETTINGS[1].0).unwrap();
+        let scroll = egui::Id::unique(("lib-desktop-scroll-offset", 6usize));
+        ctx.data_mut(|d| d.insert_temp(scroll, 71.0f32));
+        click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, third);
+        let from = ctx.data(|d| d.get_temp::<TabMotion>(key)).unwrap().from;
+        assert!(from.contains(first));
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<usize>(settings_section_id())),
+            Some(2)
+        );
+        click_at(&ctx, &props, &mut form, &mut thumbs, &mut acts, second);
+        let mid = ctx
+            .data(|d| d.get_temp::<TabMotion>(key))
+            .unwrap()
+            .from
+            .center();
+        assert!(mid.y > first.y && mid.y < third.y);
+        assert_eq!(ctx.data(|d| d.get_temp::<f32>(scroll)), Some(71.0));
+        assert!(acts.is_empty());
     }
 
     #[test]

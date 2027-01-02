@@ -3472,3 +3472,44 @@ Branch `frontend-integration` from `e5cb75b`. Keep GLM recovery changes separate
 - Windows CI [53170826873](https://github.com/Divytech/yt-rs2/actions/runs/53170826873) on `12734a5` passed fmt, check and strict Clippy. Tests returned 858 passed and 1 failed. The new Search test dropped an unapplied egui texture delta. Clear the headless output after each frame, retaining the label and input assertions.
 - The audit also failed on the parent. Updated the Linux-only keyring dependency to 4.2.0 (Secret Service with crypto-rust) to remove the old secret-service/zbus 4 chain. Cargo resolved zbus 5.19.3 and zvariant 5.15.3. The Windows and macOS keyring declarations, audit policy, CI and runtime source are unchanged in this follow-up.
 - Compared locked Windows MSVC normal/build dependency names, versions and features. The 245 unique rows are identical. Windows CI will rerun on this change. Manual desktop verification and a real Linux keyring session are pending.
+
+## Native motion integration (2027-01-02, uncommitted on a9bf859)
+
+- Baseline clean. Cargo needed online access for missing locked registry metadata. All-target check, strict Clippy and 859 tests passed. No dependency changes.
+- A updated app/actions, desktop, state and runner, ui/design, mod, pages and new ui/motion for 280 ms media movement, live endpoints, synchronized metadata, theater and fullscreen, with native PiP ownership retained. Updated the reverse duration assertion to the new specification. Added geometry, reversal, repaint, reduced motion and session tests in ui/motion and app/tests. Removed an obsolete re-export and corrected a new fixture type during verification.
+- A passed fmt, all-target check, strict Clippy, 7 focused tests and 862 full tests (0 failed/ignored). Debug Home private smoke first UI 9 ms, 35 samples, UI median 0.60 ms, p95 3.51 ms, timed close 3000 ms, stderr empty. PowerShell did not expose the process exit code on this run. Visual verification pending.
+
+- B updated ui/shell, sidebar, controls, design, motion, pages and app/runner. Drawer and hamburger share the 220 ms clock, anchored menus use a distinct 180 ms clock, results use 200 ms. Added anchor/reversal coverage and changed the hamburger timing assertion to 220 ms. Clippy caught deprecated IDs. Tests exposed a shared timing token affecting unrelated menus, a private-mode sizing pass, shifted AccessKit click targets and missing first-frame sidebar destinations. Isolated the token, kept area IDs stable while clearing cached presentation on identity changes, capped tall-menu travel and exposed the expanded destinations immediately.
+- B passed fmt, strict Clippy, 220 UI tests, then 13 sidebar regressions and 863 full tests after the sidebar correction (0 failed/ignored). Debug private Search smoke exit 0, stderr empty, first UI 15 ms, 73 samples, UI median 0.82 ms, p95 1.52 ms. No visual claim.
+- C updated ui/shorts and ui/library_views. The 260 ms slide uses the existing snapshot and guard, the 240 ms drawer interpolates native endpoints and keeps the render target stable, and the 200 ms Settings switch reuses per-section state. Replaced the retired Bézier helper test with exact slide samples and added drawer resize and interrupted Settings tests. No changes to scrolling logic, playback, storage or dependencies.
+- Final review optimized text fades in ui/motion, removed an exit state clone, preserved opacity when reversing, carried the Watch header into fullscreen and faded the PiP placeholder on return. The new app/tests single-texture regression initially counted zero draws. Corrected the generic route fade in app/runner for already decoded Watch frames and interpolated the theater height cap in ui/pages. HANDOFF.md records the manual checklist and KNOWN_ISSUES.md records the native limits.
+- Final Windows source gates passed. `cargo fmt --check` clean, `cargo check --locked --all-targets` 8.04 s, `cargo clippy --locked --all-targets -- -D warnings` 9.93 s with zero warnings, focused motion 9/9, UI 222/222, `cargo test --locked` 866 passed, 0 failed, 0 ignored, 0 measured, 0 filtered out in 37.96 s (859 baseline).
+- Ran `scripts/build_release.ps1 -SkipChecks -SkipInstaller` after the separate full gates. `cargo build --release --locked` passed in 6m 27s. The unsigned x64 MSVC alpha identifies base a9bf859681fd. The script produced stage, separate symbols, portable archive, CycloneDX SBOM, checksums and release notes. Copied the stage to `dist/windows-motion/` with notices and guide. Verified the EXE matches target/release and the DLL matches the pinned hash. Existing builds retained.
+  - `dist/windows-motion/yt-rs.exe` 20,830,208 B, SHA-256 `FEB91A0CDBF8CE8C4686F78B927D2A25EB5B69CA8D84CEA99BB2806FB0E8EDA4`
+  - `libmpv-2.dll` 123,267,584 B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`
+  - `dist/yt-rs-0.1.0-windows-x64-portable.zip` 56,290,394 B, SHA-256 `DBCDB1189475E354E8969EF92FE5BA7E276A082F3979EBA0BC07249AD6460AEF`
+- The release audit tools were absent. Verified official archive digests and extracted cargo-audit 0.23.0 and cargo-deny 0.22.3 in target/motion-audit-tools. `scripts/audit_deps.ps1 -StrictTools` passed during compilation. 582 packages, 516 distinct names, 50 duplicated names and 0 git dependencies. Six allowed warnings from cargo-audit (unmaintained proc-macro-error, zbus_names, zvariant, zvariant_derive, unsound glib, yanked field-offset). cargo-deny passed advisories, bans, licenses and sources with warnings including duplicates and unused allowances. Cargo manifests unchanged. Diff whitespace check clean. No commit or push.
+- Staged `--version` returned 0. `scripts/smoke_test_package.ps1` passed all four checks in a temporary Unicode path (version, help, portable diagnostics and invalid-option handling).
+- Private `--new-instance` release UI tests, separate profiles in target, exit 0. Home, Desktop Settings and Search had empty stderr. Metrics below cover the full run including startup. They do not measure individual animation frame rates.
+
+| Route | First UI ms | Samples | UI median / p95 / p99 ms | Close ms |
+|---|---:|---:|---:|---:|
+| Home | 7 | 36 | 0.31 / 1.25 / 8.19 | 3000 |
+| Settings | 6 | 10 | 0.53 / 6.94 / 6.94 | 3001 |
+| Search mountain | 8 | 66 | 0.32 / 1.05 / 8.12 | 3000 |
+| Watch M7lc1UVf-VE | 6 | 108 | 0.53 / 17.12 / 217.63 | 14007 |
+
+- First Watch run initialized mpv in 56 ms. One first-frame trace at 2785 ms (1280×720 AV1, d3d11va-copy), paused at 0 s. Fullscreen commands at 9006 and 10000 ms. Final trace drops 2/0, retries 0, rebuffer count 0. CPU GL p95 211.87 ms and GPU GL p95 213.04 ms. Stderr contained 1354 B of verbose mpv initialization messages.
+- The three eight-toggle attempts then reached Error before decoding (each exit 0, 54 B stderr). Fresh M7lc1UVf-VE 104 samples p95 5.96 ms, fresh wYSncx9zLIU 105 samples p95 5.91 ms, initial M7lc1UVf-VE profile 103 samples p95 6.10 ms. Prior windows-d4b3 control on M7lc1UVf-VE reproduced Error with 0×0 video, 76 samples and p95 5.27 ms. These error-state timings cannot verify playback performance. Logged in KNOWN_ISSUES.md. The user subsequently confirmed the 15 manual checks. Refresh-rate measurements remain pending.
+
+**Automated source and packaging gates** — VERDICT: PASS
+
+**Repeated Watch playback smoke only** pre-decode errors on three subsequent launches and on the prior-build control. VERDICT: FAIL
+
+### Manual verification update (2027-01-02)
+
+The user confirmed all 15 Windows motion checks passed. Recorded each result in HANDOFF.md and updated KNOWN_ISSUES.md. Verified 15 PASS rows in the checklist and a clean documentation diff.
+
+**Manual motion review**
+
+VERDICT: PASS

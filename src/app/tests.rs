@@ -18355,3 +18355,81 @@ fn external_download_destination_is_remembered_and_restored() {
     rt.shutdown_timeout(std::time::Duration::from_secs(5));
     let _ = std::fs::remove_dir_all(&root.0);
 }
+
+#[test]
+fn motion_mini_reversal_reuses_current_surface_and_session() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.watch = Some(mock_watch("5C_HPTJg5ek", "Motion"));
+    let generation = app.watch_gen;
+    let frame = egui::Rect::from_min_size(egui::pos2(12., 65.), egui::vec2(800., 450.));
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique("last-browse-bounds"),
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 720.)),
+        )
+    });
+    crate::ui::motion::record_surface(&ctx, frame, 0.);
+    app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+    assert_eq!(app.exit_morph.as_ref().unwrap().from, frame);
+    let mid = frame.translate(egui::vec2(45., 65.));
+    crate::ui::motion::record_surface(&ctx, mid, 5.);
+    app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+    let seed = app.morph_seed.as_ref().unwrap();
+    assert_eq!((seed.from, seed.start_radius), (mid, 5.));
+    assert_eq!(app.watch_gen, generation);
+    assert!(app.exit_morph.is_none());
+}
+
+#[test]
+fn motion_draws_one_live_texture_through_mini_resize_and_return() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    app.navigate(Route::Watch("5C_HPTJg5ek".into()), &ctx);
+    app.watch = Some(mock_watch("5C_HPTJg5ek", "One surface"));
+    app.status.width = 1920;
+    app.status.height = 1080;
+    app.status.phase = PlaybackPhase::Playing;
+    let texture = egui::TextureId::User(702);
+    let draw = |app: &mut YtApp, w| {
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 760.))),
+                ..Default::default()
+            },
+            |ui| app.draw_app(ui, Some(texture)),
+        );
+        out.textures_delta.clear();
+        let visible: Vec<_> = out
+            .shapes
+            .iter()
+            .filter(|s| s.shape.texture_id() == texture)
+            .collect();
+        assert_eq!(
+            visible.len(),
+            1,
+            "route={:?}, seed={}, exit={}, last={:?}",
+            app.current_route(),
+            app.morph_seed.is_some(),
+            app.exit_morph.is_some(),
+            crate::ui::motion::last_surface(&ctx)
+        );
+        let r = visible[0].shape.visual_bounding_rect();
+        assert!(visible[0].clip_rect.contains_rect(r.shrink(1.0)));
+        assert!((r.aspect_ratio() - 16. / 9.).abs() < 0.02);
+        r
+    };
+    let watch = draw(&mut app, 1280.);
+    let generation = app.watch_gen;
+    app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+    app.exit_morph.as_mut().unwrap().started =
+        std::time::Instant::now() - std::time::Duration::from_millis(140);
+    let mid = draw(&mut app, 1180.);
+    assert!(mid.width() < watch.width());
+    app.apply_actions(vec![UiAction::ToggleMiniPlayer], &ctx);
+    let seed = app.morph_seed.as_ref().unwrap();
+    assert!((seed.from.center() - mid.center()).length() < 1.0);
+    draw(&mut app, 1180.);
+    assert_eq!(app.watch_gen, generation);
+}

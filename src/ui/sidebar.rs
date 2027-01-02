@@ -344,6 +344,9 @@ pub(super) fn draw_sidebar_contents(
         .data(|d| d.get_temp::<SidebarGroupState>(sidebar_groups_state_id()))
         .unwrap_or_default();
     let state_before = state;
+    // Keep destinations available to keyboard and AccessKit from the first
+    // expansion frame, even when labels are still transparent.
+    let show_children = expand_t > 0.05 || (wide_browse && p.expanded);
 
     // Pinned footer reserves exact height at the bottom so Storage & privacy and Settings
     // stay visible regardless of how many sections are expanded.
@@ -520,7 +523,7 @@ pub(super) fn draw_sidebar_contents(
             ) {
                 toggle_group(&mut state, p, SidebarGroup::Device, wide_browse, acts);
             }
-            if state.is_open(account_mode, SidebarGroup::Device) && expand_t > 0.05 {
+            if state.is_open(account_mode, SidebarGroup::Device) && show_children {
                 ui.add_space(4.0);
                 picked_destination |= draw_entries(ui, &device_items, item_w, expand_t, pal, acts);
             }
@@ -580,7 +583,7 @@ pub(super) fn draw_sidebar_contents(
             ) {
                 toggle_group(&mut state, p, SidebarGroup::Explore, wide_browse, acts);
             }
-            if state.is_open(account_mode, SidebarGroup::Explore) && expand_t > 0.05 {
+            if state.is_open(account_mode, SidebarGroup::Explore) && show_children {
                 ui.add_space(4.0);
                 picked_destination |= draw_entries(ui, &explore_items, item_w, expand_t, pal, acts);
             }

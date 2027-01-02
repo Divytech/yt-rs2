@@ -574,7 +574,10 @@ impl YtApp {
                     thumb_url,
                     from,
                 } => {
-                    self.exit_morph = None;
+                    let (from,start_radius)=self.exit_morph.take()
+                        .filter(|e| matches!(&e.target,super::state::ExitMorphTarget::Card {video_id} if *video_id==id))
+                        .and_then(|_|crate::ui::motion::last_surface(ctx))
+                        .unwrap_or((from,6.0));
                     if self.current_route().watch_id().is_none() {
                         self.last_origin_card =
                             Some((id.clone(), thumb_url.clone(), self.hist_idx));
@@ -586,7 +589,7 @@ impl YtApp {
                             video_id: id.clone(),
                             thumb_url,
                             from,
-                            start_radius: 6.0,
+                            start_radius,
                             top_corners_only: false,
                             is_audio_mini: false,
                             started: std::time::Instant::now(),

@@ -1,6 +1,7 @@
 mod components;
 mod design;
 mod icons;
+pub(crate) mod motion;
 mod shell;
 mod sidebar;
 mod timeline;
@@ -53,8 +54,8 @@ pub(crate) use pages::watch_comments_collapsed_id;
 pub use pages::{
     SearchPageProps, ViewportFx, WatchPageProps, account_history_page, account_subscriptions_page,
     account_watch_later_page, audio_mini_card_rect, audio_mini_player_window, feed_page,
-    fullscreen_watch_page, mini_player_bar, mini_player_window, search_page, square_crop_uv,
-    video_mini_card_rect, watch_page,
+    fullscreen_watch_page, mini_player_bar, mini_player_window, search_page, video_mini_card_rect,
+    watch_page,
 };
 pub use pip::{
     PIP_MIN_WIDTH, PipRenderProps, PipUiState, apply_native_rounded_corners, draw_pip_ui,

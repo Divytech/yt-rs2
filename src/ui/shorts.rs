@@ -1,7 +1,7 @@
 //! FP4.5D.9 — Immersive native Shorts player.
 //! Single-engine portrait viewer (`9:16`, `r=16`, `8 px` vertical margins),
-//! synchronized full-card vertical slide animation (`300 ms`,
-//! `cubic-bezier(0.22, 1, 0.36, 1)`), circular action dock, stationary
+//! synchronized full-card vertical slide animation (260 ms,
+//! smoothstep), circular action dock, stationary
 //! prev/next arrows, and dismissible comments drawer reusing existing state.
 
 use std::collections::HashSet;
@@ -42,7 +42,8 @@ pub const SHORTS_NAV_ARROW_GAP: f32 = 12.0;
 pub const SHORTS_DOCK_W: f32 = 56.0;
 pub const SHORTS_DOCK_GAP: f32 = 12.0;
 pub const SHORTS_SLIDE_GAP: f32 = 16.0;
-pub const SHORTS_SLIDE_SECS: f32 = 0.300;
+pub const SHORTS_SLIDE_SECS: f32 = 0.260;
+const COMMENTS_SECS: f32 = 0.240;
 pub const SHORTS_NAV_GUARD_SECS: f32 = 0.420;
 pub const SHORTS_HOVER_SECS: f32 = 0.140;
 pub const SHORTS_OVERLAY_SECS: f32 = 0.160;
@@ -102,15 +103,8 @@ pub struct ShortsSlideAnim {
 }
 
 impl ShortsSlideAnim {
-    /// Raw progress `[0.0, 1.0]` and eased progress using
-    /// `cubic-bezier(0.22, 1.0, 0.36, 1.0)`.
     pub fn progress_at(&self, elapsed_secs: f32) -> (f32, f32) {
-        if self.duration_secs <= 0.0 {
-            return (1.0, 1.0);
-        }
-        let raw = (elapsed_secs / self.duration_secs).clamp(0.0, 1.0);
-        let eased = cubic_bezier_ease(raw, 0.22, 1.0, 0.36, 1.0);
-        (raw, eased)
+        design::morph_progress(elapsed_secs, self.duration_secs)
     }
 
     /// Vertical offsets `(outgoing_y, incoming_y)` in logical pixels for a
@@ -364,38 +358,6 @@ impl ShortsSession {
             Some((raw, eased))
         }
     }
-}
-
-/// Evaluate CSS `cubic-bezier(x1, y1, x2, y2)` at `x ∈ [0, 1]` using Newton-Raphson.
-pub fn cubic_bezier_ease(x: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    if x <= 0.0 {
-        return 0.0;
-    }
-    if x >= 1.0 {
-        return 1.0;
-    }
-    let sample = |t: f32, a: f32, b: f32| -> f32 {
-        let u = 1.0 - t;
-        3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
-    };
-    let deriv = |t: f32, a: f32, b: f32| -> f32 {
-        let u = 1.0 - t;
-        3.0 * u * u * a + 6.0 * u * t * (b - a) + 3.0 * t * t * (1.0 - b)
-    };
-    let mut t = x;
-    for _ in 0..8 {
-        let err = sample(t, x1, x2) - x;
-        if err.abs() < 1e-5 {
-            break;
-        }
-        let d = deriv(t, x1, x2);
-        if d.abs() < 1e-6 {
-            break;
-        }
-        t = (t - err / d).clamp(0.0, 1.0);
-    }
-    sample(t, y1, y2).clamp(0.0, 1.0)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -718,6 +680,43 @@ pub fn compute_shorts_layout(avail: Vec2, comments_open: bool, maximized: bool) 
         drawer_w,
         overlay_drawer,
     }
+}
+
+/// Interpolate both native endpoints at the current viewport size. On narrow
+/// layouts only the overlay moves. The video keeps its portrait aspect.
+fn comments_layout(avail: Rect, maximized: bool, t: f32) -> (ShortsLayout, Rect, Rect) {
+    let closed = compute_shorts_layout(avail.size(), false, maximized);
+    let open = compute_shorts_layout(avail.size(), true, maximized);
+    let layout = ShortsLayout {
+        player_size: egui::lerp(closed.player_size..=open.player_size, t),
+        left_meta_w: egui::lerp(closed.left_meta_w..=open.left_meta_w, t),
+        ..open
+    };
+    let reserve = if open.left_meta_w > 0.0 {
+        open.left_meta_w + SHORTS_LEFT_META_GAP
+    } else {
+        0.0
+    };
+    let width = if open.overlay_drawer {
+        avail.width()
+    } else {
+        (avail.width() - open.drawer_w - 14.0)
+            .max(reserve + open.player_size.x + SHORTS_DOCK_GAP + SHORTS_DOCK_W)
+    };
+    let stage = Rect::from_min_size(
+        avail.min,
+        vec2(egui::lerp(avail.width()..=width, t), avail.height()),
+    );
+    let right = if open.overlay_drawer {
+        avail.right() - open.drawer_w
+    } else {
+        avail.left() + width + 14.0
+    };
+    let drawer = Rect::from_min_size(
+        pos2(egui::lerp(avail.right()..=right, t), avail.top()),
+        vec2(open.drawer_w, avail.height()),
+    );
+    (layout, stage, drawer)
 }
 
 /// Center-crop UV rect so non-portrait thumbnails (16:9 / 4:3) fill the 9:16 card cleanly.
@@ -2081,20 +2080,23 @@ pub fn shorts_page(
     }
 
     let avail_rect = ui.available_rect_before_wrap();
-    let layout = compute_shorts_layout(avail_rect.size(), session.comments_open, props.maximized);
+    let phase = super::motion::phase(
+        ui,
+        egui::Id::unique("shorts-comments"),
+        session.comments_open,
+        if reduced { 0.0 } else { COMMENTS_SECS },
+    );
+    let drawer_t = design::smoothstep(phase);
+    let (layout, stage_rect, drawer) = comments_layout(avail_rect, props.maximized, drawer_t);
+    let target_size =
+        compute_shorts_layout(avail_rect.size(), session.comments_open, props.maximized)
+            .player_size;
     let show_left_meta = layout.left_meta_w > 0.0;
     let left_reserve = if show_left_meta {
         layout.left_meta_w + SHORTS_LEFT_META_GAP
     } else {
         0.0
     };
-    let stage_w = if session.comments_open && !layout.overlay_drawer {
-        (avail_rect.width() - layout.drawer_w - 14.0)
-            .max(left_reserve + layout.player_size.x + SHORTS_DOCK_GAP + SHORTS_DOCK_W)
-    } else {
-        avail_rect.width()
-    };
-    let stage_rect = Rect::from_min_size(avail_rect.min, vec2(stage_w, avail_rect.height()));
     let group_w = left_reserve + layout.player_size.x + SHORTS_DOCK_GAP + SHORTS_DOCK_W;
     let arrow_reserve = SHORTS_NAV_ARROW_SIZE + 18.0;
     let group_left = (stage_rect.min.x
@@ -2121,21 +2123,7 @@ pub fn shorts_page(
     // Wheel navigation scoped ONLY to the Shorts stage (never comments/popovers/expanded desc).
     let pop_open = shorts_any_popup_open(ui.ctx());
     let ptr_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
-    let in_drawer = session.comments_open
-        && ptr_pos.is_some_and(|p| {
-            let dr = if layout.overlay_drawer {
-                Rect::from_min_max(
-                    pos2(avail_rect.max.x - layout.drawer_w, avail_rect.min.y),
-                    avail_rect.max,
-                )
-            } else {
-                Rect::from_min_size(
-                    pos2(stage_rect.max.x + 14.0, avail_rect.min.y),
-                    vec2(layout.drawer_w, avail_rect.height()),
-                )
-            };
-            dr.contains(p)
-        });
+    let in_drawer = session.comments_open && ptr_pos.is_some_and(|p| drawer.contains(p));
     let in_desc_scroll = session.desc_expanded
         && show_left_meta
         && ptr_pos.is_some_and(|p| left_meta_rect.contains(p));
@@ -2176,7 +2164,7 @@ pub fn shorts_page(
     let (outgoing_y, incoming_y, sliding_outgoing) =
         if let (Some((_, eased)), Some(anim)) = (slide_progress, session.slide.as_ref()) {
             let (oy, iy) = anim.offsets(eased, base_player_rect.height());
-            (oy, iy, Some(anim.outgoing.clone()))
+            (oy, iy, Some(&anim.outgoing))
         } else {
             (0.0, 0.0, None)
         };
@@ -2196,7 +2184,7 @@ pub fn shorts_page(
             &mut slide_ui,
             out_player,
             out_dock,
-            &out_snap,
+            out_snap,
             !show_left_meta,
             thumbs,
         );
@@ -2268,10 +2256,17 @@ pub fn shorts_page(
             props.status.height,
             props.retained_size,
         );
+        // Keep the existing GL render target stable throughout a drawer transition.
+        let render_size = fit_shorts_size(
+            target_size,
+            props.status.width,
+            props.status.height,
+            props.retained_size,
+        );
         let ppp = ui.ctx().pixels_per_point();
         let target_px = [
-            (draw_size.x * ppp).round() as i32,
-            (draw_size.y * ppp).round() as i32,
+            (render_size.x * ppp).round() as i32,
+            (render_size.y * ppp).round() as i32,
         ];
         if target_px[0] > 0 && target_px[1] > 0 {
             *props.video_size_px = target_px;
@@ -2290,8 +2285,8 @@ pub fn shorts_page(
     } else {
         let ppp = ui.ctx().pixels_per_point();
         let target_px = [
-            (player_rect.width() * ppp).round() as i32,
-            (player_rect.height() * ppp).round() as i32,
+            (target_size.x * ppp).round() as i32,
+            (target_size.y * ppp).round() as i32,
         ];
         if target_px[0] > 0 && target_px[1] > 0 {
             *props.video_size_px = target_px;
@@ -2610,29 +2605,33 @@ pub fn shorts_page(
     }
 
     // Dismissible comments drawer (inline on wide windows, overlay on narrow).
-    if session.comments_open {
+    if session.comments_open || drawer_t > 0.0 {
+        let mut draw = |ui: &mut Ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(avail_rect));
+            ui.multiply_opacity(drawer_t);
+            if session.comments_open {
+                draw_comments_drawer(ui, drawer, props, comment_heights, thumbs, acts);
+            } else {
+                // No input or pagination from the closing drawer.
+                ui.disable();
+                draw_comments_drawer(ui, drawer, props, comment_heights, thumbs, &mut Vec::new());
+            }
+        };
         if layout.overlay_drawer {
-            let dr = Rect::from_min_max(
-                pos2(avail_rect.max.x - layout.drawer_w, avail_rect.min.y),
-                avail_rect.max,
-            );
             egui::Area::new(egui::Id::unique("shorts-comments-overlay"))
                 .order(egui::Order::Foreground)
-                .fixed_pos(dr.min)
-                .show(ui.ctx(), |ui| {
-                    draw_comments_drawer(ui, dr, props, comment_heights, thumbs, acts);
-                });
+                .fixed_pos(drawer.min)
+                .constrain(false)
+                .fade_in(false)
+                .interactable(session.comments_open)
+                .show(ui.ctx(), draw);
         } else {
-            let dr = Rect::from_min_size(
-                pos2(stage_rect.max.x + 14.0, avail_rect.min.y),
-                vec2(layout.drawer_w, avail_rect.height()),
-            );
             let mut d_ui = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(dr)
+                    .max_rect(drawer)
                     .layout(Layout::top_down(Align::Min)),
             );
-            draw_comments_drawer(&mut d_ui, dr, props, comment_heights, thumbs, acts);
+            draw(&mut d_ui);
         }
     }
 
@@ -2654,14 +2653,38 @@ mod tests {
     }
 
     #[test]
-    fn cubic_bezier_matches_endpoints_and_ease_out() {
-        assert_eq!(cubic_bezier_ease(0.0, 0.22, 1.0, 0.36, 1.0), 0.0);
-        assert_eq!(cubic_bezier_ease(1.0, 0.22, 1.0, 0.36, 1.0), 1.0);
-        let mid = cubic_bezier_ease(0.5, 0.22, 1.0, 0.36, 1.0);
-        assert!(
-            mid > 0.75 && mid < 0.99,
-            "expected fast ease-out at t=0.5, got {mid}"
-        );
+    fn slide_uses_symmetric_260ms_smoothstep() {
+        let slide = ShortsSlideAnim {
+            direction: 1,
+            outgoing: ShortsSnapshot::from_card(&sample_short("vidAAAAAAAA")),
+            started: Instant::now(),
+            duration_secs: SHORTS_SLIDE_SECS,
+        };
+        assert_eq!(slide.progress_at(0.0), (0., 0.));
+        assert_eq!(slide.progress_at(0.065), (0.25, 0.15625));
+        assert_eq!(slide.progress_at(0.130), (0.5, 0.5));
+        assert_eq!(slide.progress_at(0.260), (1., 1.));
+    }
+
+    #[test]
+    fn comments_share_stage_progress_across_resize_and_overlay_breakpoint() {
+        for width in [750., 950., 1440.] {
+            let avail = Rect::from_min_size(pos2(12., 24.), vec2(width, 930.));
+            let (a, sa, da) = comments_layout(avail, true, 0.);
+            let (b, sb, db) = comments_layout(avail, true, 1.);
+            let (mid, sm, dm) = comments_layout(avail, true, 0.5);
+            assert_eq!(
+                a.player_size,
+                compute_shorts_layout(avail.size(), false, true).player_size
+            );
+            assert_eq!(b, compute_shorts_layout(avail.size(), true, true));
+            assert_eq!(sa, avail);
+            assert_eq!(da.left(), avail.right());
+            assert!((dm.left() - (da.left() + db.left()) * 0.5).abs() < 0.001);
+            assert!((sm.right() - (sa.right() + sb.right()) * 0.5).abs() < 0.001);
+            assert!((mid.player_size.x / mid.player_size.y - 9. / 16.).abs() < 0.0001);
+            assert_eq!(sa == sb, width < 920.);
+        }
     }
 
     #[test]

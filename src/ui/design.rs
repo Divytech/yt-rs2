@@ -21,11 +21,12 @@ pub const SEARCH_INPUT_RADIUS: f32 = 19.0;
 pub const ACCOUNT_AVATAR_SIZE: f32 = 36.0;
 pub const SHELL_POPUP_RADIUS: f32 = 12.0;
 pub const SHELL_POPUP_ANIM_SECS: f32 = 0.15;
+pub const ANCHORED_MENU_SECS: f32 = 0.18;
 pub const SHELL_HOVER_SECS: f32 = 0.14;
 pub const NAV_ACCENT_STRIP_W: f32 = 3.0;
 /// Shared-element morph durations (seconds) — FP4.5C locked specifications.
 pub const MORPH_SECS: f32 = 0.28; // Card -> Watch, Watch <-> Video/Audio mini-player
-pub const MORPH_BACK_CARD_SECS: f32 = 0.26; // Watch -> original video card
+pub const MORPH_BACK_CARD_SECS: f32 = MORPH_SECS; // Watch -> original video card
 pub const MORPH_CONTROLS_FADE_SECS: f32 = 0.08; // Destination controls fade-in (final 80 ms)
 pub const MORPH_THUMB_XFADE_SECS: f32 = 0.10; // Thumbnail -> decoded frame crossfade (when required)
 /// Seekbar accent color used across Watch timeline and mini-players (`#FF0033`).
@@ -685,7 +686,7 @@ mod tests {
     #[test]
     fn morph_window_is_short_and_sane() {
         const { assert!(MORPH_SECS == 0.28) };
-        const { assert!(MORPH_BACK_CARD_SECS == 0.26) };
+        const { assert!(MORPH_BACK_CARD_SECS == 0.28) };
         const { assert!(MORPH_CONTROLS_FADE_SECS == 0.08) };
         const { assert!(MORPH_THUMB_XFADE_SECS == 0.10) };
         assert_eq!(smoothstep(0.0), 0.0);
