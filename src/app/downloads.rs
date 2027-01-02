@@ -453,7 +453,6 @@ impl super::state::YtApp {
     /// ownership for the plan's (profile, download).
     fn present_offline_watch(&mut self, plan: &LocalPlaybackPlan, primary_uri: &str) {
         self.loading_watch = false;
-        self.set_watch_address_bar(&plan.video_id);
         self.watch = Some(crate::api::WatchLoad {
             streams: crate::api::PlayerStreams {
                 video_id: plan.video_id.clone(),

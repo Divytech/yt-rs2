@@ -803,9 +803,11 @@ fn playback_controls_stats_audio_hdr_and_autoplay_advance() {
         error_text: String::new(),
     }]);
     assert_eq!(app.pending_autoplay.as_deref(), Some("NEXTVIDEO01"));
+    app.search_input = "draft during autoplay".into();
     let mut next_out = ctx.run_ui(raw, |ui| app.draw_app(ui, None));
     next_out.textures_delta.clear();
     assert_eq!(*app.current_route(), Route::Watch("NEXTVIDEO01".into()));
+    assert_eq!(app.search_input, "draft during autoplay");
 }
 
 #[test]
@@ -982,16 +984,63 @@ fn buffer_profile_abr_downgrade_manual_lock_and_stats_render_cleanly() {
     );
     assert!(labels.iter().any(|l| l.contains("Buffers:")));
     assert!(labels.iter().any(|l| l.contains("Cache Hit/Miss:")));
-    // The D4B.2 Watch address bar intentionally shows the canonical watch URL;
-    // reject every other https:// URL and all credential/signature substrings.
-    let watch_bar_url = "https://www.youtube.com/watch?v=5C_HPTJg5ek";
     for l in &labels {
-        if l != watch_bar_url {
-            assert!(!l.contains("https://"), "unexpected URL leak in {l:?}");
-        }
+        assert!(!l.contains("https://"), "unexpected URL leak in {l:?}");
         assert!(!l.contains("SECRET_SIG"));
         assert!(!l.contains("SAPISID"));
         assert!(!l.contains("Cookie"));
+    }
+}
+
+#[test]
+fn failed_read_tail_jump_cannot_complete_or_retarget_recovery() {
+    for failure in [
+        MpvSignal::EofReached(true),
+        MpvSignal::EndFile {
+            playlist_entry_id: 1,
+            reason: EndReason::Error,
+            error_code: -1,
+            error_text: "HTTP 403".into(),
+        },
+    ] {
+        let mut app = YtApp::new_headless();
+        app.watch = Some(mock_watch("5C_HPTJg5ek", "Interrupted"));
+        app.playback.begin_load(
+            "ytchunk://1".into(),
+            1,
+            PendingRestore {
+                seek_pos: None,
+                paused: false,
+            },
+            false,
+            false,
+        );
+        app.status.duration = 1344.0;
+        app.status.time_pos = 120.47;
+        app.handle_mpv_signals(&[
+            MpvSignal::StartFile {
+                playlist_entry_id: 1,
+                path: "ytchunk://1".into(),
+            },
+            MpvSignal::FileLoaded {
+                path: "ytchunk://1".into(),
+            },
+            MpvSignal::PlaybackRestart,
+        ]);
+        // The bad property can arrive one drain before the error.
+        app.status.time_pos = 1343.6;
+        app.handle_mpv_signals(&[]);
+        assert_eq!(app.status.time_pos, 120.47);
+        app.status.time_pos = 1344.0;
+        app.status.eof_reached = true;
+        app.handle_mpv_signals(&[failure]);
+        app.status.eof_reached = false;
+        app.handle_mpv_signals(&[MpvSignal::PlaybackRestart, MpvSignal::EofReached(true)]);
+        assert_eq!(app.playback.phase, PlaybackPhase::Recovering);
+        assert_eq!(app.playback.recovery_pos, Some(120.47));
+        assert_eq!(app.playback.recovery_attempts, 1);
+        assert_ne!(app.last_ended_stream_epoch, 1);
+        assert!(app.pending_autoplay.is_none());
     }
 }
 
@@ -7895,6 +7944,33 @@ mod d4b3_archived_consumers_tests {
         });
         app.drain_messages(&ctx);
         (app, ctx)
+    }
+
+    #[test]
+    fn replacement_opens_at_latest_seek_even_in_same_frame() {
+        use crate::ui::UiAction;
+        for load in [finite_load(), archived_load()] {
+            let (mut app, ctx) = watch_app(load);
+            app.status.time_pos = 10.43;
+            app.status.duration = 634.57;
+            let quality = QualityMode::Manual {
+                height: 1080,
+                fps: Some(60),
+            };
+            app.apply_actions(
+                vec![
+                    UiAction::Seek(120.0),
+                    UiAction::Seek(180.0),
+                    UiAction::SelectQuality(quality),
+                ],
+                &ctx,
+            );
+            assert_eq!(app.stream_loaded_at, Some(180.0));
+            app.load_stream_quality(quality, Some(10.43), false, true);
+            assert_eq!(app.stream_loaded_at, Some(180.0));
+            app.load_stream_quality(quality, Some(55.0), false, false);
+            assert_eq!(app.stream_loaded_at, Some(55.0));
+        }
     }
 
     #[test]
@@ -18466,7 +18542,23 @@ fn download_play_routes_through_watch_page_without_online_resolution() {
 }
 
 #[test]
-fn d4b2_download_play_updates_address_bar_without_online_fetch() {
+fn watch_navigation_preserves_pasted_timestamp_and_queue_search_text() {
+    let ctx = egui::Context::default();
+    let mut app = YtApp::new_headless();
+    let pasted = "https://youtu.be/aqz-KE-bpKQ?t=120";
+    app.search_input = pasted.into();
+    app.apply_actions(vec![UiAction::SubmitSearch(pasted.into())], &ctx);
+    assert_eq!(app.current_route().watch_id(), Some("aqz-KE-bpKQ"));
+    assert_eq!(app.current_route().start_time(), Some(120));
+    assert_eq!(app.search_input, pasted);
+    app.search_input = "unfinished query".into();
+    app.play_queue_video("NEXTVIDEO01".into(), &ctx);
+    assert_eq!(app.current_route().watch_id(), Some("NEXTVIDEO01"));
+    assert_eq!(app.search_input, "unfinished query");
+}
+
+#[test]
+fn download_play_and_watch_history_preserve_search_without_online_fetch() {
     let ctx = egui::Context::default();
     let mut app = YtApp::new_headless();
     let media = TempMediaDir::new("addrbar");
@@ -18477,48 +18569,27 @@ fn d4b2_download_play_updates_address_bar_without_online_fetch() {
         .unwrap()
         .load_records(1, vec![record]);
 
-    // T1: Online video A -> downloaded video B updates the address bar to B.
     app.apply_actions(vec![UiAction::OpenWatch("onlineVid01".into())], &ctx);
-    assert_eq!(
-        app.search_input,
-        "https://www.youtube.com/watch?v=onlineVid01"
-    );
+    assert!(app.search_input.is_empty());
+    app.search_input = "keep this draft".into();
     app.apply_actions(vec![UiAction::DownloadPlay(8)], &ctx);
-    assert_eq!(
-        app.search_input,
-        "https://www.youtube.com/watch?v=d1Vid000001"
-    );
+    assert_eq!(app.search_input, "keep this draft");
     assert!(app.watch.is_none(), "no online watch state built for B");
     assert!(app.downloads.pending_local_play.is_some());
 
-    // T3: Deferred offline presentation keeps B's canonical URL and local ownership.
     deferred_offline_load(&mut app);
-    assert_eq!(
-        app.search_input,
-        "https://www.youtube.com/watch?v=d1Vid000001"
-    );
+    assert_eq!(app.search_input, "keep this draft");
     assert!(app.downloads.active_local_play.is_some());
     assert!(!app.loading_watch);
 
-    // T2: Switching back to online video A updates the address bar back to A.
     app.apply_actions(vec![UiAction::OpenWatch("onlineVid01".into())], &ctx);
-    assert_eq!(
-        app.search_input,
-        "https://www.youtube.com/watch?v=onlineVid01"
-    );
+    assert_eq!(app.search_input, "keep this draft");
 
-    // History navigation preserves address bar sync too.
     app.apply_actions(vec![UiAction::Back], &ctx);
     assert!(matches!(app.current_route(), Route::Watch(v) if v == "d1Vid000001"));
-    assert_eq!(
-        app.search_input,
-        "https://www.youtube.com/watch?v=d1Vid000001"
-    );
+    assert_eq!(app.search_input, "keep this draft");
     app.apply_actions(vec![UiAction::Forward], &ctx);
-    assert_eq!(
-        app.search_input,
-        "https://www.youtube.com/watch?v=onlineVid01"
-    );
+    assert_eq!(app.search_input, "keep this draft");
 }
 
 #[test]

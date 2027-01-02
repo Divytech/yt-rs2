@@ -255,6 +255,7 @@ pub struct PlaybackState {
     pub hwdec_fallbacks: u32,
     pub restore: Option<PendingRestore>,
     pub pending_seek: Option<PendingSeek>,
+    last_position: Option<(f64, Instant)>,
 }
 
 pub const MAX_RECOVERIES: u32 = 3;
@@ -492,6 +493,7 @@ pub fn presentation_hold_released(
 
 impl PlaybackState {
     pub fn begin_resolving(&mut self) {
+        self.last_position = None;
         self.expected_uri = None;
         self.active_entry_id = None;
         self.file_loaded = false;
@@ -505,6 +507,7 @@ impl PlaybackState {
     }
 
     pub fn mark_stop(&mut self) {
+        self.last_position = None;
         self.expected_uri = None;
         self.active_entry_id = None;
         self.file_loaded = false;
@@ -544,6 +547,41 @@ impl PlaybackState {
         Some(delay)
     }
 
+    pub fn awaiting_recovery(&self) -> bool {
+        self.recovery_due.is_some() || self.recovery_in_flight
+    }
+
+    /// A failed read can report the duration as time-pos before either EOF or
+    /// the transport failure arrives. Validate the batch before consuming either.
+    pub fn observe_position(&mut self, st: &mut PlaybackStatus) {
+        if self.live_stream || self.expected_uri.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        let target = self.pending_position();
+        // Use the same tail and completion margins as seek_reached and EOF.
+        // Allow real elapsed playback even if the UI was asleep between samples.
+        if let Some((last, at)) = self.last_position
+            && st.duration > 5.0
+            && st.time_pos >= st.duration - EOF_SEEK_TAIL_SECS
+            && last + now.duration_since(at).as_secs_f64() * st.speed + 5.0 < st.duration
+            && target.is_none_or(|pos| pos + 5.0 < st.duration)
+        {
+            st.time_pos = last;
+            return;
+        }
+        if !st.seeking
+            && !st.eof_reached
+            && !self.awaiting_recovery()
+            && (st.duration > 0.0 || st.time_pos > 0.0)
+            && st.time_pos.is_finite()
+            && st.time_pos >= 0.0
+            && target.is_none_or(|pos| (pos - st.time_pos).abs() <= 5.0)
+        {
+            self.last_position = Some((st.time_pos, now));
+        }
+    }
+
     pub fn begin_load(
         &mut self,
         uri: String,
@@ -561,6 +599,7 @@ impl PlaybackState {
         self.recovering = is_recovery;
         self.recovery_due = None;
         self.recovery_in_flight = false;
+        self.last_position = restore.seek_pos.map(|pos| (pos, Instant::now()));
         self.restore = Some(restore);
         if !is_quality_switch && !is_recovery {
             self.pending_seek = None;
@@ -598,8 +637,14 @@ impl PlaybackState {
         }
     }
 
+    pub fn pending_position(&self) -> Option<f64> {
+        self.pending_seek
+            .map(|p| p.target)
+            .or_else(|| self.restore.as_ref().and_then(|r| r.seek_pos))
+    }
+
     pub fn has_unsettled_seek(&self) -> bool {
-        self.pending_seek.is_some() || self.restore.as_ref().is_some_and(|r| r.seek_pos.is_some())
+        self.pending_position().is_some()
     }
 
     /// WIN-FP1-005: a pending seek (or recovery restore) whose target lies in the file's
@@ -626,14 +671,8 @@ impl PlaybackState {
     }
 
     pub fn effective_recovery_pos(&self, current_pos: f64) -> f64 {
-        recovery_restore_position(
-            self.pending_seek
-                .map(|p| p.target)
-                .or_else(|| self.restore.as_ref().and_then(|r| r.seek_pos)),
-            self.recovery_pos,
-            current_pos,
-        )
-        .unwrap_or(0.0)
+        recovery_restore_position(self.pending_position(), self.recovery_pos, current_pos)
+            .unwrap_or(0.0)
     }
 
     pub fn mark_error(&mut self) {
@@ -676,6 +715,17 @@ impl PlaybackState {
     }
 
     pub fn on_signal(&mut self, sig: &MpvSignal, st: &PlaybackStatus) -> TransitionOutcome {
+        // The failing file can still restart or emit a second EOF while we
+        // wait for replacement URLs. Neither settles the replacement.
+        if !self.live_stream
+            && self.awaiting_recovery()
+            && matches!(
+                sig,
+                MpvSignal::PlaybackRestart | MpvSignal::EofReached(_) | MpvSignal::EndFile { .. }
+            )
+        {
+            return TransitionOutcome::None;
+        }
         match sig {
             MpvSignal::StartFile {
                 playlist_entry_id,
@@ -801,6 +851,31 @@ impl PlaybackState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn natural_progress_explicit_tail_seek_and_live_edge_are_not_overshoots() {
+        let mut sm = PlaybackState {
+            expected_uri: Some("ytchunk://1".into()),
+            ..Default::default()
+        };
+        let mut st = PlaybackStatus {
+            duration: 60.0,
+            time_pos: 59.9,
+            ..Default::default()
+        };
+        sm.last_position = Some((51.0, Instant::now() - Duration::from_secs(9)));
+        sm.observe_position(&mut st);
+        assert_eq!(st.time_pos, 59.9);
+        sm.last_position = Some((10.0, Instant::now()));
+        sm.note_seek_requested(59.9, 10.0, true);
+        sm.observe_position(&mut st);
+        assert_eq!(st.time_pos, 59.9);
+        sm.last_position = Some((10.0, Instant::now()));
+        sm.pending_seek = None;
+        sm.live_stream = true;
+        sm.observe_position(&mut st);
+        assert_eq!(st.time_pos, 59.9);
+    }
 
     #[test]
     fn ignores_stale_playlist_entry_end_file_after_video_switch() {

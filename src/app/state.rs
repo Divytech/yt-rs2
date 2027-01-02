@@ -1118,14 +1118,6 @@ impl YtApp {
         }
     }
 
-    /// Keep the top address bar synced to the canonical URL of the Watch video
-    /// being presented without triggering search edits or online resolution.
-    pub(super) fn set_watch_address_bar(&mut self, video_id: &str) {
-        if is_video_id(video_id) {
-            self.search_input = format!("https://www.youtube.com/watch?v={video_id}");
-        }
-    }
-
     pub(super) fn activate_route(&mut self, route: Route, ctx: &egui::Context) {
         self.error = None;
         self.discovery.deferred_until_snapshot = false;
@@ -1139,7 +1131,6 @@ impl YtApp {
         self.backend.abort_list();
         self.list_gen = self.list_gen.wrapping_add(1);
         self.loading_list = false;
-        let is_watch_route = matches!(route, Route::Watch(_) | Route::WatchLink(_));
         match route {
             Route::Feed(_) | Route::Search(_) | Route::Remote(_, _) => {
                 self.open_discovery(route, ctx)
@@ -1150,9 +1141,6 @@ impl YtApp {
             Route::Watch(video_id)
             | Route::WatchLink(VideoLink { id: video_id, .. })
             | Route::Shorts(video_id) => {
-                if is_watch_route {
-                    self.set_watch_address_bar(&video_id);
-                }
                 if matches!(self.current_route(), Route::Shorts(_)) {
                     self.shorts.ensure_single(&video_id);
                 } else {
@@ -1774,17 +1762,21 @@ impl YtApp {
         // currently buffered window.
         let seek_pos = if live_play {
             live_window_seek(seek_pos, &self.status.buffered_ranges, is_recovery)
-        } else if is_recovery {
-            // WIN-FP1-001: a recovery reload must not clobber a newer pending user seek with
-            // the stale position captured when the failure was scheduled (pending target wins).
-            crate::mpv::state::recovery_restore_position(
-                self.mpv
-                    .as_ref()
-                    .and_then(|m| m.pending_seek_target())
-                    .or_else(|| self.playback.pending_seek.map(|p| p.target)),
-                seek_pos,
-                self.status.time_pos,
-            )
+        } else if is_recovery || is_quality_switch {
+            // A seek and a switch can arrive in one UI frame, before mpv moves its clock.
+            let pending = self
+                .playback
+                .pending_position()
+                .or_else(|| self.mpv.as_ref().and_then(|m| m.pending_seek_target()));
+            if is_recovery {
+                crate::mpv::state::recovery_restore_position(
+                    pending,
+                    seek_pos,
+                    self.status.time_pos,
+                )
+            } else {
+                pending.or(seek_pos)
+            }
         } else {
             seek_pos
         };
@@ -2487,6 +2479,7 @@ impl YtApp {
 
     pub(super) fn handle_mpv_signals(&mut self, signals: &[MpvSignal]) {
         let prev_phase = self.playback.phase;
+        self.playback.observe_position(&mut self.status);
         for sig in signals {
             if let MpvSignal::HwdecError(msg) = sig
                 && self.hwdec_on
@@ -2615,6 +2608,8 @@ impl YtApp {
                 }
             } else if self.playback.pending_seek.is_some()
                 && self.playback.restore.is_none()
+                && mpv.playback_started()
+                && !self.playback.awaiting_recovery()
                 && !self.status.seeking
                 && !self.status.eof_reached
                 && !mpv.has_stream_failure(self.playback.stream_epoch)

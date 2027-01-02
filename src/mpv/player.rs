@@ -154,10 +154,44 @@ impl Drop for MpvCore {
     }
 }
 
+// loadfile replace changes the playlist synchronously, but unload/load happen
+// later. Only START_FILE and END_FILE carry an entry ID (mpv manual, Events).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Timeline {
+    Stopped,
+    Waiting(Option<i64>),
+    Started(i64),
+    Loaded(i64),
+    Running(i64),
+}
+
+impl Timeline {
+    fn start(&mut self, id: i64) -> bool {
+        if matches!(self, Self::Waiting(expected) if expected.is_none_or(|e| e == id)) {
+            *self = Self::Started(id);
+            return true;
+        }
+        false
+    }
+
+    fn end(&mut self, id: i64) -> bool {
+        if matches!(*self, Self::Started(e) | Self::Loaded(e) | Self::Running(e) if e == id) {
+            *self = Self::Stopped;
+            return true;
+        }
+        false
+    }
+
+    fn loaded(self) -> bool {
+        matches!(self, Self::Loaded(_) | Self::Running(_))
+    }
+}
+
 pub struct MpvPlayer {
     core: MpvCore,
     streams: Arc<StreamRegistry>,
     observed: PlaybackStatus,
+    timeline: Timeline,
     observed_dirty: bool,
     observed_meta_dirty: bool,
     observed_ranges_dirty: bool,
@@ -381,6 +415,7 @@ impl MpvPlayer {
             core,
             streams,
             observed: PlaybackStatus::default(),
+            timeline: Timeline::Stopped,
             observed_dirty: false,
             observed_meta_dirty: false,
             observed_ranges_dirty: false,
@@ -568,6 +603,7 @@ impl MpvPlayer {
             Err(format!("mpv loadfile: {}", self.core.api.err(rc)))
         } else {
             let _ = self.streams.current_epoch();
+            self.expect_replacement();
             Ok((video_uri, stream_epoch))
         }
     }
@@ -665,6 +701,7 @@ impl MpvPlayer {
                 self.core.api.err(rc)
             ))
         } else {
+            self.expect_replacement();
             Ok((audio_uri, stream_epoch))
         }
     }
@@ -804,6 +841,16 @@ impl MpvPlayer {
         self.pending_seek.map(|p| p.target)
     }
 
+    fn expect_replacement(&mut self) {
+        // Both load paths use replace, so the new entry is at index zero.
+        self.timeline = Timeline::Waiting(self.get_string(c"playlist/0/id").parse().ok());
+        self.observed.seeking = false;
+    }
+
+    pub fn playback_started(&self) -> bool {
+        matches!(self.timeline, Timeline::Running(_))
+    }
+
     /// `true` while a seek is awaiting confirmation and needs periodic supervision.
     pub fn pending_seek_active(&self) -> bool {
         self.pending_seek.is_some()
@@ -896,6 +943,7 @@ impl MpvPlayer {
         self.has_video_frame = false;
         self.retained_video_size = (0, 0);
         // FP4.1: stopping presents nothing further; drop any armed presentation hold.
+        self.timeline = Timeline::Stopped;
         self.presentation_hold = false;
         self.hold_saw_restart = false;
         self.clear_pending_seek();
@@ -1223,18 +1271,20 @@ impl MpvPlayer {
                 }
             }
             OBS_BUFFERING => self.observed.buffering = flag().unwrap_or(false),
-            OBS_SEEKING => self.observed.seeking = flag().unwrap_or(false),
+            OBS_SEEKING if self.timeline.loaded() => {
+                self.observed.seeking = flag().unwrap_or(false)
+            }
             OBS_SEEKABLE => {
                 if let Some(v) = flag() {
                     self.observed.seekable = v;
                 }
             }
-            OBS_TIME_POS => {
+            OBS_TIME_POS if self.playback_started() => {
                 // FP4.3: `time-pos` becomes unavailable (null payload) while a file reloads;
                 // keep the last known position instead of resetting the timeline to 0.
                 self.observed.time_pos = observed_timeline_value(self.observed.time_pos, f64_val());
             }
-            OBS_DURATION => {
+            OBS_DURATION if self.timeline.loaded() => {
                 // FP4.3: same policy for `duration` — an unavailable update keeps the last
                 // known value so the seek bar stays seekable through recovery reloads.
                 self.observed.duration = observed_timeline_value(self.observed.duration, f64_val());
@@ -1289,7 +1339,7 @@ impl MpvPlayer {
                 self.observed.pixel_format = str_val();
                 self.observed_meta_dirty = true;
             }
-            OBS_EOF_REACHED => {
+            OBS_EOF_REACHED if self.timeline.loaded() => {
                 let next = flag().unwrap_or(false);
                 let prev = self.observed.eof_reached;
                 self.observed.eof_reached = next;
@@ -1358,6 +1408,9 @@ impl MpvPlayer {
                 MPV_EVENT_START_FILE if !data.is_null() => {
                     // SAFETY: For `MPV_EVENT_START_FILE`, `data` points to `MpvEventStartFile`.
                     let sf = unsafe { &*(data as *const MpvEventStartFile) };
+                    if !self.timeline.start(sf.playlist_entry_id) {
+                        continue;
+                    }
                     self.observed.eof_reached = false;
                     self.observed_dirty = true;
                     self.active_seek_reply_id = None;
@@ -1369,14 +1422,32 @@ impl MpvPlayer {
                     });
                 }
                 MPV_EVENT_FILE_LOADED => {
+                    let Timeline::Started(id) = self.timeline else {
+                        continue;
+                    };
+                    self.timeline = Timeline::Loaded(id);
+                    // Observations are coalesced. A value suppressed during load
+                    // need not be emitted again (notably for paused files).
+                    self.observed.duration = observed_timeline_value(
+                        self.observed.duration,
+                        self.get_string(c"duration").parse().ok(),
+                    );
+                    self.observed_dirty = true;
                     let path = self.get_string(c"path");
                     signals.push(MpvSignal::FileLoaded { path });
                 }
-                MPV_EVENT_SEEK => {
+                MPV_EVENT_SEEK if self.timeline.loaded() => {
                     self.observed.seeking = true;
                     self.observed_dirty = true;
                 }
-                MPV_EVENT_PLAYBACK_RESTART => {
+                MPV_EVENT_PLAYBACK_RESTART if self.timeline.loaded() => {
+                    if let Timeline::Loaded(id) = self.timeline {
+                        self.timeline = Timeline::Running(id);
+                        self.observed.time_pos = observed_timeline_value(
+                            self.observed.time_pos,
+                            self.get_string(c"time-pos").parse().ok(),
+                        );
+                    }
                     self.observed.seeking = false;
                     self.observed_dirty = true;
                     // FP4.1: playback is initialized at a position; latch it so the
@@ -1387,6 +1458,9 @@ impl MpvPlayer {
                 MPV_EVENT_END_FILE if !data.is_null() => {
                     // SAFETY: For `MPV_EVENT_END_FILE`, `data` points to `MpvEventEndFile`.
                     let ef = unsafe { &*(data as *const MpvEventEndFile) };
+                    if !self.timeline.end(ef.playlist_entry_id) {
+                        continue;
+                    }
                     let reason = match ef.reason {
                         MPV_END_FILE_REASON_EOF => EndReason::Eof,
                         MPV_END_FILE_REASON_STOP => EndReason::Stop,
@@ -1702,6 +1776,24 @@ unsafe fn parse_seekable_ranges(root: &MpvNode) -> Vec<BufferedRange> {
 #[cfg(test)]
 mod loadfile_tests {
     use super::*;
+
+    #[test]
+    fn replacement_rejects_outgoing_and_superseded_entries() {
+        let mut timeline = Timeline::Waiting(Some(3));
+        assert!(!timeline.end(1));
+        assert!(!timeline.start(2));
+        assert!(!timeline.loaded());
+        assert!(!timeline.end(2));
+        assert!(timeline.start(3));
+        assert!(!timeline.loaded());
+        assert!(!timeline.end(1));
+        assert_eq!(timeline, Timeline::Started(3));
+        timeline = Timeline::Loaded(3);
+        assert!(timeline.loaded());
+        assert!(!timeline.end(2));
+        assert!(timeline.end(3));
+        assert!(!timeline.loaded());
+    }
 
     fn argv(url: &CStr, start_pos: Option<f64>, vid: Option<&str>) -> Vec<String> {
         let (args, _opts) = MpvPlayer::loadfile_args_with_vid(url, start_pos, vid);

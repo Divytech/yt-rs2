@@ -3088,3 +3088,19 @@ The authenticated watch response ships **two like-counters** on the segmented li
 | C2 | On that same liked video, click the selected Like to remove it, then re-like it | Count decrements by exactly one (`846`) and returns (`847`); one request per action; a video with an abbreviated count (`1.2K`) keeps its text unchanged through both transitions | PASS |
 
 Both rows C1–C2 and the full W1–W12 checklist marked **PASS** by the user on 2027-01-02; the FP4.6D follow-up is closed in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+
+## D4D-A Windows test handoff (2027-01-02, PASS)
+
+Run `D:\Bot\yt-rs2\dist\windows-d4d-a\yt-rs.exe` with the adjacent `libmpv-2.dll`. The previous FP4.6D package remains in `dist/windows-fp46d`. See [PROGRESS.md](PROGRESS.md) for build and trace results. This supersedes the D4B.2 requirement to populate the search field on Watch navigation.
+
+**User acceptance — PASS.** The user approved the Windows candidate for main. The checklist below remains available for repeat testing. A real mid-playback 403 without a pending seek is still unverified.
+
+### Manual regression checklist
+
+- [ ] Open `aqz-KE-bpKQ`. In Settings confirm 1080p60, 1440p60 and 2160p60 are selectable. Verify the decoded dimensions in Stats, sound and movement at each tier. Repeat while paused and after rapid scrubbing. Watch the seekbar throughout each switch.
+- [ ] Seek twice in quick succession, then immediately switch quality. The last target should hold through the replacement. Repeat with a seek to zero, a timestamp link, a saved resume and Video → Audio-only → Video.
+- [ ] The timestamp-link 403 case was observed once. For the remaining case, record an HTTP 403 during ordinary playback with no pending seek, the last good position, restart point and whether the queue advanced. Expect recovery at the last valid position.
+- [ ] Let a finite video and an archived broadcast end naturally with autoplay on. Verify one advance. Check live DVR seeking and return to the live edge on an active stream.
+- [ ] With a blank field and again with a typed draft, open cards, switch videos, play queue entries, let autoplay advance, open a local download offline and use Back/Forward between Watch pages. Check the field remains unchanged.
+- [ ] Submit a search and a pasted timestamped link. Check suggestions and history, Share, Copy link, Copy link at current time and Open in browser against the playing video.
+- [ ] Check miniplayer, PiP, fullscreen and transitions in Light and Dark. Reopen previously liked and disliked videos while signed in and verify selected state and count.
