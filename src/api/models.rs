@@ -92,6 +92,16 @@ pub struct WatchDetails {
     /// cache is only written while signed out, where this is always `None`.
     #[serde(default)]
     pub account_subscribed: Option<bool>,
+    /// FP4.6D: the authenticated Google-account rating for this video as stated by
+    /// the watch (`next`) response's own like button entity (`likeStatusEntity`,
+    /// values `LIKE` / `DISLIKE` / `INDIFFERENT` — live-verified vocabulary).
+    /// `Some(..)` only when the response was answered logged-in and the entity
+    /// key binds to this video; `None` = unknown/unavailable (never inferred
+    /// from counts, caches or the Liked-videos list). Never persisted
+    /// meaningfully: the video-meta cache is only written while signed out,
+    /// where this is always `None`.
+    #[serde(default)]
+    pub account_rating: Option<AccountRating>,
     /// FP4.5D.11A.1: the Watch page's related recommendations as typed, ordered
     /// mixed-content entries (videos, live, shorts, Shorts shelves, playlists,
     /// mixes, channels) in exact upstream order; the legacy `related` list is a
@@ -99,6 +109,19 @@ pub struct WatchDetails {
     /// empty list (the legacy projection still renders them exactly as before).
     #[serde(default)]
     pub related_entries: Vec<FeedEntry>,
+}
+
+/// FP4.6D: the authenticated Google-account rating of one video, parsed from
+/// verified upstream response fields only (see `api::account_ratings`).
+/// `Unrated` is the response's explicit "the account holds no rating"
+/// (`INDIFFERENT`); the absence of a verified answer is modeled by
+/// `Option<AccountRating>::None` (Unknown), never by guessing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountRating {
+    Liked,
+    Disliked,
+    Unrated,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

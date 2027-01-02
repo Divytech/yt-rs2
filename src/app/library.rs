@@ -2212,6 +2212,11 @@ impl YtApp {
                     // the rendered guest content all go now; a fresh public
                     // Home loads without any manual refresh).
                     self.guest_feed_private_session_started(ctx);
+                    // FP4.6D: the authenticated account rating leaves with the
+                    // visible account controls — a private session never shows
+                    // or keeps it (the watch state rebuilds over the isolated
+                    // anonymous request path on the next navigation).
+                    self.account_rating.clear();
                     // Dedicated Shorts feed: private sessions remove the feed
                     // immediately (content, in-flight fetch, pagination
                     // session); a private re-entry rebuilds it over the

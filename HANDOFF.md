@@ -3033,3 +3033,58 @@ Test in **Light**, **Dark**, and **System** themes, including switching themes a
 7. **Dark exceptions (must stay dark in Light mode):** Video overlay controls, video/audio mini-player hover overlay icons over media, and PiP controls remain dark with readable light foregrounds regardless of theme. *(Updated 2027-01-02 r2: in-player gear/chapters popup, video mini-player bottom metadata bar, and audio mini-player card now follow Light/Dark theme per user request.)*
 8. **Follow-up r2 build ([dist/windows-theme-consistency-r2/yt-rs.exe](dist/windows-theme-consistency-r2/yt-rs.exe), `20,846,080` B, SHA-256 `63AD98E9A4C6EA62B52E48A7F31B8A64D247707BD7C479EBCC264603111E79B8`; `873/873` tests green):** verify in Light and Dark modes that (a) the in-player gear/chapters popup switches cleanly with preserved `alpha=212`, (b) the video mini-player metadata footer and audio mini-player card are near-white with dark text in Light mode (video stage stays dark), and (c) scrolling outside an open 3-dot menu/popover on feeds or the Watch page dismisses it immediately while scrolling inside a tall menu keeps it open.
 9. **No regressions:** Popup positions, sizes, translucency, and the 15 approved motion transitions/timings remain unchanged.
+
+## FP4.6D handoff: Google account rating state synchronization (2027-01-02, pushed to `main`)
+
+**Baseline `main`:** `8f141729b11664c13e123dedb27e44ce2bf250ca` (fresh clone). Nothing was pushed; the work is delivered as `yt-rs-FP46D-account-rating-sync.zip` (10 modified/new source files + the three updated docs, preserving repository structure). All Linux gates passed (details in [PROGRESS.md](PROGRESS.md)); the Windows runtime checklist below is the open verification — **no live Windows verification is claimed from the Linux sandbox**.
+
+### What the backend now guarantees (backend + application-state only)
+
+1. **Initialization (Task A/B):** opening a video or Short while browsing as the connected Google account initializes the Like/Dislike selected state from the watch response's own verified `likeStatusEntity` (`LIKE` → Like selected, `DISLIKE` → Dislike selected, `INDIFFERENT` → neither selected). Anonymous / guest / local-profile / private answers never initialize a rating (Unknown — buttons unselected, never a guess), the video-meta disk cache never carries a rating, and every video switch or account switch resets to the honest Unknown before the answer arrives.
+2. **Interaction (Task B):** clicking an already-selected rating removes it; clicking the opposite rating replaces the old one; a failing mutation reverts to the previously confirmed state; reopening a video or restarting the app restores the actual upstream rating (a fresh answer re-initializes the state). One rating mutation is in flight at a time — duplicates and double-clicks are dropped (the settled result re-arms the control).
+3. **Count consistency (Task C):** a successful transition adjusts the displayed like-count text by the honest delta only when the previous state was verified (unrated/disliked → liked: +1; liked → disliked/unrated: −1; dislike-only transitions: unchanged) and only for exact-integer texts — abbreviated counts (`1.2K`, `12M`) are never fabricated into exact numbers, failed mutations never move the count, and the post-unlike Liked-videos refresh behavior is unchanged. The mutation endpoints themselves (`like/like`, `like/removelike`, `like/dislike`) are untouched.
+4. **Ordering guards:** stale navigation generations, stale account epochs, and watch answers that predate a confirmed rating mutation for the same video never overwrite fresher state; a mutation that settles for a different video never leaks onto the open one.
+
+### Windows manual verification checklist (PASS — user-verified 2027-01-02 on `dist/windows-fp46d/yt-rs.exe`, pushed to `main`)
+
+Tested on the Windows release build ([dist/windows-fp46d/yt-rs.exe](dist/windows-fp46d/yt-rs.exe), `20,864,512` B, SHA-256 `89E9AE8828B2E29F501CE46DD3DA5883B0759B875DDC3A7F1BFCA50275A7B6C2`):
+
+| # | Check | Expected | Result |
+| --- | --- | --- | --- |
+| W1 | Open a video you already **Liked** on YouTube | Like button shows selected (Liked) immediately; count shows the correct public number | PASS |
+| W2 | Open a video you already **Disliked** on YouTube | Dislike button shows selected | PASS |
+| W3 | Open a video you never rated | Neither button selected | PASS |
+| W4 | On W1's video, click the selected Like | Rating is removed (button unselects; `Removed rating on your YouTube account.` toast; Liked list drops the video) — **no second Like is sent and the count does not increase** | PASS |
+| W5 | Click Like, then Dislike, then Like on an unrated video | Each replaces the previous rating; the like count text ends where it started after the final unlike | PASS |
+| W6 | Like an unrated video with an exact count (e.g. `123`) and then unlike it | Count shows `124`, then back to `123`; a video with an abbreviated count (`1.2K`) keeps its text unchanged through both transitions | PASS |
+| W7 | Disconnect the network, click Like | Button shows the optimistic selection briefly, then reverts with the honest error; the count never moves; the control works again after reconnecting | PASS |
+| W8 | Reopen the W1 video (Back → open again) and restart the app | The actual upstream rating is restored each time (Like selected again) | PASS |
+| W9 | Open a Short you already liked; step to the next Short | The Short's Like shows selected; stepping resets it for the new Short; disliking the Short settles with the same count behavior | PASS |
+| W10 | Switch to a local profile (account connected), then open the liked video; also try a private session | No rating shows (unselected, no account chrome); the Like/Dislike account buttons are hidden in private mode | PASS |
+| W11 | Sign out and back in on the liked video | The rating state clears with the session and re-initializes from the fresh signed-in answer | PASS |
+| W12 | Rapidly double-click Like on an unrated video | Exactly one Like mutation is issued (no count double-increment); the settled button state is correct | PASS |
+
+All rows W1–W12 marked **PASS** by the user on 2027-01-02; the FP4.6D verification item is closed in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+
+## FP4.6D follow-up handoff: initial like-count off-by-one fix (2027-01-02, pushed to `main`)
+
+**Baseline:** the user-applied FP4.6D state (`8f141729b11664c13e123dedb27e44ce2bf250ca` + `yt-rs-FP46D-account-rating-sync.zip`). Windows runtime testing confirmed the rating selected-state works (previously liked videos open with Like selected) but the initial count on those videos was one less than expected; freshly liking an unrated video was correct. This follow-up fixes only that, as `yt-rs-FP46D-count-fix.zip` (2 modified source files + the three updated docs). All Linux gates passed (details in [PROGRESS.md](PROGRESS.md)); **no live Windows verification is claimed from the Linux sandbox**.
+
+### Root cause (one sentence)
+
+The authenticated watch response ships **two like-counters** on the segmented like button — the unselected counter (`defaultButtonViewModel`, legacy `defaultText`) is the count *without* the account's own rating and the selected counter (`toggledButtonViewModel`, legacy `toggledText`) is the current public count *including* it — and `parse_watch` read the unselected one unconditionally, so only previously-liked videos opened one short (the same `defaultText`/`toggledText` semantics Invidious documents in its own parser; the `toggledButtonViewModel` slot is present in the live response shape).
+
+### What changed (backend parse only)
+
+1. `src/api/browse_parse.rs` — `parse_watch` parses the account rating before the like-count walk and, **only when the account already likes the video**, reads the selected counter first, honestly falling back to the unselected counter when the response ships no selected title (never a computed `+1`). Unrated, disliked, unknown and all anonymous/guest responses keep the unselected counter exactly as before (guests and fresh ratings were already correct). The legacy renderer family gets the identical state-aware `toggledText` selection. The displayed number always comes verbatim from the response — nothing is incremented, decremented or fabricated at parse time.
+2. Mutations are untouched and now compose with the corrected base: opening a previously-liked video shows the true public count, and unlike/re-like adjust from there by exactly one (never a double decrement from an off-by-one base).
+3. Everything else — rating-state machine, guards, endpoints, optimistic UI, selected-state binding, comment likes, layouts — is unchanged.
+
+### Windows manual verification (PASS — user-verified 2027-01-02 on `dist/windows-fp46d/yt-rs.exe`, pushed to `main`)
+
+| # | Check | Expected | Result |
+| --- | --- | --- | --- |
+| C1 | Re-open a video you already **Liked** on YouTube (with an exact like count, e.g. `847`) | Like button selected **and** the count shows the same number as youtube.com shows (`847`, not `846`) | PASS |
+| C2 | On that same liked video, click the selected Like to remove it, then re-like it | Count decrements by exactly one (`846`) and returns (`847`); one request per action; a video with an abbreviated count (`1.2K`) keeps its text unchanged through both transitions | PASS |
+
+Both rows C1–C2 and the full W1–W12 checklist marked **PASS** by the user on 2027-01-02; the FP4.6D follow-up is closed in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).

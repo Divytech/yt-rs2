@@ -1140,14 +1140,15 @@ fn sign_out_and_login_reset_watch_playback_and_reject_stale_account_watch() {
     });
     app.drain_messages(&ctx);
     assert!(app.watch.is_some());
-    app.account_liked_state = Some(true);
+    app.account_rating
+        .confirm_for("5C_HPTJg5ek", crate::api::AccountRating::Liked);
     app.playback.phase = PlaybackPhase::Playing;
 
     app.apply_actions(vec![UiAction::SignOut], &ctx);
     assert!(app.account_epoch > old_epoch);
     assert_eq!(app.account_name, None);
     assert!(app.watch.is_none());
-    assert_eq!(app.account_liked_state, None);
+    assert_eq!(app.account_rating.liked_flag(), None);
     assert_eq!(app.playback.phase, PlaybackPhase::Resolving);
 
     // Late completion from the pre-sign-out epoch must be ignored.
@@ -2381,7 +2382,7 @@ fn private_session_account_actions_content_filters_and_remote_playlist_play() {
         res: Err(crate::error::AppError::Auth("rejected".into())),
     });
     app.drain_messages(&ctx);
-    assert_eq!(app.account_liked_state, None);
+    assert_eq!(app.account_rating.liked_flag(), None);
     app.backend.send_test(BgMessage::AccountActionDone {
         epoch: app.account_epoch,
         video_id: Some("aqz-KE-bpKQ".into()),
@@ -2389,7 +2390,7 @@ fn private_session_account_actions_content_filters_and_remote_playlist_play() {
         res: Ok(crate::api::AccountMutationOutcome::Applied),
     });
     app.drain_messages(&ctx);
-    assert_eq!(app.account_liked_state, Some(true));
+    assert_eq!(app.account_rating.liked_flag(), Some(true));
 
     // Stale external enrichment for previous video or during PrivateSession is ignored.
     app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
@@ -9601,6 +9602,782 @@ mod fp46c_subscription_status_tests {
     }
 }
 
+/// ---- FP4.6D: Google-account rating state synchronization app-layer regressions ----
+/// Deterministic fixtures only; no test claims live Windows verification.
+mod fp46d_rating_sync_tests {
+    use super::*;
+    use crate::api::{AccountActionKind, AccountRating};
+
+    const VID: &str = "aqz-KE-bpKQ";
+    const OTHER_VID: &str = "dQw4w9WgXcQ";
+
+    fn signed_in_headless() -> YtApp {
+        let mut app = YtApp::new_headless();
+        let epoch = app
+            .backend
+            .api
+            .set_account(Some(Session::new("SAPISID=s1; SIDCC=orig".into(), None)));
+        app.account_epoch = epoch;
+        // Browsing identities: rating initialization is an account-identity
+        // concern (anonymous answers never carry a usable rating).
+        app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
+        app
+    }
+
+    /// One egui frame so queued `BgMessage`s are applied the same way the live
+    /// runner applies them.
+    fn tick(app: &mut YtApp) {
+        let ctx = egui::Context::default();
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240.0, 1200.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| app.draw_app(ui, None));
+        out.textures_delta.clear();
+    }
+
+    fn wait_until(mut check: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        check()
+    }
+
+    /// Loopback YouTube origin: the genuine like mutation endpoints
+    /// (`like/like`, `like/dislike`, `like/removelike`) answer `{}` (success) or
+    /// a rejection body per configuration, and every other endpoint — including
+    /// the watch `next` triggered by navigation — answers unusable JSON so the
+    /// watch fetch settles as a fast, harmless `Err` that never replaces the
+    /// test's own watch fixture. The full `UiAction -> backend -> BgMessage`
+    /// path runs deterministically without real network traffic.
+    /// (modeled on the FP4.6C `MockSubActionOrigin`).
+    struct RatingMutationMock {
+        addr: std::net::SocketAddr,
+        requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl RatingMutationMock {
+        fn spawn(like_succeeds: bool) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let requests: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+                std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let rec = std::sync::Arc::clone(&requests);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { break };
+                    let rec = std::sync::Arc::clone(&rec);
+                    std::thread::spawn(move || {
+                        use std::io::{Read, Write};
+                        let mut buf = vec![0u8; 65536];
+                        let mut had = 0usize;
+                        loop {
+                            let Ok(n) = stream.read(&mut buf[had..]) else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            had += n;
+                            let text = String::from_utf8_lossy(&buf[..had]).to_string();
+                            if let Some(pos) = text.find("\r\n\r\n") {
+                                let len = text
+                                    .lines()
+                                    .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                                    .and_then(|l| l.split(':').nth(1))
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                                    .unwrap_or(0);
+                                if had - pos - 4 >= len {
+                                    break;
+                                }
+                            }
+                        }
+                        let text = String::from_utf8_lossy(&buf[..had]).to_string();
+                        let is_like_mutation = ["like/like", "like/dislike", "like/removelike"]
+                            .iter()
+                            .any(|ep| text.contains(ep));
+                        let body = if is_like_mutation && like_succeeds {
+                            "{}".to_owned()
+                        } else if is_like_mutation {
+                            r#"{"error":{"message":"rejected"}}"#.to_owned()
+                        } else {
+                            // The watch `next` (and anything else) never parses
+                            // into a usable watch load (no visitorData).
+                            r#"{"unrelated":true}"#.to_owned()
+                        };
+                        if let Ok(mut log) = rec.lock() {
+                            log.push(text);
+                        }
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                    });
+                }
+            });
+            Self { addr, requests }
+        }
+
+        fn app(&self) -> YtApp {
+            let api = std::sync::Arc::new(crate::api::InnerTubeSession::with_base_url(
+                format!("http://{}", self.addr),
+                Some(Session::new("SAPISID=s1; SIDCC=c1".into(), None)),
+            ));
+            let mut app = YtApp::new_headless();
+            app.backend = crate::backend::Backend::with_api(std::sync::Arc::clone(&api));
+            app.account_epoch = app.backend.api.epoch();
+            app.browsing_identity = crate::app::identity::BrowsingIdentity::Account;
+            app
+        }
+
+        /// The like-mutation requests the mock received.
+        fn like_requests(&self) -> Vec<String> {
+            self.requests
+                .lock()
+                .map(|log| {
+                    log.iter()
+                        .filter(|req| {
+                            ["like/like", "like/dislike", "like/removelike"]
+                                .iter()
+                                .any(|ep| req.contains(ep))
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+    }
+
+    /// A settled watch page: the given upstream account rating and like-count
+    /// text, delivered through the real `BgMessage::Watch` handler.
+    fn open_watch_with(
+        app: &mut YtApp,
+        ctx: &egui::Context,
+        video: &str,
+        rating: Option<AccountRating>,
+        likes: &str,
+    ) {
+        app.navigate(Route::Watch(video.to_owned()), ctx);
+        let mut load = mock_watch(video, "FP4.6D Watch");
+        load.details.account_rating = rating;
+        load.details.likes = likes.to_owned();
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: video.to_owned(),
+            sub_seq: app.backend.account_sub_seq(),
+            res: Ok(Box::new(load)),
+        });
+        app.drain_messages(ctx);
+    }
+
+    fn settle_note(app: &mut YtApp, note: &str) {
+        assert!(
+            wait_until(|| {
+                tick(app);
+                app.status_note.as_deref() == Some(note)
+            }),
+            "mutation must settle ({note}); last note: {:?}",
+            app.status_note
+        );
+    }
+
+    /// Verification area 1 — a previously liked video opens with Like already
+    /// selected (the verified upstream rating initializes the shared state; the
+    /// existing selected-state binding receives `Some(true)`).
+    #[test]
+    fn fp46d_liked_video_initializes_selected_state() {
+        let ctx = egui::Context::default();
+        let mut app = signed_in_headless();
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Liked), "1,234");
+        assert_eq!(app.account_rating.liked_flag(), Some(true));
+        assert_eq!(app.account_rating.shown(), Some(AccountRating::Liked));
+        // Reopening (a fresh navigation + answer) restores the upstream state.
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Unrated), "1,234");
+        assert_eq!(app.account_rating.liked_flag(), None);
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Liked), "1,234");
+        assert_eq!(app.account_rating.liked_flag(), Some(true));
+    }
+
+    /// FP4.6D follow-up (initial like-count off-by-one): a previously liked
+    /// video opens with the selected counter's public count (what the fixed
+    /// `parse_watch` now reads — the count including the account's own like,
+    /// never the unselected counter one less), and that corrected base composes
+    /// with the working mutation deltas: removing the confirmed rating
+    /// decrements the displayed count by exactly one (never a double
+    /// decrement from an off-by-one base), re-liking restores it, reopening
+    /// restores the upstream count verbatim, and a guest (anonymous) answer
+    /// keeps its count text unchanged.
+    #[test]
+    fn fp46d_liked_initial_count_composes_with_mutation_deltas() {
+        let ctx = egui::Context::default();
+        let mock = RatingMutationMock::spawn(true);
+        let mut app = mock.app();
+
+        // The previously liked video opens on the selected counter's public
+        // count (847 — including the account's own like; the unselected
+        // counter would say 846).
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Liked), "847");
+        assert_eq!(app.account_rating.liked_flag(), Some(true));
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("847")
+        );
+
+        // Unlike (Liked -> Unrated): the count loses the account's own like —
+        // exactly one from the corrected base.
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::RemoveLike)],
+            &ctx,
+        );
+        settle_note(&mut app, "Removed rating on your YouTube account.");
+        assert_eq!(app.account_rating.liked_flag(), None);
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("846")
+        );
+
+        // Re-like (Unrated -> Liked): back to the public count.
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::Like)],
+            &ctx,
+        );
+        settle_note(&mut app, "Liked on your YouTube account.");
+        assert_eq!(app.account_rating.liked_flag(), Some(true));
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("847")
+        );
+        assert_eq!(mock.like_requests().len(), 2);
+
+        // Reopening restores the upstream count verbatim — no residual delta
+        // is stacked on the corrected base.
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Liked), "847");
+        assert_eq!(app.account_rating.liked_flag(), Some(true));
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("847")
+        );
+
+        // Guest (anonymous) browsing keeps its count verbatim — a fresh
+        // guest session never carries an account rating, and the counter fix
+        // never touches guests (an anonymous answer never initializes one).
+        let mut guest_app = YtApp::new_headless();
+        open_watch_with(&mut guest_app, &ctx, VID, None, "111K");
+        assert_eq!(guest_app.account_rating.shown(), None);
+        assert_eq!(
+            guest_app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("111K")
+        );
+    }
+
+    /// Verification area 2 — a previously disliked video opens with Dislike
+    /// already selected.
+    #[test]
+    fn fp46d_disliked_video_initializes_selected_state() {
+        let ctx = egui::Context::default();
+        let mut app = signed_in_headless();
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Disliked), "999");
+        assert_eq!(app.account_rating.liked_flag(), Some(false));
+        assert_eq!(app.account_rating.shown(), Some(AccountRating::Disliked));
+    }
+
+    /// Verification area 3 — an explicitly unrated answer is a *known* unrated
+    /// state (the count may transition from it), while a missing/unverified
+    /// answer stays Unknown (never fabricated into either direction).
+    #[test]
+    fn fp46d_explicit_unrated_and_unknown_answers_stay_honest() {
+        let ctx = egui::Context::default();
+        let mut app = signed_in_headless();
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Unrated), "10");
+        assert_eq!(app.account_rating.shown(), Some(AccountRating::Unrated));
+        assert_eq!(app.account_rating.liked_flag(), None);
+        // Unknown: no verified answer arrived (anonymous/unavailable) — a
+        // fresh navigation starts from Unknown and stays there.
+        open_watch_with(&mut app, &ctx, OTHER_VID, None, "10");
+        assert_eq!(app.account_rating.shown(), None);
+        assert_eq!(app.account_rating.liked_flag(), None);
+    }
+
+    /// Verification area 4 — like / unlike / dislike transitions through the real
+    /// action path: the state settles to the mutation target and the displayed
+    /// like-count text carries the honest delta (never fabricated from
+    /// abbreviations).
+    #[test]
+    fn fp46d_rating_transitions_and_count_deltas() {
+        let ctx = egui::Context::default();
+        let mock = RatingMutationMock::spawn(true);
+        let mut app = mock.app();
+
+        // Unrated -> Liked: the count gains the account's own like.
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Unrated), "1,234");
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::Like)],
+            &ctx,
+        );
+        assert_eq!(
+            app.account_rating.liked_flag(),
+            Some(true),
+            "optimistic target"
+        );
+        settle_note(&mut app, "Liked on your YouTube account.");
+        assert_eq!(app.account_rating.liked_flag(), Some(true));
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("1,235")
+        );
+
+        // Liked -> Unrated (unlike): the count loses it again.
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::RemoveLike)],
+            &ctx,
+        );
+        settle_note(&mut app, "Removed rating on your YouTube account.");
+        assert_eq!(app.account_rating.liked_flag(), None);
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("1,234")
+        );
+
+        // Unrated -> Disliked: the like count is untouched.
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::Dislike)],
+            &ctx,
+        );
+        settle_note(&mut app, "Disliked on your YouTube account.");
+        assert_eq!(app.account_rating.liked_flag(), Some(false));
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("1,234")
+        );
+
+        // Disliked -> Unrated (remove rating): the like count is untouched.
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::RemoveLike)],
+            &ctx,
+        );
+        settle_note(&mut app, "Removed rating on your YouTube account.");
+        assert_eq!(app.account_rating.liked_flag(), None);
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("1,234")
+        );
+
+        // Unrated -> Liked -> Disliked (a like replaced by a dislike): the
+        // replaced like decrements the count.
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::Like)],
+            &ctx,
+        );
+        settle_note(&mut app, "Liked on your YouTube account.");
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::Dislike)],
+            &ctx,
+        );
+        settle_note(&mut app, "Disliked on your YouTube account.");
+        assert_eq!(app.account_rating.liked_flag(), Some(false));
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("1,234")
+        );
+
+        // Exactly one request per transition.
+        assert_eq!(mock.like_requests().len(), 6);
+
+        // Abbreviated count texts are never fabricated into exact numbers.
+        open_watch_with(
+            &mut app,
+            &ctx,
+            OTHER_VID,
+            Some(AccountRating::Unrated),
+            "1.2M",
+        );
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::Like)],
+            &ctx,
+        );
+        settle_note(&mut app, "Liked on your YouTube account.");
+        assert_eq!(app.account_rating.liked_flag(), Some(true));
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("1.2M"),
+            "an abbreviated count stays unchanged"
+        );
+        assert_eq!(mock.like_requests().len(), 7);
+    }
+
+    /// Verification area 5 — duplicate mutations and redundant targets are
+    /// dropped locally: no double-increment of an already-liked video, no
+    /// double-decrement of an unrated one, one request per settled user intent.
+    #[test]
+    fn fp46d_duplicate_and_redundant_mutations_are_dropped() {
+        let ctx = egui::Context::default();
+        let mock = RatingMutationMock::spawn(true);
+        let mut app = mock.app();
+
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Unrated), "500");
+
+        // Rapid double click: the second Like is dropped while the first is
+        // in flight (the settled result re-arms the control).
+        app.apply_actions(
+            vec![
+                UiAction::AccountPerform(AccountActionKind::Like),
+                UiAction::AccountPerform(AccountActionKind::Like),
+            ],
+            &ctx,
+        );
+        settle_note(&mut app, "Liked on your YouTube account.");
+        assert_eq!(mock.like_requests().len(), 1);
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("501")
+        );
+
+        // A stray duplicate Like while the account already holds the liked
+        // rating is dropped locally — no second request, no double increment.
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::Like)],
+            &ctx,
+        );
+        assert_eq!(
+            app.account_rating.liked_flag(),
+            Some(true),
+            "the already-held rating stays"
+        );
+        assert!(!app.account_rating.has_pending());
+        assert_eq!(mock.like_requests().len(), 1);
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("501")
+        );
+
+        // The selected Like button removes the rating (the UI sends
+        // RemoveLike when the button is selected) — never a second Like.
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::RemoveLike)],
+            &ctx,
+        );
+        assert_eq!(
+            app.account_rating.liked_flag(),
+            None,
+            "selected state toggled off"
+        );
+        settle_note(&mut app, "Removed rating on your YouTube account.");
+        assert_eq!(mock.like_requests().len(), 2);
+        let requests = mock.like_requests().join("");
+        assert!(requests.contains("like/removelike"), "{requests}");
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("500")
+        );
+
+        // An explicitly unrated video never issues a RemoveLike from the
+        // rating controls (nothing to remove — no double-decrement).
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Unrated), "500");
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::RemoveLike)],
+            &ctx,
+        );
+        assert!(!app.account_rating.has_pending(), "dropped with no request");
+        assert_eq!(mock.like_requests().len(), 2);
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("500")
+        );
+    }
+
+    /// Verification area 6 — a failed mutation reverts to the previously
+    /// confirmed rating and never touches the displayed count.
+    #[test]
+    fn fp46d_failed_mutation_reverts_state_and_count() {
+        let ctx = egui::Context::default();
+        let mock = RatingMutationMock::spawn(false);
+        let mut app = mock.app();
+
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Unrated), "777");
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::Like)],
+            &ctx,
+        );
+        // Optimistic target while in flight, then the honest revert.
+        assert_eq!(app.account_rating.liked_flag(), Some(true));
+        assert!(
+            wait_until(|| {
+                tick(&mut app);
+                !app.account_rating.has_pending()
+            }),
+            "the failed mutation must settle"
+        );
+        assert_eq!(
+            app.account_rating.liked_flag(),
+            None,
+            "reverted to confirmed"
+        );
+        assert_eq!(app.account_rating.shown(), Some(AccountRating::Unrated));
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("777"),
+            "the count never moves on failure"
+        );
+        assert_eq!(mock.like_requests().len(), 1);
+        // The control is re-armed after the failure (a fresh action sends).
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::Like)],
+            &ctx,
+        );
+        assert!(app.account_rating.has_pending());
+        assert_eq!(
+            mock.like_requests().len(),
+            1,
+            "still one request until settle"
+        );
+    }
+
+    /// Verification area 7 — navigation generations, account epochs and
+    /// confirmed-mutation ordering guards: stale answers never overwrite fresher
+    /// state.
+    #[test]
+    fn fp46d_stale_answers_never_overwrite_fresher_state() {
+        let ctx = egui::Context::default();
+        let mock = RatingMutationMock::spawn(true);
+        let mut app = mock.app();
+
+        // (a) A watch answer for a stale navigation generation is dropped.
+        app.navigate(Route::Watch(VID.to_owned()), &ctx);
+        let mut load = mock_watch(VID, "Stale gen");
+        load.details.account_rating = Some(AccountRating::Liked);
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen.wrapping_sub(1),
+            video_id: VID.to_owned(),
+            sub_seq: app.backend.account_sub_seq(),
+            res: Ok(Box::new(load)),
+        });
+        app.drain_messages(&ctx);
+        assert_eq!(app.account_rating.shown(), None, "stale generation dropped");
+
+        // (b) A confirmed rating mutation outranks a watch answer fetched
+        // before it (the per-video supersession guard).
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Unrated), "42");
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::Like)],
+            &ctx,
+        );
+        settle_note(&mut app, "Liked on your YouTube account.");
+        // The late pre-mutation watch answer (same generation) must not
+        // overwrite the confirmed Liked state.
+        let mut stale_load = mock_watch(VID, "Late answer");
+        stale_load.details.account_rating = Some(AccountRating::Unrated);
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.to_owned(),
+            sub_seq: app.backend.account_sub_seq(),
+            res: Ok(Box::new(stale_load)),
+        });
+        app.drain_messages(&ctx);
+        assert_eq!(
+            app.account_rating.liked_flag(),
+            Some(true),
+            "a pre-mutation answer never overwrites a confirmed mutation"
+        );
+
+        // (c) Navigating away resets the state; a late settled mutation for
+        // the previous video never leaks onto the new one.
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::Dislike)],
+            &ctx,
+        );
+        assert!(app.account_rating.has_pending());
+        app.navigate(Route::Watch(OTHER_VID.to_owned()), &ctx);
+        assert_eq!(
+            app.account_rating.shown(),
+            None,
+            "navigation resets the state"
+        );
+        assert!(!app.account_rating.has_pending());
+        settle_note(&mut app, "Disliked on your YouTube account.");
+        assert_eq!(
+            app.account_rating.shown(),
+            None,
+            "the previous video's settled mutation never leaks onto the new one"
+        );
+        // The other video's watch answer applies cleanly again.
+        let mut load = mock_watch(OTHER_VID, "Other watch");
+        load.details.account_rating = Some(AccountRating::Liked);
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: OTHER_VID.to_owned(),
+            sub_seq: app.backend.account_sub_seq(),
+            res: Ok(Box::new(load)),
+        });
+        app.drain_messages(&ctx);
+        assert_eq!(app.account_rating.liked_flag(), Some(true));
+
+        // (d) Sign-out clears everything and a stale-epoch mutation result is
+        // rejected outright.
+        app.apply_actions(vec![UiAction::SignOut], &ctx);
+        assert_eq!(app.account_rating.liked_flag(), None);
+        app.backend.send_test(BgMessage::AccountActionDone {
+            epoch: app.account_epoch.wrapping_sub(1),
+            video_id: Some(OTHER_VID.to_owned()),
+            action: AccountActionKind::Like,
+            res: Ok(crate::api::AccountMutationOutcome::Applied),
+        });
+        app.drain_messages(&ctx);
+        assert_eq!(app.account_rating.liked_flag(), None);
+    }
+
+    /// Verification area 8 — Shorts rating synchronization: a Short's watch
+    /// response initializes the same shared state the Shorts player binds, and
+    /// its transitions behave exactly like the Watch page's (the count the
+    /// Shorts dock shows is the same `watch.details.likes` string).
+    #[test]
+    fn fp46d_shorts_rating_synchronization() {
+        let ctx = egui::Context::default();
+        let mock = RatingMutationMock::spawn(true);
+        let mut app = mock.app();
+
+        app.navigate(Route::Shorts(VID.to_owned()), &ctx);
+        let mut load = mock_watch(VID, "FP4.6D Short");
+        load.details.account_rating = Some(AccountRating::Liked);
+        load.details.likes = "3,456".to_owned();
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: VID.to_owned(),
+            sub_seq: app.backend.account_sub_seq(),
+            res: Ok(Box::new(load)),
+        });
+        app.drain_messages(&ctx);
+        assert_eq!(app.account_rating.liked_flag(), Some(true));
+        assert_eq!(app.account_rating.shown(), Some(AccountRating::Liked));
+
+        // Stepping to the next Short resets the shared rating state.
+        app.navigate(Route::Shorts(OTHER_VID.to_owned()), &ctx);
+        assert_eq!(app.account_rating.shown(), None);
+
+        // A dislike on the Short replaces the previous rating and settles
+        // through the same action path.
+        let mut load = mock_watch(OTHER_VID, "Second Short");
+        load.details.account_rating = Some(AccountRating::Liked);
+        load.details.likes = "100".to_owned();
+        app.backend.send_test(BgMessage::Watch {
+            epoch: app.account_epoch,
+            gen_id: app.watch_gen,
+            video_id: OTHER_VID.to_owned(),
+            sub_seq: app.backend.account_sub_seq(),
+            res: Ok(Box::new(load)),
+        });
+        app.drain_messages(&ctx);
+        assert_eq!(app.account_rating.liked_flag(), Some(true));
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::Dislike)],
+            &ctx,
+        );
+        settle_note(&mut app, "Disliked on your YouTube account.");
+        assert_eq!(app.account_rating.liked_flag(), Some(false));
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("99"),
+            "the Shorts dock count carries the same honest delta"
+        );
+    }
+
+    /// Verification area 9 — guest / private / local-profile isolation: no
+    /// account means no verified rating (the buttons stay unselected and a
+    /// stray action only reaches the honest Auth error); the anonymous
+    /// video-meta cache never carries an authenticated rating (legacy rows
+    /// deserialize `None`).
+    #[test]
+    fn fp46d_guest_private_and_cache_isolation() {
+        let ctx = egui::Context::default();
+
+        // Guest app: no account, no verified rating. A stray action only
+        // reaches the honest Auth rejection — never visible rating state, and
+        // no request leaves to the network.
+        let mut app = YtApp::new_headless();
+        assert!(!app.browsing_as_account());
+        app.watch = Some(mock_watch(VID, "Guest watch"));
+        app.apply_actions(
+            vec![UiAction::AccountPerform(AccountActionKind::Like)],
+            &ctx,
+        );
+        assert!(
+            wait_until(|| {
+                tick(&mut app);
+                !app.account_rating.has_pending()
+            }),
+            "the guest action must settle with the honest Auth error"
+        );
+        assert_eq!(app.account_rating.liked_flag(), None);
+        assert_eq!(app.account_rating.shown(), None);
+
+        // Private sessions share the same anonymous contract: the parse
+        // layer's `logged_in` gate (covered by the api regressions) is what
+        // keeps anonymous answers out; a sign-out mid-video clears everything.
+        let mut app = signed_in_headless();
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Liked), "10");
+        app.apply_actions(vec![UiAction::TogglePrivateSession], &ctx);
+        assert_eq!(
+            app.account_rating.liked_flag(),
+            None,
+            "the account rating leaves with the account session"
+        );
+
+        // Local-profile browsing with the account connected stays anonymous
+        // for ratings (an anonymous answer never initializes a rating).
+        let mut app = signed_in_headless();
+        app.browsing_identity = crate::app::identity::BrowsingIdentity::Local(1);
+        open_watch_with(&mut app, &ctx, VID, None, "10");
+        assert_eq!(app.account_rating.shown(), None);
+
+        // The anonymous video-meta cache never carries a rating: a legacy
+        // row (serialized before this field) deserializes as Unknown.
+        let legacy = serde_json::json!({"title": "Cached", "channel_id": "UCmockchannel"});
+        let details: crate::api::WatchDetails = serde_json::from_value(legacy).unwrap();
+        assert_eq!(details.account_rating, None);
+        let round = serde_json::to_string(&details).unwrap();
+        let details: crate::api::WatchDetails = serde_json::from_str(&round).unwrap();
+        assert_eq!(details.account_rating, None);
+    }
+
+    /// The Liked-videos removal flow (watch menu / list) drives the same
+    /// state machine: the open video's rating settles and its count carries
+    /// the honest delta.
+    #[test]
+    fn fp46d_liked_list_removal_settles_the_watch_state() {
+        let ctx = egui::Context::default();
+        let mock = RatingMutationMock::spawn(true);
+        let mut app = mock.app();
+
+        open_watch_with(&mut app, &ctx, VID, Some(AccountRating::Liked), "2,000");
+        app.apply_actions(
+            vec![UiAction::AccountRemoveFromLikedVideos {
+                video_id: VID.to_owned(),
+            }],
+            &ctx,
+        );
+        assert!(app.account_rating.has_pending(), "optimistic removal");
+        settle_note(&mut app, "Removed rating on your YouTube account.");
+        assert_eq!(app.account_rating.liked_flag(), None);
+        assert_eq!(app.account_rating.shown(), Some(AccountRating::Unrated));
+        assert_eq!(
+            app.watch.as_ref().map(|w| w.details.likes.as_str()),
+            Some("1,999")
+        );
+        let requests = mock.like_requests().join("");
+        assert!(requests.contains("like/removelike"), "{requests}");
+    }
+}
+
 /// ---- FP4.5D.11A.1: mixed-content feed app-layer regressions ----
 /// Deterministic fixtures only; no test claims live Windows verification.
 mod fp45d11a1_mixed_feed_tests {
@@ -16509,7 +17286,8 @@ mod account_library_tests {
         // account like state).
         app.navigate(Route::Watch("aqz-KE-bpKQ".into()), &ctx);
         assert!(!app.account_liked.loaded);
-        app.account_liked_state = Some(true);
+        app.account_rating
+            .confirm_for("aqz-KE-bpKQ", crate::api::AccountRating::Liked);
         app.apply_actions(
             vec![UiAction::AccountRemoveFromLikedVideos {
                 video_id: "aqz-KE-bpKQ".into(),
@@ -16520,7 +17298,8 @@ mod account_library_tests {
             app.account_playlist_mutation_in_flight.is_none()
         }));
         assert_eq!(
-            app.account_liked_state, None,
+            app.account_rating.liked_flag(),
+            None,
             "the video's account like status synchronizes after the removal"
         );
         assert!(

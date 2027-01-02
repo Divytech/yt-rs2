@@ -902,6 +902,15 @@ impl YtApp {
             return;
         }
         self.mark_account_playlist_mutation(key);
+        // FP4.6D: when the removed video is the currently open one, its
+        // rating state gets the optimistic pending target with the known
+        // from-state — the settled result then updates the buttons and the
+        // honest like-count delta exactly like a watch-page unlike.
+        if self.current_route().watch_id() == Some(video_id) {
+            let from = self.account_rating.shown();
+            self.account_rating
+                .mark_pending(video_id, from, crate::api::AccountRating::Unrated);
+        }
         self.backend.perform_account_action(
             Some(video_id.to_owned()),
             crate::api::AccountActionKind::RemoveLike,

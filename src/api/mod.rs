@@ -1,4 +1,5 @@
 mod account_library;
+mod account_ratings;
 mod account_subs;
 mod browse_parse;
 mod discovery;
@@ -14,6 +15,7 @@ pub(crate) use media_parse::advertised_quality_tier;
 mod models;
 mod watch_stats;
 
+pub(crate) use account_ratings::{adjust_like_count_text, watch_rating};
 pub(crate) use account_subs::{channel_subscription, watch_subscription};
 pub use browse_parse::{parse_cards, parse_watch, sanitize_chapters};
 #[cfg(test)]

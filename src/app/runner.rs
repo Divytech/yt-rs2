@@ -622,7 +622,11 @@ impl YtApp {
             playlists: &self.lib.collections,
             watched_ids: &self.lib.watched_ids,
             signed_in: account_browsing,
-            account_liked: self.account_liked_state,
+            // FP4.6D: the verified account rating of the open video (liked /
+            // disliked / unselected — the same selected-state binding the page
+            // always used, now initialized from upstream instead of defaulting
+            // to unselected).
+            account_liked: self.account_rating.liked_flag(),
             // FP4.6C: verified account subscription state for this video's channel
             // (shared with the Channel and Shorts views; None = Unknown).
             account_subscribed: self
@@ -1312,7 +1316,7 @@ impl YtApp {
                                 playlists: &self.lib.collections,
                                 watched_ids: &self.lib.watched_ids,
                                 signed_in: account_browsing,
-                                account_liked: self.account_liked_state,
+                                account_liked: self.account_rating.liked_flag(),
                                 // FP4.6C: same verified shared state the Watch and Channel
                                 // views read (None = Unknown, never fabricated).
                                 account_subscribed: self

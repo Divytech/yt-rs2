@@ -1,7 +1,9 @@
 use serde_json::Value;
 
 use super::links::{is_channel_id, sanitize_image_url};
-use super::models::{Chapter, Comment, CommentSortOption, VideoCard, WatchDetails, is_video_id};
+use super::models::{
+    AccountRating, Chapter, Comment, CommentSortOption, VideoCard, WatchDetails, is_video_id,
+};
 
 pub(super) fn text_of(v: &Value) -> String {
     if let Some(s) = v.as_str() {
@@ -744,6 +746,13 @@ pub fn parse_watch(resp: &Value) -> WatchDetails {
     let mut primary_upcoming = false;
     let mut premiere_text = String::new();
 
+    // FP4.6D: the authenticated account rating, accepted only when the watch
+    // response was answered logged-in and its like button entity binds to this
+    // video (see `api::account_ratings`). Parsed before the like-count walk:
+    // the segmented like button ships both state counters, and the count that
+    // matches the confirmed rating state is the current public count.
+    let account_rating = super::watch_rating(resp);
+
     for item in contents {
         if let Some(p) = item.get("videoPrimaryInfoRenderer") {
             if title.is_empty() {
@@ -787,14 +796,50 @@ pub fn parse_watch(resp: &Value) -> WatchDetails {
                     .pointer("/videoActions/menuRenderer/topLevelButtons")
                     .and_then(Value::as_array)
             {
+                // FP4.6D follow-up (initial like-count off-by-one): the segmented
+                // like button ships both state counters so the web client can
+                // swap states without a round-trip — the unselected counter
+                // (`defaultButtonViewModel`, legacy `defaultText`) is the count
+                // *without* the account's own rating (what would display after
+                // removing it) and the selected counter (`toggledButtonViewModel`,
+                // legacy `toggledText`) is the count *including* it (the same
+                // two-counter semantics Invidious documents for `defaultText` vs
+                // `toggledText`; live-verified structure in this response shape).
+                // For a video the account already likes, only the selected
+                // counter is the current public count — reading the unselected
+                // one displayed one less. The counter matching the confirmed
+                // rating state is read; never a computed +1, and a missing
+                // selected counter honestly falls back to the unselected one.
+                let selected_counter = account_rating == Some(AccountRating::Liked);
                 for btn in buttons {
-                    let modern = btn
+                    let modern_unselected = btn
                         .pointer("/segmentedLikeDislikeButtonViewModel/likeButtonViewModel/likeButtonViewModel/toggleButtonViewModel/toggleButtonViewModel/defaultButtonViewModel/buttonViewModel/title")
                         .and_then(Value::as_str);
-                    let legacy = text_of(
+                    let modern = if selected_counter {
+                        btn.pointer("/segmentedLikeDislikeButtonViewModel/likeButtonViewModel/likeButtonViewModel/toggleButtonViewModel/toggleButtonViewModel/toggledButtonViewModel/buttonViewModel/title")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .or(modern_unselected)
+                    } else {
+                        modern_unselected
+                    };
+                    let legacy_unselected = text_of(
                         &btn["segmentedLikeDislikeButtonRenderer"]["likeButton"]["toggleButtonRenderer"]
                             ["defaultText"],
                     );
+                    let legacy = if selected_counter {
+                        let legacy_selected = text_of(
+                            &btn["segmentedLikeDislikeButtonRenderer"]["likeButton"]["toggleButtonRenderer"]
+                                ["toggledText"],
+                        );
+                        if legacy_selected.trim().is_empty() {
+                            legacy_unselected
+                        } else {
+                            legacy_selected
+                        }
+                    } else {
+                        legacy_unselected
+                    };
                     if let Some(val) = modern.filter(|s| !s.trim().is_empty()) {
                         likes = val.trim().to_owned();
                         break;
@@ -1005,6 +1050,7 @@ pub fn parse_watch(resp: &Value) -> WatchDetails {
         comment_sorts,
         live_chat_token,
         account_subscribed,
+        account_rating,
     }
 }
 
@@ -1577,6 +1623,240 @@ mod tests {
         assert!(tokens.contains(&super::super::models::RichToken::Hashtag(
             "#TopicOne".into()
         )));
+    }
+
+    /// FP4.6D: `parse_watch` fills the authenticated account rating from the
+    /// response's own like button entity — verified answers only (an
+    /// anonymous response never initializes a rating).
+    #[test]
+    fn parses_watch_account_rating_from_verified_entity() {
+        let watch_with_rating = |logged_in: bool, status: &str| {
+            serde_json::json!({
+                "responseContext": {"serviceTrackingParams": [
+                    {"service": "CSI", "params": [
+                        {"key": "logged_in", "value": if logged_in { "1" } else { "0" }},
+                    ]}
+                ]},
+                "currentVideoEndpoint": {"watchEndpoint": {"videoId": "aqz-KE-bpKQ"}},
+                "contents": {"twoColumnWatchNextResults": {
+                    "results": {"results": {"contents": [
+                        {"videoPrimaryInfoRenderer": {
+                            "title": {"runs": [{"text": "Blender Film"}]},
+                            "videoActions": {"menuRenderer": {"topLevelButtons": [{
+                                "segmentedLikeDislikeButtonViewModel": {
+                                    "likeButtonViewModel": {"likeButtonViewModel": {
+                                        "likeStatusEntity": {
+                                            "key": "EgthcXotS0UtYnBLUSA-KAE%3D",
+                                            "likeStatus": status
+                                        },
+                                        "toggleButtonViewModel": {"toggleButtonViewModel": {
+                                            "defaultButtonViewModel": {"buttonViewModel": {"title": "111K"}}
+                                        }}
+                                    }}
+                                }
+                            }]}}
+                        }},
+                        {"videoSecondaryInfoRenderer": {"owner": {}}}
+                    ]}}
+                }}
+            })
+        };
+        let liked = parse_watch(&watch_with_rating(true, "LIKE"));
+        assert_eq!(liked.account_rating, Some(crate::api::AccountRating::Liked));
+        assert_eq!(liked.likes, "111K");
+        let disliked = parse_watch(&watch_with_rating(true, "DISLIKE"));
+        assert_eq!(
+            disliked.account_rating,
+            Some(crate::api::AccountRating::Disliked)
+        );
+        let unrated = parse_watch(&watch_with_rating(true, "INDIFFERENT"));
+        assert_eq!(
+            unrated.account_rating,
+            Some(crate::api::AccountRating::Unrated)
+        );
+        // An anonymous answer carries the same INDIFFERENT shape — never a
+        // usable account rating (Unknown).
+        let anonymous = parse_watch(&watch_with_rating(false, "INDIFFERENT"));
+        assert_eq!(anonymous.account_rating, None);
+        // The entity key must bind to this video's id.
+        let mut foreign = watch_with_rating(true, "LIKE");
+        foreign["currentVideoEndpoint"]["watchEndpoint"]["videoId"] =
+            serde_json::json!("dQw4w9WgXcQ");
+        assert_eq!(parse_watch(&foreign).account_rating, None);
+    }
+
+    /// FP4.6D follow-up (initial like-count off-by-one): a watch response for a
+    /// video the account already likes carries two like-counters — the
+    /// unselected counter (`defaultButtonViewModel`, legacy `defaultText`) is
+    /// the count without the account's own rating and the selected counter
+    /// (`toggledButtonViewModel`, legacy `toggledText`) is the current public
+    /// count including it. The parse must read the counter matching the
+    /// confirmed rating state, never a computed +1.
+    fn watch_with_counters(
+        logged_in: bool,
+        status: &str,
+        unselected: &str,
+        selected: &str,
+    ) -> Value {
+        serde_json::json!({
+            "responseContext": {"serviceTrackingParams": [
+                {"service": "CSI", "params": [
+                    {"key": "logged_in", "value": if logged_in { "1" } else { "0" }},
+                ]}
+            ]},
+            "currentVideoEndpoint": {"watchEndpoint": {"videoId": "aqz-KE-bpKQ"}},
+            "contents": {"twoColumnWatchNextResults": {
+                "results": {"results": {"contents": [
+                    {"videoPrimaryInfoRenderer": {
+                        "title": {"runs": [{"text": "Blender Film"}]},
+                        "videoActions": {"menuRenderer": {"topLevelButtons": [{
+                            "segmentedLikeDislikeButtonViewModel": {
+                                "likeButtonViewModel": {"likeButtonViewModel": {
+                                    "likeStatusEntity": {
+                                        "key": "EgthcXotS0UtYnBLUSA-KAE%3D",
+                                        "likeStatus": status
+                                    },
+                                    "toggleButtonViewModel": {"toggleButtonViewModel": {
+                                        "defaultButtonViewModel": {"buttonViewModel": {"title": unselected}},
+                                        "toggledButtonViewModel": {"buttonViewModel": {"title": selected}}
+                                    }}
+                                }}
+                            }
+                        }]}}
+                    }},
+                    {"videoSecondaryInfoRenderer": {"owner": {}}}
+                ]}}
+            }}
+        })
+    }
+
+    #[test]
+    fn liked_watch_reads_selected_counter_for_like_count() {
+        // The account already likes this video: the unselected counter is the
+        // count without the account's own rating (one less) and the selected
+        // counter is the current public count — only the selected counter may
+        // be displayed.
+        let details = parse_watch(&watch_with_counters(true, "LIKE", "846", "847"));
+        assert_eq!(
+            details.account_rating,
+            Some(crate::api::AccountRating::Liked)
+        );
+        assert_eq!(details.likes, "847");
+
+        // Abbreviated counters ship the same text in both states: the selected
+        // choice must stay a no-op on the displayed text.
+        let details = parse_watch(&watch_with_counters(true, "LIKE", "1.2K", "1.2K"));
+        assert_eq!(details.likes, "1.2K");
+
+        // A missing selected counter honestly falls back to the unselected
+        // one (the count the app displayed before this fix) — never a
+        // fabricated +1.
+        let mut missing_selected = watch_with_counters(true, "LIKE", "846", "847");
+        if let Some(tbv) = missing_selected.pointer_mut(
+            "/contents/twoColumnWatchNextResults/results/results/contents/0/videoPrimaryInfoRenderer/videoActions/menuRenderer/topLevelButtons/0/segmentedLikeDislikeButtonViewModel/likeButtonViewModel/likeButtonViewModel/toggleButtonViewModel/toggleButtonViewModel",
+        ) {
+            tbv["toggledButtonViewModel"] = Value::Null;
+        }
+        let details = parse_watch(&missing_selected);
+        assert_eq!(
+            details.account_rating,
+            Some(crate::api::AccountRating::Liked)
+        );
+        assert_eq!(details.likes, "846");
+    }
+
+    #[test]
+    fn unrated_disliked_and_anonymous_watch_keep_unselected_counter() {
+        // Explicitly unrated: the unselected counter already is the public
+        // count (the selected one would be the count after liking — one more).
+        let unrated = parse_watch(&watch_with_counters(true, "INDIFFERENT", "847", "848"));
+        assert_eq!(
+            unrated.account_rating,
+            Some(crate::api::AccountRating::Unrated)
+        );
+        assert_eq!(unrated.likes, "847");
+        // Disliked: the account's dislike does not touch the like count.
+        let disliked = parse_watch(&watch_with_counters(true, "DISLIKE", "847", "848"));
+        assert_eq!(
+            disliked.account_rating,
+            Some(crate::api::AccountRating::Disliked)
+        );
+        assert_eq!(disliked.likes, "847");
+        // Unknown rating (unverified status value): unchanged behavior.
+        let unknown = parse_watch(&watch_with_counters(true, "SOMETHING_NEW", "847", "848"));
+        assert_eq!(unknown.account_rating, None);
+        assert_eq!(unknown.likes, "847");
+        // Guest (anonymous answer): unchanged behavior.
+        let anonymous = parse_watch(&watch_with_counters(false, "INDIFFERENT", "111K", "111K"));
+        assert_eq!(anonymous.account_rating, None);
+        assert_eq!(anonymous.likes, "111K");
+    }
+
+    #[test]
+    fn legacy_renderers_read_the_counter_matching_the_rating_state() {
+        let legacy_watch = |default: &str, toggled: &str| {
+            serde_json::json!({
+                "responseContext": {"serviceTrackingParams": [
+                    {"service": "CSI", "params": [
+                        {"key": "logged_in", "value": "1"},
+                    ]}
+                ]},
+                "currentVideoEndpoint": {"watchEndpoint": {"videoId": "aqz-KE-bpKQ"}},
+                "contents": {"twoColumnWatchNextResults": {
+                    "results": {"results": {"contents": [
+                        {"videoPrimaryInfoRenderer": {
+                            "videoActions": {"menuRenderer": {"topLevelButtons": [{
+                                "segmentedLikeDislikeButtonRenderer": {
+                                    "likeButton": {"toggleButtonRenderer": {
+                                        "defaultText": {"simpleText": default},
+                                        "toggledText": {"simpleText": toggled},
+                                        "defaultServiceEndpoint": {"likeEndpoint": {
+                                            "status": "LIKE",
+                                            "target": {"videoId": "aqz-KE-bpKQ"}
+                                        }}
+                                    }}
+                                }
+                            }]}}
+                        }},
+                        {"videoSecondaryInfoRenderer": {"owner": {}}}
+                    ]}}
+                }}
+            })
+        };
+        // The legacy answer announces the account's Like through the
+        // frameworkUpdates entity (the button-embedded slot is a view-model
+        // era structure); the counters keep the same two-state semantics.
+        let with_entity = |mut resp: Value, status: &str| {
+            resp["frameworkUpdates"] = serde_json::json!({
+                "entityBatchUpdate": {"mutations": [
+                    {"payload": {"likeStatusEntity": {
+                        "key": "EgthcXotS0UtYnBLUSA-KAE%3D",
+                        "likeStatus": status
+                    }}}
+                ]}
+            });
+            resp
+        };
+        let liked = parse_watch(&with_entity(legacy_watch("846", "847"), "LIKE"));
+        assert_eq!(liked.account_rating, Some(crate::api::AccountRating::Liked));
+        assert_eq!(liked.likes, "847");
+        let unrated = parse_watch(&with_entity(legacy_watch("847", "848"), "INDIFFERENT"));
+        assert_eq!(
+            unrated.account_rating,
+            Some(crate::api::AccountRating::Unrated)
+        );
+        assert_eq!(unrated.likes, "847");
+        // A liked legacy response without a toggledText honestly falls back
+        // to the defaultText.
+        let mut missing_toggled = legacy_watch("846", "");
+        missing_toggled["frameworkUpdates"] =
+            with_entity(Value::Null, "LIKE")["frameworkUpdates"].clone();
+        let fallback = parse_watch(&missing_toggled);
+        assert_eq!(
+            fallback.account_rating,
+            Some(crate::api::AccountRating::Liked)
+        );
+        assert_eq!(fallback.likes, "846");
     }
 
     #[test]

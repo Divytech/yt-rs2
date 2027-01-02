@@ -251,7 +251,7 @@ impl YtApp {
                 .unwrap_or_default(),
             likes: details.map(|d| d.likes.clone()).unwrap_or_default(),
             thumb_url,
-            is_liked: self.account_liked_state,
+            is_liked: self.account_rating.liked_flag(),
             dislike_label: self
                 .ryd_votes
                 .as_ref()
@@ -1057,7 +1057,42 @@ impl YtApp {
                         self.account_subs.mark_pending(&cid.0, cid.1);
                     }
                     let vid = self.watch.as_ref().map(|w| w.streams.video_id.clone());
-                    self.backend.perform_account_action(vid, kind, ctx);
+                    // FP4.6D: rating mutations carry the optimistic pending target
+                    // with the known from-state (the honest post-success count
+                    // delta settles from it). One rating mutation is in flight at
+                    // a time — a duplicate (double click, re-click before the
+                    // settle) is dropped so a settled result re-arms the button —
+                    // and a target the account already holds is redundant: no
+                    // request (never double-increment an already-liked video, never
+                    // double-decrement an unrated one).
+                    let rating_target = match &kind {
+                        crate::api::AccountActionKind::Like => {
+                            Some(crate::api::AccountRating::Liked)
+                        }
+                        crate::api::AccountActionKind::RemoveLike => {
+                            Some(crate::api::AccountRating::Unrated)
+                        }
+                        crate::api::AccountActionKind::Dislike => {
+                            Some(crate::api::AccountRating::Disliked)
+                        }
+                        _ => None,
+                    };
+                    if let Some(to) = rating_target {
+                        if self.account_rating.has_pending()
+                            || self.account_rating.shown() == Some(to)
+                        {
+                            // In flight or redundant — dropped locally with no
+                            // request (the settled mutation re-arms the control).
+                        } else if let Some(video) = vid.as_deref() {
+                            let from = self.account_rating.shown();
+                            self.account_rating.mark_pending(video, from, to);
+                            self.backend.perform_account_action(vid, kind, ctx);
+                        } else {
+                            self.backend.perform_account_action(vid, kind, ctx);
+                        }
+                    } else {
+                        self.backend.perform_account_action(vid, kind, ctx);
+                    }
                 }
                 // Account playlist management (backend + application state;
                 // the dialogs and menus are the frontend phase): each route

@@ -204,6 +204,120 @@ impl AccountSubState {
     }
 }
 
+/// FP4.6D: the in-flight rating mutation of the currently open video — the
+/// target rating plus the *known* from-state captured at dispatch (the honest
+/// post-success like-count delta is computed from it; an unknown from-state
+/// never fabricates a delta).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingRatingMutation {
+    video_id: String,
+    from: Option<crate::api::AccountRating>,
+    to: crate::api::AccountRating,
+}
+
+/// FP4.6D: the authenticated Google-account rating of the currently open
+/// video, shared by the Watch and Shorts views. `confirmed` holds the latest
+/// verified answer (the watch `next` response or a confirmed successful
+/// mutation; `None` = Unknown / unavailable — never guessed). `pending` is the
+/// in-flight mutation's target, shown optimistically and reverting to the
+/// confirmed state on failure. Everything is cleared together on video
+/// navigation and account switches.
+#[derive(Default)]
+pub(super) struct AccountRatingState {
+    confirmed: Option<crate::api::AccountRating>,
+    pending: Option<PendingRatingMutation>,
+}
+
+impl AccountRatingState {
+    /// The state to display (the in-flight mutation's target wins, then the
+    /// latest confirmed answer; `None` = Unknown / unavailable).
+    pub(super) fn shown(&self) -> Option<crate::api::AccountRating> {
+        self.pending.as_ref().map(|p| p.to).or(self.confirmed)
+    }
+
+    /// The existing selected-state frontend binding: `Some(true)` = Liked,
+    /// `Some(false)` = Disliked, `None` = unrated or unknown (the buttons show
+    /// unselected — the Like/Dislike binding contract is unchanged).
+    pub(super) fn liked_flag(&self) -> Option<bool> {
+        match self.shown() {
+            Some(crate::api::AccountRating::Liked) => Some(true),
+            Some(crate::api::AccountRating::Disliked) => Some(false),
+            Some(crate::api::AccountRating::Unrated) | None => None,
+        }
+    }
+
+    /// Marks an in-flight rating mutation for `video_id` with the known
+    /// from-state and the target (shown optimistically until it settles).
+    pub(super) fn mark_pending(
+        &mut self,
+        video_id: &str,
+        from: Option<crate::api::AccountRating>,
+        to: crate::api::AccountRating,
+    ) {
+        self.pending = Some(PendingRatingMutation {
+            video_id: video_id.to_owned(),
+            from,
+            to,
+        });
+    }
+
+    /// The recorded known from-state of the pending mutation for `video_id`
+    /// (`None` when no pending mutation targets it or its from-state was
+    /// unknown).
+    fn pending_from(&self, video_id: &str) -> Option<crate::api::AccountRating> {
+        self.pending
+            .as_ref()
+            .filter(|p| p.video_id == video_id)
+            .and_then(|p| p.from)
+    }
+
+    /// Whether a rating mutation is currently in flight (single-flight guard).
+    pub(super) fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Confirms a verified watch answer for `video_id`. A still-pending
+    /// mutation for the same video adopts it as its known from-state so the
+    /// eventual count delta settles against the verified answer.
+    pub(super) fn confirm_for(&mut self, video_id: &str, rating: crate::api::AccountRating) {
+        self.confirmed = Some(rating);
+        if let Some(pending) = self.pending.as_mut()
+            && pending.video_id == video_id
+        {
+            pending.from = Some(rating);
+        }
+    }
+
+    /// Drops the optimistic pending target without touching the confirmed
+    /// state (a failed mutation reverts to the previously confirmed answer).
+    fn clear_pending(&mut self) {
+        self.pending = None;
+    }
+
+    /// Clears every state (video navigation, account switch / logout).
+    pub(super) fn clear(&mut self) {
+        self.confirmed = None;
+        self.pending = None;
+    }
+}
+
+/// FP4.6D: the honest like-count delta of a rating transition. YouTube's
+/// public like count includes the account's own like: gaining a like adds one
+/// (unrated/disliked → liked), losing it removes one (liked → disliked/unrated)
+/// and dislike-only transitions leave it untouched.
+fn account_rating_like_count_delta(
+    from: crate::api::AccountRating,
+    to: crate::api::AccountRating,
+) -> i64 {
+    use crate::api::AccountRating::{Disliked, Liked, Unrated};
+    match (from, to) {
+        (Liked, Liked) | (Disliked, Disliked) | (Unrated, Unrated) => 0,
+        (Liked, Disliked) | (Liked, Unrated) => -1,
+        (Disliked, Liked) | (Unrated, Liked) => 1,
+        (Disliked, Unrated) | (Unrated, Disliked) => 0,
+    }
+}
+
 pub struct YtApp {
     pub(super) backend: Backend,
     pub(super) mpv: Option<MpvPlayer>,
@@ -320,7 +434,16 @@ pub struct YtApp {
     pub(super) live_chat_due: Option<Instant>,
     pub(super) expanded_comments: std::collections::HashSet<String>,
     pub(super) last_ended_stream_epoch: u64,
-    pub(super) account_liked_state: Option<bool>,
+    /// FP4.6D: the authenticated Google-account rating of the currently open
+    /// video (liked / disliked / explicitly unrated, or Unknown), shared by the
+    /// Watch and Shorts views. The previous `account_liked_state: Option<bool>`
+    /// is now this state's `liked_flag()` projection.
+    pub(super) account_rating: AccountRatingState,
+    /// FP4.6D: the video whose rating mutation confirmed after the current
+    /// watch fetch started. A watch answer for exactly this video predates its
+    /// confirmed mutation and must never overwrite it; answers for other
+    /// videos stay valid. Cleared whenever a new watch fetch starts.
+    pub(super) rating_mutated_video: Option<String>,
     /// FP4.6C: verified Google-account subscription states per channel (shared by the
     /// Channel, Watch and Shorts views). Local library subscriptions stay completely
     /// separate (they live in `self.lib.subscriptions`).
@@ -574,7 +697,8 @@ impl YtApp {
             live_chat_due: None,
             expanded_comments: Default::default(),
             last_ended_stream_epoch: 0,
-            account_liked_state: None,
+            account_rating: AccountRatingState::default(),
+            rating_mutated_video: None,
             account_subs: AccountSubState::default(),
             quality,
             effective_quality: quality,
@@ -808,7 +932,8 @@ impl YtApp {
             live_chat_due: None,
             expanded_comments: Default::default(),
             last_ended_stream_epoch: 0,
-            account_liked_state: None,
+            account_rating: AccountRatingState::default(),
+            rating_mutated_video: None,
             account_subs: AccountSubState::default(),
             quality: QualityMode::Auto,
             effective_quality: QualityMode::Auto,
@@ -1117,7 +1242,10 @@ impl YtApp {
                 self.live_chat_token = None;
                 self.live_chat_due = None;
                 self.expanded_comments.clear();
-                self.account_liked_state = None;
+                // FP4.6D: every video switch starts from the honest Unknown
+                // rating; the watch response's verified answer (re)initializes
+                // it, and an in-flight mutation from the previous video is gone.
+                self.account_rating.clear();
                 self.status_note = None;
                 self.pending_autoplay = None;
                 self.first_frame_logged = false;
@@ -1147,6 +1275,10 @@ impl YtApp {
                     // from the local database).
                     self.request_watch_metadata_sync(&video_id, "");
                 } else {
+                    // FP4.6D: a confirmed rating mutation for this video would
+                    // outrank the incoming answer — record that no such mutation
+                    // exists yet for the fetch that is starting now.
+                    self.rating_mutated_video = None;
                     self.backend.fetch_watch(
                         self.watch_gen,
                         video_id.clone(),
@@ -1199,7 +1331,8 @@ impl YtApp {
         self.caption_track = None;
         self.caption_tlang = None;
         self.caption_cues.clear();
-        self.account_liked_state = None;
+        // FP4.6D: one account's rating never leaks into another session.
+        self.account_rating.clear();
         self.account_subs.clear();
         self.live_chat_open = false;
         self.live_chat_messages.clear();
@@ -1278,6 +1411,53 @@ impl YtApp {
                 }
             }
             Err(e) => self.record_error(AppError::Playback(e)),
+        }
+    }
+
+    /// FP4.6D: settles a confirmed rating mutation of `video_id` whose target
+    /// rating is `to`. The shared state only tracks the currently open video:
+    /// the confirmed result is adopted when this video is still what the app
+    /// is watching (route or loaded watch), so a navigation in between never
+    /// leaks one video's rating onto another. The displayed like-count text
+    /// adjusts by the honest delta of the recorded *known* from-state — an
+    /// unknown from-state never fabricates a count (and abbreviated count
+    /// texts stay unchanged, never invented into exact numbers).
+    pub(super) fn settle_rating_mutation(
+        &mut self,
+        video_id: Option<&str>,
+        to: crate::api::AccountRating,
+    ) {
+        let Some(vid) = video_id.filter(|id| crate::api::is_video_id(id)) else {
+            self.account_rating.clear_pending();
+            return;
+        };
+        let from = self.account_rating.pending_from(vid);
+        // A confirmed rating mutation outranks any watch answer fetched before
+        // it for this video (recorded so the arriving answer is dropped).
+        self.rating_mutated_video = Some(vid.to_owned());
+        let still_current = self.current_route().watch_id() == Some(vid)
+            || self
+                .watch
+                .as_ref()
+                .is_some_and(|w| w.streams.video_id == vid);
+        if !still_current {
+            // The mutation confirmed upstream, but another video is open now —
+            // the shared state stays with the open video's own answers.
+            self.account_rating.clear_pending();
+            return;
+        }
+        // Success confirms the mutation's target immediately.
+        self.account_rating.confirm_for(vid, to);
+        self.account_rating.clear_pending();
+        if let Some(from) = from {
+            let delta = account_rating_like_count_delta(from, to);
+            if delta != 0
+                && let Some(watch) = self.watch.as_mut()
+                && watch.streams.video_id == vid
+            {
+                watch.details.likes =
+                    crate::api::adjust_like_count_text(&watch.details.likes, delta);
+            }
         }
     }
 
@@ -2844,6 +3024,20 @@ impl YtApp {
                                     self.backend
                                         .fetch_account_subscription(chan_id.clone(), ctx);
                                 }
+                                // FP4.6D: the watch response states the authenticated
+                                // account's rating for this video (liked / disliked /
+                                // explicitly unrated — None means Unknown, never a
+                                // guess). An answer for a video whose rating mutation
+                                // confirmed after this fetch started is older than that
+                                // mutation and is never applied (answers for other
+                                // videos stay valid); a still-pending mutation's known
+                                // from-state adopts the verified answer for its
+                                // eventual count delta.
+                                if self.rating_mutated_video.as_deref() != Some(vid_id.as_str())
+                                    && let Some(rating) = load.details.account_rating
+                                {
+                                    self.account_rating.confirm_for(&vid_id, rating);
+                                }
                                 self.comments_token = load.details.comments_token.clone();
                                 self.live_chat_token = load.details.live_chat_token.clone();
                                 self.lib.offline_notice = None;
@@ -3310,15 +3504,22 @@ impl YtApp {
                             Ok(outcome) => {
                                 let note: String = match (&action, &outcome) {
                                     (AccountActionKind::Like, _) => {
-                                        if self.current_route().watch_id() == video_id.as_deref() {
-                                            self.account_liked_state = Some(true);
-                                        }
+                                        // FP4.6D: the confirmed mutation settles the
+                                        // shared rating state (and the honest like-count
+                                        // delta from the recorded known from-state).
+                                        self.settle_rating_mutation(
+                                            video_id.as_deref(),
+                                            crate::api::AccountRating::Liked,
+                                        );
                                         "Liked on your YouTube account.".to_owned()
                                     }
                                     (AccountActionKind::RemoveLike, _) => {
-                                        if self.current_route().watch_id() == video_id.as_deref() {
-                                            self.account_liked_state = None;
-                                        }
+                                        // FP4.6D: removing a rating (liked or disliked)
+                                        // settles to the explicit unrated state.
+                                        self.settle_rating_mutation(
+                                            video_id.as_deref(),
+                                            crate::api::AccountRating::Unrated,
+                                        );
                                         // Liked-videos removal (Part 2): a
                                         // confirmed unlike refreshes the
                                         // account's Liked-videos list (the
@@ -3329,9 +3530,13 @@ impl YtApp {
                                         "Removed rating on your YouTube account.".to_owned()
                                     }
                                     (AccountActionKind::Dislike, _) => {
-                                        if self.current_route().watch_id() == video_id.as_deref() {
-                                            self.account_liked_state = Some(false);
-                                        }
+                                        // FP4.6D: disliking replaces any previous
+                                        // rating (a replaced like decrements the
+                                        // displayed count).
+                                        self.settle_rating_mutation(
+                                            video_id.as_deref(),
+                                            crate::api::AccountRating::Disliked,
+                                        );
                                         "Disliked on your YouTube account.".to_owned()
                                     }
                                     (AccountActionKind::SubscribeChannel(cid), _) => {
@@ -3536,6 +3741,17 @@ impl YtApp {
                                 self.status_note = Some(note);
                             }
                             Err(e) => {
+                                // FP4.6D: a failed rating mutation reverts to the
+                                // previously confirmed rating — the optimistic
+                                // pending target is dropped, nothing else changes.
+                                if matches!(
+                                    action,
+                                    AccountActionKind::Like
+                                        | AccountActionKind::RemoveLike
+                                        | AccountActionKind::Dislike
+                                ) {
+                                    self.account_rating.clear_pending();
+                                }
                                 if let AccountActionKind::SubscribeChannel(cid)
                                 | AccountActionKind::UnsubscribeChannel(cid) = &action
                                     && is_channel_id(cid)
