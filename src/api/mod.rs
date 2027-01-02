@@ -25,7 +25,7 @@ pub use discovery::{
 // FP4.5D.11A.1: named by regression tests (the production code only matches the
 // `FeedEntry::ShortsShelf`/`FeedEntry::Shelf` variants, which need no import).
 #[cfg(test)]
-pub use discovery::{FeedShelf, ShortsShelf};
+pub use discovery::{FeedShelf, SearchOption, ShortsShelf};
 // Google account library (Playlists & Liked videos): the verified backend
 // contract pages (`FEplaylist_aggregation` / `VLLL`).
 pub use account_library::{AccountLikedPage, AccountPlaylistsPage, PlaylistEntry};

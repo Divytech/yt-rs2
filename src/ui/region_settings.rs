@@ -521,9 +521,10 @@ fn region_popup_item(ui: &mut Ui, width: f32, label: &str, selected: bool) -> bo
     let (rect, resp) = ui.allocate_exact_size(vec2(width, REGION_ROW_H), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.to_owned()));
     if ui.is_rect_visible(rect) {
+        let pp = design::PopupPalette::from_ui(ui);
         let p = ui.painter();
         if resp.hovered() || resp.has_focus() {
-            p.rect_filled(rect, CornerRadius::same(6), Color32::from_white_alpha(21));
+            p.rect_filled(rect, CornerRadius::same(6), pp.hover_bg);
         }
         if resp.has_focus() {
             p.rect_stroke(
@@ -533,7 +534,7 @@ fn region_popup_item(ui: &mut Ui, width: f32, label: &str, selected: bool) -> bo
                 StrokeKind::Inside,
             );
         }
-        let fg = Color32::from_rgb(0xEC, 0xED, 0xF0);
+        let fg = pp.text;
         let mut job = LayoutJob::single_section(
             label.to_owned(),
             egui::TextFormat {
@@ -558,7 +559,7 @@ fn region_popup_item(ui: &mut Ui, width: f32, label: &str, selected: bool) -> bo
         if selected {
             let cx = rect.right() - 18.0;
             let cy = rect.center().y;
-            let cst = Stroke::new(1.6, Color32::from_rgb(0xE8, 0x7A, 0x94));
+            let cst = Stroke::new(1.6, pp.check);
             p.line_segment(
                 [Pos2::new(cx - 4.0, cy), Pos2::new(cx - 1.0, cy + 3.0)],
                 cst,
@@ -613,6 +614,8 @@ fn draw_region_popup(
     };
     let pos_y = base_y - (1.0 - enter_t) * 5.0;
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = design::PopupPalette::for_theme(dark);
     let mut picked: Option<Option<String>> = None;
     let mut popup_rect = Rect::NOTHING;
     let _ = egui::Area::new(egui::Id::unique("part-c-content-region-popup"))
@@ -624,8 +627,8 @@ fn draw_region_popup(
                 ui.multiply_opacity(enter_t);
             }
             let frame = egui::Frame::NONE
-                .fill(fade(design::shell_popup_bg()))
-                .stroke(Stroke::new(1.0, fade(design::MENU_BORDER)))
+                .fill(fade(design::shell_popup_bg(dark)))
+                .stroke(Stroke::new(1.0, fade(pp.border)))
                 .corner_radius(CornerRadius::same(REGION_MENU_RADIUS))
                 .shadow(Shadow {
                     offset: [0, 12],
@@ -639,21 +642,37 @@ fn draw_region_popup(
                     ui.set_width(iw);
                     ui.spacing_mut().item_spacing.y = 6.0;
                     egui::Frame::NONE
-                        .fill(Color32::from_white_alpha(18))
-                        .stroke(Stroke::new(1.0, Color32::from_white_alpha(40)))
+                        .fill(if dark {
+                            Color32::from_white_alpha(18)
+                        } else {
+                            pp.input_bg
+                        })
+                        .stroke(Stroke::new(
+                            1.0,
+                            if dark {
+                                Color32::from_white_alpha(40)
+                            } else {
+                                pp.input_stroke
+                            },
+                        ))
                         .corner_radius(CornerRadius::same(7))
                         .inner_margin(Margin::symmetric(8, 5))
                         .show(ui, |ui| {
+                            let hint_col = if dark {
+                                Color32::from_rgb(0x9A, 0xA0, 0xAA)
+                            } else {
+                                pp.muted
+                            };
                             let edit = ui.add_sized(
                                 vec2((iw - 16.0).max(100.0), 20.0),
                                 TextEdit::singleline(&mut state.query)
                                     .id(egui::Id::unique("part-c-region-search-input"))
                                     .frame(egui::Frame::NONE)
                                     .font(FontId::proportional(13.0))
-                                    .text_color(Color32::from_rgb(0xEC, 0xED, 0xF0))
+                                    .text_color(pp.text)
                                     .hint_text(
                                         egui::RichText::new("Search country or code…")
-                                            .color(Color32::from_rgb(0x9A, 0xA0, 0xAA)),
+                                            .color(hint_col),
                                     ),
                             );
                             if state.focus_search {
@@ -687,7 +706,11 @@ fn draw_region_popup(
                                 ui.label(
                                     egui::RichText::new("No matching countries")
                                         .size(12.5)
-                                        .color(Color32::from_rgb(0x9A, 0xA0, 0xAA)),
+                                        .color(if dark {
+                                            Color32::from_rgb(0x9A, 0xA0, 0xAA)
+                                        } else {
+                                            pp.muted
+                                        }),
                                 );
                                 ui.add_space(6.0);
                             }
@@ -696,12 +719,13 @@ fn draw_region_popup(
             popup_rect = frame.response.rect;
         });
 
-    let outside = ctx.input(|i| {
-        i.pointer.primary_pressed()
-            && i.pointer
-                .press_origin()
-                .is_some_and(|p| !popup_rect.contains(p) && !state.anchor.contains(p))
-    });
+    let outside = design::scrolled_outside(ctx, popup_rect)
+        || ctx.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|p| !popup_rect.contains(p) && !state.anchor.contains(p))
+        });
     let close = outside || picked.is_some();
     (picked, close)
 }

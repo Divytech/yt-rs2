@@ -31,13 +31,23 @@ pub const MORPH_CONTROLS_FADE_SECS: f32 = 0.08; // Destination controls fade-in 
 pub const MORPH_THUMB_XFADE_SECS: f32 = 0.10; // Thumbnail -> decoded frame crossfade (when required)
 /// Seekbar accent color used across Watch timeline and mini-players (`#FF0033`).
 pub const SEEKBAR_COLOR: Color32 = Color32::from_rgb(0xFF, 0x00, 0x33);
-/// Near-black translucent popup background shared by FP4.5D.3 Home/Search menus (`RGBA(8, 8, 8, 212)`).
-pub fn menu_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(8, 8, 8, 212)
+/// Translucent popup background shared by Home/Search menus and the Watch nav drawer.
+/// Preserves alpha `212`: `RGBA(8, 8, 8, 212)` (Dark) / `RGBA(248, 248, 248, 212)` (Light).
+pub fn menu_bg(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgba_unmultiplied(8, 8, 8, 212)
+    } else {
+        Color32::from_rgba_unmultiplied(248, 248, 248, 212)
+    }
 }
-/// Near-black translucent popup background for FP4.5D.4 shell popovers (`RGBA(8, 8, 8, 240)`, ~94%).
-pub fn shell_popup_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(8, 8, 8, 240)
+/// Translucent popup background for shell popovers, menus, dropdowns and dialogs.
+/// Preserves alpha `240`: `RGBA(8, 8, 8, 240)` (Dark) / `RGBA(248, 248, 248, 240)` (Light).
+pub fn shell_popup_bg(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgba_unmultiplied(8, 8, 8, 240)
+    } else {
+        Color32::from_rgba_unmultiplied(248, 248, 248, 240)
+    }
 }
 /// FP4.5D.5 channel page dimensions and timing tokens (approved reference:
 /// banner `clamp(86px, 13vw, 152px)` r12, avatar 80px, title `clamp(22, 2.1vw, 30)`,
@@ -70,9 +80,14 @@ pub const CHANNEL_MENU_ENTER_SECS: f32 = 0.15;
 pub const CHANNEL_ABOUT_W: f32 = 540.0;
 pub const CHANNEL_ABOUT_ENTER_SECS: f32 = 0.16;
 pub const CHANNEL_ABOUT_RADIUS: f32 = 13.0;
-/// Near-black About dialog background (`RGBA(12, 12, 12, 245)`).
-pub fn channel_about_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(12, 12, 12, 245)
+/// Translucent channel About dialog background.
+/// Preserves alpha `245`: `RGBA(12, 12, 12, 245)` (Dark) / `RGBA(248, 248, 248, 245)` (Light).
+pub fn channel_about_bg(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgba_unmultiplied(12, 12, 12, 245)
+    } else {
+        Color32::from_rgba_unmultiplied(248, 248, 248, 245)
+    }
 }
 pub const COMMUNITY_CARD_RADIUS: f32 = 12.0;
 pub const COMMUNITY_MAX_W: f32 = 680.0;
@@ -80,6 +95,135 @@ pub const COMMUNITY_GAP: f32 = 14.0;
 pub const COMMUNITY_AVATAR: f32 = 36.0;
 pub const CHANNEL_APPEAR_SECS: f32 = 0.18;
 pub const MENU_BORDER: Color32 = Color32::from_rgb(0x46, 0x51, 0x5D);
+
+/// Theme-aware semantic colors shared by non-overlay popups, menus, drawers,
+/// dropdowns and dialogs. Dark mode preserves the existing palette; Light mode
+/// pairs dark readable foregrounds and subtle dark-alpha fills with near-white
+/// translucent surfaces (`menu_bg(false)`, `shell_popup_bg(false)`, `channel_about_bg(false)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PopupPalette {
+    pub border: Color32,
+    pub divider: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    pub icon: Color32,
+    pub hover_bg: Color32,
+    pub active_bg: Color32,
+    pub selected_bg: Color32,
+    pub selected_fg: Color32,
+    pub check: Color32,
+    pub danger: Color32,
+    pub danger_icon: Color32,
+    pub danger_hover_bg: Color32,
+    pub link: Color32,
+    pub input_bg: Color32,
+    pub input_stroke: Color32,
+}
+
+impl PopupPalette {
+    pub fn for_theme(dark: bool) -> Self {
+        if dark {
+            Self {
+                border: MENU_BORDER,
+                divider: Color32::from_rgb(0x35, 0x3B, 0x43),
+                text: Color32::from_rgb(0xEC, 0xF0, 0xF4),
+                muted: Color32::from_rgb(0xA4, 0xAF, 0xBA),
+                icon: Color32::from_rgb(0xAA, 0xB9, 0xC8),
+                hover_bg: Color32::from_white_alpha(21),
+                active_bg: Color32::from_white_alpha(38),
+                selected_bg: Color32::from_rgb(0x34, 0x3D, 0x49),
+                selected_fg: Color32::WHITE,
+                check: Color32::from_rgb(0xE8, 0x7A, 0x94),
+                danger: Color32::from_rgb(0xFF, 0xA4, 0xB8),
+                danger_icon: Color32::from_rgb(0xFF, 0x8A, 0xA3),
+                danger_hover_bg: Color32::from_rgba_unmultiplied(0xA4, 0x3C, 0x53, 48),
+                link: Color32::from_rgb(155, 197, 236),
+                input_bg: Color32::from_rgb(0x20, 0x26, 0x2D),
+                input_stroke: Color32::from_rgb(0x41, 0x4D, 0x5A),
+            }
+        } else {
+            Self {
+                border: Color32::from_rgb(0xC9, 0xCE, 0xD8),
+                divider: Color32::from_black_alpha(28),
+                text: Color32::from_rgb(0x1B, 0x1C, 0x24),
+                muted: Color32::from_rgb(0x56, 0x59, 0x65),
+                icon: Color32::from_rgb(0x46, 0x4C, 0x59),
+                hover_bg: Color32::from_black_alpha(18),
+                active_bg: Color32::from_black_alpha(32),
+                selected_bg: Color32::from_rgb(0xDF, 0xE2, 0xE9),
+                selected_fg: Color32::from_rgb(0x1B, 0x1C, 0x24),
+                check: Color32::from_rgb(0xAE, 0x29, 0x29),
+                danger: Color32::from_rgb(0xB0, 0x2A, 0x43),
+                danger_icon: Color32::from_rgb(0xB0, 0x2A, 0x43),
+                danger_hover_bg: Color32::from_rgba_unmultiplied(0xB0, 0x2A, 0x43, 24),
+                link: Color32::from_rgb(0x12, 0x5C, 0x98),
+                input_bg: Color32::WHITE,
+                input_stroke: Color32::from_rgb(0xC9, 0xCE, 0xD8),
+            }
+        }
+    }
+
+    pub fn from_ui(ui: &Ui) -> Self {
+        Self::for_theme(ui.visuals().dark_mode)
+    }
+}
+
+/// Builds a theme-matched egui `Style` for non-overlay popup menus/dialogs so
+/// buttons, separators and nested `egui::menu` submenus remain legible in both
+/// Light and Dark modes (including runtime System theme switching).
+pub fn popup_menu_style(
+    ctx: &egui::Context,
+    dark: bool,
+    bg: Color32,
+) -> std::sync::Arc<egui::Style> {
+    let pal = PopupPalette::for_theme(dark);
+    let mut mv = (*ctx.style_of(if dark { Theme::Dark } else { Theme::Light })).clone();
+    mv.visuals.override_text_color = Some(if dark {
+        Color32::from_rgb(230, 237, 243)
+    } else {
+        pal.text
+    });
+    mv.visuals.window_fill = bg;
+    mv.visuals.window_stroke = Stroke::new(1.0, pal.border);
+    mv.visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+    mv.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    mv.visuals.widgets.hovered.bg_fill = if dark {
+        Color32::from_white_alpha(24)
+    } else {
+        pal.hover_bg
+    };
+    mv.visuals.widgets.hovered.weak_bg_fill = mv.visuals.widgets.hovered.bg_fill;
+    mv.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+    mv.visuals.widgets.active.bg_fill = pal.active_bg;
+    mv.visuals.widgets.active.weak_bg_fill = pal.active_bg;
+    mv.visuals.widgets.active.bg_stroke = Stroke::NONE;
+    mv.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
+    mv.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
+    std::sync::Arc::new(mv)
+}
+
+/// Returns `true` when wheel/trackpad scrolling happens outside `popup_rect`,
+/// so anchored menus and popovers dismiss instead of floating over scrolled content.
+pub fn scrolled_outside(ctx: &egui::Context, popup_rect: Rect) -> bool {
+    if !popup_rect.is_positive() {
+        return false;
+    }
+    ctx.input(|i| {
+        let scrolled = i.smooth_scroll_delta.x.abs() > 0.5
+            || i.smooth_scroll_delta.y.abs() > 0.5
+            || i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::MouseWheel { delta, .. }
+                        if delta.x.abs() > 0.5 || delta.y.abs() > 0.5
+                )
+            });
+        scrolled
+            && i.pointer
+                .hover_pos()
+                .is_none_or(|p| !popup_rect.contains(p))
+    })
+}
 /// FP4.5D.6 local playlist redesign tokens (logical pixels / seconds).
 pub const PLAYLIST_CARD_RADIUS: f32 = 12.0;
 pub const PLAYLIST_COVER_RADIUS: f32 = 10.0;
@@ -816,5 +960,124 @@ mod tests {
                 "legacy centered placement must be preserved exactly"
             );
         }
+    }
+
+    fn rel_luminance(c: eframe::egui::Color32) -> f32 {
+        let [r, g, b, _] = c.to_srgba_unmultiplied();
+        let ch = |v: u8| {
+            let s = v as f32 / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+    }
+
+    fn contrast_ratio(a: eframe::egui::Color32, b: eframe::egui::Color32) -> f32 {
+        let l1 = rel_luminance(a);
+        let l2 = rel_luminance(b);
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    }
+
+    #[test]
+    fn popup_palette_preserves_alpha_and_readable_contrast_across_themes() {
+        use eframe::egui::{Color32, Theme};
+        for (dark, want_menu, want_shell, want_about) in [
+            (
+                true,
+                Color32::from_rgba_unmultiplied(8, 8, 8, 212),
+                Color32::from_rgba_unmultiplied(8, 8, 8, 240),
+                Color32::from_rgba_unmultiplied(12, 12, 12, 245),
+            ),
+            (
+                false,
+                Color32::from_rgba_unmultiplied(248, 248, 248, 212),
+                Color32::from_rgba_unmultiplied(248, 248, 248, 240),
+                Color32::from_rgba_unmultiplied(248, 248, 248, 245),
+            ),
+        ] {
+            let menu = super::menu_bg(dark);
+            let shell = super::shell_popup_bg(dark);
+            let about = super::channel_about_bg(dark);
+            assert_eq!(menu, want_menu);
+            assert_eq!(shell, want_shell);
+            assert_eq!(about, want_about);
+            assert_eq!(menu.a(), 212);
+            assert_eq!(shell.a(), 240);
+            assert_eq!(about.a(), 245);
+
+            let pp = super::PopupPalette::for_theme(dark);
+            for bg in [menu, shell, about] {
+                assert!(
+                    contrast_ratio(pp.text, bg) >= 10.0,
+                    "dark={dark} text contrast too low"
+                );
+                assert!(
+                    contrast_ratio(pp.muted, bg) >= 4.5,
+                    "dark={dark} muted contrast too low"
+                );
+                assert!(
+                    contrast_ratio(pp.icon, bg) >= 4.5,
+                    "dark={dark} icon contrast too low"
+                );
+                assert!(
+                    contrast_ratio(pp.danger, bg) >= 4.5,
+                    "dark={dark} danger contrast too low"
+                );
+                assert!(
+                    contrast_ratio(pp.link, bg) >= 4.5,
+                    "dark={dark} link contrast too low"
+                );
+            }
+            assert!(
+                contrast_ratio(pp.selected_fg, pp.selected_bg) >= 7.0,
+                "dark={dark} selected contrast too low"
+            );
+            assert!(
+                contrast_ratio(pp.text, pp.input_bg) >= 10.0,
+                "dark={dark} input text contrast too low"
+            );
+        }
+
+        // Alpha is strictly identical between Light and Dark variants.
+        assert_eq!(super::menu_bg(true).a(), super::menu_bg(false).a());
+        assert_eq!(
+            super::shell_popup_bg(true).a(),
+            super::shell_popup_bg(false).a()
+        );
+        assert_eq!(
+            super::channel_about_bg(true).a(),
+            super::channel_about_bg(false).a()
+        );
+
+        // Runtime theme switching (Light -> Dark -> Black -> System) updates popup_menu_style.
+        let ctx = eframe::egui::Context::default();
+        super::install(&ctx, crate::storage::global::Scheme::Light, true);
+        let light_style = super::popup_menu_style(&ctx, false, super::shell_popup_bg(false));
+        assert_eq!(
+            light_style.visuals.window_fill,
+            Color32::from_rgba_unmultiplied(248, 248, 248, 240)
+        );
+        assert!(rel_luminance(light_style.visuals.override_text_color.unwrap()) < 0.1);
+        assert_eq!(ctx.theme(), Theme::Light);
+
+        super::install(&ctx, crate::storage::global::Scheme::Dark, true);
+        let dark_style = super::popup_menu_style(&ctx, true, super::shell_popup_bg(true));
+        assert_eq!(
+            dark_style.visuals.window_fill,
+            Color32::from_rgba_unmultiplied(8, 8, 8, 240)
+        );
+        assert!(rel_luminance(dark_style.visuals.override_text_color.unwrap()) > 0.7);
+        assert_eq!(ctx.theme(), Theme::Dark);
+
+        super::install(&ctx, crate::storage::global::Scheme::Black, true);
+        assert_eq!(ctx.theme(), Theme::Dark);
+        super::install(&ctx, crate::storage::global::Scheme::System, true);
+        assert_eq!(
+            ctx.options(|o| o.theme_preference),
+            eframe::egui::ThemePreference::System
+        );
     }
 }

@@ -687,25 +687,68 @@ impl ShellPalette {
     }
 }
 
-const POPUP_BORDER: Color32 = Color32::from_rgb(0x48, 0x51, 0x5C);
-const POPUP_TEXT: Color32 = Color32::from_rgb(0xE2, 0xE7, 0xEE);
-const POPUP_MUTED: Color32 = Color32::from_rgb(0xA1, 0xAD, 0xBA);
-const POPUP_SUBTEXT: Color32 = Color32::from_rgb(0x9A, 0xA8, 0xB5);
-const POPUP_ICON: Color32 = Color32::from_rgb(0xA9, 0xB7, 0xC3);
-const POPUP_ROW_SELECTED: Color32 = Color32::from_rgb(0x34, 0x3D, 0x49);
-const POPUP_CHECK: Color32 = Color32::from_rgb(0xB2, 0xD9, 0xBF);
-const SWITCH_OFF_BG: Color32 = Color32::from_rgb(0x3A, 0x42, 0x4B);
-const SWITCH_OFF_BORDER: Color32 = Color32::from_rgb(0x62, 0x6D, 0x79);
-const SWITCH_OFF_KNOB: Color32 = Color32::from_rgb(0xD3, 0xD9, 0xDE);
-const SWITCH_ON_BG: Color32 = Color32::from_rgb(0x9C, 0x29, 0x4B);
-const SWITCH_ON_BORDER: Color32 = Color32::from_rgb(0xBD, 0x53, 0x6E);
-
-fn popup_row_hover() -> Color32 {
-    Color32::from_white_alpha(20)
+struct ShellPopupColors {
+    border: Color32,
+    text: Color32,
+    muted: Color32,
+    subtext: Color32,
+    icon: Color32,
+    row_hover: Color32,
+    row_active: Color32,
+    row_selected: Color32,
+    selected_fg: Color32,
+    divider: Color32,
+    check: Color32,
+    switch_off_bg: Color32,
+    switch_off_border: Color32,
+    switch_off_knob: Color32,
+    switch_on_bg: Color32,
+    switch_on_border: Color32,
 }
 
-fn popup_divider_color() -> Color32 {
-    Color32::from_white_alpha(29)
+impl ShellPopupColors {
+    fn for_theme(dark: bool) -> Self {
+        if dark {
+            Self {
+                border: Color32::from_rgb(0x48, 0x51, 0x5C),
+                text: Color32::from_rgb(0xE2, 0xE7, 0xEE),
+                muted: Color32::from_rgb(0xA1, 0xAD, 0xBA),
+                subtext: Color32::from_rgb(0x9A, 0xA8, 0xB5),
+                icon: Color32::from_rgb(0xA9, 0xB7, 0xC3),
+                row_hover: Color32::from_white_alpha(20),
+                row_active: Color32::from_white_alpha(12),
+                row_selected: Color32::from_rgb(0x34, 0x3D, 0x49),
+                selected_fg: Color32::WHITE,
+                divider: Color32::from_white_alpha(29),
+                check: Color32::from_rgb(0xB2, 0xD9, 0xBF),
+                switch_off_bg: Color32::from_rgb(0x3A, 0x42, 0x4B),
+                switch_off_border: Color32::from_rgb(0x62, 0x6D, 0x79),
+                switch_off_knob: Color32::from_rgb(0xD3, 0xD9, 0xDE),
+                switch_on_bg: Color32::from_rgb(0x9C, 0x29, 0x4B),
+                switch_on_border: Color32::from_rgb(0xBD, 0x53, 0x6E),
+            }
+        } else {
+            let pp = design::PopupPalette::for_theme(false);
+            Self {
+                border: pp.border,
+                text: pp.text,
+                muted: pp.muted,
+                subtext: pp.muted,
+                icon: pp.icon,
+                row_hover: pp.hover_bg,
+                row_active: Color32::from_black_alpha(14),
+                row_selected: pp.selected_bg,
+                selected_fg: pp.selected_fg,
+                divider: pp.divider,
+                check: Color32::from_rgb(0x1E, 0x7E, 0x45),
+                switch_off_bg: Color32::from_rgb(0xD4, 0xD9, 0xE2),
+                switch_off_border: Color32::from_rgb(0x9A, 0xA3, 0xB2),
+                switch_off_knob: Color32::WHITE,
+                switch_on_bg: Color32::from_rgb(0x9C, 0x29, 0x4B),
+                switch_on_border: Color32::from_rgb(0xBD, 0x53, 0x6E),
+            }
+        }
+    }
 }
 
 fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -1678,7 +1721,7 @@ fn draw_watch_overlay_drawer(
     }
 
     let sidebar_pal = super::sidebar::SidebarPalette {
-        bg: design::menu_bg(),
+        bg: design::menu_bg(ctx.global_style().visuals.dark_mode),
         border: pal.border,
         nav_hover: pal.nav_hover,
         nav_active: pal.nav_active,
@@ -1867,6 +1910,8 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
     let pos_y = raw_y.max(screen.top() + 8.0);
     let max_h = (screen.bottom() - pos_y - 12.0).max(140.0);
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = ShellPopupColors::for_theme(dark);
     let mut close_now = false;
     let mut popup_rect = Rect::NOTHING;
     egui::Area::new(id)
@@ -1876,8 +1921,8 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
         .show(ctx, |ui| {
             ui.set_width(popup_w);
             let frame = egui::Frame::NONE
-                .fill(design::shell_popup_bg())
-                .stroke(Stroke::new(1.0, POPUP_BORDER))
+                .fill(design::shell_popup_bg(dark))
+                .stroke(Stroke::new(1.0, pp.border))
                 .corner_radius(CornerRadius::same(design::SHELL_POPUP_RADIUS as u8))
                 .shadow(Shadow {
                     offset: [0, 12],
@@ -1894,7 +1939,7 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                         .max_height(max_h)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            account_section_label(ui, "Google account");
+                            account_section_label(ui, "Google account", &pp);
                             if p.signed_in {
                                 let acct_active = !p.private_mode && p.account_browsing;
                                 let av_tex = if p.private_mode {
@@ -1919,6 +1964,7 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                                     acct_active,
                                     None,
                                     None,
+                                    &pp,
                                 ) {
                                     acts.push(UiAction::SelectAccountBrowsing);
                                     close_now = true;
@@ -1933,6 +1979,7 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                                     false,
                                     None,
                                     None,
+                                    &pp,
                                 ) {
                                     acts.push(UiAction::SignOut);
                                     close_now = true;
@@ -1946,14 +1993,14 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                                     Align2::LEFT_CENTER,
                                     "Signed out",
                                     FontId::proportional(13.0),
-                                    POPUP_TEXT,
+                                    pp.text,
                                 );
                                 sp.text(
                                     pos2(sum_r.left() + 10.0, sum_r.top() + 24.0),
                                     Align2::LEFT_CENTER,
                                     "Sign in to access Google account features",
                                     FontId::proportional(11.0),
-                                    POPUP_SUBTEXT,
+                                    pp.subtext,
                                 );
                                 let label = if p.signing_in {
                                     "Signing in…"
@@ -1970,13 +2017,14 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                                     false,
                                     None,
                                     None,
+                                    &pp,
                                 ) {
                                     acts.push(UiAction::SignIn);
                                     close_now = true;
                                 }
                             }
-                            popup_divider(ui, inner_w);
-                            account_section_label(ui, "Local profile");
+                            popup_divider(ui, inner_w, &pp);
+                            account_section_label(ui, "Local profile", &pp);
                             for profile in p.profiles {
                                 let active = !p.private_mode
                                     && !p.account_browsing
@@ -1991,6 +2039,7 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                                     active,
                                     None,
                                     None,
+                                    &pp,
                                 ) {
                                     acts.push(UiAction::SwitchProfile(profile.id));
                                     close_now = true;
@@ -2006,6 +2055,7 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                                 false,
                                 None,
                                 None,
+                                &pp,
                             ) {
                                 acts.push(UiAction::OpenLibrary(LibrarySection::Storage));
                                 close_now = true;
@@ -2020,10 +2070,11 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                                 p.private_mode,
                                 Some(p.private_mode),
                                 None,
+                                &pp,
                             ) {
                                 acts.push(UiAction::TogglePrivateSession);
                             }
-                            popup_divider(ui, inner_w);
+                            popup_divider(ui, inner_w, &pp);
                             if account_row(
                                 ui,
                                 inner_w,
@@ -2034,6 +2085,7 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                                 p.always_on_top,
                                 Some(p.always_on_top),
                                 None,
+                                &pp,
                             ) {
                                 acts.push(UiAction::ToggleAlwaysOnTop);
                             }
@@ -2047,6 +2099,7 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                                 p.hwdec_on,
                                 Some(p.hwdec_on),
                                 Some("Disabled in safe mode"),
+                                &pp,
                             ) {
                                 acts.push(UiAction::ToggleHwdec);
                             }
@@ -2060,6 +2113,7 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
                                 false,
                                 None,
                                 None,
+                                &pp,
                             ) {
                                 acts.push(UiAction::OpenLibrary(LibrarySection::Desktop));
                                 close_now = true;
@@ -2084,18 +2138,18 @@ fn account_popup(ctx: &egui::Context, anchor: Rect, p: &NavBarProps<'_>, acts: &
     }
 }
 
-fn account_section_label(ui: &mut Ui, text: &str) {
+fn account_section_label(ui: &mut Ui, text: &str, pp: &ShellPopupColors) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
     ui.painter().text(
         pos2(r.left() + 10.0, r.center().y),
         Align2::LEFT_CENTER,
         text,
         FontId::proportional(11.0),
-        POPUP_MUTED,
+        pp.muted,
     );
 }
 
-fn popup_divider(ui: &mut Ui, width: f32) {
+fn popup_divider(ui: &mut Ui, width: f32, pp: &ShellPopupColors) {
     ui.add_space(3.0);
     let (r, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
     ui.painter().line_segment(
@@ -2103,7 +2157,7 @@ fn popup_divider(ui: &mut Ui, width: f32) {
             pos2(r.left() + 3.0, r.center().y),
             pos2(r.right() - 3.0, r.center().y),
         ],
-        Stroke::new(1.0, popup_divider_color()),
+        Stroke::new(1.0, pp.divider),
     );
     ui.add_space(3.0);
 }
@@ -2119,6 +2173,7 @@ fn account_row(
     active: bool,
     switch_on: Option<bool>,
     disabled_tip: Option<&str>,
+    pp: &ShellPopupColors,
 ) -> bool {
     account_row_inner(
         ui,
@@ -2131,6 +2186,7 @@ fn account_row(
         active,
         switch_on,
         disabled_tip,
+        pp,
     )
 }
 
@@ -2146,6 +2202,7 @@ fn account_row_inner(
     active: bool,
     switch_on: Option<bool>,
     disabled_tip: Option<&str>,
+    pp: &ShellPopupColors,
 ) -> bool {
     let (r, resp) = ui.allocate_exact_size(
         vec2(width, 36.0),
@@ -2165,19 +2222,19 @@ fn account_row_inner(
         );
         let painter = ui.painter();
         if active && switch_on.is_none() {
-            painter.rect_filled(r, CornerRadius::same(7), Color32::from_white_alpha(12));
+            painter.rect_filled(r, CornerRadius::same(7), pp.row_active);
         }
         if hover_t > 0.0 {
             painter.rect_filled(
                 r,
                 CornerRadius::same(7),
-                popup_row_hover().gamma_multiply(hover_t),
+                pp.row_hover.gamma_multiply(hover_t),
             );
         }
         let fg = if enabled {
-            POPUP_TEXT
+            pp.text
         } else {
-            POPUP_TEXT.gamma_multiply(0.45)
+            pp.text.gamma_multiply(0.45)
         };
         let mut text_x = r.left() + 10.0;
         if let Some(tex_id) = avatar_tex {
@@ -2199,9 +2256,9 @@ fn account_row_inner(
                 painter,
                 pos2(r.left() + 19.0, r.center().y),
                 if enabled {
-                    POPUP_ICON
+                    pp.icon
                 } else {
-                    POPUP_ICON.gamma_multiply(0.45)
+                    pp.icon.gamma_multiply(0.45)
                 },
             );
             text_x = r.left() + 36.0;
@@ -2230,22 +2287,25 @@ fn account_row_inner(
             painter.rect_filled(
                 sw,
                 CornerRadius::same(9),
-                lerp_color(SWITCH_OFF_BG, SWITCH_ON_BG, st),
+                lerp_color(pp.switch_off_bg, pp.switch_on_bg, st),
             );
             painter.rect_stroke(
                 sw,
                 CornerRadius::same(9),
-                Stroke::new(1.0, lerp_color(SWITCH_OFF_BORDER, SWITCH_ON_BORDER, st)),
+                Stroke::new(
+                    1.0,
+                    lerp_color(pp.switch_off_border, pp.switch_on_border, st),
+                ),
                 StrokeKind::Inside,
             );
             let knob_x = sw.left() + 8.0 + 13.0 * st;
             painter.circle_filled(
                 pos2(knob_x, sw.center().y),
                 5.5,
-                lerp_color(SWITCH_OFF_KNOB, Color32::WHITE, st),
+                lerp_color(pp.switch_off_knob, Color32::WHITE, st),
             );
         } else if active {
-            Icon::Check.paint_at(painter, pos2(r.right() - 18.0, r.center().y), POPUP_CHECK);
+            Icon::Check.paint_at(painter, pos2(r.right() - 18.0, r.center().y), pp.check);
         }
     }
     let clicked = enabled && resp.clicked();
@@ -2515,6 +2575,8 @@ fn search_box_in_rects(
         let max_h = 340.0_f32.min((screen.bottom() - pop_y - 12.0).max(120.0));
         let mut drawn_rect = Rect::NOTHING;
 
+        let dark = ui.visuals().dark_mode;
+        let pp = ShellPopupColors::for_theme(dark);
         egui::Area::new(area_id)
             .fade_in(false)
             .order(egui::Order::Tooltip)
@@ -2522,8 +2584,8 @@ fn search_box_in_rects(
             .show(ui.ctx(), |ui| {
                 ui.set_width(pop_w);
                 let frame = egui::Frame::NONE
-                    .fill(design::shell_popup_bg())
-                    .stroke(Stroke::new(1.0, POPUP_BORDER))
+                    .fill(design::shell_popup_bg(dark))
+                    .stroke(Stroke::new(1.0, pp.border))
                     .corner_radius(CornerRadius::same(design::SHELL_POPUP_RADIUS as u8))
                     .shadow(Shadow {
                         offset: [0, 12],
@@ -2541,7 +2603,7 @@ fn search_box_in_rects(
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 if recent {
-                                    account_section_label(ui, "Recent searches");
+                                    account_section_label(ui, "Recent searches", &pp);
                                 }
                                 let row_icon = if recent { Icon::Clock } else { Icon::Search };
                                 for (i, &choice) in choices.iter().enumerate() {
@@ -2567,19 +2629,19 @@ fn search_box_in_rects(
                                         p_sug.rect_filled(
                                             rr,
                                             CornerRadius::same(6),
-                                            POPUP_ROW_SELECTED,
+                                            pp.row_selected,
                                         );
                                     } else if hover_t > 0.0 {
                                         p_sug.rect_filled(
                                             rr,
                                             CornerRadius::same(6),
-                                            POPUP_ROW_SELECTED.gamma_multiply(hover_t),
+                                            pp.row_selected.gamma_multiply(hover_t),
                                         );
                                     }
                                     row_icon.paint_at(
                                         p_sug,
                                         pos2(rr.left() + 18.0, rr.center().y),
-                                        if sel { Color32::WHITE } else { POPUP_ICON },
+                                        if sel { pp.selected_fg } else { pp.icon },
                                     );
                                     let t_clip = Rect::from_min_max(
                                         pos2(rr.left() + 36.0, rr.top()),
@@ -2590,7 +2652,7 @@ fn search_box_in_rects(
                                         Align2::LEFT_CENTER,
                                         choice,
                                         FontId::proportional(13.0),
-                                        if sel { Color32::WHITE } else { POPUP_TEXT },
+                                        if sel { pp.selected_fg } else { pp.text },
                                     );
                                     if rresp.clicked() {
                                         submit = Some(choice.to_owned());
@@ -2739,8 +2801,12 @@ mod tests {
         assert_eq!(design::NAV_ACCENT_STRIP_W, 3.0);
         assert_eq!(design::SEEKBAR_COLOR, Color32::from_rgb(0xFF, 0x00, 0x33));
         assert_eq!(
-            design::shell_popup_bg(),
+            design::shell_popup_bg(true),
             Color32::from_rgba_unmultiplied(8, 8, 8, 240)
+        );
+        assert_eq!(
+            design::shell_popup_bg(false),
+            Color32::from_rgba_unmultiplied(248, 248, 248, 240)
         );
     }
 
@@ -2864,7 +2930,7 @@ mod tests {
         );
         pop_out.textures_delta.clear();
         assert!(shape_has_rect(&pop_out.shapes, |r| {
-            r.fill == design::shell_popup_bg() && r.corner_radius == CornerRadius::same(12)
+            r.fill == design::shell_popup_bg(true) && r.corner_radius == CornerRadius::same(12)
         }));
         for label in [
             "Sign in",
@@ -3143,7 +3209,10 @@ mod tests {
 
     #[test]
     fn fp45d11a2d_watch_drawer_matches_gear_bg_and_reserves_no_space() {
-        assert_eq!(design::menu_bg(), super::super::controls::menu_bg_color());
+        assert_eq!(
+            design::menu_bg(true),
+            super::super::controls::menu_bg_color()
+        );
         assert_eq!(WATCH_DRAWER_W, 224.0);
         assert!((WATCH_MENU_MORPH_SECS - 0.22).abs() < 0.001);
 
@@ -3442,5 +3511,191 @@ mod tests {
         assert!(!has_texture(&open_priv.shapes, tex));
         assert_eq!(node_selected(&open_priv, "Ada Lovelace"), Some(false));
         assert_eq!(node_selected(&open_priv, "Default"), Some(false));
+    }
+
+    #[test]
+    fn light_dark_watch_drawer_account_popup_and_suggestions_follow_theme() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let profiles = sample_profiles();
+        let recent = vec![SearchHistoryItem {
+            query: "rust gui".to_owned(),
+            searched_at: 1,
+        }];
+        let suggestions = vec!["rust async".to_owned(), "rust egui".to_owned()];
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+        let lum = |c: Color32| {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            0.2126 * (r as f32 / 255.0) + 0.7152 * (g as f32 / 255.0) + 0.0722 * (b as f32 / 255.0)
+        };
+        let has_fill = |out: &egui::FullOutput, fill: Color32| -> bool {
+            fn walk(s: &egui::Shape, fill: Color32) -> bool {
+                match s {
+                    egui::Shape::Rect(r) => r.fill == fill,
+                    egui::Shape::Vec(v) => v.iter().any(|x| walk(x, fill)),
+                    _ => false,
+                }
+            }
+            out.shapes.iter().any(|cs| walk(&cs.shape, fill))
+        };
+        let text_colors = |out: &egui::FullOutput, needle: &str| -> Vec<Color32> {
+            fn walk(s: &egui::Shape, needle: &str, out: &mut Vec<Color32>) {
+                match s {
+                    egui::Shape::Text(t) if t.galley.job.text.contains(needle) => {
+                        for sec in &t.galley.job.sections {
+                            out.push(sec.format.color);
+                        }
+                    }
+                    egui::Shape::Vec(v) => {
+                        for x in v {
+                            walk(x, needle, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut cols = Vec::new();
+            for cs in &out.shapes {
+                walk(&cs.shape, needle, &mut cols);
+            }
+            cols
+        };
+
+        for (idx, (scheme, dark, want_drawer, want_shell)) in [
+            (
+                crate::storage::global::Scheme::Light,
+                false,
+                Color32::from_rgba_unmultiplied(248, 248, 248, 212),
+                Color32::from_rgba_unmultiplied(248, 248, 248, 240),
+            ),
+            (
+                crate::storage::global::Scheme::Dark,
+                true,
+                Color32::from_rgba_unmultiplied(8, 8, 8, 212),
+                Color32::from_rgba_unmultiplied(8, 8, 8, 240),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let base = idx as f64 * 10.0;
+            design::install(&ctx, scheme, true);
+            // Dark-mode gear menu preserves RGBA(8, 8, 8, 212).
+            assert_eq!(
+                super::super::controls::menu_bg_color(),
+                Color32::from_rgba_unmultiplied(8, 8, 8, 212)
+            );
+
+            // 1. Watch overlapping nav drawer.
+            let mut props = sample_props(&profiles, &recent, &suggestions);
+            props.watch_mode = true;
+            props.window_controls = true;
+            let mut input = String::new();
+            let mut acts = Vec::new();
+            ctx.data_mut(|d| d.insert_temp(watch_nav_drawer_id(), true));
+            for dt in [0.99, 1.0] {
+                let mut o = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(base + dt),
+                        ..Default::default()
+                    },
+                    |ui| nav_bar(ui, &props, &mut input, &mut acts),
+                );
+                o.textures_delta.clear();
+                if dt == 1.0 {
+                    assert!(
+                        has_fill(&o, want_drawer),
+                        "dark={dark} Watch drawer missing {want_drawer:?}"
+                    );
+                    let cols = text_colors(&o, "Home");
+                    assert!(!cols.is_empty(), "dark={dark} drawer Home label missing");
+                    for c in cols {
+                        assert!(
+                            if dark { lum(c) > 0.6 } else { lum(c) < 0.25 },
+                            "dark={dark} unreadable drawer text {c:?}"
+                        );
+                    }
+                }
+            }
+            ctx.data_mut(|d| d.remove::<bool>(watch_nav_drawer_id()));
+
+            // 2. Account popup + 3. Search suggestions (real click focus + ArrowDown selects row 0).
+            let anchor = Rect::from_min_size(pos2(1200.0, 12.0), vec2(36.0, 36.0));
+            props.watch_mode = false;
+            input = "rust".to_owned();
+            // Frame 1 locates the search box via AccessKit.
+            let mut o0 = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(base + 1.7),
+                    ..Default::default()
+                },
+                |ui| nav_bar(ui, &props, &mut input, &mut acts),
+            );
+            o0.textures_delta.clear();
+            let search_pt =
+                center_for_label(&o0, "Search or paste a link").expect("search input missing");
+            // Click search box to focus it genuinely (which clears account popup unless we reopen).
+            click_label(&ctx, screen, search_pt, &props, &mut input, &mut acts);
+            ctx.data_mut(|d| d.insert_temp(account_popup_id(), base + 1.8));
+            for (dt, events) in [
+                (
+                    1.9,
+                    vec![egui::Event::Key {
+                        key: Key::ArrowDown,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                ),
+                (2.0, Vec::new()),
+            ] {
+                let mut o = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(base + dt),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        nav_bar(ui, &props, &mut input, &mut acts);
+                        account_popup(ui.ctx(), anchor, &props, &mut acts);
+                    },
+                );
+                o.textures_delta.clear();
+                if dt == 2.0 {
+                    assert!(
+                        has_fill(&o, want_shell),
+                        "dark={dark} shell popup missing {want_shell:?}"
+                    );
+                    let pp = ShellPopupColors::for_theme(dark);
+                    assert!(
+                        has_fill(&o, pp.row_selected),
+                        "dark={dark} selected suggestion row bg missing"
+                    );
+                    let acct_cols = text_colors(&o, "Manage profiles and data");
+                    assert!(!acct_cols.is_empty(), "dark={dark} account row missing");
+                    for c in acct_cols {
+                        assert!(
+                            if dark { lum(c) > 0.6 } else { lum(c) < 0.25 },
+                            "dark={dark} unreadable account popup text {c:?}"
+                        );
+                    }
+                    let sug_cols = text_colors(&o, "rust async");
+                    assert!(!sug_cols.is_empty(), "dark={dark} suggestion text missing");
+                    for c in sug_cols {
+                        assert!(
+                            if dark { lum(c) > 0.6 } else { lum(c) < 0.25 },
+                            "dark={dark} unreadable selected suggestion text {c:?}"
+                        );
+                    }
+                }
+            }
+            ctx.data_mut(|d| {
+                d.remove::<f64>(account_popup_id());
+            });
+        }
     }
 }

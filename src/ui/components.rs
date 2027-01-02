@@ -487,35 +487,25 @@ pub fn draw_card_action_menu(
             c.gamma_multiply(enter_t)
         }
     };
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
+    let menu_fill = if matches!(
+        source,
+        "search"
+            | "account-history"
+            | "account-subs"
+            | "local-subs"
+            | "account-watch-later"
+            | "account-liked"
+    ) {
+        super::design::shell_popup_bg(dark)
+    } else {
+        super::design::menu_bg(dark)
+    };
     let mut close_now = false;
     let mut popup_rect = Rect::NOTHING;
     let menu_style = {
-        let mut mv = (*ctx.style_of(egui::Theme::Dark)).clone();
-        mv.visuals.override_text_color = Some(Color32::from_rgb(230, 237, 243));
-        mv.visuals.window_fill = if matches!(
-            source,
-            "search"
-                | "account-history"
-                | "account-subs"
-                | "local-subs"
-                | "account-watch-later"
-                | "account-liked"
-        ) {
-            super::design::shell_popup_bg()
-        } else {
-            super::design::menu_bg()
-        };
-        mv.visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
-        mv.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-        mv.visuals.widgets.hovered.bg_fill = Color32::from_white_alpha(24);
-        mv.visuals.widgets.hovered.weak_bg_fill = Color32::from_white_alpha(24);
-        mv.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-        mv.visuals.widgets.active.bg_fill = Color32::from_white_alpha(38);
-        mv.visuals.widgets.active.weak_bg_fill = Color32::from_white_alpha(38);
-        mv.visuals.widgets.active.bg_stroke = Stroke::NONE;
-        mv.visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
-        mv.visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
-        mv.visuals.window_stroke = Stroke::new(1.0, super::design::MENU_BORDER);
+        let mut mv = (*super::design::popup_menu_style(ctx, dark, menu_fill)).clone();
         mv.spacing.button_padding = vec2(10.0, 6.0);
         mv.spacing.item_spacing = vec2(4.0, 2.0);
         std::sync::Arc::new(mv)
@@ -536,19 +526,6 @@ pub fn draw_card_action_menu(
             if enter_t < 1.0 {
                 ui.multiply_opacity(enter_t);
             }
-            let menu_fill = if matches!(
-                source,
-                "search"
-                    | "account-history"
-                    | "account-subs"
-                    | "local-subs"
-                    | "account-watch-later"
-                    | "account-liked"
-            ) {
-                super::design::shell_popup_bg()
-            } else {
-                super::design::menu_bg()
-            };
             let menu_radius = if source == "account-history" || source == "account-watch-later" {
                 super::design::HISTORY_MENU_RADIUS as u8
             } else if source == "account-subs" || source == "local-subs" {
@@ -558,7 +535,7 @@ pub fn draw_card_action_menu(
             };
             let frame = egui::Frame::NONE
                 .fill(fade(menu_fill))
-                .stroke(Stroke::new(1.0, fade(super::design::MENU_BORDER)))
+                .stroke(Stroke::new(1.0, fade(pp.border)))
                 .corner_radius(CornerRadius::same(menu_radius))
                 .shadow(egui::Shadow {
                     offset: [0, 12],
@@ -592,13 +569,14 @@ pub fn draw_card_action_menu(
             popup_rect = frame.response.rect;
         });
     let outside = !egui::Popup::is_any_open(ctx)
-        && ctx.input(|i| {
-            i.pointer.primary_pressed()
-                && i.pointer.press_origin().is_some_and(|p| {
-                    !popup_rect.contains(p)
-                        && (state.pointer_pos.is_some() || !state.anchor.contains(p))
-                })
-        });
+        && (super::design::scrolled_outside(ctx, popup_rect)
+            || ctx.input(|i| {
+                i.pointer.primary_pressed()
+                    && i.pointer.press_origin().is_some_and(|p| {
+                        !popup_rect.contains(p)
+                            && (state.pointer_pos.is_some() || !state.anchor.contains(p))
+                    })
+            }));
     if close_now || outside {
         ctx.data_mut(|d| d.remove::<CardMenuState>(card_menu_id()));
     }
@@ -1583,23 +1561,13 @@ pub fn draw_search_link_menu(ctx: &egui::Context, acts: &mut Vec<UiAction>) {
             c.gamma_multiply(enter_t)
         }
     };
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
+    let menu_fill = super::design::shell_popup_bg(dark);
     let mut close_now = false;
     let mut popup_rect = Rect::NOTHING;
     let menu_style = {
-        let mut mv = (*ctx.style_of(egui::Theme::Dark)).clone();
-        mv.visuals.override_text_color = Some(Color32::from_rgb(230, 237, 243));
-        mv.visuals.window_fill = super::design::shell_popup_bg();
-        mv.visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
-        mv.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-        mv.visuals.widgets.hovered.bg_fill = Color32::from_white_alpha(24);
-        mv.visuals.widgets.hovered.weak_bg_fill = Color32::from_white_alpha(24);
-        mv.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-        mv.visuals.widgets.active.bg_fill = Color32::from_white_alpha(38);
-        mv.visuals.widgets.active.weak_bg_fill = Color32::from_white_alpha(38);
-        mv.visuals.widgets.active.bg_stroke = Stroke::NONE;
-        mv.visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
-        mv.visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
-        mv.visuals.window_stroke = Stroke::new(1.0, super::design::MENU_BORDER);
+        let mut mv = (*super::design::popup_menu_style(ctx, dark, menu_fill)).clone();
         mv.spacing.button_padding = vec2(10.0, 6.0);
         std::sync::Arc::new(mv)
     };
@@ -1616,8 +1584,8 @@ pub fn draw_search_link_menu(ctx: &egui::Context, acts: &mut Vec<UiAction>) {
                 ui.multiply_opacity(enter_t);
             }
             let inner = egui::Frame::NONE
-                .fill(fade(super::design::shell_popup_bg()))
-                .stroke(Stroke::new(1.0, fade(super::design::MENU_BORDER)))
+                .fill(fade(menu_fill))
+                .stroke(Stroke::new(1.0, fade(pp.border)))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(6))
                 .show(ui, |ui| {
@@ -1648,12 +1616,13 @@ pub fn draw_search_link_menu(ctx: &egui::Context, acts: &mut Vec<UiAction>) {
             popup_rect = inner.response.rect;
         });
     let clicked_outside = !close_now
-        && ctx.input(|i| {
-            i.pointer.any_pressed()
-                && i.pointer
-                    .interact_pos()
-                    .is_some_and(|p| !popup_rect.contains(p) && !state.anchor.contains(p))
-        });
+        && (super::design::scrolled_outside(ctx, popup_rect)
+            || ctx.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| !popup_rect.contains(p) && !state.anchor.contains(p))
+            }));
     if close_now || clicked_outside {
         ctx.data_mut(|d| d.remove::<SearchLinkMenuState>(search_link_menu_id()));
     }
@@ -3197,8 +3166,8 @@ mod fp45d3_tests {
         }
     }
 
-    fn has_menu_bg(out: &egui::FullOutput) -> bool {
-        let want = Color32::from_rgba_unmultiplied(8, 8, 8, 212);
+    fn has_menu_bg(out: &egui::FullOutput, dark: bool) -> bool {
+        let want = super::super::design::menu_bg(dark);
         out.shapes.iter().any(|s| shape_has_fill(&s.shape, want))
     }
 
@@ -3225,8 +3194,12 @@ mod fp45d3_tests {
         assert!((CONTENT_FADE_SECS - 0.18).abs() < f32::EPSILON);
         assert!((SKELETON_SHIMMER_SECS - 1.2).abs() < f64::EPSILON);
         assert_eq!(
-            super::super::design::menu_bg(),
+            super::super::design::menu_bg(true),
             Color32::from_rgba_unmultiplied(8, 8, 8, 212)
+        );
+        assert_eq!(
+            super::super::design::menu_bg(false),
+            Color32::from_rgba_unmultiplied(248, 248, 248, 212)
         );
     }
 
@@ -3410,8 +3383,8 @@ mod fp45d3_tests {
         let _ = run_home(vec![], &mut acts);
         let o_open = run_home(vec![], &mut acts);
         assert!(
-            has_menu_bg(&o_open),
-            "home menu must use RGBA(8,8,8,212): open={}, fills={:?}",
+            has_menu_bg(&o_open, false),
+            "home menu in Light mode must use RGBA(248,248,248,212): open={}, fills={:?}",
             card_menu_open_for(&ctx, "home", "home1"),
             rect_fills_debug(&o_open)
         );
@@ -3614,8 +3587,8 @@ mod fp45d3_tests {
         let _ = run_f(vec![], &mut acts);
         let o_open = run_f(vec![], &mut acts);
         assert!(
-            has_menu_bg(&o_open),
-            "search filter popup must use RGBA(8,8,8,212): fills={:?}",
+            has_menu_bg(&o_open, false),
+            "search filter popup in Light mode must use RGBA(248,248,248,212): fills={:?}",
             rect_fills_debug(&o_open)
         );
         assert!(
@@ -3636,7 +3609,10 @@ mod fp45d3_tests {
             &mut acts,
         );
         let o_closed = run_f(vec![], &mut acts);
-        assert!(!has_menu_bg(&o_closed), "Escape must close filter popup");
+        assert!(
+            !has_menu_bg(&o_closed, false),
+            "Escape must close filter popup"
+        );
         let chip_rect = find_ak_rect(&o_closed, "Music").expect("Music chip missing");
         let cp = chip_rect.center();
         run_f(
@@ -4398,6 +4374,232 @@ mod fp45d3_tests {
                 .iter()
                 .any(|f| format!("{f:?}").eq_ignore_ascii_case("shorts")),
             "backend SearchFilter must not invent an unverified Shorts filter"
+        );
+    }
+
+    #[test]
+    fn card_and_search_link_menus_follow_theme_with_preserved_alpha() {
+        let ctx = egui::Context::default();
+        let card = sample_card("theme1");
+        let card_ctx = CardViewCtx::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 600.0));
+        let anchor = Rect::from_min_size(egui::pos2(200.0, 100.0), vec2(28.0, 28.0));
+
+        let text_lum = |c: Color32| {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            0.2126 * (r as f32 / 255.0) + 0.7152 * (g as f32 / 255.0) + 0.0722 * (b as f32 / 255.0)
+        };
+        let collect_text_colors = |out: &egui::FullOutput, needle: &str| -> Vec<Color32> {
+            fn walk(s: &egui::Shape, needle: &str, out: &mut Vec<Color32>) {
+                match s {
+                    egui::Shape::Text(t) if t.galley.job.text.contains(needle) => {
+                        for sec in &t.galley.job.sections {
+                            out.push(sec.format.color);
+                        }
+                    }
+                    egui::Shape::Vec(v) => {
+                        for inner in v {
+                            walk(inner, needle, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut cols = Vec::new();
+            for s in &out.shapes {
+                walk(&s.shape, needle, &mut cols);
+            }
+            cols
+        };
+
+        for (scheme, dark, want_home, want_search) in [
+            (
+                crate::storage::global::Scheme::Light,
+                false,
+                Color32::from_rgba_unmultiplied(248, 248, 248, 212),
+                Color32::from_rgba_unmultiplied(248, 248, 248, 240),
+            ),
+            (
+                crate::storage::global::Scheme::Dark,
+                true,
+                Color32::from_rgba_unmultiplied(8, 8, 8, 212),
+                Color32::from_rgba_unmultiplied(8, 8, 8, 240),
+            ),
+        ] {
+            super::super::design::install(&ctx, scheme, true);
+
+            // Home 3-dot menu (alpha 212). Run a sizing frame before reading painted shapes.
+            ctx.data_mut(|d| d.remove::<CardMenuState>(card_menu_id()));
+            open_card_menu(&ctx, &card, anchor, None, "home");
+            let mut acts = Vec::new();
+            let mut o_home = egui::FullOutput::default();
+            for t in [0.99, 1.0] {
+                o_home = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(t),
+                        ..Default::default()
+                    },
+                    |_| draw_card_action_menu(&ctx, "home", &card_ctx, &mut acts),
+                );
+                o_home.textures_delta.clear();
+            }
+            assert!(
+                o_home
+                    .shapes
+                    .iter()
+                    .any(|s| shape_has_fill(&s.shape, want_home)),
+                "dark={dark} home menu missing {want_home:?}"
+            );
+            let cols = collect_text_colors(&o_home, "Play Next");
+            assert!(!cols.is_empty(), "dark={dark} home menu missing Play Next");
+            for c in cols {
+                assert!(
+                    if dark {
+                        text_lum(c) > 0.6
+                    } else {
+                        text_lum(c) < 0.25
+                    },
+                    "dark={dark} unreadable home menu text {c:?}"
+                );
+            }
+
+            // Search 3-dot menu (alpha 240).
+            ctx.data_mut(|d| d.remove::<CardMenuState>(card_menu_id()));
+            open_card_menu(&ctx, &card, anchor, None, "search");
+            let mut o_search = egui::FullOutput::default();
+            for t in [1.99, 2.0] {
+                o_search = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(t),
+                        ..Default::default()
+                    },
+                    |_| draw_card_action_menu(&ctx, "search", &card_ctx, &mut acts),
+                );
+                o_search.textures_delta.clear();
+            }
+            assert!(
+                o_search
+                    .shapes
+                    .iter()
+                    .any(|s| shape_has_fill(&s.shape, want_search)),
+                "dark={dark} search menu missing {want_search:?}"
+            );
+
+            // Search playlist link 3-dot menu (alpha 240).
+            open_search_link_menu(
+                &ctx,
+                &RemoteTarget::Playlist("PLtheme1".into()),
+                anchor,
+                None,
+            );
+            let mut o_link = egui::FullOutput::default();
+            for t in [2.99, 3.0] {
+                o_link = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(t),
+                        ..Default::default()
+                    },
+                    |_| draw_search_link_menu(&ctx, &mut acts),
+                );
+                o_link.textures_delta.clear();
+            }
+            assert!(
+                o_link
+                    .shapes
+                    .iter()
+                    .any(|s| shape_has_fill(&s.shape, want_search)),
+                "dark={dark} search link menu missing {want_search:?}"
+            );
+            let lcols = collect_text_colors(&o_link, "Open playlist");
+            assert!(!lcols.is_empty(), "dark={dark} link menu missing label");
+            for c in lcols {
+                assert!(
+                    if dark {
+                        text_lum(c) > 0.6
+                    } else {
+                        text_lum(c) < 0.25
+                    },
+                    "dark={dark} unreadable link menu text {c:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn card_menu_closes_on_scroll_outside_but_stays_open_scrolling_inside() {
+        let ctx = egui::Context::default();
+        super::super::design::install(&ctx, crate::storage::global::Scheme::Light, true);
+        let card = sample_card("scroll1");
+        let card_ctx = CardViewCtx::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 600.0));
+        let anchor = Rect::from_min_size(egui::pos2(200.0, 100.0), vec2(28.0, 28.0));
+        let mut acts = Vec::new();
+
+        open_card_menu(&ctx, &card, anchor, None, "home");
+        for t in [0.9, 1.0] {
+            let mut o = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(t),
+                    ..Default::default()
+                },
+                |_| draw_card_action_menu(&ctx, "home", &card_ctx, &mut acts),
+            );
+            o.textures_delta.clear();
+        }
+        assert!(card_menu_open_for(&ctx, "home", "scroll1"));
+
+        // Scrolling inside the open menu keeps it open.
+        let mut o_in = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.1),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(120.0, 160.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -40.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |_| draw_card_action_menu(&ctx, "home", &card_ctx, &mut acts),
+        );
+        o_in.textures_delta.clear();
+        assert!(
+            card_menu_open_for(&ctx, "home", "scroll1"),
+            "scrolling inside the menu must keep it open"
+        );
+
+        // Scrolling outside the menu dismisses it instead of leaving it stuck.
+        let mut o_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.2),
+                events: vec![
+                    egui::Event::PointerMoved(egui::pos2(900.0, 400.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -60.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |_| draw_card_action_menu(&ctx, "home", &card_ctx, &mut acts),
+        );
+        o_out.textures_delta.clear();
+        assert!(
+            !card_menu_open_for(&ctx, "home", "scroll1"),
+            "scrolling outside the menu must dismiss it"
         );
     }
 }

@@ -3015,3 +3015,21 @@ Repeat with reduced motion enabled. Try reversing mid-transition and resizing th
 | 13 | Watch ↔ fullscreen | 280 ms | With a decoded frame, enter and leave using the button and Escape. Check overlay, aspect and playback time. | PASS |
 | 14 | Watch ↔ audio mini | 280 ms | Test both docks, artwork rounding, rotation, pause, timestamp and popover actions. | PASS |
 | 15 | Native PiP handoff | 280 ms in Watch | Open, move and close PiP. Check the Watch message fade and a single video owner. Window placement remains native. | PASS |
+
+## Centralized Light/Dark popup theme consistency handoff (2027-01-02, pushed to `main`)
+
+Launch [dist/windows-theme-consistency-r2/yt-rs.exe](dist/windows-theme-consistency-r2/yt-rs.exe) beside the staged pinned `libmpv-2.dll` (`20,846,080` B, SHA-256 `63AD98E9A4C6EA62B52E48A7F31B8A64D247707BD7C479EBCC264603111E79B8`; DLL `123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`). All five gates passed (`fmt`, `check`, `clippy -D warnings`, `873/873` tests, `release --locked` build) plus `--version`/`home`/`library:downloads` smokes (`stderr_bytes=0`). User-tested and pushed to `main`.
+
+### Visual verification checklist (PASS — user-tested & approved 2027-01-02, pushed to `main`)
+
+Test in **Light**, **Dark**, and **System** themes, including switching themes at runtime while the app is open:
+
+1. **Watch overlapping navigation drawer:** Light shows near-white translucent background (`alpha=212`) with dark readable icons/labels and unchanged width/morph; Dark matches prior appearance.
+2. **Search suggestions, recent searches & filter popup:** Light shows near-white translucent popups (`alpha=240` suggestions, `alpha=212` filter), dark readable text/icons, and light selected highlight with dark foreground on `ArrowDown`/hover; Dark unchanged.
+3. **Three-dot menus across all pages** (Home, Search, Watch/Related, Channel, Playlists, History, Subs, Watch Later, Liked, Search playlist/channel links) **and nested `Add to Playlist` submenu:** Light shows near-white translucent menus with dark text, visible borders/dividers and subtle hover; Dark unchanged.
+4. **Account and profile popup:** Light shows near-white translucent popup (`alpha=240`), dark text/icons, readable muted subtitles, switches, checkmarks and dividers; Dark unchanged.
+5. **Channel menus & About dialog:** Light shows near-white translucent menus (`alpha=240`) and About dialog (`alpha=245`) with dark title/body/icons, readable blue links and hairline dividers; Dark unchanged.
+6. **Dialogs & dropdowns:** Account playlist Create/Remove/Rename/Delete dialogs, local playlist menu/dialog + transfer `ComboBox`, Settings dropdown, Content Region dropdown, local collection/history/subscription menus, Queue menus & Clear Queue dialog, and Shorts Share/Save popover all follow the active theme with preserved alpha.
+7. **Dark exceptions (must stay dark in Light mode):** Video overlay controls, video/audio mini-player hover overlay icons over media, and PiP controls remain dark with readable light foregrounds regardless of theme. *(Updated 2027-01-02 r2: in-player gear/chapters popup, video mini-player bottom metadata bar, and audio mini-player card now follow Light/Dark theme per user request.)*
+8. **Follow-up r2 build ([dist/windows-theme-consistency-r2/yt-rs.exe](dist/windows-theme-consistency-r2/yt-rs.exe), `20,846,080` B, SHA-256 `63AD98E9A4C6EA62B52E48A7F31B8A64D247707BD7C479EBCC264603111E79B8`; `873/873` tests green):** verify in Light and Dark modes that (a) the in-player gear/chapters popup switches cleanly with preserved `alpha=212`, (b) the video mini-player metadata footer and audio mini-player card are near-white with dark text in Light mode (video stage stays dark), and (c) scrolling outside an open 3-dot menu/popover on feeds or the Watch page dismisses it immediately while scrolling inside a tall menu keeps it open.
+9. **No regressions:** Popup positions, sizes, translucency, and the 15 approved motion transitions/timings remain unchanged.

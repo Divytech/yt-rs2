@@ -414,23 +414,46 @@ fn dialog_button(
     danger: bool,
     enabled: bool,
 ) -> egui::Response {
+    let dark = ui.visuals().dark_mode;
     let (bg, fg, stroke) = if primary {
-        (
-            Color32::from_rgb(0xE8, 0xED, 0xF1),
-            Color32::from_rgb(0x1C, 0x22, 0x29),
-            Stroke::NONE,
-        )
+        if dark {
+            (
+                Color32::from_rgb(0xE8, 0xED, 0xF1),
+                Color32::from_rgb(0x1C, 0x22, 0x29),
+                Stroke::NONE,
+            )
+        } else {
+            (
+                Color32::from_rgb(0x1B, 0x1C, 0x24),
+                Color32::WHITE,
+                Stroke::NONE,
+            )
+        }
     } else if danger {
-        (
-            Color32::from_rgb(0x86, 0x27, 0x3F),
-            Color32::from_rgb(0xEC, 0xED, 0xF0),
-            Stroke::new(1.0, Color32::from_rgb(0xA4, 0x3C, 0x53)),
-        )
-    } else {
+        if dark {
+            (
+                Color32::from_rgb(0x86, 0x27, 0x3F),
+                Color32::from_rgb(0xEC, 0xED, 0xF0),
+                Stroke::new(1.0, Color32::from_rgb(0xA4, 0x3C, 0x53)),
+            )
+        } else {
+            (
+                Color32::from_rgb(0xB0, 0x2A, 0x43),
+                Color32::WHITE,
+                Stroke::new(1.0, Color32::from_rgb(0xC4, 0x3A, 0x54)),
+            )
+        }
+    } else if dark {
         (
             Color32::from_rgb(0x25, 0x2C, 0x34),
             Color32::from_rgb(0xEC, 0xED, 0xF0),
             Stroke::new(1.0, Color32::from_rgb(0x3A, 0x44, 0x4F)),
+        )
+    } else {
+        (
+            Color32::from_rgb(0xEB, 0xED, 0xF1),
+            Color32::from_rgb(0x1B, 0x1C, 0x24),
+            Stroke::new(1.0, Color32::from_rgb(0xC9, 0xCE, 0xD8)),
         )
     };
     let btn = egui::Button::new(RichText::new(label).size(13.0).color(fg))
@@ -486,11 +509,13 @@ fn draw_account_create_playlist_dialog(
         }
     };
     let screen = ctx.content_rect();
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = design::PopupPalette::for_theme(dark);
     let dlg_w = design::PLAYLIST_DIALOG_W.min((screen.width() - 32.0).max(260.0));
-    let text_col = Color32::from_rgb(0xEC, 0xED, 0xF0);
-    let muted_col = Color32::from_rgb(0xA4, 0xAF, 0xBA);
-    let input_bg = Color32::from_rgb(0x20, 0x26, 0x2D);
-    let input_stroke = Color32::from_rgb(0x41, 0x4D, 0x5A);
+    let text_col = pp.text;
+    let muted_col = pp.muted;
+    let input_bg = pp.input_bg;
+    let input_stroke = pp.input_stroke;
 
     let mut close_dialog = false;
     let mut submitted = false;
@@ -521,8 +546,8 @@ fn draw_account_create_playlist_dialog(
                 ui.multiply_opacity(enter_t);
             }
             egui::Frame::NONE
-                .fill(fade(design::shell_popup_bg()))
-                .stroke(Stroke::new(1.0, fade(design::MENU_BORDER)))
+                .fill(fade(design::shell_popup_bg(dark)))
+                .stroke(Stroke::new(1.0, fade(pp.border)))
                 .corner_radius(CornerRadius::same(design::PLAYLIST_DIALOG_RADIUS as u8))
                 .shadow(Shadow {
                     offset: [0, 18],
@@ -607,11 +632,19 @@ fn draw_account_create_playlist_dialog(
                         ] {
                             let selected = dlg.privacy == privacy;
                             let (bg, fg, stroke) = if selected {
-                                (
-                                    Color32::from_rgb(0x36, 0x3F, 0x4B),
-                                    text_col,
-                                    Stroke::new(1.0, Color32::from_rgb(0x78, 0x86, 0x97)),
-                                )
+                                if dark {
+                                    (
+                                        Color32::from_rgb(0x36, 0x3F, 0x4B),
+                                        text_col,
+                                        Stroke::new(1.0, Color32::from_rgb(0x78, 0x86, 0x97)),
+                                    )
+                                } else {
+                                    (
+                                        pp.selected_bg,
+                                        pp.selected_fg,
+                                        Stroke::new(1.0, Color32::from_rgb(0x8C, 0x96, 0xA6)),
+                                    )
+                                }
                             } else {
                                 (input_bg, muted_col, Stroke::new(1.0, input_stroke))
                             };
@@ -628,11 +661,7 @@ fn draw_account_create_playlist_dialog(
 
                     if let Some(err) = &dlg.error {
                         ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(err)
-                                .size(12.0)
-                                .color(Color32::from_rgb(0xFF, 0xA4, 0xB8)),
-                        );
+                        ui.label(RichText::new(err).size(12.0).color(pp.danger));
                     }
                     if in_flight {
                         ui.add_space(10.0);
@@ -719,9 +748,11 @@ pub(super) fn draw_account_remove_item_dialog(
         }
     };
     let screen = ctx.content_rect();
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = design::PopupPalette::for_theme(dark);
     let dlg_w = design::PLAYLIST_DIALOG_W.min((screen.width() - 32.0).max(260.0));
-    let text_col = Color32::from_rgb(0xEC, 0xED, 0xF0);
-    let muted_col = Color32::from_rgb(0xA4, 0xAF, 0xBA);
+    let text_col = pp.text;
+    let muted_col = pp.muted;
     let mut close_dialog = false;
 
     egui::Area::new(Id::unique("account-remove-item-backdrop"))
@@ -746,8 +777,8 @@ pub(super) fn draw_account_remove_item_dialog(
                 ui.multiply_opacity(enter_t);
             }
             egui::Frame::NONE
-                .fill(fade(design::shell_popup_bg()))
-                .stroke(Stroke::new(1.0, fade(design::MENU_BORDER)))
+                .fill(fade(design::shell_popup_bg(dark)))
+                .stroke(Stroke::new(1.0, fade(pp.border)))
                 .corner_radius(CornerRadius::same(design::PLAYLIST_DIALOG_RADIUS as u8))
                 .shadow(Shadow {
                     offset: [0, 18],
@@ -844,11 +875,13 @@ pub(super) fn draw_account_rename_playlist_dialog(
         }
     };
     let screen = ctx.content_rect();
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = design::PopupPalette::for_theme(dark);
     let dlg_w = design::PLAYLIST_DIALOG_W.min((screen.width() - 32.0).max(260.0));
-    let text_col = Color32::from_rgb(0xEC, 0xED, 0xF0);
-    let muted_col = Color32::from_rgb(0xA4, 0xAF, 0xBA);
-    let input_bg = Color32::from_rgb(0x20, 0x26, 0x2D);
-    let input_stroke = Color32::from_rgb(0x41, 0x4D, 0x5A);
+    let text_col = pp.text;
+    let muted_col = pp.muted;
+    let input_bg = pp.input_bg;
+    let input_stroke = pp.input_stroke;
 
     let mut close_dialog = false;
     let mut submitted = false;
@@ -879,8 +912,8 @@ pub(super) fn draw_account_rename_playlist_dialog(
                 ui.multiply_opacity(enter_t);
             }
             egui::Frame::NONE
-                .fill(fade(design::shell_popup_bg()))
-                .stroke(Stroke::new(1.0, fade(design::MENU_BORDER)))
+                .fill(fade(design::shell_popup_bg(dark)))
+                .stroke(Stroke::new(1.0, fade(pp.border)))
                 .corner_radius(CornerRadius::same(design::PLAYLIST_DIALOG_RADIUS as u8))
                 .shadow(Shadow {
                     offset: [0, 18],
@@ -954,11 +987,7 @@ pub(super) fn draw_account_rename_playlist_dialog(
                     }
                     if let Some(err) = &dlg.error {
                         ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(err)
-                                .size(12.0)
-                                .color(Color32::from_rgb(0xFF, 0xA4, 0xB8)),
-                        );
+                        ui.label(RichText::new(err).size(12.0).color(pp.danger));
                     }
                     if in_flight {
                         ui.add_space(10.0);
@@ -1050,9 +1079,11 @@ pub(super) fn draw_account_delete_playlist_dialog(
         }
     };
     let screen = ctx.content_rect();
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = design::PopupPalette::for_theme(dark);
     let dlg_w = design::PLAYLIST_DIALOG_W.min((screen.width() - 32.0).max(260.0));
-    let text_col = Color32::from_rgb(0xEC, 0xED, 0xF0);
-    let muted_col = Color32::from_rgb(0xA4, 0xAF, 0xBA);
+    let text_col = pp.text;
+    let muted_col = pp.muted;
     let mut close_dialog = false;
     let in_flight = dlg.pending || mutation_in_flight;
 
@@ -1078,8 +1109,8 @@ pub(super) fn draw_account_delete_playlist_dialog(
                 ui.multiply_opacity(enter_t);
             }
             egui::Frame::NONE
-                .fill(fade(design::shell_popup_bg()))
-                .stroke(Stroke::new(1.0, fade(design::MENU_BORDER)))
+                .fill(fade(design::shell_popup_bg(dark)))
+                .stroke(Stroke::new(1.0, fade(pp.border)))
                 .corner_radius(CornerRadius::same(design::PLAYLIST_DIALOG_RADIUS as u8))
                 .shadow(Shadow {
                     offset: [0, 18],

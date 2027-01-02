@@ -1355,6 +1355,8 @@ fn draw_shorts_popover(
         (anchor_area.min.y + SHORTS_OVERLAY_PAD + SHORTS_OVERLAY_BTN + 8.0)
             .clamp(screen.min.y + 8.0, (screen.max.y - 260.0).max(8.0)),
     );
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = design::PopupPalette::for_theme(dark);
     let mut close = false;
     let resp = egui::Area::new(egui::Id::unique("shorts-popover-area"))
         .order(egui::Order::Foreground)
@@ -1362,8 +1364,8 @@ fn draw_shorts_popover(
         .show(ctx, |ui| {
             ui.multiply_opacity(fade);
             egui::Frame::NONE
-                .fill(design::shell_popup_bg())
-                .stroke(Stroke::new(1.0, design::MENU_BORDER))
+                .fill(design::shell_popup_bg(dark))
+                .stroke(Stroke::new(1.0, pp.border))
                 .corner_radius(CornerRadius::same(11))
                 .inner_margin(egui::Margin::same(5))
                 .show(ui, |ui| {

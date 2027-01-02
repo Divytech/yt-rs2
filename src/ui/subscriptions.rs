@@ -2056,6 +2056,8 @@ fn draw_channel_menu(
             c.gamma_multiply(enter_t)
         }
     };
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = design::PopupPalette::for_theme(dark);
     let mut close_now = false;
     let mut popup_rect = Rect::NOTHING;
     egui::Area::new(egui::Id::unique("fp45d7b-local-sub-channel-menu"))
@@ -2066,8 +2068,8 @@ fn draw_channel_menu(
                 ui.multiply_opacity(enter_t);
             }
             let frame = egui::Frame::NONE
-                .fill(fade(design::shell_popup_bg()))
-                .stroke(Stroke::new(1.0, fade(design::MENU_BORDER)))
+                .fill(fade(design::shell_popup_bg(dark)))
+                .stroke(Stroke::new(1.0, fade(pp.border)))
                 .corner_radius(CornerRadius::same(design::SUBS_MENU_RADIUS as u8))
                 .shadow(Shadow {
                     offset: [0, 13],
@@ -2086,7 +2088,7 @@ fn draw_channel_menu(
                             "sub-menu-open",
                             SGlyph::External,
                             "Open channel",
-                            Color32::from_rgb(0xEC, 0xED, 0xF0),
+                            pp.text,
                             row_w,
                         )
                     {
@@ -2118,12 +2120,13 @@ fn draw_channel_menu(
             popup_rect = frame.response.rect;
         });
     let clicked_outside = !close_now
-        && ctx.input(|i| {
-            i.pointer.any_pressed()
-                && i.pointer
-                    .interact_pos()
-                    .is_some_and(|p| !popup_rect.contains(p) && !menu.anchor.contains(p))
-        });
+        && (design::scrolled_outside(ctx, popup_rect)
+            || ctx.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| !popup_rect.contains(p) && !menu.anchor.contains(p))
+            }));
     if close_now || clicked_outside {
         state.open_menu = None;
     }
@@ -2149,11 +2152,15 @@ fn draw_menu_item(
         design::SHELL_HOVER_SECS,
     );
     if hov > 0.01 {
-        ui.painter().rect_filled(
-            rect,
-            CornerRadius::same(7),
-            Color32::from_white_alpha((24.0 * hov).round() as u8),
-        );
+        let hover_bg = if ui.visuals().dark_mode {
+            Color32::from_white_alpha((24.0 * hov).round() as u8)
+        } else {
+            design::PopupPalette::from_ui(ui)
+                .hover_bg
+                .gamma_multiply(hov)
+        };
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(7), hover_bg);
     }
     paint_glyph(
         ui.painter(),

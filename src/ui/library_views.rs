@@ -2045,23 +2045,14 @@ fn draw_popup_menu_item(
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     if ui.is_rect_visible(rect) {
+        let pp = design::PopupPalette::from_ui(ui);
         let p = ui.painter();
         if enabled && (resp.hovered() || resp.has_focus()) {
-            p.rect_filled(rect, CornerRadius::same(6), Color32::from_white_alpha(21));
+            p.rect_filled(rect, CornerRadius::same(6), pp.hover_bg);
         }
         let alpha = if enabled { 1.0 } else { 0.38 };
-        let fg = if danger {
-            Color32::from_rgb(0xFF, 0xA4, 0xB8)
-        } else {
-            Color32::from_rgb(0xEC, 0xF0, 0xF4)
-        }
-        .gamma_multiply(alpha);
-        let ic_col = if danger {
-            Color32::from_rgb(0xFF, 0xA4, 0xB8)
-        } else {
-            Color32::from_rgb(0xAA, 0xB9, 0xC8)
-        }
-        .gamma_multiply(alpha);
+        let fg = if danger { pp.danger } else { pp.text }.gamma_multiply(alpha);
+        let ic_col = if danger { pp.danger } else { pp.icon }.gamma_multiply(alpha);
         paint_pl_glyph(
             p,
             glyph,
@@ -2086,13 +2077,14 @@ fn draw_popup_menu_item(
 }
 
 fn draw_popup_divider(ui: &mut Ui, width: f32) {
+    let pp = design::PopupPalette::from_ui(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 9.0), Sense::hover());
     ui.painter().line_segment(
         [
             egui::pos2(rect.left() + 3.0, rect.center().y),
             egui::pos2(rect.right() - 3.0, rect.center().y),
         ],
-        Stroke::new(1.0, Color32::from_rgb(0x35, 0x3B, 0x43)),
+        Stroke::new(1.0, pp.divider),
     );
 }
 
@@ -2135,6 +2127,8 @@ fn draw_playlist_menu(
     };
     let pos_y = base_y - (1.0 - enter_t) * 5.0;
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = design::PopupPalette::for_theme(dark);
     let mut close_now = false;
     let mut popup_rect = Rect::NOTHING;
     let area_resp = egui::Area::new(egui::Id::unique("fp45d6-playlist-menu-area"))
@@ -2146,8 +2140,8 @@ fn draw_playlist_menu(
                 ui.multiply_opacity(enter_t);
             }
             let frame = egui::Frame::NONE
-                .fill(fade(design::shell_popup_bg()))
-                .stroke(Stroke::new(1.0, fade(design::MENU_BORDER)))
+                .fill(fade(design::shell_popup_bg(dark)))
+                .stroke(Stroke::new(1.0, fade(pp.border)))
                 .corner_radius(CornerRadius::same(design::PLAYLIST_MENU_RADIUS as u8))
                 .shadow(Shadow {
                     offset: [0, 12],
@@ -2362,12 +2356,13 @@ fn draw_playlist_menu(
             popup_rect = frame.response.rect;
         });
     let _ = area_resp;
-    let outside = ctx.input(|i| {
-        i.pointer.primary_pressed()
-            && i.pointer
-                .press_origin()
-                .is_some_and(|p| !popup_rect.contains(p) && !menu.anchor.contains(p))
-    });
+    let outside = design::scrolled_outside(&ctx, popup_rect)
+        || ctx.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|p| !popup_rect.contains(p) && !menu.anchor.contains(p))
+        });
     if close_now || outside {
         state.open_menu = None;
     }
@@ -2399,35 +2394,42 @@ fn draw_playlist_dialog(
     let screen = ctx.content_rect();
     let dlg_w = design::PLAYLIST_DIALOG_W.min((screen.width() - 28.0).max(260.0));
 
-    let dark_pal = PlaylistPalette {
-        text: Color32::from_rgb(0xF0, 0xF3, 0xF6),
-        muted: Color32::from_rgb(0xB7, 0xC2, 0xCC),
-        surface: Color32::from_rgb(0x20, 0x26, 0x2D),
-        surface_stroke: Color32::from_rgb(0x41, 0x4D, 0x5A),
-        summary_bg: Color32::from_rgb(0x20, 0x26, 0x2D),
-        summary_stroke: Color32::from_rgb(0x41, 0x4D, 0x5A),
-        stack_bg: Color32::from_rgb(0x41, 0x4B, 0x56),
-        stack_stroke: Color32::from_rgb(0x53, 0x5E, 0x6A),
-        cover_empty_bg: Color32::from_rgb(0x23, 0x2A, 0x32),
-        cover_empty_stroke: Color32::from_rgb(0x3A, 0x44, 0x4D),
-        cover_empty_icon: Color32::from_rgb(0x72, 0x7F, 0x8B),
-        btn_bg: Color32::from_rgb(0x25, 0x2C, 0x34),
-        btn_hover: Color32::from_rgb(0x34, 0x3E, 0x49),
-        btn_stroke: Color32::from_rgb(0x3A, 0x44, 0x4F),
-        btn_hover_stroke: Color32::from_rgb(0x58, 0x64, 0x73),
-        primary_bg: Color32::from_rgb(0xE8, 0xED, 0xF1),
-        primary_hover: Color32::WHITE,
-        primary_fg: Color32::from_rgb(0x1C, 0x22, 0x29),
-        danger_bg: Color32::from_rgb(0x86, 0x27, 0x3F),
-        danger_hover: Color32::from_rgb(0xA2, 0x33, 0x4F),
-        danger_stroke: Color32::from_rgb(0xA4, 0x3C, 0x53),
-        icon_fg: Color32::from_rgb(0xC9, 0xD2, 0xDC),
-        icon_hover_bg: Color32::from_white_alpha(24),
-        input_bg: Color32::from_rgb(0x20, 0x26, 0x2D),
-        input_stroke: Color32::from_rgb(0x41, 0x4D, 0x5A),
-        dashed_stroke: Color32::from_rgb(0x39, 0x46, 0x53),
-        drop_accent: Color32::from_rgb(0xA6, 0xC2, 0xE0),
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = design::PopupPalette::for_theme(dark);
+    let dialog_pal = if dark {
+        PlaylistPalette {
+            text: Color32::from_rgb(0xF0, 0xF3, 0xF6),
+            muted: Color32::from_rgb(0xB7, 0xC2, 0xCC),
+            surface: Color32::from_rgb(0x20, 0x26, 0x2D),
+            surface_stroke: Color32::from_rgb(0x41, 0x4D, 0x5A),
+            summary_bg: Color32::from_rgb(0x20, 0x26, 0x2D),
+            summary_stroke: Color32::from_rgb(0x41, 0x4D, 0x5A),
+            stack_bg: Color32::from_rgb(0x41, 0x4B, 0x56),
+            stack_stroke: Color32::from_rgb(0x53, 0x5E, 0x6A),
+            cover_empty_bg: Color32::from_rgb(0x23, 0x2A, 0x32),
+            cover_empty_stroke: Color32::from_rgb(0x3A, 0x44, 0x4D),
+            cover_empty_icon: Color32::from_rgb(0x72, 0x7F, 0x8B),
+            btn_bg: Color32::from_rgb(0x25, 0x2C, 0x34),
+            btn_hover: Color32::from_rgb(0x34, 0x3E, 0x49),
+            btn_stroke: Color32::from_rgb(0x3A, 0x44, 0x4F),
+            btn_hover_stroke: Color32::from_rgb(0x58, 0x64, 0x73),
+            primary_bg: Color32::from_rgb(0xE8, 0xED, 0xF1),
+            primary_hover: Color32::WHITE,
+            primary_fg: Color32::from_rgb(0x1C, 0x22, 0x29),
+            danger_bg: Color32::from_rgb(0x86, 0x27, 0x3F),
+            danger_hover: Color32::from_rgb(0xA2, 0x33, 0x4F),
+            danger_stroke: Color32::from_rgb(0xA4, 0x3C, 0x53),
+            icon_fg: Color32::from_rgb(0xC9, 0xD2, 0xDC),
+            icon_hover_bg: Color32::from_white_alpha(24),
+            input_bg: Color32::from_rgb(0x20, 0x26, 0x2D),
+            input_stroke: Color32::from_rgb(0x41, 0x4D, 0x5A),
+            dashed_stroke: Color32::from_rgb(0x39, 0x46, 0x53),
+            drop_accent: Color32::from_rgb(0xA6, 0xC2, 0xE0),
+        }
+    } else {
+        playlist_palette(ui)
     };
+    let dark_pal = dialog_pal;
 
     let mut close_dialog = false;
     let mut dialog_rect = Rect::NOTHING;
@@ -2455,8 +2457,8 @@ fn draw_playlist_dialog(
                 ui.multiply_opacity(enter_t);
             }
             let frame = egui::Frame::NONE
-                .fill(fade(design::shell_popup_bg()))
-                .stroke(Stroke::new(1.0, fade(design::MENU_BORDER)))
+                .fill(fade(design::shell_popup_bg(dark)))
+                .stroke(Stroke::new(1.0, fade(pp.border)))
                 .corner_radius(CornerRadius::same(design::PLAYLIST_DIALOG_RADIUS as u8))
                 .shadow(Shadow {
                     offset: [0, 18],
@@ -2552,11 +2554,7 @@ fn draw_playlist_dialog(
                             }
                             if let Some(err) = &dlg.error {
                                 ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(err)
-                                        .size(12.0)
-                                        .color(Color32::from_rgb(0xFF, 0xA4, 0xB8)),
-                                );
+                                ui.label(RichText::new(err).size(12.0).color(pp.danger));
                             }
                         }
                         PlaylistDialogKind::Delete { name, .. } => {
@@ -2607,9 +2605,13 @@ fn draw_playlist_dialog(
                                 .iter()
                                 .find(|c| c.id == *target_id)
                                 .map_or("Select destination", |c| c.name.as_str());
-                            let dark_style = ctx.style_of(egui::Theme::Dark);
+                            let combo_style = ctx.style_of(if dark {
+                                egui::Theme::Dark
+                            } else {
+                                egui::Theme::Light
+                            });
                             ui.scope(|ui| {
-                                ui.set_style(dark_style);
+                                ui.set_style(combo_style);
                                 egui::ComboBox::from_id_salt("fp45d6-transfer-target")
                                     .width(iw)
                                     .selected_text(selected_name)
@@ -2761,8 +2763,8 @@ const SETTINGS_KEYCAP_FONT_SIZE: f32 = 12.0;
 const SETTINGS_REBIND_MIN_W: f32 = 75.0;
 const SETTINGS_SHORTCUT_BTN_H: f32 = 32.0;
 
-fn settings_menu_bg() -> Color32 {
-    design::shell_popup_bg()
+fn settings_menu_bg(dark: bool) -> Color32 {
+    design::shell_popup_bg(dark)
 }
 
 pub(super) fn settings_lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -3889,9 +3891,10 @@ fn settings_menu_item(ui: &mut Ui, width: f32, item: &SettingsSelectItem) -> boo
         egui::WidgetInfo::labeled(egui::Role::Button, item.enabled, item.label.clone())
     });
     if ui.is_rect_visible(rect) {
+        let pp = design::PopupPalette::from_ui(ui);
         let p = ui.painter();
         if item.enabled && (resp.hovered() || resp.has_focus()) {
-            p.rect_filled(rect, CornerRadius::same(6), Color32::from_white_alpha(21));
+            p.rect_filled(rect, CornerRadius::same(6), pp.hover_bg);
         }
         if resp.has_focus() {
             p.rect_stroke(
@@ -3902,7 +3905,7 @@ fn settings_menu_item(ui: &mut Ui, width: f32, item: &SettingsSelectItem) -> boo
             );
         }
         let alpha = if item.enabled { 1.0 } else { 0.38 };
-        let fg = Color32::from_rgb(0xEC, 0xED, 0xF0).gamma_multiply(alpha);
+        let fg = pp.text.gamma_multiply(alpha);
         let mut job = egui::text::LayoutJob::single_section(
             item.label.clone(),
             egui::TextFormat {
@@ -3927,10 +3930,7 @@ fn settings_menu_item(ui: &mut Ui, width: f32, item: &SettingsSelectItem) -> boo
         if item.selected {
             let cx = rect.right() - 18.0;
             let cy = rect.center().y;
-            let cst = Stroke::new(
-                1.6,
-                Color32::from_rgb(0xE8, 0x7A, 0x94).gamma_multiply(alpha),
-            );
+            let cst = Stroke::new(1.6, pp.check.gamma_multiply(alpha));
             p.line_segment(
                 [Pos2::new(cx - 4.0, cy), Pos2::new(cx - 1.0, cy + 3.0)],
                 cst,
@@ -3983,6 +3983,8 @@ fn draw_settings_menu(
     };
     let pos_y = base_y - (1.0 - enter_t) * 5.0;
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = design::PopupPalette::for_theme(dark);
     let mut picked: Option<usize> = None;
     let mut popup_rect = Rect::NOTHING;
     let _ = egui::Area::new(egui::Id::unique((
@@ -3997,8 +3999,8 @@ fn draw_settings_menu(
             ui.multiply_opacity(enter_t);
         }
         let frame = egui::Frame::NONE
-            .fill(fade(settings_menu_bg()))
-            .stroke(Stroke::new(1.0, fade(design::MENU_BORDER)))
+            .fill(fade(settings_menu_bg(dark)))
+            .stroke(Stroke::new(1.0, fade(pp.border)))
             .corner_radius(CornerRadius::same(SETTINGS_MENU_RADIUS))
             .shadow(Shadow {
                 offset: [0, 12],
@@ -4025,12 +4027,13 @@ fn draw_settings_menu(
             });
         popup_rect = frame.response.rect;
     });
-    let outside = ctx.input(|i| {
-        i.pointer.primary_pressed()
-            && i.pointer
-                .press_origin()
-                .is_some_and(|p| !popup_rect.contains(p) && !state.anchor.contains(p))
-    });
+    let outside = design::scrolled_outside(ctx, popup_rect)
+        || ctx.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|p| !popup_rect.contains(p) && !state.anchor.contains(p))
+        });
     (picked, outside || picked.is_some())
 }
 
@@ -5941,8 +5944,12 @@ mod settings_tests {
         assert_eq!(design::SHELL_HOVER_SECS, 0.14);
         assert_eq!(design::SHELL_POPUP_ANIM_SECS, 0.15);
         assert_eq!(
-            settings_menu_bg(),
+            settings_menu_bg(true),
             Color32::from_rgba_unmultiplied(8, 8, 8, 240)
+        );
+        assert_eq!(
+            settings_menu_bg(false),
+            Color32::from_rgba_unmultiplied(248, 248, 248, 240)
         );
         assert_eq!(settings_layout_metrics(1400.0), (220.0, false, 26.0));
         assert_eq!(settings_layout_metrics(1101.0), (220.0, false, 26.0));
@@ -7316,7 +7323,7 @@ mod playlist_tests {
         assert_eq!(design::PLAYLIST_TITLE_SIZE, 14.0);
         assert_eq!(design::SHELL_POPUP_ANIM_SECS, 0.15);
         assert_eq!(
-            design::shell_popup_bg(),
+            design::shell_popup_bg(true),
             Color32::from_rgba_unmultiplied(8, 8, 8, 240)
         );
         assert_eq!(playlist_summary_width(1280.0), 300.0);
@@ -7415,7 +7422,7 @@ mod playlist_tests {
         assert!(
             out.shapes
                 .iter()
-                .any(|s| shape_has_fill(&s.shape, design::shell_popup_bg())),
+                .any(|s| shape_has_fill(&s.shape, design::shell_popup_bg(true))),
             "expected near-black RGBA(8,8,8,240) playlist menu"
         );
         assert!(
@@ -7458,7 +7465,7 @@ mod playlist_tests {
         assert!(
             out2.shapes
                 .iter()
-                .any(|s| shape_has_fill(&s.shape, design::shell_popup_bg())),
+                .any(|s| shape_has_fill(&s.shape, design::shell_popup_bg(true))),
             "expected near-black RGBA(8,8,8,240) delete confirmation modal"
         );
         assert!(

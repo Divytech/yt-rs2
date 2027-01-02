@@ -3513,3 +3513,49 @@ The user confirmed all 15 Windows motion checks passed. Recorded each result in 
 **Manual motion review**
 
 VERDICT: PASS
+
+## Centralized Light/Dark popup theme consistency (2027-01-02, uncommitted on `1b15cc8`)
+
+- **Problem & root cause:** `design::menu_bg()`, `design::shell_popup_bg()` and `design::channel_about_bg()` returned hardcoded near-black RGBA fills regardless of theme, and multiple non-overlay popups/menus/dialogs cloned `ctx.style_of(Theme::Dark)` or used hardcoded light foregrounds/dividers/borders. In Light mode, consumers that read `ui.visuals()` (such as the Watch overlapping navigation drawer and Shorts Share/Save popover) rendered unreadable dark text on near-black backgrounds, while others remained stuck dark in Light mode.
+- **Centralized helpers (`src/ui/design.rs`):**
+  - Parameterized `menu_bg(dark)`, `shell_popup_bg(dark)` and `channel_about_bg(dark)` preserving exact alpha across both themes:
+    - `menu_bg`: `RGBA(8, 8, 8, 212)` (Dark) / `RGBA(248, 248, 248, 212)` (Light)
+    - `shell_popup_bg`: `RGBA(8, 8, 8, 240)` (Dark) / `RGBA(248, 248, 248, 240)` (Light)
+    - `channel_about_bg`: `RGBA(12, 12, 12, 245)` (Dark) / `RGBA(248, 248, 248, 245)` (Light)
+  - Added `PopupPalette` (`for_theme` / `from_ui`) covering `border`, `divider`, `text`, `muted`, `icon`, `hover_bg`, `active_bg`, `selected_bg`, `selected_fg`, `check`, `danger`, `danger_icon`, `danger_hover_bg`, `link`, `input_bg` and `input_stroke`.
+  - Added `popup_menu_style(ctx, dark, bg)` cloning the active theme style instead of unconditionally cloning `Theme::Dark`.
+- **Updated consumers (13 files, `1267 insertions(+), 394 deletions(-)`, `git diff --check` clean):** `src/ui/design.rs`, `src/ui/shell.rs` (Watch overlapping nav drawer, Account & profile popup via `ShellPopupColors`, Search suggestions/recent searches incl. selected-row fg/bg), `src/ui/components.rs` (card 3-dot menus across all pages + nested `Add to Playlist` submenu + Search link 3-dot menu), `src/ui/discovery.rs` (Search filter popup, Remote/Channel/Account playlist menus, Channel About dialog, Queue policy/row menus & Clear Queue dialog), `src/ui/account_library.rs` (Create/Remove/Rename/Delete dialogs + `dialog_button`), `src/ui/collections.rs` (local collection menu), `src/ui/history.rs` (local history menu), `src/ui/library_views.rs` (local playlist menu, dialog + transfer `ComboBox`, settings dropdown), `src/ui/region_settings.rs` (content region dropdown), `src/ui/shorts.rs` (Shorts Share/Save popover), `src/ui/subscriptions.rs` (local subscription channel menu), `src/ui/pages.rs` (`watch_pop_status` positive text contrast in Light mode), and `src/api/mod.rs` (`#[cfg(test)] pub use discovery::SearchOption`).
+- **Preserved exceptions (untouched, remain dark regardless of theme):** `src/ui/controls.rs` (video overlay controls, gear/chapters menu `RGBA(8, 8, 8, 212)`), `src/ui/pages.rs` (video & audio mini-players + hover popover), `src/ui/pip.rs` (PiP controls).
+- **Tests updated/added (`+4` new tests, `870/870` passing):**
+  - `ui::design::tests::popup_palette_preserves_alpha_and_readable_contrast_across_themes` (exact RGBA, alpha parity, unmultiplied WCAG contrast, runtime Light/Dark/Black/System switching)
+  - `ui::shell::tests::light_dark_watch_drawer_account_popup_and_suggestions_follow_theme` (Watch drawer, Account popup, Search suggestions with real focus + `ArrowDown`, plus `controls::menu_bg_color()` dark exception check)
+  - `ui::components::fp45d3_tests::card_and_search_link_menus_follow_theme_with_preserved_alpha` (Home alpha `212`, Search alpha `240`, Search link alpha `240`)
+  - `ui::discovery::fp45d5_tests::search_filter_and_channel_about_follow_theme_with_preserved_alpha` (Channel About alpha `245`, Search filter alpha `212`)
+  - Updated existing test assertions that previously expected Dark `RGBA(8, 8, 8, *)` / `RGBA(12, 12, 12, 245)` while explicitly installing `Scheme::Light` (`components.rs` Home dots & Search filter tests, `discovery.rs` `fp45d5_channel_about_dialog_shows_real_fields_and_closes`).
+- **Windows verification gates (2027-01-02, no commit/push):**
+  - `cargo fmt --check`: **PASS** (`0` diffs)
+  - `cargo check --locked --all-targets`: **PASS** (`8.08s`, `0` errors)
+  - `cargo clippy --locked --all-targets -- -D warnings`: **PASS** (`10.17s`, `0` warnings)
+  - `cargo test --locked`: **PASS** (`870 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`, `38.27s`)
+  - `cargo build --release --locked`: **PASS** (`6m 00s`, full `fat` LTO)
+- **Staged EXE & startup smokes:** [dist/windows-theme-consistency/](dist/windows-theme-consistency/) — `yt-rs.exe` (`20,840,448` B, SHA-256 `52D76C1739ED9F464994FCED757FA521BEECC0C3F9C307E280B5A4E18374D3E7`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`) + `LICENSE`, `PORTABLE_README.txt`, `THIRD_PARTY_NOTICES.txt`, `USER_GUIDE.md`. `--version` exit `0` (`yt-rs 0.1.0 (alpha, commit 1b15cc89c49c, release, x86_64-pc-windows-msvc)`). Isolated `--portable-dir --private --new-instance` smokes (`YT_TRACE=1`, `YT_BENCH=close:3`): `home` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=3 route=feed`), `library:downloads` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=3 route=library`).
+- **Manual visual verification:** **PENDING** for the user (see `HANDOFF.md`).
+
+**VERDICT: PASS (automated gates, 870/870 tests, release build, staging & startup smokes; visual Light/Dark/System verification pending)**
+
+### Follow-up from visual testing (2027-01-02, pushed to `main`)
+
+- **User-reported issues:** (1) In-player gear menu still dark in Light mode; (2) video mini-player bottom metadata bar and audio mini-player card too dark in Light mode; (3) open 3-dot menus/popovers stayed stuck in place while scrolling feeds or the Watch page.
+- **Changes:**
+  - `src/ui/controls.rs`: `draw_active_popup` (gear Settings & Chapters popups) now uses `design::menu_bg(dark)`, `design::PopupPalette::for_theme(dark)` and `design::popup_menu_style(ctx, dark, bg)` (preserving alpha `212` and exact Dark colors); header, chapter rows, section labels, dividers, row hover/disabled/text, values, chevrons, badges and unchecked toggle track follow the active theme. The video overlay transport bar itself (`controls_ui`) stays `Theme::Dark`.
+  - `src/ui/pages.rs`: video mini-player footer surface/border/divider/title/channel/resize grip/snap preview and audio mini-player card/border/title/channel/timestamp/snap preview now use `RGB(248, 248, 248)` + `PopupPalette::for_theme(false)` in Light mode while keeping `RGB(20, 22, 27)` + light foregrounds in Dark mode and keeping the video stage `RGB(10, 11, 14)` dark with light overlay controls.
+  - `src/ui/design.rs`: added `scrolled_outside(ctx, popup_rect)` checking `smooth_scroll_delta` + `Event::MouseWheel` outside `popup_rect`. Wired into anchored menus/popovers across `components.rs` (card 3-dot menu, guarded by `!egui::Popup::is_any_open`, and search link menu), `pages.rs` (`draw_watch_meta_popover`), `discovery.rs` (search filter, remote/channel/account playlist menus, queue policy/row menus), `history.rs`, `collections.rs`, `library_views.rs` (playlist menu & settings dropdown), `subscriptions.rs`, and `region_settings.rs`.
+- **New regression tests (+3, `873/873` passing):**
+  - `ui::controls::d4b2_live_indicator_tests::settings_popup_follows_light_and_dark_themes_with_preserved_alpha`
+  - `ui::pages::tests::mini_players_follow_light_and_dark_themes`
+  - `ui::components::fp45d3_tests::card_menu_closes_on_scroll_outside_but_stays_open_scrolling_inside`
+- **Windows verification gates (2027-01-02):** `cargo fmt --check` **PASS** (`0` diffs), `cargo check --locked --all-targets` **PASS** (`10.16s`), `cargo clippy --locked --all-targets -- -D warnings` **PASS** (`13.24s`, `0` warnings), `cargo test --locked` **PASS** (`873 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`, `37.90s`), `cargo build --release --locked` **PASS** (`6m 33s`, full `fat` LTO), `git diff --check` **PASS** (`0`).
+- **Staged EXE & smokes:** [dist/windows-theme-consistency-r2/](dist/windows-theme-consistency-r2/) — `yt-rs.exe` (`20,846,080` B, SHA-256 `63AD98E9A4C6EA62B52E48A7F31B8A64D247707BD7C479EBCC264603111E79B8`) + pinned `libmpv-2.dll` (`123,267,584` B, SHA-256 `0CDEA144D82472C0FA7B74E6184D30CBEA123D2BCAD9F4F8DEC9BDED4FCCB62A`) + notices/guide. `--version` exit `0` (`yt-rs 0.1.0 (alpha, commit 1b15cc89c49c, release, x86_64-pc-windows-msvc)`); isolated smokes (`YT_TRACE=1`, `YT_BENCH=close:3`): `home` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=4 route=feed`), `library:downloads` (`exit=0`, `stderr_bytes=0`, `TRACE_FIRST_UI elapsed_ms=3 route=library`).
+- **Manual visual verification:** **PASS (user-tested & approved 2027-01-02 on `dist/windows-theme-consistency-r2/yt-rs.exe`)** — pushed to `main`.
+
+**VERDICT: PASS (automated gates, 873/873 tests, r2 release build & smokes, and user visual verification PASS)**

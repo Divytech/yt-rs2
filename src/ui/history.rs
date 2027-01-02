@@ -725,19 +725,39 @@ fn draw_menu_item(ui: &mut Ui, width: f32, glyph: HGlyph, label: &str, danger: b
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 35.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if ui.is_rect_visible(rect) {
+        let dark = ui.visuals().dark_mode;
+        let pp = design::PopupPalette::for_theme(dark);
         let p = ui.painter();
         if resp.hovered() || resp.has_focus() {
-            p.rect_filled(rect, CornerRadius::same(7), Color32::from_white_alpha(23));
+            p.rect_filled(
+                rect,
+                CornerRadius::same(7),
+                if dark {
+                    Color32::from_white_alpha(23)
+                } else {
+                    pp.hover_bg
+                },
+            );
         }
         let fg = if danger {
-            Color32::from_rgb(0xFF, 0x8B, 0x9D)
+            if dark {
+                Color32::from_rgb(0xFF, 0x8B, 0x9D)
+            } else {
+                pp.danger
+            }
         } else {
-            Color32::from_rgb(0xEC, 0xED, 0xF0)
+            pp.text
         };
         let ic = if danger {
-            Color32::from_rgb(0xFF, 0x8B, 0x9D)
-        } else {
+            if dark {
+                Color32::from_rgb(0xFF, 0x8B, 0x9D)
+            } else {
+                pp.danger_icon
+            }
+        } else if dark {
             Color32::from_rgb(0xC7, 0xCA, 0xD1)
+        } else {
+            pp.icon
         };
         paint_glyph(
             p,
@@ -1596,6 +1616,8 @@ fn draw_local_history_menu(
     };
     let pos_y = base_y + (1.0 - enter_t) * 4.0;
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = design::PopupPalette::for_theme(dark);
     let mut pending_dialog = None;
     let mut remove_video_id = None;
     let mut popup_rect = Rect::NOTHING;
@@ -1607,8 +1629,15 @@ fn draw_local_history_menu(
                 ui.multiply_opacity(enter_t);
             }
             let frame = egui::Frame::NONE
-                .fill(fade(design::shell_popup_bg()))
-                .stroke(Stroke::new(1.0, fade(Color32::from_rgb(0x41, 0x43, 0x4B))))
+                .fill(fade(design::shell_popup_bg(dark)))
+                .stroke(Stroke::new(
+                    1.0,
+                    fade(if dark {
+                        Color32::from_rgb(0x41, 0x43, 0x4B)
+                    } else {
+                        pp.border
+                    }),
+                ))
                 .corner_radius(CornerRadius::same(design::HISTORY_MENU_RADIUS as u8))
                 .shadow(egui::Shadow {
                     offset: [0, 13],
@@ -1666,12 +1695,13 @@ fn draw_local_history_menu(
         });
         return;
     }
-    let outside = ctx.input(|i| {
-        i.pointer.primary_pressed()
-            && i.pointer
-                .press_origin()
-                .is_some_and(|p| !popup_rect.contains(p) && !menu.anchor.contains(p))
-    });
+    let outside = design::scrolled_outside(ctx, popup_rect)
+        || ctx.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|p| !popup_rect.contains(p) && !menu.anchor.contains(p))
+        });
     if outside {
         state.menu = None;
     }

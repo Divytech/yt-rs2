@@ -402,21 +402,11 @@ pub fn search_filter(
         .min((screen.bottom() - est_h - 8.0).max(screen.top() + 8.0))
         + (1.0 - enter_t) * 5.0;
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
+    let bg = super::design::menu_bg(dark);
     let menu_style = {
-        let mut mv = (*ctx.style_of(egui::Theme::Dark)).clone();
-        mv.visuals.override_text_color = Some(egui::Color32::from_rgb(230, 237, 243));
-        mv.visuals.window_fill = super::design::menu_bg();
-        mv.visuals.window_stroke = egui::Stroke::new(1.0, super::design::MENU_BORDER);
-        mv.visuals.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
-        mv.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
-        mv.visuals.widgets.hovered.bg_fill = egui::Color32::from_white_alpha(24);
-        mv.visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_white_alpha(24);
-        mv.visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
-        mv.visuals.widgets.active.bg_fill = egui::Color32::from_white_alpha(38);
-        mv.visuals.widgets.active.weak_bg_fill = egui::Color32::from_white_alpha(38);
-        mv.visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
-        mv.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
-        mv.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
+        let mut mv = (*super::design::popup_menu_style(&ctx, dark, bg)).clone();
         mv.spacing.button_padding = egui::vec2(10.0, 5.0);
         mv.spacing.item_spacing = egui::vec2(4.0, 2.0);
         std::sync::Arc::new(mv)
@@ -433,8 +423,8 @@ pub fn search_filter(
                 ui.multiply_opacity(enter_t);
             }
             let frame = egui::Frame::NONE
-                .fill(fade(super::design::menu_bg()))
-                .stroke(egui::Stroke::new(1.0, fade(super::design::MENU_BORDER)))
+                .fill(fade(bg))
+                .stroke(egui::Stroke::new(1.0, fade(pp.border)))
                 .corner_radius(egui::CornerRadius::same(12))
                 .shadow(egui::Shadow {
                     offset: [0, 12],
@@ -461,12 +451,20 @@ pub fn search_filter(
                                                 egui::RichText::new(&group.title)
                                                     .size(11.5)
                                                     .strong()
-                                                    .color(egui::Color32::from_rgb(175, 184, 193)),
+                                                    .color(if dark {
+                                                        egui::Color32::from_rgb(175, 184, 193)
+                                                    } else {
+                                                        pp.muted
+                                                    }),
                                             );
                                         }
                                         for option in &group.options {
                                             let row_fill = if option.selected {
-                                                egui::Color32::from_white_alpha(28)
+                                                if dark {
+                                                    egui::Color32::from_white_alpha(28)
+                                                } else {
+                                                    pp.selected_bg
+                                                }
                                             } else {
                                                 egui::Color32::TRANSPARENT
                                             };
@@ -475,9 +473,13 @@ pub fn search_filter(
                                                     egui::Button::new(
                                                         egui::RichText::new(&option.title)
                                                             .size(13.0)
-                                                            .color(egui::Color32::from_rgb(
-                                                                230, 237, 243,
-                                                            )),
+                                                            .color(if dark {
+                                                                egui::Color32::from_rgb(
+                                                                    230, 237, 243,
+                                                                )
+                                                            } else {
+                                                                pp.text
+                                                            }),
                                                     )
                                                     .fill(row_fill)
                                                     .corner_radius(egui::CornerRadius::same(6)),
@@ -497,12 +499,13 @@ pub fn search_filter(
                 });
             popup_rect = frame.response.rect;
         });
-    let outside = ctx.input(|i| {
-        i.pointer.primary_pressed()
-            && i.pointer
-                .press_origin()
-                .is_some_and(|p| !popup_rect.contains(p) && !toggle_rect.contains(p))
-    });
+    let outside = super::design::scrolled_outside(&ctx, popup_rect)
+        || ctx.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|p| !popup_rect.contains(p) && !toggle_rect.contains(p))
+        });
     if close_now || outside {
         ctx.data_mut(|d| d.remove::<f64>(popup_state_id));
     }
@@ -1378,26 +1381,21 @@ fn draw_rp_menu_item_styled(
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     if ui.is_rect_visible(rect) {
+        let pp = super::design::PopupPalette::from_ui(ui);
         let p = ui.painter();
         if enabled && (resp.hovered() || resp.has_focus()) {
             let hover_fill = if danger {
-                egui::Color32::from_rgba_unmultiplied(0xA4, 0x3C, 0x53, 48)
+                pp.danger_hover_bg
             } else {
-                egui::Color32::from_white_alpha(21)
+                pp.hover_bg
             };
             p.rect_filled(rect, egui::CornerRadius::same(6), hover_fill);
         }
         let alpha = if enabled { 1.0 } else { 0.38 };
         let (fg_base, ic_base) = if danger {
-            (
-                egui::Color32::from_rgb(0xFF, 0xA4, 0xB8),
-                egui::Color32::from_rgb(0xFF, 0x8A, 0xA3),
-            )
+            (pp.danger, pp.danger_icon)
         } else {
-            (
-                egui::Color32::from_rgb(0xEC, 0xF0, 0xF4),
-                egui::Color32::from_rgb(0xAA, 0xB9, 0xC8),
-            )
+            (pp.text, pp.icon)
         };
         let fg = fg_base.gamma_multiply(alpha);
         let ic_col = ic_base.gamma_multiply(alpha);
@@ -1425,13 +1423,14 @@ fn draw_rp_menu_item_styled(
 }
 
 fn draw_rp_menu_divider(ui: &mut egui::Ui, width: f32) {
+    let pp = super::design::PopupPalette::from_ui(ui);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 9.0), egui::Sense::hover());
     ui.painter().line_segment(
         [
             egui::pos2(rect.left() + 3.0, rect.center().y),
             egui::pos2(rect.right() - 3.0, rect.center().y),
         ],
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(0x35, 0x3B, 0x43)),
+        egui::Stroke::new(1.0, pp.divider),
     );
 }
 
@@ -1506,6 +1505,8 @@ fn draw_remote_playlist_menu(
         .videos
         .iter()
         .any(|v| !v.unavailable && !v.id.is_empty());
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     let mut close_now = false;
     let mut popup_rect = egui::Rect::NOTHING;
     egui::Area::new(menu_id.with("area"))
@@ -1517,8 +1518,8 @@ fn draw_remote_playlist_menu(
                 ui.multiply_opacity(enter_t);
             }
             let frame = egui::Frame::NONE
-                .fill(fade(super::design::shell_popup_bg()))
-                .stroke(egui::Stroke::new(1.0, fade(super::design::MENU_BORDER)))
+                .fill(fade(super::design::shell_popup_bg(dark)))
+                .stroke(egui::Stroke::new(1.0, fade(pp.border)))
                 .corner_radius(egui::CornerRadius::same(
                     super::design::PLAYLIST_MENU_RADIUS as u8,
                 ))
@@ -1687,12 +1688,13 @@ fn draw_remote_playlist_menu(
             popup_rect = frame.response.rect;
         });
 
-    let outside = ctx.input(|i| {
-        i.pointer.primary_clicked()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|p| !popup_rect.contains(p) && !menu.anchor.contains(p))
-    });
+    let outside = super::design::scrolled_outside(&ctx, popup_rect)
+        || ctx.input(|i| {
+            i.pointer.primary_clicked()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !popup_rect.contains(p) && !menu.anchor.contains(p))
+        });
     if close_now || outside {
         ctx.data_mut(|d| d.remove::<RemotePlaylistMenuState>(menu_id));
     }
@@ -3431,17 +3433,35 @@ fn channel_about_dialog(
         return;
     }
 
-    // Dark popover style so text stays legible on the near-black dialog in every theme.
+    // Theme-aware popover style so text stays legible in both Light and Dark modes.
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
+    let about_bg = super::design::channel_about_bg(dark);
+    let about_title_col = if dark {
+        egui::Color32::from_rgb(237, 241, 246)
+    } else {
+        pp.text
+    };
+    let about_rule_col = if dark {
+        egui::Color32::from_rgb(46, 54, 62)
+    } else {
+        pp.divider
+    };
+    let about_hdr_rule_col = if dark {
+        egui::Color32::from_rgb(51, 60, 69)
+    } else {
+        pp.divider
+    };
+    let about_border_col = if dark {
+        egui::Color32::from_rgb(0x47, 0x51, 0x5B)
+    } else {
+        pp.border
+    };
     let menu_style = {
-        let mut mv = (*ctx.style_of(egui::Theme::Dark)).clone();
-        mv.visuals.override_text_color = Some(egui::Color32::from_rgb(226, 232, 239));
-        mv.visuals.widgets.inactive.bg_fill = egui::Color32::TRANSPARENT;
-        mv.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
-        mv.visuals.widgets.hovered.bg_fill = egui::Color32::from_white_alpha(24);
-        mv.visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_white_alpha(24);
-        mv.visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
-        mv.visuals.widgets.active.bg_fill = egui::Color32::from_white_alpha(38);
-        mv.visuals.widgets.active.weak_bg_fill = egui::Color32::from_white_alpha(38);
+        let mut mv = (*super::design::popup_menu_style(&ctx, dark, about_bg)).clone();
+        if dark {
+            mv.visuals.override_text_color = Some(egui::Color32::from_rgb(226, 232, 239));
+        }
         std::sync::Arc::new(mv)
     };
 
@@ -3472,11 +3492,8 @@ fn channel_about_dialog(
             }
             ui.set_width(w);
             egui::Frame::NONE
-                .fill(super::design::channel_about_bg())
-                .stroke(egui::Stroke::new(
-                    1.0,
-                    egui::Color32::from_rgb(0x47, 0x51, 0x5B),
-                ))
+                .fill(about_bg)
+                .stroke(egui::Stroke::new(1.0, about_border_col))
                 .corner_radius(egui::CornerRadius::same(
                     super::design::CHANNEL_ABOUT_RADIUS as u8,
                 ))
@@ -3495,7 +3512,7 @@ fn channel_about_dialog(
                         format!("About {}", page.title),
                         egui::TextFormat {
                             font_id: egui::FontId::proportional(17.5),
-                            color: egui::Color32::from_rgb(237, 241, 246),
+                            color: about_title_col,
                             ..Default::default()
                         },
                     );
@@ -3512,7 +3529,7 @@ fn channel_about_dialog(
                             hdr.center().y - title_galley.size().y * 0.5,
                         ),
                         title_galley,
-                        egui::Color32::from_rgb(237, 241, 246),
+                        about_title_col,
                     );
                     let close_btn = egui::Rect::from_min_size(
                         egui::pos2(hdr.right() - 44.0, hdr.min.y + 9.0),
@@ -3523,14 +3540,22 @@ fn channel_about_dialog(
                         ui.painter().rect_filled(
                             close_btn,
                             egui::CornerRadius::same(7),
-                            egui::Color32::from_white_alpha(24),
+                            if dark {
+                                egui::Color32::from_white_alpha(24)
+                            } else {
+                                pp.hover_bg
+                            },
                         );
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     super::icons::Icon::Close.paint_at(
                         ui.painter(),
                         close_btn.center(),
-                        egui::Color32::from_rgb(230, 237, 243),
+                        if dark {
+                            egui::Color32::from_rgb(230, 237, 243)
+                        } else {
+                            pp.icon
+                        },
                     );
                     cb_resp.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, "Close About")
@@ -3543,7 +3568,7 @@ fn channel_about_dialog(
                             egui::pos2(hdr.left(), hdr.bottom()),
                             egui::pos2(hdr.right(), hdr.bottom()),
                         ],
-                        egui::Stroke::new(1.0, egui::Color32::from_rgb(51, 60, 69)),
+                        egui::Stroke::new(1.0, about_hdr_rule_col),
                     );
                     // Body with proper horizontal & bottom padding.
                     egui::ScrollArea::vertical()
@@ -3568,7 +3593,7 @@ fn channel_about_dialog(
                                             RichText::new(text)
                                                 .size(14.0)
                                                 .strong()
-                                                .color(egui::Color32::from_rgb(237, 241, 246)),
+                                                .color(about_title_col),
                                         );
                                     };
                                     let section_rule = |ui: &mut egui::Ui| {
@@ -3581,10 +3606,7 @@ fn channel_about_dialog(
                                             .0;
                                         ui.painter().line_segment(
                                             [r.left_center(), r.right_center()],
-                                            egui::Stroke::new(
-                                                1.0,
-                                                egui::Color32::from_rgb(46, 54, 62),
-                                            ),
+                                            egui::Stroke::new(1.0, about_rule_col),
                                         );
                                     };
                                     let mut wrote_section = false;
@@ -3618,9 +3640,7 @@ fn channel_about_dialog(
                                                             RichText::new(&link.title)
                                                                 .size(13.0)
                                                                 .strong()
-                                                                .color(egui::Color32::from_rgb(
-                                                                    155, 197, 236,
-                                                                )),
+                                                                .color(pp.link),
                                                         )
                                                         .on_hover_text(&link.url)
                                                         .clicked()
@@ -3634,9 +3654,13 @@ fn channel_about_dialog(
                                                     ui.label(
                                                         RichText::new(link_display)
                                                             .size(11.5)
-                                                            .color(egui::Color32::from_rgb(
-                                                                154, 166, 178,
-                                                            )),
+                                                            .color(if dark {
+                                                                egui::Color32::from_rgb(
+                                                                    154, 166, 178,
+                                                                )
+                                                            } else {
+                                                                pp.muted
+                                                            }),
                                                     );
                                                 });
                                             }
@@ -3686,8 +3710,16 @@ fn channel_about_dialog(
                                             section_rule(ui);
                                         }
                                         heading(ui, "More info");
-                                        let icon_col = egui::Color32::from_rgb(161, 173, 186);
-                                        let value_col = egui::Color32::from_rgb(220, 226, 234);
+                                        let icon_col = if dark {
+                                            egui::Color32::from_rgb(161, 173, 186)
+                                        } else {
+                                            pp.icon
+                                        };
+                                        let value_col = if dark {
+                                            egui::Color32::from_rgb(220, 226, 234)
+                                        } else {
+                                            pp.text
+                                        };
                                         let info_row =
                                             |ui: &mut egui::Ui,
                                              icon: super::icons::Icon,
@@ -3730,9 +3762,7 @@ fn channel_about_dialog(
                                                         .link(
                                                             RichText::new(display_url)
                                                                 .size(13.0)
-                                                                .color(egui::Color32::from_rgb(
-                                                                    155, 197, 236,
-                                                                )),
+                                                                .color(pp.link),
                                                         )
                                                         .on_hover_text(canonical_url)
                                                         .clicked()
@@ -5283,6 +5313,8 @@ fn channel_playlist_menu(ui: &egui::Ui, channel_key: &str, acts: &mut Vec<UiActi
     let top = (state.anchor.bottom() + 5.0 - (1.0 - t) * 5.0)
         .clamp(screen.top() + 8.0, screen.bottom() - est_h - 8.0);
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     let area = egui::Area::new(menu_id.with("area"))
         .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(left, top))
@@ -5291,11 +5323,8 @@ fn channel_playlist_menu(ui: &egui::Ui, channel_key: &str, acts: &mut Vec<UiActi
                 ui.multiply_opacity(t);
             }
             egui::Frame::NONE
-                .fill(super::design::shell_popup_bg().gamma_multiply(t))
-                .stroke(egui::Stroke::new(
-                    1.0,
-                    super::design::MENU_BORDER.gamma_multiply(t),
-                ))
+                .fill(super::design::shell_popup_bg(dark).gamma_multiply(t))
+                .stroke(egui::Stroke::new(1.0, pp.border.gamma_multiply(t)))
                 .corner_radius(egui::CornerRadius::same(
                     super::design::PLAYLIST_MENU_RADIUS as u8,
                 ))
@@ -5314,12 +5343,13 @@ fn channel_playlist_menu(ui: &egui::Ui, channel_key: &str, acts: &mut Vec<UiActi
                 });
         });
 
-    let clicked_outside = ctx.input(|i| {
-        i.pointer.any_pressed()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|pos| !area.response.rect.contains(pos) && !state.anchor.contains(pos))
-    });
+    let clicked_outside = super::design::scrolled_outside(ctx, area.response.rect)
+        || ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer.interact_pos().is_some_and(|pos| {
+                    !area.response.rect.contains(pos) && !state.anchor.contains(pos)
+                })
+        });
     if clicked_outside {
         ctx.data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
     }
@@ -5407,6 +5437,8 @@ pub(super) fn draw_account_playlists_menu(
     let top = (state.anchor.bottom() + 5.0 - (1.0 - t) * 5.0)
         .clamp(screen.top() + 8.0, screen.bottom() - est_h - 8.0);
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     let area = egui::Area::new(menu_id.with("area"))
         .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(left, top))
@@ -5415,11 +5447,8 @@ pub(super) fn draw_account_playlists_menu(
                 ui.multiply_opacity(t);
             }
             egui::Frame::NONE
-                .fill(super::design::shell_popup_bg().gamma_multiply(t))
-                .stroke(egui::Stroke::new(
-                    1.0,
-                    super::design::MENU_BORDER.gamma_multiply(t),
-                ))
+                .fill(super::design::shell_popup_bg(dark).gamma_multiply(t))
+                .stroke(egui::Stroke::new(1.0, pp.border.gamma_multiply(t)))
                 .corner_radius(egui::CornerRadius::same(
                     super::design::PLAYLIST_MENU_RADIUS as u8,
                 ))
@@ -5472,12 +5501,13 @@ pub(super) fn draw_account_playlists_menu(
                 });
         });
 
-    let clicked_outside = ctx.input(|i| {
-        i.pointer.any_pressed()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|pos| !area.response.rect.contains(pos) && !state.anchor.contains(pos))
-    });
+    let clicked_outside = super::design::scrolled_outside(ctx, area.response.rect)
+        || ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer.interact_pos().is_some_and(|pos| {
+                    !area.response.rect.contains(pos) && !state.anchor.contains(pos)
+                })
+        });
     if clicked_outside {
         ctx.data_mut(|d| d.remove::<ChannelPlaylistMenuState>(menu_id));
     }
@@ -5870,26 +5900,19 @@ fn draw_q_menu_item(
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let hov = enabled && (resp.hovered() || resp.has_focus());
     if ui.is_rect_visible(rect) {
+        let pp = super::design::PopupPalette::from_ui(ui);
         let p = ui.painter();
         if hov {
             p.rect_filled(
                 rect,
                 egui::CornerRadius::same(6),
-                egui::Color32::from_white_alpha(21).gamma_multiply(alpha),
+                pp.hover_bg.gamma_multiply(alpha),
             );
         }
-        let base_fg = if danger {
-            egui::Color32::from_rgb(0xFF, 0xA4, 0xB8)
-        } else {
-            pal.text
-        };
+        let base_fg = if danger { pp.danger } else { pal.text };
         let fg = base_fg.gamma_multiply(alpha * if enabled { 1.0 } else { 0.38 });
-        let ico_fg = if danger {
-            base_fg
-        } else {
-            egui::Color32::from_rgb(0xAA, 0xB9, 0xC8)
-        }
-        .gamma_multiply(alpha * if enabled { 1.0 } else { 0.38 });
+        let ico_fg = if danger { base_fg } else { pp.icon }
+            .gamma_multiply(alpha * if enabled { 1.0 } else { 0.38 });
         if glyph != QGlyph::None {
             paint_q_glyph(
                 p,
@@ -6746,16 +6769,15 @@ fn draw_queue_policy_menu(
     let top = (state.anchor.bottom() + 5.0 - (1.0 - t) * 5.0)
         .clamp(screen.top() + 8.0, screen.bottom() - est_h - 8.0);
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     let area = egui::Area::new(menu_id.with("area"))
         .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(left, top))
         .show(ctx, |ui| {
             egui::Frame::NONE
-                .fill(super::design::shell_popup_bg().gamma_multiply(t))
-                .stroke(egui::Stroke::new(
-                    1.0,
-                    super::design::MENU_BORDER.gamma_multiply(t),
-                ))
+                .fill(super::design::shell_popup_bg(dark).gamma_multiply(t))
+                .stroke(egui::Stroke::new(1.0, pp.border.gamma_multiply(t)))
                 .corner_radius(egui::CornerRadius::same(
                     super::design::PLAYLIST_MENU_RADIUS as u8,
                 ))
@@ -6784,12 +6806,13 @@ fn draw_queue_policy_menu(
                 });
         });
 
-    let clicked_outside = ctx.input(|i| {
-        i.pointer.any_pressed()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|pos| !area.response.rect.contains(pos) && !state.anchor.contains(pos))
-    });
+    let clicked_outside = super::design::scrolled_outside(ctx, area.response.rect)
+        || ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer.interact_pos().is_some_and(|pos| {
+                    !area.response.rect.contains(pos) && !state.anchor.contains(pos)
+                })
+        });
     if clicked_outside {
         ctx.data_mut(|d| d.remove::<QueuePolicyMenuState>(menu_id));
     }
@@ -6824,16 +6847,15 @@ fn draw_queue_row_menu(
     let top = (state.anchor.bottom() + 5.0 - (1.0 - t) * 5.0)
         .clamp(screen.top() + 8.0, screen.bottom() - est_h - 8.0);
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     let area = egui::Area::new(menu_id.with("area"))
         .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(left, top))
         .show(ctx, |ui| {
             egui::Frame::NONE
-                .fill(super::design::shell_popup_bg().gamma_multiply(t))
-                .stroke(egui::Stroke::new(
-                    1.0,
-                    super::design::MENU_BORDER.gamma_multiply(t),
-                ))
+                .fill(super::design::shell_popup_bg(dark).gamma_multiply(t))
+                .stroke(egui::Stroke::new(1.0, pp.border.gamma_multiply(t)))
                 .corner_radius(egui::CornerRadius::same(
                     super::design::PLAYLIST_MENU_RADIUS as u8,
                 ))
@@ -6912,12 +6934,13 @@ fn draw_queue_row_menu(
                 });
         });
 
-    let clicked_outside = ctx.input(|i| {
-        i.pointer.any_pressed()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|pos| !area.response.rect.contains(pos) && !state.anchor.contains(pos))
-    });
+    let clicked_outside = super::design::scrolled_outside(ctx, area.response.rect)
+        || ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer.interact_pos().is_some_and(|pos| {
+                    !area.response.rect.contains(pos) && !state.anchor.contains(pos)
+                })
+        });
     if clicked_outside {
         ctx.data_mut(|d| d.remove::<QueueRowMenuState>(menu_id));
     }
@@ -6956,6 +6979,8 @@ fn draw_queue_clear_dialog(
             resp
         });
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     let mut close_now = backdrop.inner.clicked();
     egui::Area::new(dialog_id.with("panel"))
         .order(egui::Order::Tooltip)
@@ -6965,11 +6990,8 @@ fn draw_queue_clear_dialog(
         )
         .show(ctx, |ui| {
             egui::Frame::NONE
-                .fill(super::design::shell_popup_bg().gamma_multiply(t))
-                .stroke(egui::Stroke::new(
-                    1.0,
-                    super::design::MENU_BORDER.gamma_multiply(t),
-                ))
+                .fill(super::design::shell_popup_bg(dark).gamma_multiply(t))
+                .stroke(egui::Stroke::new(1.0, pp.border.gamma_multiply(t)))
                 .corner_radius(egui::CornerRadius::same(
                     super::design::PLAYLIST_DIALOG_RADIUS as u8,
                 ))
@@ -7281,12 +7303,20 @@ mod fp45d5_tests {
         assert_eq!(COMMUNITY_CARD_RADIUS, 12.0);
         assert_eq!(CHANNEL_ABOUT_RADIUS, 13.0);
         assert_eq!(
-            shell_popup_bg(),
+            shell_popup_bg(true),
             Color32::from_rgba_unmultiplied(8, 8, 8, 240)
         );
         assert_eq!(
-            channel_about_bg(),
+            shell_popup_bg(false),
+            Color32::from_rgba_unmultiplied(248, 248, 248, 240)
+        );
+        assert_eq!(
+            channel_about_bg(true),
             Color32::from_rgba_unmultiplied(12, 12, 12, 245)
+        );
+        assert_eq!(
+            channel_about_bg(false),
+            Color32::from_rgba_unmultiplied(248, 248, 248, 245)
         );
     }
 
@@ -7720,11 +7750,11 @@ mod fp45d5_tests {
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                Shape::Rect(r) if r.fill == super::super::design::channel_about_bg() => {
+                Shape::Rect(r) if r.fill == super::super::design::channel_about_bg(false) => {
                     Some(r.rect)
                 }
                 Shape::Vec(v) => v.iter().find_map(|inner| match inner {
-                    Shape::Rect(r) if r.fill == super::super::design::channel_about_bg() => {
+                    Shape::Rect(r) if r.fill == super::super::design::channel_about_bg(false) => {
                         Some(r.rect)
                     }
                     _ => None,
@@ -7757,8 +7787,8 @@ mod fp45d5_tests {
         assert!(
             out.shapes
                 .iter()
-                .any(|s| shape_has_fill(&s.shape, super::super::design::channel_about_bg())),
-            "near-black dialog background missing"
+                .any(|s| shape_has_fill(&s.shape, super::super::design::channel_about_bg(false))),
+            "light-mode About dialog background missing"
         );
         assert!(
             find_ak_rect(&out, "Close About").is_some(),
@@ -7841,7 +7871,7 @@ mod fp45d5_tests {
         assert!(
             !out.shapes
                 .iter()
-                .any(|s| shape_has_fill(&s.shape, super::super::design::shell_popup_bg())),
+                .any(|s| shape_has_fill(&s.shape, super::super::design::shell_popup_bg(true))),
             "account subscribe button must not open a dropdown popup"
         );
         assert!(
@@ -8290,7 +8320,7 @@ mod fp45d5_tests {
             menu_out
                 .shapes
                 .iter()
-                .any(|s| shape_has_fill(&s.shape, super::super::design::menu_bg())),
+                .any(|s| shape_has_fill(&s.shape, super::super::design::menu_bg(true))),
             "clicking 3-dot button on channel card must open the card action menu"
         );
         assert!(
@@ -8405,7 +8435,7 @@ mod fp45d5_tests {
             "7 videos"
         );
         assert_eq!(
-            super::super::design::shell_popup_bg(),
+            super::super::design::shell_popup_bg(true),
             Color32::from_rgba_unmultiplied(8, 8, 8, 240)
         );
         assert!((super::super::design::SHELL_POPUP_ANIM_SECS - 0.15).abs() < 0.001);
@@ -8711,7 +8741,7 @@ mod fp45d5_tests {
         assert!(
             out.shapes
                 .iter()
-                .any(|s| shape_has_fill(&s.shape, super::super::design::shell_popup_bg())),
+                .any(|s| shape_has_fill(&s.shape, super::super::design::shell_popup_bg(true))),
             "expected RGBA(8,8,8,240) playlist menu background"
         );
         out.textures_delta.clear();
@@ -8871,7 +8901,7 @@ mod fp45d5_tests {
             menu_out
                 .shapes
                 .iter()
-                .any(|s| shape_has_fill(&s.shape, super::super::design::shell_popup_bg())),
+                .any(|s| shape_has_fill(&s.shape, super::super::design::shell_popup_bg(true))),
             "expected RGBA(8,8,8,240) channel playlist menu background"
         );
         menu_out.textures_delta.clear();
@@ -9020,7 +9050,7 @@ mod fp45d5_tests {
             dlg_out
                 .shapes
                 .iter()
-                .any(|s| shape_has_fill(&s.shape, super::super::design::shell_popup_bg())),
+                .any(|s| shape_has_fill(&s.shape, super::super::design::shell_popup_bg(true))),
             "expected RGBA(8,8,8,240) confirmation dialog background"
         );
         let cancel_btn = find_ak_rect(&dlg_out, "Cancel").expect("Cancel button missing");
@@ -10187,5 +10217,114 @@ mod fp45d5_tests {
             "expected 4th playlist to wrap into row 2 of 3-col grid ({r0:?} vs {r3:?})"
         );
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn search_filter_and_channel_about_follow_theme_with_preserved_alpha() {
+        let ctx = egui::Context::default();
+        let page = sample_channel_page();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0));
+        let lum = |c: Color32| {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            0.2126 * (r as f32 / 255.0) + 0.7152 * (g as f32 / 255.0) + 0.0722 * (b as f32 / 255.0)
+        };
+        let text_colors = |out: &egui::FullOutput, needle: &str| -> Vec<Color32> {
+            fn walk(s: &Shape, needle: &str, out: &mut Vec<Color32>) {
+                match s {
+                    Shape::Text(t) if t.galley.job.text.contains(needle) => {
+                        for sec in &t.galley.job.sections {
+                            out.push(sec.format.color);
+                        }
+                    }
+                    Shape::Vec(v) => {
+                        for inner in v {
+                            walk(inner, needle, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut cols = Vec::new();
+            for s in &out.shapes {
+                walk(&s.shape, needle, &mut cols);
+            }
+            cols
+        };
+        let groups = vec![SearchGroup {
+            title: "Sort by".to_owned(),
+            options: vec![crate::api::SearchOption {
+                title: "Upload date".to_owned(),
+                params: Some("CAI%3D".to_owned()),
+                selected: true,
+            }],
+        }];
+        let target = RemoteTarget::Channel("UC123456789".to_owned());
+        let about_id = egui::Id::unique(("fp45d5-about", channel_state_key(&target)));
+        let filter_id = egui::Id::unique("fp45d3-search-filter-popup-open");
+
+        for (scheme, dark, want_about, want_filter) in [
+            (
+                crate::storage::global::Scheme::Light,
+                false,
+                Color32::from_rgba_unmultiplied(248, 248, 248, 245),
+                Color32::from_rgba_unmultiplied(248, 248, 248, 212),
+            ),
+            (
+                crate::storage::global::Scheme::Dark,
+                true,
+                Color32::from_rgba_unmultiplied(12, 12, 12, 245),
+                Color32::from_rgba_unmultiplied(8, 8, 8, 212),
+            ),
+        ] {
+            super::super::design::install(&ctx, scheme, true);
+            ctx.data_mut(|d| {
+                d.insert_temp(about_id, 0.0_f64);
+                d.insert_temp(filter_id, 0.0_f64);
+            });
+            let mut acts = Vec::new();
+            let mut out = egui::FullOutput::default();
+            for t in [0.99, 1.0] {
+                out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(t),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        channel_about_dialog(ui, &target, &page, &mut acts);
+                        search_filter(ui, SearchFilter::All, false, &groups, &[], &mut acts);
+                    },
+                );
+                out.textures_delta.clear();
+            }
+            assert!(
+                out.shapes
+                    .iter()
+                    .any(|s| shape_has_fill(&s.shape, want_about)),
+                "dark={dark} About dialog missing {want_about:?}"
+            );
+            assert!(
+                out.shapes
+                    .iter()
+                    .any(|s| shape_has_fill(&s.shape, want_filter)),
+                "dark={dark} Search filter popup missing {want_filter:?}"
+            );
+            let about_cols = text_colors(&out, "About ");
+            assert!(!about_cols.is_empty(), "dark={dark} About title missing");
+            for c in about_cols {
+                assert!(
+                    if dark { lum(c) > 0.6 } else { lum(c) < 0.25 },
+                    "dark={dark} unreadable About title {c:?}"
+                );
+            }
+            let filter_cols = text_colors(&out, "Upload date");
+            assert!(!filter_cols.is_empty(), "dark={dark} filter option missing");
+            for c in filter_cols {
+                assert!(
+                    if dark { lum(c) > 0.6 } else { lum(c) < 0.25 },
+                    "dark={dark} unreadable filter option {c:?}"
+                );
+            }
+        }
     }
 }

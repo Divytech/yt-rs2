@@ -17,13 +17,11 @@ const CONTROLS_FADE_SECS: f64 = 0.16;
 const VOL_EXPAND_SECS: f32 = 0.18;
 const VOL_FADE_SECS: f32 = 0.14;
 const POPUP_ENTER_SECS: f64 = 0.15;
-const MENU_BG_ALPHA: u8 = 212; // ~83% opacity near-black rgba(8, 8, 8, 212)
-const MENU_BORDER: Color32 = Color32::from_rgb(0x46, 0x51, 0x5D);
 const SETTINGS_NORMAL_WIDTH: f32 = 260.0;
 const SETTINGS_FULLSCREEN_WIDTH: f32 = 324.0;
 
-fn menu_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(8, 8, 8, MENU_BG_ALPHA)
+fn menu_bg(dark: bool) -> Color32 {
+    super::design::menu_bg(dark)
 }
 
 fn settings_compact_id() -> egui::Id {
@@ -32,7 +30,7 @@ fn settings_compact_id() -> egui::Id {
 
 #[cfg(test)]
 pub(super) fn menu_bg_color() -> Color32 {
-    menu_bg()
+    menu_bg(true)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -814,6 +812,9 @@ fn draw_active_popup(
     };
     let top_y = (bottom_y - est_h).max(stage.top() + 8.0) + slide_y;
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
+    let bg = menu_bg(dark);
     let mut popup_rect = Rect::NOTHING;
     let mut close_now = false;
     egui::Area::new(egui::Id::unique(area_id))
@@ -821,15 +822,15 @@ fn draw_active_popup(
         .order(egui::Order::Tooltip)
         .fixed_pos(egui::pos2(pos_x, top_y))
         .show(ctx, |ui| {
-            ui.set_style(ctx.style_of(egui::Theme::Dark));
+            ui.set_style(super::design::popup_menu_style(ctx, dark, bg));
             ui.set_width(width);
             ui.set_max_height(max_h);
             if enter_t < 1.0 {
                 ui.multiply_opacity(enter_t);
             }
             let frame_resp = egui::Frame::NONE
-                .fill(fade(menu_bg()))
-                .stroke(Stroke::new(1.0, fade(MENU_BORDER)))
+                .fill(fade(bg))
+                .stroke(Stroke::new(1.0, fade(pp.border)))
                 .corner_radius(CornerRadius::same(12))
                 .shadow(egui::Shadow {
                     offset: [0, 12],
@@ -939,6 +940,8 @@ fn popup_header_with_back(
     };
     let btn_sz = if compact { 25.0 } else { 28.0 };
     let title_sz = if compact { 13.0 } else { 14.0 };
+    let dark = ui.visuals().dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
         ui.horizontal(|ui| {
             if show_back
@@ -965,12 +968,11 @@ fn popup_header_with_back(
                 *back = true;
                 pressed_back = true;
             }
-            ui.label(
-                RichText::new(title)
-                    .size(title_sz)
-                    .strong()
-                    .color(Color32::WHITE),
-            );
+            ui.label(RichText::new(title).size(title_sz).strong().color(if dark {
+                Color32::WHITE
+            } else {
+                pp.text
+            }));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icon_btn(
                     ui,
@@ -1002,23 +1004,47 @@ fn popup_header_with_back(
             egui::pos2(r.left(), ui.cursor().top()),
             egui::pos2(r.right(), ui.cursor().top()),
         ],
-        Stroke::new(1.0, Color32::from_white_alpha(21)),
+        Stroke::new(
+            1.0,
+            if dark {
+                Color32::from_white_alpha(21)
+            } else {
+                pp.divider
+            },
+        ),
     );
     pressed_back
 }
 
 fn chapter_row(ui: &mut Ui, ch: &crate::api::Chapter, is_current: bool) -> bool {
+    let dark = ui.visuals().dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     let w = (ui.available_width() - 10.0).max(160.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 46.0), Sense::click());
     let bg = if is_current {
-        Color32::from_white_alpha(19)
+        if dark {
+            Color32::from_white_alpha(19)
+        } else {
+            pp.selected_bg
+        }
     } else if resp.hovered() || resp.has_focus() {
-        Color32::from_white_alpha(20)
+        if dark {
+            Color32::from_white_alpha(20)
+        } else {
+            pp.hover_bg
+        }
     } else {
         Color32::TRANSPARENT
     };
     let stroke = if is_current {
-        Stroke::new(1.0, Color32::from_white_alpha(38))
+        Stroke::new(
+            1.0,
+            if dark {
+                Color32::from_white_alpha(38)
+            } else {
+                pp.border
+            },
+        )
     } else {
         Stroke::NONE
     };
@@ -1041,18 +1067,20 @@ fn chapter_row(ui: &mut Ui, ch: &crate::api::Chapter, is_current: bool) -> bool 
     inner.spacing_mut().item_spacing.y = 2.0;
     inner.add(
         egui::Label::new(RichText::new(&ch.title).size(13.0).color(if is_current {
-            Color32::WHITE
-        } else {
+            if dark { Color32::WHITE } else { pp.selected_fg }
+        } else if dark {
             Color32::from_rgb(0xE5, 0xE9, 0xEE)
+        } else {
+            pp.text
         }))
         .truncate(),
     );
     inner.add(
-        egui::Label::new(
-            RichText::new(fmt_time(ch.secs))
-                .size(11.0)
-                .color(Color32::from_rgb(0xB6, 0xBF, 0xC9)),
-        )
+        egui::Label::new(RichText::new(fmt_time(ch.secs)).size(11.0).color(if dark {
+            Color32::from_rgb(0xB6, 0xBF, 0xC9)
+        } else {
+            pp.muted
+        }))
         .truncate(),
     );
     if is_current {
@@ -1400,10 +1428,15 @@ fn draw_settings_page(
             }
         }
         SettingsPage::Hdr => {
+            let note_col = if ui.visuals().dark_mode {
+                Color32::from_rgb(0xA1, 0xAB, 0xB6)
+            } else {
+                super::design::PopupPalette::from_ui(ui).muted
+            };
             ui.label(
                 RichText::new("Tone mapping controls SDR output of HDR sources:")
                     .size(11.0)
-                    .color(Color32::from_rgb(0xA1, 0xAB, 0xB6)),
+                    .color(note_col),
             );
             for tm in ToneMapping::ALL {
                 if menu_choice_row(ui, tm.label(), "", ctrl.tone_mapping == tm) {
@@ -1455,16 +1488,22 @@ fn menu_section(ui: &mut Ui, label: &str) {
     let compact = ui
         .data(|d| d.get_temp::<bool>(settings_compact_id()))
         .unwrap_or(false);
+    let dark = ui.visuals().dark_mode;
     ui.add_space(if compact { 2.0 } else { 4.0 });
     ui.label(
         RichText::new(label)
             .size(if compact { 10.5 } else { 11.0 })
             .strong()
-            .color(Color32::from_rgb(0x9F, 0xAA, 0xB6)),
+            .color(if dark {
+                Color32::from_rgb(0x9F, 0xAA, 0xB6)
+            } else {
+                super::design::PopupPalette::for_theme(false).muted
+            }),
     );
 }
 
 fn menu_divider(ui: &mut Ui) {
+    let dark = ui.visuals().dark_mode;
     let compact = ui
         .data(|d| d.get_temp::<bool>(settings_compact_id()))
         .unwrap_or(false);
@@ -1477,7 +1516,14 @@ fn menu_divider(ui: &mut Ui) {
             egui::pos2(r.left() + 6.0, r.center().y),
             egui::pos2(r.right() - 6.0, r.center().y),
         ],
-        Stroke::new(1.0, Color32::from_white_alpha(20)),
+        Stroke::new(
+            1.0,
+            if dark {
+                Color32::from_white_alpha(20)
+            } else {
+                super::design::PopupPalette::for_theme(false).divider
+            },
+        ),
     );
 }
 
@@ -1523,21 +1569,33 @@ fn menu_row_base(
     } else {
         Sense::hover()
     };
+    let dark = ui.visuals().dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), sense);
     let bg = if selected {
         Color32::from_rgba_unmultiplied(0xFF, 0x00, 0x33, 0x1A)
     } else if enabled && (resp.hovered() || resp.has_focus()) {
-        Color32::from_white_alpha(18)
+        if dark {
+            Color32::from_white_alpha(18)
+        } else {
+            pp.hover_bg
+        }
     } else {
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, CornerRadius::same(7), bg);
     let text_col = if !enabled {
-        Color32::from_white_alpha(100)
+        if dark {
+            Color32::from_white_alpha(100)
+        } else {
+            pp.muted.gamma_multiply(0.55)
+        }
     } else if selected {
-        Color32::WHITE
-    } else {
+        if dark { Color32::WHITE } else { pp.text }
+    } else if dark {
         Color32::from_rgb(0xE7, 0xEB, 0xEF)
+    } else {
+        pp.text
     };
     let max_lbl_w = (rect.width() - 16.0 - right_reserve).max(48.0);
     let galley = truncated_galley(ui.painter(), label, font_sz, text_col, max_lbl_w);
@@ -1550,11 +1608,17 @@ fn menu_row_base(
 }
 
 fn menu_sub_row(ui: &mut Ui, label: &str, value: &str) -> bool {
+    let dark = ui.visuals().dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     let compact = ui
         .data(|d| d.get_temp::<bool>(settings_compact_id()))
         .unwrap_or(false);
     let val_sz = if compact { 11.5 } else { 12.0 };
-    let val_col = Color32::from_rgb(0xAA, 0xB5, 0xC0);
+    let val_col = if dark {
+        Color32::from_rgb(0xAA, 0xB5, 0xC0)
+    } else {
+        pp.muted
+    };
     let approx_w = (ui.available_width() - 6.0).max(160.0);
     let val_galley = if value.is_empty() {
         None
@@ -1585,13 +1649,19 @@ fn menu_sub_row(ui: &mut Ui, label: &str, value: &str) -> bool {
         egui::Align2::CENTER_CENTER,
         "›",
         egui::FontId::proportional(16.0),
-        Color32::from_rgb(0xA6, 0xB3, 0xBE),
+        if dark {
+            Color32::from_rgb(0xA6, 0xB3, 0xBE)
+        } else {
+            pp.icon
+        },
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     resp.clicked()
 }
 
 fn menu_choice_row(ui: &mut Ui, label: &str, badge: &str, selected: bool) -> bool {
+    let dark = ui.visuals().dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     let badge_w = if badge.is_empty() { 0.0 } else { 28.0 };
     let right_reserve = (if selected { 24.0 } else { 10.0 }) + badge_w;
     let (rect, resp) = menu_row_base(ui, label, selected, true, right_reserve);
@@ -1602,9 +1672,11 @@ fn menu_choice_row(ui: &mut Ui, label: &str, badge: &str, selected: bool) -> boo
             badge,
             egui::FontId::proportional(11.5),
             if selected {
-                Color32::WHITE
-            } else {
+                if dark { Color32::WHITE } else { pp.text }
+            } else if dark {
                 Color32::from_rgb(0xAA, 0xB5, 0xC0)
+            } else {
+                pp.muted
             },
         );
     }
@@ -1622,6 +1694,7 @@ fn menu_choice_row(ui: &mut Ui, label: &str, badge: &str, selected: bool) -> boo
 }
 
 fn menu_toggle_row(ui: &mut Ui, label: &str, checked: bool, enabled: bool) -> bool {
+    let dark = ui.visuals().dark_mode;
     let (rect, resp) = menu_row_base(ui, label, false, enabled, 46.0);
     let track = Rect::from_center_size(
         egui::pos2(rect.right() - 22.0, rect.center().y),
@@ -1629,13 +1702,17 @@ fn menu_toggle_row(ui: &mut Ui, label: &str, checked: bool, enabled: bool) -> bo
     );
     let track_fill = if checked {
         super::design::SEEKBAR_COLOR
-    } else {
+    } else if dark {
         Color32::from_rgb(0x42, 0x4B, 0x55)
+    } else {
+        Color32::from_rgb(0xD4, 0xD9, 0xE2)
     };
     let track_stroke = if checked {
         Stroke::NONE
-    } else {
+    } else if dark {
         Stroke::new(1.0, Color32::from_rgb(0x69, 0x75, 0x80))
+    } else {
+        Stroke::new(1.0, Color32::from_rgb(0x9A, 0xA3, 0xB2))
     };
     ui.painter().rect(
         track,
@@ -1652,7 +1729,7 @@ fn menu_toggle_row(ui: &mut Ui, label: &str, checked: bool, enabled: bool) -> bo
     ui.painter().circle_filled(
         egui::pos2(knob_x, track.center().y),
         5.5,
-        if checked {
+        if checked || !dark {
             Color32::WHITE
         } else {
             Color32::from_rgb(0xC9, 0xD0, 0xD7)
@@ -1698,6 +1775,8 @@ fn icon_btn_rect(
     } else {
         Sense::hover()
     };
+    let dark = ui.visuals().dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), sense);
     let hovered = enabled && (resp.hovered() || resp.has_focus());
     let bg = if primary {
@@ -1707,12 +1786,23 @@ fn icon_btn_rect(
             Color32::from_white_alpha(31) // ~12% white default
         }
     } else if active || hovered {
-        Color32::from_white_alpha(28)
+        if dark {
+            Color32::from_white_alpha(28)
+        } else {
+            pp.hover_bg
+        }
     } else {
         Color32::TRANSPARENT
     };
     let stroke = if active && !primary {
-        Stroke::new(1.0, Color32::from_white_alpha(39))
+        Stroke::new(
+            1.0,
+            if dark {
+                Color32::from_white_alpha(39)
+            } else {
+                pp.border
+            },
+        )
     } else {
         Stroke::NONE
     };
@@ -1725,9 +1815,15 @@ fn icon_btn_rect(
         egui::StrokeKind::Inside,
     );
     let col = if enabled {
-        Color32::from_rgb(0xF5, 0xF6, 0xF7)
-    } else {
+        if dark {
+            Color32::from_rgb(0xF5, 0xF6, 0xF7)
+        } else {
+            pp.icon
+        }
+    } else if dark {
         Color32::from_white_alpha(105)
+    } else {
+        pp.muted.gamma_multiply(0.55)
     };
     draw_glyph(ui.painter(), rect.center(), size * 0.23, col);
     if active && !primary {
@@ -2735,5 +2831,158 @@ mod d4b2_live_indicator_tests {
         assert_eq!(texts, vec![("● LIVE".to_owned(), red)]);
         let (_, _, acts) = render_and_optional_click(&ctx, true, &no_ranges, Some(rect.center()));
         assert!(acts.is_empty());
+    }
+
+    #[test]
+    fn settings_popup_follows_light_and_dark_themes_with_preserved_alpha() {
+        let ctx = egui::Context::default();
+        let stage = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 540.0));
+        let status = PlaybackStatus {
+            duration: 120.0,
+            time_pos: 10.0,
+            ..Default::default()
+        };
+        let lum = |c: Color32| {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            0.2126 * (r as f32 / 255.0) + 0.7152 * (g as f32 / 255.0) + 0.0722 * (b as f32 / 255.0)
+        };
+        let has_fill = |out: &egui::FullOutput, want: Color32| -> bool {
+            fn walk(s: &egui::Shape, want: Color32) -> bool {
+                match s {
+                    egui::Shape::Rect(r) => r.fill == want,
+                    egui::Shape::Vec(v) => v.iter().any(|x| walk(x, want)),
+                    _ => false,
+                }
+            }
+            out.shapes.iter().any(|cs| walk(&cs.shape, want))
+        };
+        let text_colors = |out: &egui::FullOutput, needle: &str| -> Vec<Color32> {
+            fn walk(s: &egui::Shape, needle: &str, out: &mut Vec<Color32>) {
+                match s {
+                    egui::Shape::Text(t) if t.galley.job.text.contains(needle) => {
+                        for sec in &t.galley.job.sections {
+                            out.push(sec.format.color);
+                        }
+                    }
+                    egui::Shape::Vec(v) => {
+                        for x in v {
+                            walk(x, needle, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut cols = Vec::new();
+            for cs in &out.shapes {
+                walk(&cs.shape, needle, &mut cols);
+            }
+            cols
+        };
+        let variants: &[(u64, Vec<u64>)] = &[];
+        let chapters: &[crate::api::Chapter] = &[];
+        let captions: &[crate::api::CaptionTrack] = &[];
+        let tracks: &[crate::streams::quality::AudioTrackChoice] = &[];
+        let devices: &[crate::mpv::AudioDeviceEntry] = &[];
+        let ctrl = WatchControls {
+            status: &status,
+            is_live: false,
+            dvr_enabled: false,
+            quality: QualityMode::Auto,
+            variants,
+            playing_tier: 0,
+            has_hls: false,
+            audio_tracks: tracks,
+            selected_audio_lang: None,
+            captions,
+            translation_languages: &[],
+            selected_caption: None,
+            selected_tlang: None,
+            sub_font_scale: 1.0,
+            sub_bottom_margin: 0.0,
+            sub_bg_alpha: 180,
+            chapters,
+            sponsor_segments: &[],
+            sponsor_skip: false,
+            sb_categories: "",
+            sb_channel_excluded: false,
+            ryd_enabled: false,
+            dearrow_enabled: false,
+            repeat_mode: RepeatMode::Off,
+            autoplay_policy: AutoplayPolicy::Off,
+            fullscreen: false,
+            pip_open: false,
+            audio_only: false,
+            volume: 100.0,
+            speed: 1.0,
+            loudnorm: false,
+            tone_mapping: ToneMapping::Hable,
+            safe_mode: false,
+            interpolation: false,
+            audio_devices: devices,
+            selected_audio_device: "auto",
+            show_stats: false,
+            buffer_profile: BufferProfile::Balanced,
+            power_mode: PowerMode::Balanced,
+        };
+        let mut popup = WatchPopupState {
+            open: Some(WatchPopupKind::Settings),
+            page: SettingsPage::Main,
+            opened_at: 0.0,
+        };
+        for (idx, (scheme, dark, want_bg)) in [
+            (
+                crate::storage::global::Scheme::Light,
+                false,
+                Color32::from_rgba_unmultiplied(248, 248, 248, 212),
+            ),
+            (
+                crate::storage::global::Scheme::Dark,
+                true,
+                Color32::from_rgba_unmultiplied(8, 8, 8, 212),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            crate::ui::design::install(&ctx, scheme, true);
+            let mut acts = Vec::new();
+            let base = idx as f64 * 10.0;
+            let mut out = egui::FullOutput::default();
+            for dt in [0.9, 1.0] {
+                out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(stage),
+                        time: Some(base + dt),
+                        ..Default::default()
+                    },
+                    |_ui| {
+                        draw_active_popup(
+                            &ctx,
+                            stage,
+                            stage.bottom() - 56.0,
+                            &ctrl,
+                            &mut popup,
+                            None,
+                            None,
+                            base + dt,
+                            &mut acts,
+                        );
+                    },
+                );
+                out.textures_delta.clear();
+            }
+            assert!(
+                has_fill(&out, want_bg),
+                "dark={dark} gear menu missing {want_bg:?}"
+            );
+            let cols = text_colors(&out, "Quality");
+            assert!(!cols.is_empty(), "dark={dark} Quality row missing");
+            for c in cols {
+                assert!(
+                    if dark { lum(c) > 0.6 } else { lum(c) < 0.25 },
+                    "dark={dark} unreadable gear menu text {c:?}"
+                );
+            }
+        }
     }
 }

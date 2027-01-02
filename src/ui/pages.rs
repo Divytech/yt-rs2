@@ -808,6 +808,8 @@ pub fn mini_player_window(
         0.0
     };
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     // Show a soft snap-corner guide while dragging between corners.
     if state.dragging {
         let snap = MiniCorner::nearest(card_pos + card_size * 0.5, bounds);
@@ -822,12 +824,23 @@ pub fn mini_player_window(
                 ui.painter().rect_filled(
                     r,
                     egui::CornerRadius::same(RADIUS),
-                    Color32::from_white_alpha(12),
+                    if dark {
+                        Color32::from_white_alpha(12)
+                    } else {
+                        Color32::from_black_alpha(14)
+                    },
                 );
                 ui.painter().rect_stroke(
                     r,
                     egui::CornerRadius::same(RADIUS),
-                    Stroke::new(1.5, Color32::from_white_alpha(70)),
+                    Stroke::new(
+                        1.5,
+                        if dark {
+                            Color32::from_white_alpha(70)
+                        } else {
+                            Color32::from_black_alpha(70)
+                        },
+                    ),
                     egui::StrokeKind::Inside,
                 );
             });
@@ -838,7 +851,11 @@ pub fn mini_player_window(
     let seekable = status.seekable
         && status.duration > 0.0
         && (!is_live || (dvr_enabled && !status.buffered_ranges.is_empty()));
-    let card_bg = Color32::from_rgb(20, 22, 27);
+    let card_bg = if dark {
+        Color32::from_rgb(20, 22, 27)
+    } else {
+        Color32::from_rgb(248, 248, 248)
+    };
     let top_radius = egui::CornerRadius {
         nw: RADIUS,
         ne: RADIUS,
@@ -875,7 +892,14 @@ pub fn mini_player_window(
                 .fill(fade_card(card_bg))
                 .inner_margin(egui::Margin::ZERO)
                 .corner_radius(egui::CornerRadius::same(RADIUS))
-                .stroke(Stroke::new(1.0, fade_card(Color32::from_white_alpha(30))))
+                .stroke(Stroke::new(
+                    1.0,
+                    fade_card(if dark {
+                        Color32::from_white_alpha(30)
+                    } else {
+                        pp.border
+                    }),
+                ))
                 .shadow(egui::Shadow {
                     offset: [0, 8],
                     blur: 28,
@@ -950,7 +974,14 @@ pub fn mini_player_window(
                     let mp = ui.painter();
                     mp.line_segment(
                         [meta_rect.left_top(), meta_rect.right_top()],
-                        Stroke::new(1.0, Color32::from_white_alpha(18)),
+                        Stroke::new(
+                            1.0,
+                            if dark {
+                                Color32::from_white_alpha(18)
+                            } else {
+                                pp.divider
+                            },
+                        ),
                     );
 
                     // Keep the resize grip on the inward-facing bottom corner so it
@@ -969,20 +1000,19 @@ pub fn mini_player_window(
                     );
                     row.spacing_mut().item_spacing.y = 2.0;
                     row.add(
-                        egui::Label::new(
-                            RichText::new(title)
-                                .strong()
-                                .size(13.0)
-                                .color(Color32::from_gray(242)),
-                        )
+                        egui::Label::new(RichText::new(title).strong().size(13.0).color(if dark {
+                            Color32::from_gray(242)
+                        } else {
+                            pp.text
+                        }))
                         .truncate(),
                     );
                     row.add(
-                        egui::Label::new(
-                            RichText::new(channel)
-                                .size(11.5)
-                                .color(Color32::from_gray(165)),
-                        )
+                        egui::Label::new(RichText::new(channel).size(11.5).color(if dark {
+                            Color32::from_gray(165)
+                        } else {
+                            pp.muted
+                        }))
                         .truncate(),
                     );
 
@@ -1042,9 +1072,15 @@ pub fn mini_player_window(
                     }
                     // Subtle diagonal resize lines in the free inner bottom corner.
                     let g_col = if grip_resp.hovered() || grip_resp.dragged() {
-                        Color32::from_gray(230)
-                    } else {
+                        if dark {
+                            Color32::from_gray(230)
+                        } else {
+                            pp.text
+                        }
+                    } else if dark {
                         Color32::from_white_alpha(90)
+                    } else {
+                        Color32::from_black_alpha(110)
                     };
                     let gp = ui.painter();
                     let gs = Stroke::new(1.2, g_col);
@@ -1445,6 +1481,8 @@ pub fn audio_mini_player_window(
         }
     };
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = super::design::PopupPalette::for_theme(dark);
     // Wall-snap preview while dragging between left and right walls.
     if state.dragging {
         let snap_x = if dock_right {
@@ -1474,12 +1512,26 @@ pub fn audio_mini_player_window(
             .fixed_pos(snap_rect.min)
             .show(ctx, |ui| {
                 let (r, _) = ui.allocate_exact_size(card_size, Sense::hover());
-                ui.painter()
-                    .rect_filled(r, snap_radius, Color32::from_white_alpha(12));
+                ui.painter().rect_filled(
+                    r,
+                    snap_radius,
+                    if dark {
+                        Color32::from_white_alpha(12)
+                    } else {
+                        Color32::from_black_alpha(14)
+                    },
+                );
                 ui.painter().rect_stroke(
                     r,
                     snap_radius,
-                    Stroke::new(1.5, Color32::from_white_alpha(65)),
+                    Stroke::new(
+                        1.5,
+                        if dark {
+                            Color32::from_white_alpha(65)
+                        } else {
+                            Color32::from_black_alpha(70)
+                        },
+                    ),
                     egui::StrokeKind::Inside,
                 );
             });
@@ -1500,7 +1552,11 @@ pub fn audio_mini_player_window(
             se: RADIUS,
         }
     };
-    let card_bg = Color32::from_rgb(20, 22, 27);
+    let card_bg = if dark {
+        Color32::from_rgb(20, 22, 27)
+    } else {
+        Color32::from_rgb(248, 248, 248)
+    };
     let seekable = status.seekable
         && status.duration > 0.0
         && (!is_live || (dvr_enabled && !status.buffered_ranges.is_empty()));
@@ -1523,7 +1579,14 @@ pub fn audio_mini_player_window(
                 .fill(fade_card(card_bg))
                 .inner_margin(egui::Margin::ZERO)
                 .corner_radius(card_radius)
-                .stroke(Stroke::new(1.0, fade_card(Color32::from_white_alpha(30))))
+                .stroke(Stroke::new(
+                    1.0,
+                    fade_card(if dark {
+                        Color32::from_white_alpha(30)
+                    } else {
+                        pp.border
+                    }),
+                ))
                 .shadow(egui::Shadow {
                     offset: [0, 6],
                     blur: 24,
@@ -1584,20 +1647,21 @@ pub fn audio_mini_player_window(
                 );
                 meta_ui.spacing_mut().item_spacing.y = 2.0;
                 meta_ui.add(
-                    egui::Label::new(
-                        RichText::new(title)
-                            .strong()
-                            .size(13.0)
-                            .color(fade_card(Color32::from_gray(242))),
-                    )
+                    egui::Label::new(RichText::new(title).strong().size(13.0).color(fade_card(
+                        if dark {
+                            Color32::from_gray(242)
+                        } else {
+                            pp.text
+                        },
+                    )))
                     .truncate(),
                 );
                 meta_ui.add(
-                    egui::Label::new(
-                        RichText::new(channel)
-                            .size(11.5)
-                            .color(fade_card(Color32::from_gray(165))),
-                    )
+                    egui::Label::new(RichText::new(channel).size(11.5).color(fade_card(if dark {
+                        Color32::from_gray(165)
+                    } else {
+                        pp.muted
+                    })))
                     .truncate(),
                 );
                 meta_ui.add(
@@ -1608,7 +1672,11 @@ pub fn audio_mini_player_window(
                             fmt_time(status.duration)
                         ))
                         .size(10.5)
-                        .color(fade_card(Color32::from_gray(135))),
+                        .color(fade_card(if dark {
+                            Color32::from_gray(135)
+                        } else {
+                            pp.muted
+                        })),
                     )
                     .truncate(),
                 );
@@ -4706,7 +4774,11 @@ pub(super) fn watch_pop_status(ui: &mut Ui, label: &str, positive: bool) {
     let w = (ui.available_width() - 4.0).max(150.0);
     let (rect, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
     let color = if positive {
-        egui::Color32::from_rgb(138, 210, 158)
+        if ui.visuals().dark_mode {
+            egui::Color32::from_rgb(138, 210, 158)
+        } else {
+            egui::Color32::from_rgb(0x1E, 0x7E, 0x45)
+        }
     } else {
         ui.visuals().weak_text_color()
     };
@@ -4794,12 +4866,13 @@ fn draw_watch_meta_popover(
                 });
             popup_rect = frame.response.rect;
         });
-    let outside = ctx.input(|i| {
-        i.pointer.primary_pressed()
-            && i.pointer
-                .press_origin()
-                .is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
-    });
+    let outside = super::design::scrolled_outside(ctx, popup_rect)
+        || ctx.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
+        });
     if close_now || outside {
         ctx.data_mut(|d| d.remove::<WatchMetaPopState>(watch_meta_pop_id()));
     }
@@ -7487,5 +7560,156 @@ mod watch_action_icon_tests {
         ctx.global_style_mut(|s| s.animation_time = 0.0);
         let snap_narrow = run_at(960.0, 2.0);
         assert!((snap_narrow.width() - 952.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn mini_players_follow_light_and_dark_themes() {
+        let ctx = egui::Context::default();
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+        let status = PlaybackStatus {
+            duration: 180.0,
+            time_pos: 42.0,
+            width: 1280,
+            height: 720,
+            ..Default::default()
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut thumbs = ThumbCache::new(rt.handle().clone(), reqwest::Client::new());
+        let lum = |c: Color32| {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            0.2126 * (r as f32 / 255.0) + 0.7152 * (g as f32 / 255.0) + 0.0722 * (b as f32 / 255.0)
+        };
+        let has_fill = |out: &egui::FullOutput, want: Color32| -> bool {
+            fn walk(s: &egui::Shape, want: Color32) -> bool {
+                match s {
+                    egui::Shape::Rect(r) => r.fill == want,
+                    egui::Shape::Vec(v) => v.iter().any(|x| walk(x, want)),
+                    _ => false,
+                }
+            }
+            out.shapes.iter().any(|cs| walk(&cs.shape, want))
+        };
+        let text_colors = |out: &egui::FullOutput, needle: &str| -> Vec<Color32> {
+            fn walk(s: &egui::Shape, needle: &str, out: &mut Vec<Color32>) {
+                match s {
+                    egui::Shape::Text(t) if t.galley.job.text.contains(needle) => {
+                        for sec in &t.galley.job.sections {
+                            out.push(sec.format.color);
+                        }
+                    }
+                    egui::Shape::Vec(v) => {
+                        for x in v {
+                            walk(x, needle, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut cols = Vec::new();
+            for cs in &out.shapes {
+                walk(&cs.shape, needle, &mut cols);
+            }
+            cols
+        };
+        for (idx, (scheme, dark, want_bg)) in [
+            (
+                crate::storage::global::Scheme::Light,
+                false,
+                Color32::from_rgb(248, 248, 248),
+            ),
+            (
+                crate::storage::global::Scheme::Dark,
+                true,
+                Color32::from_rgb(20, 22, 27),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            crate::ui::design::install(&ctx, scheme, true);
+            let base = idx as f64 * 10.0;
+            let mut acts = Vec::new();
+            let mut vsize = [0; 2];
+            let mut o_video = egui::FullOutput::default();
+            let mut o_audio = egui::FullOutput::default();
+            for dt in [0.9, 1.0] {
+                o_video = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(bounds),
+                        time: Some(base + dt),
+                        ..Default::default()
+                    },
+                    |_ui| {
+                        mini_player_window(
+                            &ctx,
+                            bounds,
+                            "Sample Title",
+                            "Sample Channel",
+                            None,
+                            1.0,
+                            &mut vsize,
+                            &status,
+                            false,
+                            false,
+                            &mut acts,
+                        );
+                    },
+                );
+                o_video.textures_delta.clear();
+            }
+            for dt in [1.9, 2.0] {
+                o_audio = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(bounds),
+                        time: Some(base + dt),
+                        ..Default::default()
+                    },
+                    |_ui| {
+                        audio_mini_player_window(
+                            &ctx,
+                            bounds,
+                            "vid12345678",
+                            "Sample Audio",
+                            "Audio Channel",
+                            &mut thumbs,
+                            1.0,
+                            &status,
+                            false,
+                            false,
+                            &mut acts,
+                        );
+                    },
+                );
+                o_audio.textures_delta.clear();
+            }
+            assert!(
+                has_fill(&o_video, want_bg),
+                "dark={dark} video mini-player footer missing {want_bg:?}"
+            );
+            assert!(
+                has_fill(&o_video, Color32::from_rgb(10, 11, 14)),
+                "dark={dark} video mini-player stage must remain dark"
+            );
+            assert!(
+                has_fill(&o_audio, want_bg),
+                "dark={dark} audio mini-player missing {want_bg:?}"
+            );
+            for (name, out, needle) in [
+                ("video mini", &o_video, "Sample Title"),
+                ("audio mini", &o_audio, "Sample Audio"),
+            ] {
+                let cols = text_colors(out, needle);
+                assert!(!cols.is_empty(), "dark={dark} {name} title missing");
+                for c in cols {
+                    assert!(
+                        if dark { lum(c) > 0.6 } else { lum(c) < 0.25 },
+                        "dark={dark} unreadable {name} title {c:?}"
+                    );
+                }
+            }
+        }
     }
 }

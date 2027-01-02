@@ -1552,6 +1552,8 @@ fn draw_local_col_menu(
         menu.anchor.bottom() + 6.0
     };
 
+    let dark = ctx.global_style().visuals.dark_mode;
+    let pp = design::PopupPalette::for_theme(dark);
     let mut close_now = ctx.input(|i| i.key_pressed(Key::Escape));
     let mut popup_rect = Rect::NOTHING;
     egui::Area::new(Id::unique("fp45d7c-local-col-menu"))
@@ -1563,8 +1565,15 @@ fn draw_local_col_menu(
                 ui.multiply_opacity(enter_t);
             }
             let inner = egui::Frame::NONE
-                .fill(design::shell_popup_bg())
-                .stroke(Stroke::new(1.0, Color32::from_rgb(0x41, 0x43, 0x4B)))
+                .fill(design::shell_popup_bg(dark))
+                .stroke(Stroke::new(
+                    1.0,
+                    if dark {
+                        Color32::from_rgb(0x41, 0x43, 0x4B)
+                    } else {
+                        pp.border
+                    },
+                ))
                 .corner_radius(CornerRadius::same(design::COLLECTION_MENU_RADIUS as u8))
                 .shadow(egui::Shadow {
                     offset: [0, 13],
@@ -1657,10 +1666,11 @@ fn draw_local_col_menu(
         });
 
     if !close_now
-        && ctx.input(|i| i.pointer.any_pressed())
-        && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
-        && !popup_rect.contains(pos)
-        && !menu.anchor.contains(pos)
+        && (design::scrolled_outside(ctx, popup_rect)
+            || (ctx.input(|i| i.pointer.any_pressed())
+                && ctx
+                    .input(|i| i.pointer.interact_pos())
+                    .is_some_and(|pos| !popup_rect.contains(pos) && !menu.anchor.contains(pos))))
     {
         close_now = true;
     }
@@ -1687,17 +1697,22 @@ fn menu_row(
         },
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let dark = ui.visuals().dark_mode;
+    let pp = design::PopupPalette::for_theme(dark);
     let hovered = enabled && (resp.hovered() || ui.rect_contains_pointer(rect));
     if hovered {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(7), Color32::from_white_alpha(23));
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(7),
+            if dark {
+                Color32::from_white_alpha(23)
+            } else {
+                pp.hover_bg
+            },
+        );
     }
-    let col = if danger {
-        pal.danger
-    } else {
-        Color32::from_rgb(0xEC, 0xED, 0xF0)
-    }
-    .gamma_multiply(if enabled { 1.0 } else { 0.35 });
+    let col =
+        if danger { pal.danger } else { pp.text }.gamma_multiply(if enabled { 1.0 } else { 0.35 });
     paint_glyph(
         ui.painter(),
         glyph,
@@ -1719,13 +1734,19 @@ fn menu_row(
 }
 
 fn menu_divider(ui: &mut Ui, width: f32) {
+    let dark = ui.visuals().dark_mode;
+    let stroke_col = if dark {
+        Color32::from_rgb(0x30, 0x31, 0x37)
+    } else {
+        design::PopupPalette::for_theme(false).divider
+    };
     let (rect, _) = ui.allocate_exact_size(vec2(width, 9.0), Sense::hover());
     ui.painter().line_segment(
         [
             pos2(rect.left() + 4.0, rect.center().y),
             pos2(rect.right() - 4.0, rect.center().y),
         ],
-        Stroke::new(1.0, Color32::from_rgb(0x30, 0x31, 0x37)),
+        Stroke::new(1.0, stroke_col),
     );
 }
 
